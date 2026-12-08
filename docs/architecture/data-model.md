@@ -68,6 +68,15 @@ Every table the factory has or plans, by owner module, with its key columns, sou
 | `repository_rows` | Synced rows per source and view; gains a stable `item_key` (events spec) so a poll updates one row | PK `(connection_id, source, view_state, ordinal)`; UK `(connection_id, source, item_key)` proposed | 003 | built; key proposed | Updated by each sync and poll |
 | `repository_sync` | Sync operations and their receipts | `id` PK, `connection_id`, `generation`, `state` | 003 | built | 30 days after it ends (proposed) |
 
+Work item JSON payloads in `repository_rows` may include a nullable
+`closeReason` (`completed`, `not_planned` or `reopened`). The lifecycle
+`state` remains `open` or `closed`; Sync indexes each row under exactly one
+`view_state`: open, archived for closed `not_planned`, or closed for all other
+closed rows. Legacy payloads without a reason stay in Closed until a later
+Sync supplies one. This optional payload metadata and the existing text view
+index require no schema migration ([issue #85 ADR](../plans/issue-85/adr.md),
+proposed).
+
 ### `events`
 
 Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-updates-design.md) (ADR 0020).
@@ -94,6 +103,7 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 | `run_review_rounds` | Review rounds per piece or head | PK `(run_id, piece_id, attempt)` | PR #22 | PR #22 | Run |
 | `run_pieces` | BYOC pieces: scope, state, work item, branch, pull request | PK `(run_id, piece_id)`, UK `(run_id, ordinal)` | PR #22, BYOC spec | PR #22; change proposed | Run |
 | `run_conflict_stages` | Bounded conflict validation and the exact reviewed head/check-test-merge evidence accepted for merge readiness | `run_id` PK, `outcome`, `attempts`, `expected_head_sha`, `expected_base_sha`, `test_merge_base_sha`, `test_merge_sha`, `deadline_at` | PR #65, run engine spec | PR #65 | Run |
+| `run_conflict_attempts` | Ordered history of automatic and owner-requested resolver attempts; guidance and pinned merger stay with each attempt, while state, outcome and observed model may be updated | PK `(run_id, attempt)`; `trigger`, `guidance`, `merger_model`, `observed_model`, `expected_head_sha`, `expected_base_sha`, `state`, `outcome`, `problem_code`, `problem_note` | `20261206085000-runs-conflict-attempts.sql`, [issue #76 plan](../plans/issue-76/plan.md) | PR #81 | Run |
 | `run_piece_dependencies` | Which piece waits for which; replaces `depends_on` JSON | PK `(run_id, piece_id, depends_on)` | BYOC spec | proposed | Run |
 | `needs_you_items` | Needs you items, run-scoped or factory-scoped | `id`, `kind`, `scope`, `run_id`, `piece_id`, `subject`, `action`, `reason`, `decision`, `state`, `opened_seq`, `closed_seq` | Run engine spec | proposed | Run; factory-scoped: 30 days after closing |
 | `run_defaults` | Default runtime and models per role | `user_id` PK, `runtime` (was `work_mode`) | PR #22 | PR #22; change proposed | Kept |

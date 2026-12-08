@@ -182,6 +182,7 @@ it('lists unsettled effects', () => {
   expect(effects.find(runId, 'post_comment', 'b')).toMatchObject({ state: 'confirmed', providerRef: 'IC_b', problemCode: null });
 });
 
+<<<<<<< HEAD
 it('lists prior merge and ready attempts that may conflict with stop cleanup', () => {
   const { effects, runId, otherRunId, reserve } = fixture();
   const inFlight = reserve('merge:1', 'merge_pull');
@@ -219,4 +220,17 @@ it('lists prior merge and ready attempts that may conflict with stop cleanup', (
   const foreign = reserve('merge:7', 'merge_pull', otherRunId);
   effects.begin(foreign);
   expect(effects.stopConflicts(runId).map(({ id }) => id)).toEqual([inFlight, released, abandoned, retried, retriedReady]);
+=======
+it('counts effects by subject prefix scoped to one run and kind', () => {
+  const { effects, runId, otherRunId, reserve } = fixture();
+  reserve('mention:visual-evidence:43:1');
+  reserve('mention:visual-evidence:43:2');
+  reserve('mention:visual-evidence:44:1');
+  reserve('mention:visual-evidence:43:1', 'post_comment', otherRunId);
+  reserve('mention:visual-evidence:43:1', 'assign_copilot', runId);
+
+  expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:43:')).toBe(2);
+  expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:44:')).toBe(1);
+  expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:99:')).toBe(0);
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
 });

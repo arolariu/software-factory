@@ -3,6 +3,7 @@ import type { ToolListing } from '../../shared/api/capability-schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault } from '../identity/credentials.js';
+import { assertInstanceOwner } from '../management/owner.js';
 import { builtInSkills } from './builtins.js';
 import { createLoadoutStore, type LoadoutStore } from './loadouts.js';
 import { listRemoteTools, ListingFailure, type HttpTransport, type ListingReason } from './mcp-listing.js';
@@ -11,6 +12,7 @@ import { createGuardedTransport } from './network-guard.js';
 import { createSkillStore, type SkillStore } from './skill-store.js';
 
 export interface CapabilityStores {
+  assertOwner(requester: Requester): void;
   skills: SkillStore;
   servers: McpServerStore;
   loadouts: LoadoutStore;
@@ -40,6 +42,7 @@ export function createCapabilityStores(options: {
   skills.seedBuiltIns(builtInSkills, release);
   servers.seedBuiltIn(release);
   return {
+    assertOwner: (requester) => assertInstanceOwner(db, requester),
     skills,
     servers,
     loadouts,

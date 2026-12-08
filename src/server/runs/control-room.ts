@@ -315,6 +315,19 @@ export function runPendingItems(
       actionLabel: 'Stop run',
       externalUrl: null,
     });
+  } else if (run.state === 'needs_attention' && code === 'VISUAL_EVIDENCE_INVALID') {
+    items.push({
+      id: 'visual-evidence',
+      kind: 'action',
+      type: 'recheck',
+      label: 'Visual evidence needed',
+      detail: run.attentionNote ?? 'Add before and after screenshots to the pull request, then recheck.',
+      pieceId: null,
+      pieceOrdinal: null,
+      since: iso(run.updatedAt),
+      actionLabel: 'Recheck',
+      externalUrl: null,
+    });
   } else if (run.state === 'needs_attention' &&
     (code?.startsWith('CONFLICT_') === true || (code === 'PULL_HEAD_INVALID' && run.pull !== null))) {
     items.push({

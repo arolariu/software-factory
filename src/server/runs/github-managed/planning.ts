@@ -79,7 +79,10 @@ async function assign(ctx: PhaseContext, row: SessionRecord): Promise<void> {
   await performed(ctx, row, 'assign_copilot', subject, async () => {
     await github.assignCopilot(run.parentIssueNumber, {
       baseBranch: run.defaultBranch,
-      instructions: plannerAssignment({ issueNumber: run.parentIssueNumber, customInstructions: run.customInstructions }),
+      instructions: plannerAssignment({
+        issueNumber: run.parentIssueNumber, customInstructions: run.customInstructions,
+        visualEvidence: ctx.visualEvidenceEnabled !== false,
+      }),
       model: row.model,
     });
     return 'copilot';
@@ -98,18 +101,19 @@ async function post(ctx: PhaseContext, pull: PullInfo, subject: string, body: st
 async function ask(ctx: PhaseContext, pull: PullInfo, subject: string): Promise<void> {
   const { run } = ctx;
   const issueNumber = run.parentIssueNumber;
+  const visualEvidence = ctx.visualEvidenceEnabled !== false;
   if (subject.startsWith('mention:revise:')) {
     return post(ctx, pull, subject, reviseMention({
-      issueNumber, feedback: run.pendingFeedback as string, customInstructions: run.customInstructions,
+      issueNumber, feedback: run.pendingFeedback as string, customInstructions: run.customInstructions, visualEvidence,
     }));
   }
   if (subject.startsWith('mention:replan:')) {
-    return post(ctx, pull, subject, replanMention({ issueNumber, customInstructions: run.customInstructions }));
+    return post(ctx, pull, subject, replanMention({ issueNumber, customInstructions: run.customInstructions, visualEvidence }));
   }
   const read = await readPlan(ctx, pull.headSha);
   if (read.ok && !ctx.effects.attempted(ctx, 'post_comment', subject)) return accept(ctx, pull, read.plan);
   await post(ctx, pull, subject, planFixMention({
-    issueNumber, problem: read.ok ? 'PLAN_FILE_MISSING' : read.problem, customInstructions: run.customInstructions,
+    issueNumber, problem: read.ok ? 'PLAN_FILE_MISSING' : read.problem, customInstructions: run.customInstructions, visualEvidence,
   }));
 }
 

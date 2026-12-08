@@ -4,8 +4,8 @@ import { ApiFailure } from '../http/problems.js';
 import type { NewRun, RunStore } from '../persistence/run-store.js';
 import { isCopilotLogin } from './evidence.js';
 import type {
-  AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, Finding, GitHubPort, IssueInfo, IssueRef, PullFile, PullInfo,
-  RunPorts, RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
+  AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, CopilotReviewFeedback, Finding, GitHubPort, IssueInfo,
+  IssueRef, PullFile, PullInfo, RunPorts, RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
 } from './types.js';
 
 export type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
@@ -17,6 +17,7 @@ export interface FakeComment { id: string; issueNumber: number; authorLogin: str
 export interface FakePull extends PullInfo { files: PullFile[]; complete: boolean; closingIssueNumbers: number[] }
 export interface FakeCopilotReview {
   pullNumber: number; headSha: string; providerRef: string; state: 'pending' | 'completed'; findings: Finding[];
+  feedback?: CopilotReviewFeedback[];
 }
 export interface FakeSession {
   id: string; branch: string; model: string; reasoningEffort: string | null;
@@ -71,12 +72,14 @@ const pending = (): TurnRead => ({ status: 'pending', activity: [] });
 const issueRef = ({ number, id, url }: IssueRef): IssueRef => ({ number, id, url });
 const pullInfo = ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
-  baseSha, mergeCommitSha, title, mergeable, mergeableState, additions, deletions, changedFiles,
+  baseSha, mergeCommitSha, title, body, labels, mergeable, mergeableState, additions, deletions, changedFiles,
 }: FakePull): PullInfo => ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
   ...(baseSha !== undefined && { baseSha }),
   ...(mergeCommitSha !== undefined && { mergeCommitSha }),
   ...(title !== undefined && { title }),
+  ...(body !== undefined && { body }),
+  ...(labels !== undefined && { labels: [...labels] }),
   ...(mergeable !== undefined && { mergeable }),
   ...(mergeableState !== undefined && { mergeableState }),
   ...(additions !== undefined && { additions }),
@@ -156,8 +159,9 @@ export function createFakePorts(): FakePorts {
     issue: (issueNumber) => call('github.issue', () => {
       const found = state.issues.find(({ number }) => number === issueNumber);
       if (!found) return null;
-      const { state: issueState, title, body, assigneeLogins } = found;
-      return { ...issueRef(found), state: issueState, title, body, assigneeLogins: [...assigneeLogins] };
+      const { state: issueState, title, body, assigneeLogins, labels } = found;
+      return { ...issueRef(found), state: issueState, title, body, assigneeLogins: [...assigneeLogins],
+        ...(labels !== undefined && { labels: [...labels] }) };
     }),
     requesterComments: (issueNumber, login) => call('github.requesterComments', () => state.comments
       .filter((comment) => comment.issueNumber === issueNumber && comment.authorLogin === login).map(({ body }) => body).slice(0, 20)),
@@ -224,7 +228,13 @@ export function createFakePorts(): FakePorts {
         : { status: 'absent', headSha, providerRef } as const;
       return review.state === 'pending'
         ? { status: 'pending', headSha, providerRef: review.providerRef } as const
-        : { status: 'completed', headSha, providerRef: review.providerRef, findings: structuredClone(review.findings) } as const;
+        : {
+          status: 'completed', headSha, providerRef: review.providerRef, findings: structuredClone(review.findings),
+          feedback: structuredClone(review.feedback ?? review.findings.map((finding) => ({
+            source: 'inline_comment' as const, body: finding.summary, path: finding.path,
+            ...(finding.line !== undefined ? { line: finding.line } : {}),
+          }))),
+        } as const;
     }),
     pull: (pullNumber) => call('github.pull', () => {
       const found = state.pulls.find(({ number }) => number === pullNumber);

@@ -4,8 +4,13 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
 import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
+<<<<<<< HEAD
   type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord, type RoundRecord, type RunRecord,
   type RunState, type SessionRecord, type SessionRole, type StopCleanupState, type StopDisposition, type Verdict, type WorkMode,
+=======
+  type ConflictAttemptRecord, type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord,
+  type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole, type Verdict, type WorkMode,
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
   type NewRunCostCheckpoint, type RunCostCheckpoint,
 } from '../runs/types.js';
 
@@ -25,6 +30,10 @@ export type NewSession = Pick<SessionRecord, 'runId' | 'pieceId' | 'role' | 'wor
 export type RoundPatch = Partial<Pick<RoundRecord, 'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef'
   | 'apiReviewStatus' | 'apiReviewHeadSha' | 'apiReviewProviderRef' | 'apiReviewRequestedAt' | 'apiReviewCompletedAt'
   | 'apiReviewReason' | 'apiReviewFindingCount'>>;
+export type NewConflictAttempt = Pick<ConflictAttemptRecord, 'runId' | 'trigger' | 'guidance' | 'mergerModel'
+  | 'expectedBaseSha' | 'expectedHeadSha'>;
+export type ConflictAttemptPatch = Partial<Pick<ConflictAttemptRecord, 'observedModel' | 'state' | 'outcome'
+  | 'problemCode' | 'problemNote' | 'expectedBaseSha' | 'expectedHeadSha'>>;
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
 export type RunDefaults = ApiDto<'runDefaults'>;
 
@@ -83,6 +92,12 @@ type ConflictStageRow = {
   run_id: string; outcome: ConflictStageOutcome; attempts: number; max_attempts: number; expected_base_sha: string | null;
   expected_head_sha: string; test_merge_base_sha: string | null; test_merge_sha: string | null; started_at: number;
   deadline_at: number; problem_code: string | null; updated_at: number; manual_recheck: number;
+};
+type ConflictAttemptRow = {
+  run_id: string; attempt: number; trigger: ConflictAttemptRecord['trigger']; guidance: string | null; merger_model: string;
+  observed_model: string | null; expected_base_sha: string | null; expected_head_sha: string;
+  state: ConflictAttemptRecord['state']; outcome: ConflictAttemptRecord['outcome']; problem_code: string | null;
+  problem_note: string | null; created_at: number; updated_at: number;
 };
 type ListQuery = { requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number };
 
@@ -157,6 +172,12 @@ const toConflictStage = (row: ConflictStageRow): ConflictStageRecord => ({
   testMergeBaseSha: row.test_merge_base_sha, testMergeSha: row.test_merge_sha, deadlineAt: row.deadline_at,
   problemCode: row.problem_code, manualRecheck: row.manual_recheck === 1, updatedAt: row.updated_at,
 });
+const toConflictAttempt = (row: ConflictAttemptRow): ConflictAttemptRecord => ({
+  runId: row.run_id, attempt: row.attempt, trigger: row.trigger, guidance: row.guidance, mergerModel: row.merger_model,
+  observedModel: row.observed_model, expectedBaseSha: row.expected_base_sha, expectedHeadSha: row.expected_head_sha,
+  state: row.state, outcome: row.outcome, problemCode: row.problem_code, problemNote: row.problem_note,
+  createdAt: row.created_at, updatedAt: row.updated_at,
+});
 const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
   runId: row.run_id, stage: row.stage, runSessionId: row.run_session_id, source: row.source, sourceId: row.source_id,
   usage: { aiCredits: row.ai_credits, premiumRequests: row.premium_requests },
@@ -194,7 +215,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const due = db.prepare<[number, number, number], RunRow>(`SELECT * FROM runs WHERE (${nonterminal}
       AND (
         ((state<>'awaiting_approval' OR work_mode='github_managed')
-          AND (state<>'needs_attention' OR attention_code IN ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED'))
+          AND (state<>'needs_attention' OR attention_code IN
+            ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED','VISUAL_EVIDENCE_INVALID'))
           AND (state<>'needs_recovery' OR resume_state='planning')
           AND next_poll_at<=?)
         OR id IN (SELECT run_id FROM run_conflict_stages WHERE outcome='running' AND deadline_at<=?)
@@ -294,6 +316,22 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const writeConflictStage = db.prepare(`UPDATE run_conflict_stages SET outcome=?,attempts=?,max_attempts=?,
     expected_base_sha=?,expected_head_sha=?,test_merge_base_sha=?,test_merge_sha=?,started_at=?,deadline_at=?,
     problem_code=?,manual_recheck=?,updated_at=? WHERE run_id=?`);
+  const conflictAttemptRows = db.prepare<[string], ConflictAttemptRow>(
+    'SELECT * FROM run_conflict_attempts WHERE run_id=? ORDER BY attempt',
+  );
+  const conflictAttemptRow = db.prepare<[string, number], ConflictAttemptRow>(
+    'SELECT * FROM run_conflict_attempts WHERE run_id=? AND attempt=?',
+  );
+  const lastConflictAttempt = db.prepare<[string], { attempt: number }>(
+    'SELECT coalesce(max(attempt),0) AS attempt FROM run_conflict_attempts WHERE run_id=?',
+  );
+  const insertConflictAttempt = db.prepare(`INSERT INTO run_conflict_attempts
+    (run_id,attempt,trigger,guidance,merger_model,observed_model,expected_base_sha,expected_head_sha,state,outcome,
+    problem_code,problem_note,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const writeConflictAttempt = db.prepare(`UPDATE run_conflict_attempts SET
+    observed_model=?,expected_base_sha=?,expected_head_sha=?,state=?,outcome=?,problem_code=?,problem_note=?,updated_at=?
+    WHERE run_id=? AND attempt=?`);
   const costCheckpointRows = db.prepare<[string], CostCheckpointRow>(
     'SELECT * FROM run_cost_checkpoints WHERE run_id=? ORDER BY observation_marker,created_at,run_session_id,stage,source,source_id',
   );
@@ -411,6 +449,24 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     writeConflictStage.run('running', row.attempts, row.max_attempts, null, expectedHeadSha, null, null, at,
       at + (row.deadline_at - row.started_at), null, Number(manualRecheck), at, runId);
   });
+  const addConflictAttempt = db.transaction((input: NewConflictAttempt): ConflictAttemptRecord => {
+    const run = load(input.runId);
+    if (!run) throw new TypeError('CONFLICT_ATTEMPT_RUN_MISSING');
+    const attempt = (lastConflictAttempt.get(input.runId)?.attempt ?? 0) + 1;
+    const at = now();
+    insertConflictAttempt.run(
+      input.runId, attempt, input.trigger, input.guidance, input.mergerModel, null, input.expectedBaseSha,
+      input.expectedHeadSha, 'requested', null, null, null, at, at,
+    );
+    return toConflictAttempt(conflictAttemptRow.get(input.runId, attempt) as ConflictAttemptRow);
+  });
+  const updateConflictAttempt = db.transaction((runId: string, attempt: number, patch: ConflictAttemptPatch): void => {
+    const row = conflictAttemptRow.get(runId, attempt);
+    if (!row) return;
+    const next = { ...toConflictAttempt(row), ...patch };
+    writeConflictAttempt.run(next.observedModel, next.expectedBaseSha, next.expectedHeadSha, next.state, next.outcome,
+      next.problemCode, next.problemNote, now(), runId, attempt);
+  });
 
   return {
     atomic<T>(work: () => T): T { return db.transaction(work).immediate(); },
@@ -459,6 +515,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const row = conflictStageRow.get(runId);
       return row && toConflictStage(row);
     },
+    conflictAttempts(runId: string): ConflictAttemptRecord[] {
+      return conflictAttemptRows.all(runId).map(toConflictAttempt);
+    },
+    addConflictAttempt: addConflictAttempt.immediate,
+    updateConflictAttempt: updateConflictAttempt.immediate,
     startConflictStage(runId: string, expectedHeadSha: string): ConflictStageRecord {
       const at = now();
       const run = load(runId) as RunRecord;

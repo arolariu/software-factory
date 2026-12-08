@@ -148,6 +148,9 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       const observed = await github.observeCopilotReview({ pullNumber, headSha: second, providerRef: effect.providerRef });
       if (observed.status === 'completed' || observed.status === 'pending') return observed.providerRef ?? 'pending';
       if (observed.status === 'absent') return null;
+      if (observed.status === 'retry') {
+        throw new ApiFailure(observed.reason, observed.retryAfter);
+      }
       throw new ApiFailure('PROVIDER_ERROR');
     }
     case 'mark_ready':

@@ -41,6 +41,27 @@ it('reads the repository, pull requests, checks and tasks from its state', async
   await expect(tasks.tasksSince('14', 2_000)).resolves.toEqual([task('newer', 3_000)]);
 });
 
+it('reads current issue labels and pull body and labels without exposing mutable state', async () => {
+  const { github, state } = createFakePorts();
+  state.issues[0]!.labels = ['Frontend'];
+  state.pulls.push({ ...pull, body: 'Before evidence', labels: ['ui'] });
+
+  const issue = await github.issue(42);
+  const firstPull = await github.pull(61);
+  expect(issue?.labels).toEqual(['Frontend']);
+  expect(firstPull).toMatchObject({ body: 'Before evidence', labels: ['ui'] });
+  issue!.labels!.push('local');
+  firstPull!.labels!.push('local');
+  expect(state.issues[0]!.labels).toEqual(['Frontend']);
+  expect(state.pulls[0]!.labels).toEqual(['ui']);
+
+  state.issues[0]!.labels = [];
+  state.pulls[0]!.body = 'Updated evidence';
+  state.pulls[0]!.labels = ['accessibility'];
+  expect((await github.issue(42))?.labels).toEqual([]);
+  expect(await github.pull(61)).toMatchObject({ body: 'Updated evidence', labels: ['accessibility'] });
+});
+
 it('refuses calls on records it does not have and starts each session ID once', async () => {
   const { github, sessions, calls } = createFakePorts();
   await expect(github.createComment(61, 'Hello')).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -122,7 +143,10 @@ it('schedules one native Copilot review per pull head and observes its completio
   }] as const;
   copilot.completeReview(61, 'abc', [...findings]);
   await expect(github.observeCopilotReview({ pullNumber: 61, headSha: 'abc', providerRef: first.providerRef }))
-    .resolves.toEqual({ status: 'completed', headSha: 'abc', providerRef: 'RR_fake_1', findings });
+    .resolves.toEqual({
+      status: 'completed', headSha: 'abc', providerRef: 'RR_fake_1', findings,
+      feedback: [{ source: 'inline_comment', body: 'Decode once', path: 'src/page.ts', line: 12 }],
+    });
   expect(state.copilotReviews).toHaveLength(1);
   expect(calls.filter((call) => call.includes('CopilotReview'))).toEqual([
     'github.requestCopilotReview', 'github.requestCopilotReview', 'github.observeCopilotReview', 'github.observeCopilotReview',

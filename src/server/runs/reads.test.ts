@@ -728,6 +728,33 @@ it('projects the durable conflict stage into run detail', () => {
   expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
 });
 
+it('projects bounded conflict attempt history without leaking store-only identifiers', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000, {
+    workMode: 'github_managed', merger: { model: 'gpt-5-mini', reasoningEffort: null },
+  });
+  for (let attempt = 0; attempt < 101; attempt++) {
+    store.addConflictAttempt({
+      runId, trigger: attempt === 0 ? 'automatic' : 'owner', guidance: attempt === 0 ? null : `Retry ${attempt}`,
+      mergerModel: store.run(runId)!.merger.model, expectedBaseSha: null, expectedHeadSha: `head-${attempt}`,
+    });
+  }
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-100' });
+  store.startConflictStage(runId, 'head-100');
+  store.updateConflictStage(runId, { outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED' });
+  store.transition(runId, ['planning'], 'needs_attention', { attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+
+  const detail = reads.detail(alice, runId);
+  expect(detail.conflictAttempts).toHaveLength(100);
+  expect(detail.conflictAttempts?.[0]).toMatchObject({ attempt: 2, trigger: 'owner', guidance: 'Retry 1' });
+  expect(detail.conflictAttempts?.at(-1)).toMatchObject({
+    attempt: 101, mergerModel: 'gpt-5-mini', observedModel: null, expectedHeadSha: 'head-100',
+  });
+  expect(detail.conflictAttempts?.[0]).not.toHaveProperty('runId');
+  expect(detail.actions.retryConflicts).toEqual({ available: true });
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+});
+
 it("shows a piece's latest note only when it's informational", () => {
   const { clock, store, reads, create } = fixture();
   const runId = create(42, 1_000, { workMode: 'github_managed' });

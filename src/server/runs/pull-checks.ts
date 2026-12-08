@@ -1,8 +1,9 @@
 import { ApiFailure } from '../http/problems.js';
+import { classifyFrontendRelated, classifyFrontendWorkItem, validateVisualEvidence } from '../identity/visual-evidence-policy.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor, touchesWorkflows } from './checks.js';
 import { proceed, refusal } from './effects-runner.js';
 import type { PhaseContext } from './phase.js';
-import type { EffectKind, PieceBlocker, PieceRecord, PullFile, WorkflowRunInfo } from './types.js';
+import type { EffectKind, PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
 
 export type Checks = ReturnType<typeof classifyChecks>;
 export type HeldApproval = { pending: boolean; gate: Gate | null; refused: boolean };
@@ -16,6 +17,67 @@ export const gateNotes: Record<Gate, string> = {
   deployment_approval: 'A deployment is waiting for approval on GitHub',
 };
 export const gates: ReadonlySet<PieceBlocker | null> = new Set<PieceBlocker | null>(['workflow_approval', 'deployment_approval']);
+
+export const visualEvidenceAttention = 'VISUAL_EVIDENCE_INVALID';
+
+export function holdVisualEvidence(ctx: PhaseContext, note: string): void {
+  const current = ctx.store.run(ctx.run.id);
+  if (!current || (current.state === 'needs_attention' && current.attentionCode === visualEvidenceAttention &&
+    current.attentionNote === note)) return;
+  ctx.store.atomic(() => {
+    if (ctx.store.transition(ctx.run.id, ['planning', 'awaiting_approval', 'working', 'waiting_for_merge', 'ready_for_review',
+      'resolving_conflicts', 'needs_attention'],
+      'needs_attention', { attentionCode: visualEvidenceAttention, attentionNote: note })) {
+      ctx.store.addActivity(ctx.run.id, 'note', note);
+    }
+  });
+}
+
+function changesUi(path: string): boolean {
+  const name = path.toLowerCase();
+  if (/(^|\/)(?:test|tests|__tests__|test-data|docs|documentation|fixtures?)\//.test(name) ||
+    /\.(?:test|spec)\.[^.]+$/.test(name)) return false;
+  if (/(^|\/)(?:views|pages|web|ui|frontend|client|components|public|assets|static)\//.test(name) &&
+    /\.(?:svelte|vue|jsx|tsx|css|scss|sass|less|html|svg|[cm]?[jt]s)$/.test(name)) return true;
+  if (/(^|\/)(?:server|backend|templates)\//.test(name)) return false;
+  return /\.(?:svelte|vue|jsx|tsx|css|scss|sass|less)$/.test(name) ||
+    /(^|\/)(?:app|application)\.[cm]?jsx?$/.test(name) ||
+    /^(?:index|app)\.html$/.test(name);
+}
+
+// Provider text is read for validation only; only the policy's fixed messages enter run activity.
+export async function visualEvidenceProblem(ctx: PhaseContext, pull: PullInfo, issueNumber?: number | null): Promise<string | null> {
+  if (ctx.visualEvidenceEnabled === false) return null;
+  const github = ctx.ports.github;
+  const issue = await github.issue(ctx.run.parentIssueNumber);
+  const pieceIssue = issueNumber && issueNumber !== ctx.run.parentIssueNumber ? await github.issue(issueNumber) : null;
+  if (!issue || (issueNumber && issueNumber !== ctx.run.parentIssueNumber && !pieceIssue)) {
+    return 'Could not read the work item for visual evidence validation. Recheck the run.';
+  }
+  const files = await changedFiles(ctx, pull.number);
+  const current = await github.pull(pull.number);
+  if (!current || current.headSha !== pull.headSha ||
+    (current.state !== 'open' && !(current.state === 'closed' && current.merged && pull.merged))) {
+    return 'Could not validate visual evidence against the current pull request and changed files. Recheck the run.';
+  }
+  const result = validateVisualEvidence(current.body ?? '', 'completion');
+  const complete = files.complete || (files.files.length === 3_000 && current.changedFiles === 3_000 &&
+    new Set(files.files.map(({ path }) => path)).size === 3_000);
+  if (!complete) {
+    return result.valid ? null :
+      'Could not validate visual evidence against the current pull request and changed files. Add before and after screenshots or reduce the pull request size, then recheck.';
+  }
+  const piece = pieceIssue && ctx.store.pieces(ctx.run.id).find((candidate) => candidate.issueNumber === issueNumber);
+  const parentApplies = piece && classifyFrontendWorkItem({
+    labels: [], title: piece.title, body: piece.scope,
+  }).isFrontendRelated;
+  const related = classifyFrontendRelated({
+    labels: [...((pieceIssue ?? issue).labels ?? []), ...(parentApplies ? issue.labels ?? [] : []), ...(current.labels ?? [])],
+    changesUiUx: files.files.some(({ path, previousPath }) => changesUi(path) || (previousPath !== null && changesUi(previousPath))),
+  });
+  if (!related.isFrontendRelated) return null;
+  return result.valid ? null : `${result.problems[0]?.message ?? 'Before and after screenshots are required.'} Update the pull request and recheck.`;
+}
 
 // Performs a piece effect and returns its ref, or null while the piece waits. A refused effect goes to `refused`, with a note
 // that names the effect and the provider's code.

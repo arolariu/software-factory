@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { FastifyInstance, InjectOptions } from 'fastify';
+import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { buildApp } from '../build-app.js';
@@ -9,7 +9,7 @@ import { DraftExecutionError, DraftResponseError } from '../identity/work-item-d
 import { openDatabase } from '../persistence/open.js';
 import { ApiFailure } from './problems.js';
 import type { PortalModules } from './portal-modules.js';
-import { logDraftFailure } from './routes.js';
+import { logDraftFailure, registerPortalRoutes } from './routes.js';
 
 const origin = 'https://factory.example';
 const cookie = 'factory_session=session-one';
@@ -149,6 +149,7 @@ it('registers authenticated browser reads and strictly validates paging', async 
   const app = await server(f);
   for (const url of [
     '/api/me', '/api/copilot/accounts', '/api/connections', '/api/connections/c/issues?state=open',
+    '/api/connections/c/issues?state=closed', '/api/connections/c/issues?state=archived',
     '/api/connections/c/pull-requests?state=active', '/api/connections/c/pull-requests/p/checks?headRevision=head-1',
     '/api/connections/c/tasks?state=active', '/api/unlinked-sessions', '/api/tasks/t/activity', '/api/statistics',
     '/api/connections/c/issues/42', '/api/connections/c/task-options?copilotAccountId=explicit-one', '/api/operations/remove-one',
@@ -162,7 +163,9 @@ it('registers authenticated browser reads and strictly validates paging', async 
     expect(bad.statusCode).toBe(400);
     expect(bad.json().code).toBe('INVALID_REQUEST');
   }
-  expect(f.repositories.issues).toHaveBeenCalledTimes(1);
+  expect(f.repositories.issues).toHaveBeenCalledTimes(3);
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(2, requester, 'c', { state: 'closed' });
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(3, requester, 'c', { state: 'archived' });
 });
 
 it('keeps authorization purpose-specific and cookies opaque', async () => {
@@ -700,7 +703,7 @@ it('serves draft enhancements with stable classified failures, without creating 
   const success = await app.inject({ method: 'POST', url, headers, payload: input });
   expect(success.statusCode).toBe(200);
   expect(success.json()).toEqual(result);
-  expect(draftIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', input);
+  expect(draftIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', input, expect.any(AbortSignal));
   expect(createIssue).not.toHaveBeenCalled();
 
   const categories = [
@@ -743,7 +746,7 @@ it('keeps draft unavailable when the repository port does not provide enhancemen
   expect(result.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
 });
 
-it('logs bounded draft diagnostics without owner text, credentials, or full responses', () => {
+it('logs only bounded draft failure metadata without provider or response text', () => {
   const prompt = 'PRIVATE_PROMPT_DETAILS';
   const title = 'PRIVATE_TITLE_DETAILS';
   const body = 'PRIVATE_BODY_DETAILS';
@@ -756,7 +759,7 @@ it('logs bounded draft diagnostics without owner text, credentials, or full resp
   });
   const warn = vi.fn();
 
-  expect(logDraftFailure({ warn }, error, { prompt, title, body, labels: ['bug'] })).toBe('invalid_response');
+  expect(logDraftFailure({ warn }, error)).toBe('invalid_response');
 
   const [record, message] = warn.mock.calls[0]!;
   const serialized = JSON.stringify(record);
@@ -764,8 +767,8 @@ it('logs bounded draft diagnostics without owner text, credentials, or full resp
   expect(record).toMatchObject({
     draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
   });
-  expect(record.draftFailure.responseExcerpt.length).toBeLessThanOrEqual(161);
-  for (const privateText of [prompt, title, body, 'sample-secret', response]) {
+  expect(record.draftFailure).toEqual({ category: 'invalid_response', phase: 'validate', attempts: 2 });
+  for (const privateText of [prompt, title, body, 'sample-secret', response, 'provider output']) {
     expect(serialized).not.toContain(privateText);
   }
   expect(serialized).not.toMatch(/prompt|currentTitle|currentDescription|authorization:\s*Bearer/i);
@@ -773,54 +776,31 @@ it('logs bounded draft diagnostics without owner text, credentials, or full resp
   const invalidResponseLog = vi.fn();
   logDraftFailure({ warn: invalidResponseLog }, new DraftResponseError('INVALID_JSON', {
     phase: 'validate', attempts: 2, response,
-  }), { prompt, title, body, labels: ['bug'] });
+  }));
   expect(invalidResponseLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'DraftResponseError', sourceMessage: 'INVALID_JSON' },
+    draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
   });
 
   const fallbackLog = vi.fn();
   logDraftFailure({ warn: fallbackLog }, new DraftExecutionError('network', {
     phase: '!!!', attempts: -1, source: { message: 'token=sample-secret\nprovider error' }, response: 'short',
-  }), {});
+  }));
   expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'object', sourceMessage: 'token=[redacted] provider error', phase: 'service', attempts: 0 },
+    draftFailure: { category: 'network', phase: 'service', attempts: 0 },
   });
-  expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { responseExcerpt: 'short' },
-  });
-
-  const emptyResponseLog = vi.fn();
-  logDraftFailure({ warn: emptyResponseLog }, new DraftExecutionError('invalid_response', {
-    response: '',
-  }), {});
-  expect(emptyResponseLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { responseExcerpt: '' },
-  });
+  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('short');
+  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('sample-secret');
 
   const stringLog = vi.fn();
-  logDraftFailure({ warn: stringLog }, 'opaque failure', {});
+  logDraftFailure({ warn: stringLog }, 'opaque failure');
   expect(stringLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'string', sourceMessage: '', phase: 'service', attempts: 0 },
+    draftFailure: { category: 'unknown', phase: 'service', attempts: 0 },
   });
 
   const codeLog = vi.fn();
-  logDraftFailure({ warn: codeLog }, { code: 'ETIMEDOUT' }, {});
+  logDraftFailure({ warn: codeLog }, { code: 'ETIMEDOUT' });
   expect(codeLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'object', sourceMessage: 'ETIMEDOUT', phase: 'service', attempts: 0 },
-  });
-
-  // Error source with non-string name and transient non-string message falls back to Error constructor.name and Error.message
-  const oddError = new Error('fallback');
-  Object.defineProperty(oddError, 'name', { value: 123, configurable: true });
-  let messageReads = 0;
-  Object.defineProperty(oddError, 'message', {
-    get: () => (messageReads++ === 0 ? undefined : 'fallback'),
-    configurable: true,
-  });
-  const oddLog = vi.fn();
-  logDraftFailure({ warn: oddLog }, new DraftExecutionError('unknown', { source: oddError }), {});
-  expect(oddLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { sourceClass: 'Error', sourceMessage: 'fallback' },
+    draftFailure: { category: 'timeout', phase: 'service', attempts: 0 },
   });
 });
 
@@ -895,4 +875,86 @@ it('serves optional task cloud-status, record-cloud-outcome, runs overview, and 
   expect(overviewRes.statusCode).toBe(200);
   expect(overviewRes.json().days).toBe(7);
   expect(overview).toHaveBeenCalledExactlyOnceWith(requester, { days: '7' });
+});
+
+it('serves POST /api/copilot/accounts/:id/catalog when copilotCatalog is configured', async () => {
+  const f = fixtures();
+  const catalogPayload: ApiDto<'copilotCatalog'> = {
+    models: [{ id: 'gpt-5', name: 'GPT-5', policy: 'enabled', reasoning: ['low', 'high'], defaultReasoning: 'high' }],
+    quota: [{ kind: 'premium_interactions', unit: 'requests', used: 10, limit: 100, unlimited: false, resetsAt: null }],
+    credits: null,
+  };
+  const copilotCatalog = vi.fn(() => catalogPayload);
+  const app = await server({ ...f, identity: { ...f.identity, copilotCatalog } });
+
+  const response = await app.inject({ method: 'POST', url: '/api/copilot/accounts/acc-1/catalog', headers });
+  expect(response.statusCode).toBe(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(response.json()).toEqual(catalogPayload);
+  expect(copilotCatalog).toHaveBeenCalledExactlyOnceWith(requester, 'acc-1');
+});
+
+it('propagates request abort and ignores post-response close on draft requests', async () => {
+  const f = fixtures();
+  let mode: 'pre-destroyed' | 'aborted-midflight' | 'closed-after-end' = 'pre-destroyed';
+  let observedRaw: { req: import('node:http').IncomingMessage; res: import('node:http').ServerResponse } | undefined;
+  let capturedSignal: AbortSignal | undefined;
+  const draftIssue = vi.fn(async (_req: { id: string }, _id: string, _input: ApiDto<'draftIssue'>, signal?: AbortSignal) => {
+    capturedSignal = signal;
+    if (mode === 'aborted-midflight') {
+      observedRaw!.req.emit('aborted');
+      expect(signal?.aborted).toBe(true);
+      throw signal!.reason;
+    }
+    if (mode === 'closed-after-end') {
+      Object.defineProperty(observedRaw!.res, 'writableEnded', { value: true, configurable: true });
+      try {
+        observedRaw!.res.emit('close');
+      } finally {
+        Reflect.deleteProperty(observedRaw!.res, 'writableEnded');
+      }
+      expect(signal?.aborted).toBe(false);
+    }
+    return { title: 'Drafted', body: '## Summary\nReady.', labels: [] };
+  });
+
+  const localApp = Fastify({ logger: false });
+  localApp.addHook('preHandler', async (request, reply) => {
+    observedRaw = { req: request.raw, res: reply.raw };
+    if (mode === 'pre-destroyed') {
+      Object.defineProperty(reply.raw, 'destroyed', { value: true, configurable: true });
+    }
+  });
+  registerPortalRoutes(localApp, {
+    modules: { ...f, repositories: { ...f.repositories, draftIssue } },
+    publicOrigin: origin,
+  });
+  const address = await localApp.listen({ host: '127.0.0.1', port: 0 });
+  const postDraft = () => fetch(`${address}/api/connections/c/issues/draft`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'Idea' }),
+  });
+  try {
+    const preDestroyed = await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft', headers, payload: { prompt: 'Idea' },
+    });
+    expect(preDestroyed.statusCode).not.toBe(200);
+    expect(draftIssue).not.toHaveBeenCalled();
+
+    mode = 'aborted-midflight';
+    const midflight = await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft', headers, payload: { prompt: 'Idea' },
+    });
+    expect(midflight.json()).toMatchObject({ code: 'DRAFT_CANCELLED' });
+    expect(capturedSignal?.aborted).toBe(true);
+
+    mode = 'closed-after-end';
+    const closedAfterEnd = await postDraft();
+    expect(closedAfterEnd.status).toBe(200);
+    expect(await closedAfterEnd.json()).toEqual({ title: 'Drafted', body: '## Summary\nReady.', labels: [] });
+    expect(capturedSignal?.aborted).toBe(false);
+  } finally {
+    await localApp.close();
+  }
 });

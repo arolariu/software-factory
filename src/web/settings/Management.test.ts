@@ -60,7 +60,7 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response | Promise<
   accounts: Accounts; catalog: (accountId: string) => Response | Promise<Response>;
 }) {
   let settings: object = {
-    version: 3, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off',
+    version: 3, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', visualEvidenceEnabled: false,
     ...(runDefaults && { copilotEnabled: true }),
   };
   let accounts: Accounts = copilot?.accounts ?? { items: [], defaultAccountId: null };
@@ -371,14 +371,18 @@ it('allows entering a fresh host code after cancelling an expired pairing', asyn
   await vi.waitFor(() => expect(root.textContent).toContain('WXYZ-ABCD'));
 });
 
-it('saves the team runs mode without a repository list', async () => {
+it('saves the team runs mode and visual evidence toggle without a repository list', async () => {
   const wire = signedInOwner();
   const root = mountSetup();
   const mode = page.getByRole('combobox', { name: 'Team runs' });
+  const visualEvidence = page.getByRole('checkbox', { name: 'Require before/after visual evidence for frontend runs' });
   await expect.element(mode).toHaveValue('off');
+  await expect.element(visualEvidence).not.toBeChecked();
   expect(root.querySelector('textarea')).toBeNull();
   expect(root.textContent).not.toContain('Repositories allowed for team runs');
   await mode.selectOptions('Factory-managed only (no runs until GitHub allows cloud sessions)');
+  await visualEvidence.click();
+  await expect.element(visualEvidence).toBeChecked();
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
   const save = [...root.querySelectorAll('button')].find((button) => button.textContent === 'Save team runs');
   const saves = () => wire.mock.calls.filter(([, init]) => init?.method === 'PUT');
@@ -389,8 +393,11 @@ it('saves the team runs mode without a repository list', async () => {
   await expect.element(page.getByRole('button', { name: 'Save team runs' })).toBeEnabled();
   expect(saves()).toHaveLength(1);
   expect(saves()[0]?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
-  expect(JSON.parse(String(saves()[0]?.[1]?.body))).toEqual({ version: 3, repositoryEnabled: true, teamRuns: 'factory_managed' });
+  expect(JSON.parse(String(saves()[0]?.[1]?.body))).toEqual({
+    version: 3, repositoryEnabled: true, teamRuns: 'factory_managed', visualEvidenceEnabled: true,
+  });
   await expect.element(mode).toHaveValue('factory_managed');
+  await expect.element(visualEvidence).toBeChecked();
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
 });
 

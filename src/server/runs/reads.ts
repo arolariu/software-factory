@@ -10,7 +10,7 @@ import { documentPaths, documentUrl } from './github-managed/documents.js';
 import { pieceNotes } from './github-managed/pieces.js';
 import { gateNotes } from './pull-checks.js';
 import { verifiedSessionUrl } from './session-url.js';
-import { isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
+import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
 import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
   type RunRecord, type RunState, type SessionRecord, type SessionRole,
@@ -226,6 +226,10 @@ export function createRunReads(deps: {
             startedAt: iso(stage.startedAt), deadlineAt: iso(stage.deadlineAt), problemCode: stage.problemCode,
           };
         })(),
+        conflictAttempts: store.conflictAttempts(runId).slice(-100).map((attempt) => {
+          const { runId: _runId, ...view } = attempt;
+          return { ...view, createdAt: iso(attempt.createdAt), updatedAt: iso(attempt.updatedAt) };
+        }),
         pull: run.pull === null ? null : {
           number: run.pull.number, url: run.pull.url, headRef: run.pull.headRef ?? null,
           ...(run.pull.draft !== undefined && { draft: run.pull.draft }),
@@ -264,7 +268,11 @@ export function createRunReads(deps: {
           aiCredits: usage?.aiCredits ?? null, premiumRequests: usage?.premiumRequests ?? null, source,
         })),
         costTotals: totalUsage(costs),
-        actions: runActions({ run, revisions, pieces }),
+        actions: runActions({
+          run, revisions, pieces,
+          resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
+          visualFixActive: sessions.some(isVisualEvidenceSession),
+        }),
         activity: store.activity(runId, activityLimit)
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),

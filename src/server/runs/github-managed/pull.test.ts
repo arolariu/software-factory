@@ -58,7 +58,7 @@ it('completes the run when its pull request is merged', async () => {
   to('working');
   const row = request();
   Object.assign(pull, { state: 'closed', merged: true });
-  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(await watchPull(ctx())).toEqual({ status: 'settled', merged: true });
   expect(store.run(run.id)).toMatchObject({ state: 'completed', resumeState: null, attentionCode: null, attentionNote: null });
   expect(store.sessions(run.id)).toEqual([{ ...row, active: false, pendingTurnId: null }]);
 
@@ -70,6 +70,30 @@ it('completes the run when its pull request is merged', async () => {
     await githubWatch(other.ctx());
     expect(other.store.run(other.run.id)).toMatchObject({ state: 'completed', attentionCode: null, attentionNote: null });
   }
+});
+
+it('holds a merged frontend pull until its evidence is corrected', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  const pull = open();
+  ports.state.issues[0]!.labels = ['frontend'];
+  to('working');
+  Object.assign(pull, { state: 'closed', merged: true });
+  await watchPull(ctx());
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
+    '![After: new view](https://example.test/new.png)';
+  await watchPull(ctx());
+  expect(store.run(run.id)?.state).toBe('completed');
+});
+
+it('holds an externally merged frontend pull while planning awaits approval', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  const pull = open();
+  ports.state.issues[0]!.labels = ['ux'];
+  to('awaiting_approval');
+  Object.assign(pull, { state: 'closed', merged: true });
+  await watchPull(ctx());
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
 });
 
 it('restarts conflict resolution when a ready pull request develops conflicts', async () => {
@@ -92,7 +116,7 @@ it('holds the run once when its pull request is closed', async () => {
   to('working');
   const row = request();
   pull.state = 'closed';
-  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(await watchPull(ctx())).toEqual({ status: 'settled', merged: false });
   const held = store.run(run.id)!;
   expect(held).toMatchObject({ state: 'needs_attention', resumeState: 'working', attentionCode: 'PULL_CLOSED', attentionNote: null });
   expect(store.sessions(run.id)).toEqual([row]);
@@ -100,7 +124,7 @@ it('holds the run once when its pull request is closed', async () => {
   expect(activity[0]).toMatchObject({ kind: 'state', label: 'Needs attention' });
 
   clock.now += 30_000;
-  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(await watchPull(ctx())).toEqual({ status: 'settled', merged: false });
   expect(store.run(run.id)).toEqual(held);
   expect(store.activity(run.id, 50)).toEqual(activity);
 
@@ -122,7 +146,7 @@ it('holds the run when GitHub no longer returns its pull request, but not when t
   expect(store.run(run.id)?.state).toBe('working');
 
   ports.state.pulls.splice(0);
-  expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+  expect(await watchPull(ctx())).toEqual({ status: 'settled', merged: false });
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED', attentionNote: null });
   expect(store.sessions(run.id)).toEqual([row]);
 });
@@ -135,7 +159,7 @@ it('leaves a stopping run to Stop', async () => {
   to('stopping');
   for (const merged of [false, true]) {
     Object.assign(pull, { state: 'closed', merged });
-    expect(await watchPull(ctx())).toEqual({ status: 'settled' });
+    expect(await watchPull(ctx())).toEqual({ status: 'settled', merged });
     expect(store.run(run.id)?.state).toBe('stopping');
     expect(store.sessions(run.id)).toEqual([row]);
   }
@@ -247,4 +271,28 @@ it('reports no pull request before the planner opens one, and the open one after
   expect(store.run(run.id)).toMatchObject({
     state: 'planning', pull: { number: 43, url: pull.url, headSha: head, draft: false },
   });
+});
+
+it('holds an open ready_for_review frontend pull when visual evidence is invalid', async () => {
+  const { ctx, ports, run, store, open, to } = fixture();
+  open();
+  ports.state.issues[0]!.labels = ['frontend'];
+  to('ready_for_review');
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+});
+
+it('leaves a ready_for_review pull alone when its conflict stage is neither skipped nor resolved', async () => {
+  const { ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED' });
+
+  await githubWatch(ctx());
+
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(store.conflictStage(run.id)?.outcome).toBe('failed');
 });

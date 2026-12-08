@@ -49,15 +49,19 @@ async function initialPrompt(ctx: PhaseContext): Promise<string> {
   const { run, store, ports: { github } } = ctx;
   const issue = await github.issue(run.parentIssueNumber);
   if (!issue) throw new ApiFailure('NOT_FOUND');
+  const visualEvidence = ctx.visualEvidenceEnabled !== false;
   const prompt = plannerPrompt({
-    repository: `${run.repoOwner}/${run.repoName}`, issue: { number: issue.number, title: issue.title, body: issue.body },
+    repository: `${run.repoOwner}/${run.repoName}`,
+    issue: { number: issue.number, title: issue.title, body: issue.body, ...(issue.labels && { labels: issue.labels }) },
     requesterComments: await github.requesterComments(run.parentIssueNumber, run.requesterLogin),
-    customInstructions: run.customInstructions,
+    customInstructions: run.customInstructions, visualEvidence,
   });
   if (run.pendingFeedback === null) return prompt;
   // Feedback is always on the latest stored revision.
   const previous = (store.revisions(run.id).at(-1) as RevisionRecord).plan;
-  return `${prompt}\n\n${plannerRevisionPrompt({ feedback: run.pendingFeedback, previous, customInstructions: run.customInstructions })}`;
+  return `${prompt}\n\n${plannerRevisionPrompt({
+    feedback: run.pendingFeedback, previous, customInstructions: run.customInstructions, visualEvidence,
+  })}`;
 }
 
 // Starts the planner's session, or confirms that it started. Its first turn is sent with the session.
@@ -100,14 +104,18 @@ const nextRevision = (ctx: PhaseContext) => ctx.store.revisions(ctx.run.id).leng
 async function revise(ctx: PhaseContext, planner: SessionRecord, feedback: string): Promise<void> {
   const turnId = `revision-${nextRevision(ctx)}`;
   if (await sendTurn(ctx, planner, turnId,
-    plannerRevisionPrompt({ feedback, previous: null, customInstructions: ctx.run.customInstructions }), 'replace')) {
+    plannerRevisionPrompt({
+      feedback, previous: null, customInstructions: ctx.run.customInstructions,
+      visualEvidence: ctx.visualEvidenceEnabled !== false,
+    }), 'replace')) {
     ctx.store.updateSession(planner.id, { pendingTurnId: turnId, readMarker: null });
   }
 }
 
 async function correct(ctx: PhaseContext, planner: SessionRecord, problem: PlanProblem): Promise<void> {
   const turnId = `revision-${nextRevision(ctx)}-correction`;
-  if (!(await sendTurn(ctx, planner, turnId, plannerCorrectionPrompt(problem, ctx.run.customInstructions), 'fail'))) return;
+  if (!(await sendTurn(ctx, planner, turnId,
+    plannerCorrectionPrompt(problem, ctx.run.customInstructions, ctx.visualEvidenceEnabled !== false), 'fail'))) return;
   ctx.store.atomic(() => {
     ctx.store.updateSession(planner.id, { pendingTurnId: turnId, readMarker: null });
     ctx.store.transition(ctx.run.id, planningStates, 'planning', { planCorrectionUsed: true, ...cleared });

@@ -8,6 +8,7 @@ import { createFakePorts, seedRun } from '../fake-ports.js';
 import { findingsComment, followUp, marker, reviewerPrompt } from '../instructions.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import { pieceActions } from '../states.js';
+import { visualEvidenceProblem } from '../pull-checks.js';
 import type { CheckRun, Finding, Plan, PullFile, Verdict, WorkflowRunInfo, WorkMode } from '../types.js';
 import { reviewing } from './reviewing.js';
 
@@ -41,7 +42,7 @@ const tenMinutes = 600_000;
 
 // A working run whose first piece is in review on pull request #61 at head sha-1. The implementer is seedRun's gpt-5, and
 // the reviewer is a model from another family.
-function fixture(options: { workMode?: WorkMode } = {}) {
+function fixture(options: { workMode?: WorkMode; plan?: Plan } = {}) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -51,14 +52,19 @@ function fixture(options: { workMode?: WorkMode } = {}) {
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
   const ports = createFakePorts();
+  ports.state.issues.push({
+    ...ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43',
+    subIssueIds: [], blockedByIds: [], assigneeLogins: [],
+  });
   ports.state.now = now;
   const run = seedRun(db, store, {
     workMode: options.workMode ?? 'factory_managed',
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: 'medium', sameFamily: false },
   });
-  store.appendRevision(run.id, plan);
+  const selectedPlan = options.plan ?? plan;
+  store.appendRevision(run.id, selectedPlan);
   store.decideRevision(run.id, 1, 'approve', null);
-  store.createPieces(run.id, plan);
+  store.createPieces(run.id, selectedPlan);
   store.transition(run.id, ['planning'], 'working');
   store.updatePiece(run.id, 'p1', {
     state: 'in_review', issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43', prNumber: 61,
@@ -128,7 +134,7 @@ function fixture(options: { workMode?: WorkMode } = {}) {
   }
   return {
     clock, effects, ports, run, store, followUps, outcomes, tick, piece, rounds, reviewers, approvals, notes, answer, review, push,
-    revise, retryReview, retryReviewOffered, settleLater,
+    revise, retryReview, retryReviewOffered, settleLater, ctx,
   };
 }
 
@@ -583,6 +589,39 @@ it('stops the checks wait while a new run on the head is held', async () => {
   Object.assign(ports.state.workflowRuns[0]!, { status: 'queued', conclusion: null });
   await tick();
   expect(piece()).toMatchObject({ state: 'in_review', checks: 'pending', checksWaitStartedAt: clock.now });
+});
+
+it('holds a reviewed frontend piece until the pull has both real screenshots', async () => {
+  const { ports, review, tick, piece, store, run } = fixture();
+  ports.state.issues[1]!.labels = ['accessibility'];
+  await review(approved);
+  expect(piece().state).toBe('in_review');
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  ports.state.pulls[0]!.body = '## Before and after\n![Before: previous view](https://example.test/before.png)\n' +
+    '![After: updated view](https://example.test/after.png)';
+  await tick();
+  expect(piece().state).toBe('ready');
+});
+
+it('does not apply the parent frontend label to an unrelated backend piece', async () => {
+  const { ports, review, piece } = fixture();
+  ports.state.issues[0]!.labels = ['frontend'];
+  await review(approved);
+  expect(piece().state).toBe('ready');
+});
+
+it('re-evaluates the parent label for an applicable UI piece', async () => {
+  const uiPlan: Plan = { ...plan, pieces: [
+    { ...plan.pieces[0]!, title: 'Update the user interface', scope: 'Change the settings panel.' },
+    plan.pieces[1]!,
+  ] };
+  const { ctx, ports } = fixture({ plan: uiPlan });
+  const pull = ports.state.pulls[0]!;
+  expect(await visualEvidenceProblem(ctx(), pull, 43)).toBeNull();
+  ports.state.issues[0]!.labels = ['frontend'];
+  expect(await visualEvidenceProblem(ctx(), pull, 43)).toContain('## Before and after');
+  ports.state.issues[0]!.labels = [];
+  expect(await visualEvidenceProblem(ctx(), pull, 43)).toBeNull();
 });
 
 it('marks the piece ready when the reviewer approves and the checks pass', async () => {

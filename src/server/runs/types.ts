@@ -108,15 +108,21 @@ export interface ConflictStageRecord {
   expectedHeadSha: string; testMergeBaseSha: string | null; testMergeSha: string | null; startedAt: number;
   deadlineAt: number; problemCode: string | null; updatedAt: number; manualRecheck: boolean;
 }
+export interface ConflictAttemptRecord {
+  runId: string; attempt: number; trigger: 'automatic' | 'owner'; guidance: string | null; mergerModel: string;
+  observedModel: string | null; expectedBaseSha: string | null; expectedHeadSha: string; state: 'requested' | 'running' | 'completed';
+  outcome: 'resolved' | 'failed' | null; problemCode: string | null; problemNote: string | null;
+  createdAt: number; updatedAt: number;
+}
 
 export interface IssueRef { number: number; id: string; url: string }
-export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[] }
+export interface IssueInfo extends IssueRef { state: 'open' | 'closed'; title: string; body: string; assigneeLogins: string[]; labels?: string[] }
 export type MergeMethod = 'squash' | 'merge' | 'rebase';
 export interface PullInfo {
   number: number; url: string; headSha: string; headRef: string; headRepoId: string; baseRef: string;
   state: 'open' | 'closed'; merged: boolean; draft: boolean; authorLogin: string | null;
   baseSha?: string; mergeCommitSha?: string | null;
-  title?: string; mergeable?: boolean | null; mergeableState?: string | null;
+  title?: string; body?: string; labels?: string[]; mergeable?: boolean | null; mergeableState?: string | null;
   additions?: number | null; deletions?: number | null; changedFiles?: number | null;
 }
 export interface PullFile { path: string; previousPath: string | null }
@@ -150,9 +156,19 @@ export type CopilotReviewRequestResult =
   | { status: 'already_pending'; providerRef: 'pending' }
   | { status: 'retry'; reason: 'RATE_LIMITED' | 'PROVIDER_ERROR'; retryAfter?: number }
   | { status: 'skipped'; reason: Exclude<CopilotReviewProblem, 'RATE_LIMITED' | 'PROVIDER_ERROR'> | 'PROVIDER_ERROR' };
+export interface CopilotReviewFeedback {
+  source: 'review_body' | 'inline_comment' | 'pull_comment';
+  body: string;
+  path?: string;
+  line?: number;
+}
 export type CopilotReviewObservation =
   | { status: 'absent' | 'pending'; headSha: string; providerRef: string | null }
-  | { status: 'completed'; headSha: string; providerRef: string; findings: Finding[] }
+  | {
+    status: 'completed'; headSha: string; providerRef: string; findings: Finding[];
+    feedback: CopilotReviewFeedback[];
+  }
+  | { status: 'retry'; reason: 'RATE_LIMITED' | 'PROVIDER_ERROR'; retryAfter?: number }
   | { status: 'skipped'; reason: CopilotReviewProblem };
 
 // Adapters throw ApiFailure (src/server/http/problems.ts); lookups return null on 404/410.

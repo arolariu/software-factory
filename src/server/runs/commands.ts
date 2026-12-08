@@ -5,8 +5,16 @@ import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { Receipt, RequestKind, RunStore } from '../persistence/run-store.js';
 import type { RunCapabilities } from './capabilities.js';
+<<<<<<< HEAD
 import { isTerminal, pieceActions, runActions, type Availability } from './states.js';
 import { runStates, type PieceRecord, type RunRecord, type StopDisposition } from './types.js';
+=======
+import {
+  isTerminal, isVisualEvidenceSession, pieceActions, runActions, visualEvidencePrefix, visualEvidenceSubjectPrefix,
+  type Availability,
+} from './states.js';
+import { runStates, type PieceRecord, type RunRecord } from './types.js';
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
 
 const nonterminal = runStates.filter((state) => !isTerminal(state));
 // A closed piece starts over as a new attempt: its pull request, review rounds and checks no longer apply, and the replacement's
@@ -89,6 +97,46 @@ export function createRunCommands(deps: {
     if (run.state === 'needs_recovery' || parked(run)) store.resume(run.id);
   }
 
+  function retryConflicts(run: RunRecord, guidance?: string): void {
+    const stage = store.conflictStage(run.id);
+    const pull = run.pull;
+    if (!stage || !pull) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const resolver = store.activeSession(run.id, 'resolver', null);
+    if (resolver) throw new ApiFailure('PIECE_BUSY');
+    const unresolved = effects.unsettled(run.id).some(({ subject, state }) =>
+      subject.startsWith('mention:resolve-conflicts:') && (state === 'in_flight' || state === 'uncertain'));
+    if (unresolved) throw new ApiFailure('ACTION_UNAVAILABLE');
+    for (const effect of effects.unsettled(run.id)) {
+      if (effect.subject.startsWith('mention:resolve-conflicts:') && effect.state === 'failed') {
+        effects.release(effect.id);
+      }
+    }
+    const trimmed = guidance?.trim() || null;
+    const attempt = store.addConflictAttempt({
+      runId: run.id, trigger: 'owner', guidance: trimmed, mergerModel: run.merger.model,
+      expectedBaseSha: stage.expectedBaseSha, expectedHeadSha: stage.expectedHeadSha,
+    });
+    store.resetConflictStage(run.id, stage.expectedHeadSha, false);
+    store.updateConflictStage(run.id, { attempts: 0 });
+    store.transition(run.id, ['needs_attention'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
+    store.addActivity(run.id, 'note',
+      `Conflict resolution retry ${attempt.attempt} requested${trimmed ? ' with owner guidance' : ''}`);
+  }
+
+  function retryVisualEvidence(run: RunRecord): void {
+    const pull = run.pull!;
+    const unresolved = effects.unsettled(run.id).some(({ subject, state }) =>
+      subject.startsWith(visualEvidencePrefix) && (state === 'in_flight' || state === 'uncertain'));
+    if (unresolved) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const prefix = visualEvidenceSubjectPrefix(pull.number);
+    const nextAttempt = effects.countByPrefix(run.id, 'post_comment', prefix) + 1;
+    store.addSession({
+      runId: run.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+      reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `${prefix}${nextAttempt}`,
+    });
+    store.addActivity(run.id, 'note', `Requested Copilot visual-evidence retry ${nextAttempt}`);
+  }
+
   function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], guidance?: string): void {
     const trimmed = guidance?.trim();
     const retryGuidance = trimmed ? trimmed : null;
@@ -166,7 +214,22 @@ export function createRunCommands(deps: {
       return command(requester, runId, 'action', input, (run) => {
         const pieces = store.pieces(runId);
         if (!('pieceId' in input)) {
-          const actions = runActions({ run, revisions: store.revisions(runId), pieces });
+          const resolver = store.activeSession(runId, 'resolver', null);
+          const actions = runActions({
+            run, revisions: store.revisions(runId), pieces,
+            resolverActive: resolver !== undefined,
+            visualFixActive: resolver !== undefined && isVisualEvidenceSession(resolver),
+          });
+          if (input.action === 'retry_conflicts') {
+            ensure(actions.retryConflicts);
+            retryConflicts(run, 'guidance' in input ? input.guidance : undefined);
+            return;
+          }
+          if (input.action === 'retry_visual_evidence') {
+            ensure(actions.retryVisualEvidence);
+            retryVisualEvidence(run);
+            return;
+          }
           if (input.action === 'recheck') {
             ensure(actions.recheck);
             recheck(run, pieces);

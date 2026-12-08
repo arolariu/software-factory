@@ -1,6 +1,7 @@
 import { proceed, refusal, type EffectResult } from '../effects-runner.js';
 import { marker } from '../instructions.js';
 import type { PhaseContext } from '../phase.js';
+import { visualEvidencePrefix } from '../states.js';
 import type { AgentTask, PullInfo, SessionRecord, SessionRole } from '../types.js';
 import { runningSession } from './copilot-sessions.js';
 
@@ -44,7 +45,7 @@ export function reserve(ctx: PhaseContext,
     if (active) retire(ctx, active);
     return store.addSession({
       runId: run.id, workMode: 'github_managed', sessionId: null, reasoningEffort: null, pendingTurnId: subject, ...session,
-      ...(session.role === 'resolver' && { modelSource: 'configured' as const }),
+      ...(session.role === 'resolver' && !subject.startsWith(visualEvidencePrefix) && { modelSource: 'configured' as const }),
     });
   });
 }
@@ -66,7 +67,7 @@ export async function postComment(ctx: PhaseContext, pullNumber: number,
 // session followed from then, once that session ends.
 export async function mention(ctx: PhaseContext, pull: PullInfo,
   request: {
-    role: SessionRole; pieceId: string | null; subject: string; body: string; canWrite?: () => boolean;
+    role: SessionRole; pieceId: string | null; subject: string; body: string; canWrite?: () => boolean | Promise<boolean>;
   }): Promise<Posted> {
   const { role, pieceId, subject, body } = request;
   const session = ctx.effects.attempted(ctx, 'post_comment', subject) ? null : await runningSession(ctx, pull);
@@ -78,8 +79,8 @@ export async function mention(ctx: PhaseContext, pull: PullInfo,
     });
     return { status: 'pending' };
   }
-  if (request.canWrite?.() === false) return { status: 'pending' };
-  const model = role === 'resolver' ? ctx.run.merger.model : autoModel;
+  if (request.canWrite && !await request.canWrite()) return { status: 'pending' };
+  const model = role === 'resolver' && !subject.startsWith(visualEvidencePrefix) ? ctx.run.merger.model : autoModel;
   const row = reserve(ctx, { role, pieceId, subject, model, headSha: pull.headSha });
   const result = await postComment(ctx, pull.number, { pieceId, subject, body });
   if (result.status === 'failed') {

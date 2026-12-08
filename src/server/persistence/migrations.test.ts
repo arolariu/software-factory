@@ -32,18 +32,25 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
 it('upgrades existing sessions without inventing model provenance', () => {
   const db = migrated();
   try {
+    db.exec('DROP TABLE run_conflict_attempts');
     db.exec('DROP TABLE run_cost_checkpoints; DROP INDEX run_session_run_identity');
     db.exec('ALTER TABLE run_sessions DROP COLUMN model_source');
+<<<<<<< HEAD
     db.exec(`ALTER TABLE runs DROP COLUMN pull_head_ref;
       ALTER TABLE runs DROP COLUMN stop_disposition;
       ALTER TABLE runs DROP COLUMN stop_pull_branch;
       ALTER TABLE runs DROP COLUMN stop_cleanup_state;
       ALTER TABLE runs DROP COLUMN stop_cleanup_message`);
+=======
+    db.exec('ALTER TABLE management_settings DROP COLUMN visual_evidence_enabled');
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
     db.pragma('user_version = 20');
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(24);
     const column = db.prepare("SELECT name FROM pragma_table_info('run_sessions') WHERE name = 'model_source'").get();
     expect(column).toEqual({ name: 'model_source' });
+    const visualColumn = db.prepare("SELECT name FROM pragma_table_info('management_settings') WHERE name = 'visual_evidence_enabled'").get();
+    expect(visualColumn).toEqual({ name: 'visual_evidence_enabled' });
   } finally { db.close(); }
 });
 
@@ -121,6 +128,22 @@ it('migration 22 creates runs-owned cost checkpoints and their read index', () =
     ).all('run_cost_checkpoints').map(({ name }) => name)).toEqual([
       'run_id', 'stage', 'run_session_id', 'source', 'source_id', 'ai_credits', 'premium_requests',
       'source_ai_credits', 'source_premium_requests', 'observation_marker', 'created_at', 'updated_at',
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+it('migration 23 creates append-only conflict attempt history', () => {
+  const db = migrated();
+  try {
+    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.prepare<[string], { name: string }>(
+      'SELECT name FROM pragma_table_info(?) ORDER BY cid',
+    ).all('run_conflict_attempts').map(({ name }) => name)).toEqual([
+      'run_id', 'attempt', 'trigger', 'guidance', 'merger_model', 'observed_model', 'expected_base_sha',
+      'expected_head_sha', 'state', 'outcome', 'problem_code', 'problem_note', 'created_at', 'updated_at',
     ]);
   } finally {
     db.close();
@@ -257,8 +280,13 @@ it('migration 11 turns team runs on for an instance that already saved its setti
     db.exec('INSERT INTO management_settings VALUES (1,4,0)');
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(24);
+<<<<<<< HEAD
     expect(db.prepare('SELECT version,repository_enabled,team_runs FROM management_settings').get())
       .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all' });
+=======
+    expect(db.prepare('SELECT version,repository_enabled,team_runs,visual_evidence_enabled FROM management_settings').get())
+      .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all', visual_evidence_enabled: 0 });
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
   } finally {
     db.close();
   }

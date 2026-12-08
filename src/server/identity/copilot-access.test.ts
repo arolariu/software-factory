@@ -180,6 +180,42 @@ it('force-stops a runtime factory that resolves after the absolute deadline', as
   expect(read).not.toHaveBeenCalled();
 });
 
+it('force-stops a runtime factory that resolves after cancellation', async () => {
+  const pending = Promise.withResolvers<typeof runtime>();
+  const delayedCreate = vi.fn(async () => pending.promise);
+  const read = vi.fn(async () => 'not-read');
+  const controller = new AbortController();
+  const running = withCopilotRuntime('ghu_fixture', delayedCreate, read, 10_000, 10_000, controller.signal);
+  const failure = expect(running).rejects.toMatchObject({ name: 'AbortError' });
+  controller.abort();
+  await failure;
+  pending.resolve(runtime);
+  await vi.waitFor(() => expect(runtime.forceStop).toHaveBeenCalledOnce());
+  expect(runtime.start).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('does not create a runtime for an already cancelled request', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await expect(withCopilotRuntime('ghu_fixture', create, vi.fn(), 10_000, 10_000, controller.signal))
+    .rejects.toMatchObject({ name: 'AbortError' });
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('handles a signal aborted synchronously during runtime startup without unhandled rejections', async () => {
+  const controller = new AbortController();
+  const read = vi.fn(async () => 'unused');
+  runtime.start.mockImplementationOnce(() => {
+    controller.abort(new DOMException('Aborted during start', 'AbortError'));
+    return Promise.reject(new Error('late startup failure'));
+  });
+  await expect(withCopilotRuntime('ghu_fixture', create, read, 10_000, 10_000, controller.signal))
+    .rejects.toMatchObject({ name: 'AbortError' });
+  expect(read).not.toHaveBeenCalled();
+  expect(runtime.forceStop).toHaveBeenCalledOnce();
+});
+
 it('does not start a runtime factory that wins the timer race at the absolute deadline', async () => {
   vi.useFakeTimers();
   const delayedCreate = vi.fn(async () => {

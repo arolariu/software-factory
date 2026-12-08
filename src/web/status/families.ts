@@ -83,6 +83,7 @@ const reasons = byFamily({
     CONFLICT_CHECKS_BLOCKED: 'Checks need approval',
     CONFLICT_RESOLUTION_WAITING: 'Copilot is waiting during resolution',
     PULL_HEAD_INVALID: 'Pull request head needs verification',
+    VISUAL_EVIDENCE_INVALID: 'Visual evidence needed',
   },
   waiting: { GENERATION_ADVANCED: 'Catching up after the reconnect' },
   stopped: { CONNECTION_REMOVED: 'The repository was disconnected, so the run stopped' },

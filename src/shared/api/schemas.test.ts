@@ -35,6 +35,21 @@ it('preserves nullable titles and distinguishes inaccessible data from known emp
   expect(Value.Check(s.checks, { ...unavailable, passed: null, total: null, items: null })).toBe(true);
 });
 
+it('validates optional normalized issue close reasons', () => {
+  const issue = {
+    key: '42', title: 'Closed issue', url: 'https://github.com/org/repo/issues/42', state: 'closed',
+    author: null, createdAt: '2026-12-06T00:00:00.000Z', assignees: [], revision: null,
+    taskId: null, linkedPr: null, launch: { available: false, reasonCode: 'ISSUE_CLOSED' },
+  };
+  const snapshot = (item: object) => ({ freshness: 'current', items: [item], nextCursor: null, fetchedAt: issue.createdAt });
+  expect(Value.Check(s.issues, snapshot(issue))).toBe(true);
+  expect(Value.Check(s.issues, snapshot({ ...issue, closeReason: null }))).toBe(true);
+  for (const closeReason of ['completed', 'not_planned', 'reopened']) {
+    expect(Value.Check(s.issues, snapshot({ ...issue, closeReason }))).toBe(true);
+  }
+  expect(Value.Check(s.issues, snapshot({ ...issue, closeReason: 'unknown' }))).toBe(false);
+});
+
 it('validates the Copilot AI-credit balance without confusing request quota or deriving usage', () => {
   const catalog = (credits: unknown) => ({ models: [], quota: [], credits });
   const finite = { unit: 'ai_credits', used: 12.5, limit: 100, unlimited: false, resetsAt: '2026-12-01T00:00:00Z' };
@@ -104,6 +119,11 @@ it('run schemas accept the documented shapes', () => {
     reviewer: { model: 'claude-sonnet-4.5', reasoningEffort: null, sameFamily: false },
     merger: { model: 'gpt-5-mini', reasoningEffort: null },
     attention: null,
+    conflictAttempts: [{
+      attempt: 1, trigger: 'owner', guidance: 'Preserve the async implementation.', mergerModel: 'gpt-5-mini',
+      observedModel: null, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1', state: 'requested', outcome: null,
+      problemCode: null, problemNote: null, createdAt: '2026-11-28T10:04:00Z', updatedAt: '2026-11-28T10:04:00Z',
+    }],
     plan: { ...plan, decision: 'approve' },
     previousPlan: { ...plan, revision: 1, decision: 'request_changes', feedback: 'Split the UI out.', documents: null, outsideFiles: null },
     revisionsLeft: 1,
@@ -152,6 +172,13 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.runDetail, reviewed([{ ...finding, suggestion: 'Rename it.' }]))).toBe(false);
   expect(Value.Check(s.planDecision, changes)).toBe(true);
   expect(Value.Check(s.runAction, retryPiece)).toBe(true);
+  expect(Value.Check(s.runAction, {
+    requestId: 'action-2', action: 'retry_conflicts', guidance: 'Preserve the asynchronous parser.',
+  })).toBe(true);
+  expect(Value.Check(s.runAction, {
+    requestId: 'action-2', action: 'retry_conflicts', guidance: '🧪'.repeat(4_001),
+  })).toBe(false);
+  expect(Value.Check(s.runAction, { requestId: 'action-2', action: 'retry_conflicts', guidance: '' })).toBe(false);
   const defaults = {
     workMode: null, plannerModel: null, implementerModel: 'gpt-5', reviewerModel: null, mergerModel: null,
   };

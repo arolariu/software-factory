@@ -414,6 +414,125 @@ it('preserves the expected base while Recheck follows an outstanding resolver', 
   });
 });
 
+it('re-launches only a failed GitHub conflict stage and records one immutable owner attempt', () => {
+  const { clock, store, effects, commands } = fixture();
+  const runId = store.createRun(newRun(42, {
+    workMode: 'github_managed', merger: { model: 'claude-sonnet-4', reasoningEffort: null },
+  }));
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, {
+    outcome: 'failed', attempts: 3, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
+    problemCode: 'CONFLICT_CHECKS_FAILED',
+  });
+  store.transition(runId, ['planning'], 'needs_attention', {
+    attentionCode: 'CONFLICT_CHECKS_FAILED', attentionNote: 'Required checks failed.',
+  });
+  const failedEffect = effects.reserve({
+    runId, pieceId: null, kind: 'post_comment', subject: 'mention:resolve-conflicts:43:3:base-1:head-1', generation: 1,
+  });
+  effects.begin(failedEffect.id);
+  effects.fail(failedEffect.id, 'PROVIDER_ERROR');
+  const unrelatedEffect = effects.reserve({
+    runId, pieceId: null, kind: 'post_comment', subject: 'comment:decision:1', generation: 1,
+  });
+  effects.begin(unrelatedEffect.id);
+  effects.fail(unrelatedEffect.id, 'PROVIDER_ERROR');
+  const request = {
+    requestId: 'retry-conflicts-1', action: 'retry_conflicts',
+    guidance: '  Prefer preserving the asynchronous implementation.  ',
+  } as const;
+
+  const accepted = commands.act(alice, runId, request);
+  expect(commands.act(alice, runId, request)).toEqual(accepted);
+  expect(effects.find(runId, 'post_comment', 'mention:resolve-conflicts:43:3:base-1:head-1')?.state).toBe('reserved');
+  expect(effects.find(runId, 'post_comment', 'comment:decision:1')?.state).toBe('failed');
+  expect(store.run(runId)).toMatchObject({
+    state: 'resolving_conflicts', attentionCode: null, attentionNote: null,
+    nextPollAt: clock.now,
+  });
+  expect(store.conflictStage(runId)).toMatchObject({
+    outcome: 'running', attempts: 0, expectedBaseSha: null, expectedHeadSha: 'head-1',
+    problemCode: null,
+  });
+  expect(store.conflictAttempts(runId)).toEqual([{
+    runId, attempt: 1, trigger: 'owner', guidance: 'Prefer preserving the asynchronous implementation.',
+    mergerModel: 'claude-sonnet-4', observedModel: null, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
+    state: 'requested', outcome: null, problemCode: null, problemNote: null, createdAt: clock.now, updatedAt: clock.now,
+  }]);
+  expect(store.activity(runId, 10).map(({ label }) => label))
+    .toContain('Conflict resolution retry 1 requested with owner guidance');
+  expect(effects.find(runId, 'post_comment', failedEffect.subject)).toMatchObject({ state: 'reserved', problemCode: null });
+});
+
+it('numbers later conflict relaunches separately and refuses an active resolver or uncertain request', () => {
+  const { store, effects, commands } = fixture();
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.startConflictStage(runId, 'head-1');
+  const fail = () => {
+    store.updateConflictStage(runId, {
+      outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: 'head-1',
+    });
+    store.transition(runId, ['planning', 'resolving_conflicts'], 'needs_attention', {
+      attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+    });
+  };
+  fail();
+  commands.act(alice, runId, { requestId: 'retry-1', action: 'retry_conflicts' });
+  store.updateConflictStage(runId, {
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: 'head-1',
+  });
+  store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+  });
+  commands.act(alice, runId, { requestId: 'retry-2', action: 'retry_conflicts' });
+  expect(store.conflictAttempts(runId).map(({ attempt, trigger, guidance }) => ({ attempt, trigger, guidance }))).toEqual([
+    { attempt: 1, trigger: 'owner', guidance: null }, { attempt: 2, trigger: 'owner', guidance: null },
+  ]);
+
+  store.updateConflictStage(runId, {
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: 'head-1',
+  });
+  store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+  });
+  const resolver = store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'gpt-5',
+    reasoningEffort: null, sessionId: 'resolver-1', headSha: 'head-1', pendingTurnId: 'mention:resolve-conflicts:43:2:base:head-1',
+  });
+  expect(() => commands.act(alice, runId, { requestId: 'retry-active', action: 'retry_conflicts' }))
+    .toThrow('PIECE_BUSY');
+  store.updateSession(resolver.id, { active: false });
+  const effect = effects.reserve({
+    runId, pieceId: null, kind: 'post_comment', subject: 'mention:resolve-conflicts:43:3:base:head-1', generation: 1,
+  });
+  effects.begin(effect.id);
+  effects.uncertain(effect.id, 'PROVIDER_ERROR');
+  expect(() => commands.act(alice, runId, { requestId: 'retry-uncertain', action: 'retry_conflicts' }))
+    .toThrow('ACTION_UNAVAILABLE');
+  expect(store.conflictAttempts(runId)).toHaveLength(2);
+});
+
+it('rejects conflict relaunches without a retryable stage or pull request', () => {
+  const { db, store, commands } = fixture();
+  const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
+  store.transition(runId, ['planning'], 'needs_attention', { attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
+  expect(() => commands.act(alice, runId, { requestId: 'retry-no-pull', action: 'retry_conflicts' }))
+    .toThrow('ACTION_UNAVAILABLE');
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  expect(() => commands.act(alice, runId, { requestId: 'retry-no-stage', action: 'retry_conflicts' }))
+    .toThrow('ACTION_UNAVAILABLE');
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, { outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED' });
+  store.transition(runId, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_CLOSED' });
+  expect(() => commands.act(alice, runId, { requestId: 'retry-closed', action: 'retry_conflicts' }))
+    .toThrow('ACTION_UNAVAILABLE');
+  db.prepare("UPDATE runs SET work_mode='factory_managed' WHERE id=?").run(runId);
+  expect(() => commands.act(alice, runId, { requestId: 'retry-mode', action: 'retry_conflicts' }))
+    .toThrow('ACTION_UNAVAILABLE');
+});
+
 it('does not offer recheck when migrated pull evidence has no pull number to re-read', () => {
   const { db, store, commands } = fixture();
   const runId = working(store);
@@ -688,4 +807,38 @@ it('records retry guidance when provided and skips a piece while abandoning its 
   expect(effects.find(runId, 'post_comment', 'comment:p1:1')?.state).toBe('failed');
   expect(effects.find(runId, 'assign_copilot', 'assign:p2:1')?.state).toBe('uncertain');
   expect(store.activity(runId, 10).some((row) => row.label === 'Piece 1 skipped')).toBe(true);
+});
+
+it('reserves the next visual-evidence retry subject idempotently and rejects concurrent or uncertain attempts', () => {
+  const { store, effects, commands } = fixture();
+  const runId = store.createRun({ ...newRun(42), workMode: 'github_managed' });
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.transition(runId, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  const prior = effects.reserve({
+    runId, pieceId: null, kind: 'post_comment', subject: 'mention:visual-evidence:43:1', generation: 1,
+  });
+  effects.begin(prior.id);
+  effects.confirm(prior.id, 'IC_1');
+
+  const first = commands.act(alice, runId, { requestId: 've-retry-1', action: 'retry_visual_evidence' });
+  expect(commands.act(alice, runId, { requestId: 've-retry-1', action: 'retry_visual_evidence' })).toEqual(first);
+  const active = store.activeSession(runId, 'resolver', null);
+  expect(active).toMatchObject({ pendingTurnId: 'mention:visual-evidence:43:2', headSha: 'head-1', model: 'auto' });
+  expect(() => commands.act(alice, runId, { requestId: 've-retry-2', action: 'retry_visual_evidence' })).toThrow('PIECE_BUSY');
+
+  // Once the session ends and an uncertain visual-evidence effect exists, retry is blocked until settled.
+  store.updateSession(active!.id, { active: false, pendingTurnId: null });
+  const uncertainEff = effects.reserve({
+    runId, pieceId: null, kind: 'post_comment', subject: 'mention:visual-evidence:43:2', generation: 1,
+  });
+  effects.begin(uncertainEff.id);
+  effects.uncertain(uncertainEff.id, 'PROVIDER_ERROR');
+  expect(() => commands.act(alice, runId, { requestId: 've-retry-3', action: 'retry_visual_evidence' })).toThrow('ACTION_UNAVAILABLE');
+
+  // After failing/settling that effect, a new retry reserves :3.
+  effects.abandon(uncertainEff.id, 'PROVIDER_ERROR');
+  commands.act(alice, runId, { requestId: 've-retry-4', action: 'retry_visual_evidence' });
+  expect(store.activeSession(runId, 'resolver', null)?.pendingTurnId).toBe('mention:visual-evidence:43:3');
 });
