@@ -427,6 +427,8 @@ src/web/overview/**
 src/web/work/**
 !src/web/work/scope-sync.ts
 !src/web/work/IssuesPage.svelte
+!src/web/work/AiAssistance.svelte
+!src/web/work/AiAssistance.test.ts
 !src/web/work/PullRequestsPage.svelte
 !src/web/work/WorkPages.test.ts
 !src/web/work/CustomRunDialog.svelte

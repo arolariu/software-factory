@@ -44,6 +44,54 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
+it('generates, retries, cancels and undoes individual create fields without changing siblings', async () => {
+  const requests: { body: { field: string }; signal: AbortSignal; resolve: (response: Response) => void }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft-field')) return await new Promise<Response>((resolve) => {
+      requests.push({ body: JSON.parse(String(init?.body)) as { field: string }, signal: init?.signal as AbortSignal, resolve });
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByLabelText('Description (Markdown)').fill('Keep body');
+  await page.getByLabelText('Labels (optional, comma-separated)').fill('bug');
+  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0]?.body.field).toBe('title');
+  await expect.element(page.getByRole('button', { name: 'Generating title…' })).toBeDisabled();
+  await page.getByRole('button', { name: '✨ Generate description with AI' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(2));
+  await page.getByRole('button', { name: 'Cancel description generation' }).click();
+  expect(requests[1]?.signal.aborted).toBe(true);
+  requests[1]?.resolve(Response.json({ field: 'description', value: 'Stale' }));
+  requests[0]?.resolve(new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate title. Try again.');
+  await page.getByRole('button', { name: 'Retry title' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(3));
+  requests[2]?.resolve(Response.json({ field: 'title', value: 'Generated' }));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Generated');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Keep body');
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('bug');
+  await page.getByRole('button', { name: 'Undo title AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(4));
+  requests[3]?.resolve(Response.json({ field: 'title', value: 'Wrong field' }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
+  await page.getByRole('button', { name: 'Retry labels' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(5));
+  requests[4]?.resolve(Response.json({ field: 'labels', value: ['frontend'] }));
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('frontend');
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await page.getByRole('button', { name: 'Undo labels AI edit' }).click();
+  await expect.element(page.getByLabelText('Labels (optional, comma-separated)')).toHaveValue('bug');
+});
+
 it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
   let snapshotReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
