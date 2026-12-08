@@ -7,6 +7,8 @@ const maxDiagnosticMessageChars = 240;
 const markdownFenceOpen = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const markdownFenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const markdownHeadingPrefix = /^ {0,3}(#{1,6})[ \t]+/;
+const blockquotePrefix = /^ {0,3}>[ \t]?/;
+const listItemPrefix = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/;
 const htmlType1Open = /^ {0,3}<(?:pre|script|style|textarea)(?:[\s>]|$)/i;
 const htmlType1Close = /<\/(?:pre|script|style|textarea)>/i;
 const htmlType2Open = /^ {0,3}<!--/;
@@ -164,6 +166,60 @@ function parseMarkdownHeading(line: string): { level: number; text: string } | n
   return text.length > 0 ? { level: prefix[1]!.length, text } : null;
 }
 
+function columnWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) width += ch === '\t' ? 4 - (width % 4) : 1;
+  return width;
+}
+
+function stripContainerPrefixes(line: string): {
+  rest: string;
+  containerIndent: number;
+  quoteDepth: number;
+  inContainer: boolean;
+} {
+  let rest = line;
+  let containerIndent = 0;
+  let quoteDepth = 0;
+  let inContainer = false;
+  while (true) {
+    const bq = blockquotePrefix.exec(rest);
+    if (bq) {
+      quoteDepth += 1;
+      inContainer = true;
+      rest = rest.slice(bq[0].length);
+      continue;
+    }
+    const li = listItemPrefix.exec(rest);
+    if (li) {
+      containerIndent += columnWidth(li[0]);
+      inContainer = true;
+      rest = rest.slice(li[0].length);
+      continue;
+    }
+    break;
+  }
+  return { rest, containerIndent, quoteDepth, inContainer };
+}
+
+function stripIndentColumns(line: string, columns: number): { ok: boolean; rest: string } {
+  let width = 0;
+  let index = 0;
+  while (index < line.length && width < columns) {
+    const ch = line[index]!;
+    if (ch === ' ') {
+      width += 1;
+      index += 1;
+    } else if (ch === '\t') {
+      width += 4 - (width % 4);
+      index += 1;
+    } else {
+      return { ok: false, rest: line };
+    }
+  }
+  return { ok: width >= columns, rest: line.slice(index) };
+}
+
 function scanMarkdown(text: string): MarkdownScan {
   const headings: Array<{ level: number; text: string }> = [];
   const closedFences: Array<{ language: string; hasContent: boolean }> = [];
@@ -175,6 +231,9 @@ function scanMarkdown(text: string): MarkdownScan {
     language: string;
     hasContent: boolean;
     isJsonFence: boolean;
+    topLevel: boolean;
+    containerIndent: number;
+    quoteDepth: number;
     openStart: number;
     contentStart: number;
   } | null = null;
@@ -189,26 +248,64 @@ function scanMarkdown(text: string): MarkdownScan {
     const nextOffset = nl === -1 ? text.length + 1 : nl + 1;
 
     if (activeFence) {
-      const closeMatch = markdownFenceClose.exec(line);
-      if (closeMatch && closeMatch[1]![0] === activeFence.char && closeMatch[1]!.length >= activeFence.length) {
-        closedFences.push({ language: activeFence.language, hasContent: activeFence.hasContent });
-        if (activeFence.isJsonFence) {
-          jsonFences.push({
-            openStart: activeFence.openStart,
-            contentStart: activeFence.contentStart,
-            contentEnd: offset,
-          });
+      if (activeFence.topLevel) {
+        const closeMatch = markdownFenceClose.exec(line);
+        if (closeMatch && closeMatch[1]![0] === activeFence.char && closeMatch[1]!.length >= activeFence.length) {
+          closedFences.push({ language: activeFence.language, hasContent: activeFence.hasContent });
+          if (activeFence.isJsonFence) {
+            jsonFences.push({
+              openStart: activeFence.openStart,
+              contentStart: activeFence.contentStart,
+              contentEnd: offset,
+            });
+          }
+          activeFence = null;
+          offset = nextOffset;
+          continue;
         }
-        activeFence = null;
+        if (line.trim().length > 0) {
+          activeFence.hasContent = true;
+          hasVisibleProse = true;
+        }
         offset = nextOffset;
         continue;
       }
-      if (line.trim().length > 0) {
-        activeFence.hasContent = true;
-        hasVisibleProse = true;
+
+      // Container-hosted fence (inside a list item or blockquote): ends on matching close fence or container exit.
+      let inner = line;
+      let quotesLeft = activeFence.quoteDepth;
+      let exitedContainer = false;
+      while (quotesLeft > 0) {
+        const bq = blockquotePrefix.exec(inner);
+        if (!bq) {
+          exitedContainer = true;
+          break;
+        }
+        inner = inner.slice(bq[0].length);
+        quotesLeft -= 1;
       }
-      offset = nextOffset;
-      continue;
+      if (!exitedContainer && inner.trim().length > 0 && activeFence.containerIndent > 0) {
+        const stripped = stripIndentColumns(inner, activeFence.containerIndent);
+        if (!stripped.ok) {
+          exitedContainer = true;
+        } else {
+          inner = stripped.rest;
+        }
+      }
+      if (exitedContainer) {
+        activeFence = null;
+        // Re-evaluate this line outside the exited container.
+      } else {
+        const closeMatch = markdownFenceClose.exec(inner);
+        if (closeMatch && closeMatch[1]![0] === activeFence.char && closeMatch[1]!.length >= activeFence.length) {
+          activeFence = null;
+          offset = nextOffset;
+          continue;
+        }
+        if (inner.trim().length > 0) hasVisibleProse = true;
+        offset = nextOffset;
+        continue;
+      }
     }
 
     if (activeHtmlBlock) {
@@ -241,11 +338,40 @@ function scanMarkdown(text: string): MarkdownScan {
           language,
           hasContent: false,
           isJsonFence: char === '`' && info === 'json',
+          topLevel: true,
+          containerIndent: 0,
+          quoteDepth: 0,
           openStart: offset,
           contentStart: Math.min(nextOffset, text.length),
         };
         offset = nextOffset;
         continue;
+      }
+    }
+
+    const container = stripContainerPrefixes(line);
+    if (container.inContainer) {
+      const nestedOpen = markdownFenceOpen.exec(container.rest);
+      if (nestedOpen) {
+        const marker = nestedOpen[1]!;
+        const char = marker[0]!;
+        const info = nestedOpen[2]!.trim();
+        if (char === '~' || !info.includes('`')) {
+          activeFence = {
+            char,
+            length: marker.length,
+            language: info.split(/\s+/)[0]!.toLowerCase(),
+            hasContent: false,
+            isJsonFence: false,
+            topLevel: false,
+            containerIndent: container.containerIndent,
+            quoteDepth: container.quoteDepth,
+            openStart: offset,
+            contentStart: Math.min(nextOffset, text.length),
+          };
+          offset = nextOffset;
+          continue;
+        }
       }
     }
 

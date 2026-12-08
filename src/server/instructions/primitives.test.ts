@@ -263,4 +263,36 @@ describe('instruction primitives', () => {
     expect(headings).toEqual([`a${spaces}b`, 'Problem', 'Keep#Hash']);
     expect(elapsedMs).toBeLessThan(200);
   });
+
+  it('tracks list-container and blockquote fences so nested examples cannot satisfy top-level checks', () => {
+    const listFenced = [
+      '- ~~~~markdown',
+      '  ## Problem',
+      '  ## Goals',
+      '  ```mermaid',
+      '  graph LR',
+      '    A --> B',
+      '  ```',
+      '  ```json',
+      '  {"schemaVersion": 2}',
+      '  ```',
+      '  ~~~~',
+      '> ```markdown',
+      '> ## Quoted Heading',
+      '> ```json',
+      '> {"quoted": true}',
+      '> ```',
+      '> ```',
+      '1.\t```markdown',
+      '\t## Tabbed Heading',
+      '## Real After Exit',
+    ].join('\n');
+
+    expect(extractMarkdownHeadings(listFenced, 2)).toEqual(['Real After Exit']);
+    expect(hasNonEmptyFencedBlock(listFenced, 'mermaid')).toBe(false);
+    expect(lastJsonBlock(listFenced)).toBeNull();
+
+    const quoteExit = ['> ```markdown', '> ## Inside', '## Outside'].join('\n');
+    expect(extractMarkdownHeadings(quoteExit, 2)).toEqual(['Outside']);
+  });
 });
