@@ -442,6 +442,19 @@ describe('validatePlanDocuments (v2)', () => {
       expectedIssueNumber: 42,
       planDirectory: '',
     })).toMatchObject({ ok: true });
+
+    const spacedTarget = planV2Example(42);
+    spacedTarget.pieces[0]!.targetPaths = ['src/item.ts '];
+    const spacedRes = validatePlanDocuments({
+      planText: validPlanMd(spacedTarget),
+      adrText: validAdr,
+      expectedIssueNumber: 42,
+      planDirectory: 'docs/plans/issue-42',
+    });
+    expect(spacedRes.ok).toBe(true);
+    if (spacedRes.ok) {
+      expect(spacedRes.plan.pieces[0]?.targetPaths).toEqual(['src/item.ts ']);
+    }
   });
 
   it('recognizes valid v2 and legacy v1 approved plans via isAdaptableApprovedPlan and rejects corrupt ones', () => {

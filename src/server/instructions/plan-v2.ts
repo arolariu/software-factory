@@ -539,7 +539,7 @@ export function validatePlanDocuments(input: {
       id: piece.id,
       title: piece.title.trim(),
       scope: piece.scope.trim(),
-      targetPaths: piece.targetPaths.map((target) => target.trim()),
+      targetPaths: [...piece.targetPaths],
       acceptanceChecks: piece.acceptanceChecks.map((check) => check.trim()),
       verification: piece.verification.map((step) => step.trim()),
       dependsOn: [...piece.dependsOn],
