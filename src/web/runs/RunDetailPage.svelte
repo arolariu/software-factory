@@ -54,7 +54,8 @@
   let confirmMergeSha = $state('');
   const pullReads = requestVersion();
   const detailReads = requestVersion();
-  let refreshedDetail: RunDetail | null = null;
+  let accessGeneration = 0;
+  let refreshedDetail: { detail: RunDetail; accessVersion: number; generation: number } | null = null;
   let detailReloadFailed = $state(false);
 
   async function loadLivePull(detail: RunDetail, signal: AbortSignal) {
@@ -87,18 +88,26 @@
     async (signal) => {
       const ticket = detailReads.next();
       const snapshot = refreshedDetail;
-      refreshedDetail = null;
       let next: RunDetail;
       let usedSnapshot = false;
       try {
         next = await readRun(runId, signal);
       } catch (error) {
-        if (!snapshot || signal.aborted || accessProblem(error) ||
-          (error instanceof PortalReadError && error.status < 500 && error.status !== 429)) throw error;
-        next = snapshot;
+        if (accessProblem(error) && detailReads.current(ticket) && !signal.aborted) {
+          accessGeneration += 1;
+          refreshedDetail = null;
+        }
+        if (!snapshot || signal.aborted || accessProblem(error) || loader.signedOut ||
+          snapshot.generation !== accessGeneration || snapshot.accessVersion !== shell.accessVersion ||
+          (error instanceof PortalReadError && error.status < 500 && error.status !== 429)) {
+          if (detailReads.current(ticket) && refreshedDetail === snapshot) refreshedDetail = null;
+          throw error;
+        }
+        next = snapshot.detail;
         usedSnapshot = true;
       }
       if (detailReads.current(ticket) && !signal.aborted) {
+        if (refreshedDetail === snapshot) refreshedDetail = null;
         detailReloadFailed = usedSnapshot;
         if (!tabChosen) activeTab = next.pieces.length > 0 ? 'pieces' : 'plan';
         void loadLivePull(next, signal);
@@ -110,12 +119,14 @@
   );
 
   async function send<T>(work: () => Promise<T>, okMessage: string | ((result: T) => string), describeError = reasonText,
-    unknownError = "The request wasn't confirmed. Refresh and check the run before retrying.") {
+    unknownError = "The request wasn't confirmed. Refresh and check the run before retrying.",
+    stillValid = () => true) {
     busy = true;
     notice = '';
     problem = '';
     try {
       const result = await work();
+      if (!stillValid()) return;
       notice = typeof okMessage === 'function' ? okMessage(result) : okMessage;
       requestingChanges = false;
       feedback = '';
@@ -125,6 +136,7 @@
       await loader.load();
       shell.refreshSummary?.();
     } catch (error) {
+      if (!stillValid()) return;
       if (accessProblem(error) === 'AUTH_REQUIRED') { loader.markSignedOut(); return; }
       const code = problemCode(error);
       if (confirming === 'merge') { confirming = null; confirmMergeSha = ''; }
@@ -218,6 +230,8 @@
 
   function checkGitHubNow() {
     const before = loader.data;
+    const generation = accessGeneration;
+    const accessVersion = shell.accessVersion;
     const state = (detail: RunDetail | null) => detail && JSON.stringify({
       state: detail.run.state, conflictStage: detail.conflictStage, attention: detail.attention,
       pull: detail.pull, actions: detail.actions,
@@ -225,12 +239,13 @@
     const previous = state(before);
     const failure = 'GitHub status could not be checked. Try again.';
     void send(() => refreshRun(runId, loader.signal), (detail) => {
-      refreshedDetail = detail;
+      refreshedDetail = { detail, accessVersion, generation };
       return state(detail) === previous ? 'GitHub status checked. No changes found.' : 'GitHub status checked. Run updated.';
     }, (code) => {
       const text = reasonText(code);
       return text === 'Unavailable · reason not recognized' ? failure : text;
-    }, failure);
+    }, failure, () => !loader.signal.aborted && !loader.signedOut &&
+      generation === accessGeneration && accessVersion === shell.accessVersion);
   }
 
   function openMergeConfirm(headSha: string) {

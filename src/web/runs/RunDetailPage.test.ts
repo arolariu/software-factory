@@ -247,6 +247,108 @@ it('does not let an older pending read overwrite a reconciled refresh', async ()
   }
 });
 
+it('retains a refreshed snapshot when a newer retry supersedes its failed reload', async () => {
+  const held: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_RESOLUTION_TIMEOUT', note: null },
+    pendingItems: [], actions: { ...sampleDetail.actions, retryConflicts: ok },
+  };
+  const ready: RunDetail = { ...held, run: { ...held.run, state: 'ready_for_review' }, attention: null };
+  const pending = Promise.withResolvers<Response>();
+  let posts = 0;
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') return Response.json(++posts === 1 ? held : ready);
+    reads += 1;
+    if (reads === 1) return Response.json(held);
+    if (reads === 3) return pending.promise;
+    return new Response(null, { status: 503 });
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await vi.waitFor(() => expect(reads).toBe(3));
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await vi.waitFor(() => expect(reads).toBe(4));
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).not.toBeInTheDocument();
+  pending.resolve(new Response(null, { status: 503 }));
+  await expect.element(page.getByText('GitHub status checked. Run updated.')).toBeVisible();
+  expect(page.getByRole('button', { name: 'Re-launch with instructions' }).query()).toBeNull();
+});
+
+it('does not restore a refresh snapshot after an intervening sign-out', async () => {
+  const held: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_RESOLUTION_TIMEOUT', note: null },
+    pendingItems: [], actions: { ...sampleDetail.actions, retryConflicts: ok },
+  };
+  const ready: RunDetail = { ...held, run: { ...held.run, state: 'ready_for_review' }, attention: null };
+  const poll = Promise.withResolvers<Response>();
+  const post = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      if (url.endsWith('/pull')) return Response.json({});
+      if (init?.method === 'POST') return post.promise;
+      reads += 1;
+      if (reads === 1) return Response.json(held);
+      if (reads === 2) return poll.promise;
+      return new Response(null, { status: 503 });
+    }));
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(8_500);
+    await vi.waitFor(() => expect(reads).toBe(2));
+    await page.getByRole('button', { name: 'Check GitHub status' }).click();
+    poll.resolve(new Response(null, { status: 401 }));
+    await expect.element(page.getByText('Sign in to open this run')).toBeVisible();
+    post.resolve(Response.json(ready));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await expect.element(page.getByText('Sign in to open this run')).toBeVisible();
+    expect(page.getByText('GitHub status checked. Run updated.').query()).toBeNull();
+    expect(reads).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('discards a delayed refresh after the connection access changes', async () => {
+  const held: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_RESOLUTION_TIMEOUT', note: null },
+    pendingItems: [], actions: { ...sampleDetail.actions, retryConflicts: ok },
+  };
+  const ready: RunDetail = { ...held, run: { ...held.run, state: 'ready_for_review' }, attention: null };
+  const post = Promise.withResolvers<Response>();
+  const context = shellContext({});
+  const shell = context.values().next().value as { accessVersion: number };
+  let posts = 0;
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') { posts += 1; return post.promise; }
+    reads += 1;
+    return Response.json(held);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeVisible();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await vi.waitFor(() => expect(posts).toBe(1));
+  shell.accessVersion += 1;
+  post.resolve(Response.json(ready));
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
+  expect(page.getByText('GitHub status checked. Run updated.').query()).toBeNull();
+  expect(reads).toBe(1);
+});
+
 it('links the current pull request beside the unchanged issue action only when a PR exists', async () => {
   let detail = sampleDetail;
   const replacementUrl = 'https://github.com/contoso/catalog-api/pull/85';
