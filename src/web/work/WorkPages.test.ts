@@ -221,7 +221,10 @@ it('preserves exact label choices across field generation, enhancement, undo and
       calls.push({ url, body: JSON.parse(String(init.body)) as Record<string, unknown> });
       if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: choices });
       if (url.endsWith('/draft')) return Response.json({ title: 'Enhanced', body: 'Enhanced body', labels: choices.slice(0, 10) });
-      return Response.json({ issue: sampleIssue }, { status: 201 });
+      return Response.json({
+        issue: sampleIssue,
+        description: { format: 'markdown', content: '' },
+      }, { status: 201 });
     }
     return new Response(null, { status: 404 });
   }));
@@ -255,7 +258,10 @@ it('preserves the draft when label choices fail and rejects unknown AI labels af
     if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: ['invented'] });
     if (url.endsWith('/issues') && init?.method === 'POST') {
       calls.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-      return Response.json({ issue: sampleIssue }, { status: 201 });
+      return Response.json({
+        issue: sampleIssue,
+        description: { format: 'markdown', content: '' },
+      }, { status: 201 });
     }
     return new Response(null, { status: 404 });
   }));
