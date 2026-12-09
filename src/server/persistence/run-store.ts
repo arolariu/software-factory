@@ -113,9 +113,9 @@ export const insightsMaterialSql = (repoFilter: boolean, after = false) => `
   FROM runs r INDEXED BY runs_insights_scope
   CROSS JOIN run_sessions s INDEXED BY run_sessions_insights_order
   LEFT JOIN run_cost_checkpoints c INDEXED BY run_cost_checkpoints_by_session ON c.run_id=s.run_id AND c.run_session_id=s.id
-  WHERE r.requester_id=@requesterId AND r.connection_id IN (SELECT value FROM json_each(@connectionIds))
+  WHERE r.requester_id=@requesterId AND r.connection_id=@connectionId
     ${repoFilter ? 'AND r.repo_id=@repoId' : ''}
-    ${after ? 'AND (r.connection_id,r.repo_id,r.id) > (@afterConnection,@afterRepo,@afterId)' : ''}
+    ${after ? (repoFilter ? 'AND r.id > @afterId' : 'AND (r.repo_id,r.id) > (@afterRepo,@afterId)') : ''}
     AND s.run_id=r.id
     -- Keep the window probe on the run, before joining its full history.
     AND EXISTS (SELECT 1 FROM run_sessions candidate INDEXED BY run_sessions_insights_scope
@@ -222,8 +222,8 @@ const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
 // resume_state: entering a blocked state remembers the state to return to, and leaving one forgets it.
 export function createRunStore(db: SQLite.Database, now: () => number = Date.now) {
   const insightsRows = [false, true].map((repoFilter) => [false, true].map((after) => db.prepare<{
-    requesterId: string; connectionIds: string; repoId?: string; start: number; end: number;
-    afterConnection?: string; afterRepo?: string; afterId?: string;
+    requesterId: string; connectionId: string; repoId?: string; start: number; end: number;
+    afterRepo?: string; afterId?: string;
   }, InsightsRow>(insightsMaterialSql(repoFilter, after))));
   const changes = db.prepare<[], { changes: number }>('SELECT total_changes() AS changes');
   const insightsEpoch = randomUUID();
@@ -600,27 +600,34 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       if (scope.connectionIds.length === 0) return;
       let material: InsightsMaterial | undefined;
       let sessionId: string | undefined;
-      const { after, ...filters } = scope;
-      const params = { ...filters, connectionIds: JSON.stringify(scope.connectionIds),
-        ...(after && { afterConnection: after.connectionId, afterRepo: after.repoId, afterId: after.id }) };
-      for (const row of insightsRows[scope.repoId === undefined ? 0 : 1]![after === undefined ? 0 : 1]!.iterate(params)) {
-        if (material?.run.id !== row.run_id) {
-          if (material) yield orderedInsightsMaterial(material);
-          material = {
-            run: {
-              id: row.run_id, repoId: row.insight_repo_id, connectionId: row.insight_connection_id,
-              repoOwner: row.insight_repo_owner, repoName: row.insight_repo_name, workItemKey: row.insight_work_item_key,
-              title: row.insight_title, issueUrl: row.insight_issue_url, state: row.insight_state, updatedAt: row.insight_updated_at,
-            },
-            sessions: [], costs: [],
-          };
-          sessionId = undefined;
+      const { after, connectionIds, ...filters } = scope;
+      const compare = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+      for (const connectionId of [...new Set(connectionIds)].sort(compare)) {
+        const connectionOrder = after ? compare(connectionId, after.connectionId) : 1;
+        if (connectionOrder < 0) continue;
+        const repoOrder = after && scope.repoId !== undefined ? compare(scope.repoId, after.repoId) : 0;
+        if (connectionOrder === 0 && repoOrder < 0) continue;
+        const useAfter = !!after && connectionOrder === 0 && (scope.repoId === undefined || repoOrder === 0);
+        const params = { ...filters, connectionId, ...(useAfter && { afterRepo: after.repoId, afterId: after.id }) };
+        for (const row of insightsRows[scope.repoId === undefined ? 0 : 1]![useAfter ? 1 : 0]!.iterate(params)) {
+          if (material?.run.id !== row.run_id) {
+            if (material) yield orderedInsightsMaterial(material);
+            material = {
+              run: {
+                id: row.run_id, repoId: row.insight_repo_id, connectionId: row.insight_connection_id,
+                repoOwner: row.insight_repo_owner, repoName: row.insight_repo_name, workItemKey: row.insight_work_item_key,
+                title: row.insight_title, issueUrl: row.insight_issue_url, state: row.insight_state, updatedAt: row.insight_updated_at,
+              },
+              sessions: [], costs: [],
+            };
+            sessionId = undefined;
+          }
+          if (sessionId !== row.id) {
+            material.sessions.push(toSession(row));
+            sessionId = row.id;
+          }
+          if (row.insight_cost !== null) material.costs.push(toCostCheckpoint(JSON.parse(row.insight_cost) as CostCheckpointRow));
         }
-        if (sessionId !== row.id) {
-          material.sessions.push(toSession(row));
-          sessionId = row.id;
-        }
-        if (row.insight_cost !== null) material.costs.push(toCostCheckpoint(JSON.parse(row.insight_cost) as CostCheckpointRow));
       }
       if (material) yield orderedInsightsMaterial(material);
     },

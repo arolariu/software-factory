@@ -129,11 +129,73 @@ it('stops the drill projection after the page and resumes at its indexed positio
     expect(positions[1]).toEqual({ connectionId: 'connection', repoId: 'repo', id: first.items[0]!.runId });
     expect(second.items[0]!.runId).not.toBe(first.items[0]!.runId);
     const plan = db.prepare(`EXPLAIN QUERY PLAN ${insightsMaterialSql(false, true)}`).all({
-      requesterId: 'owner', connectionIds: '["connection"]', start, end: now, afterConnection: 'connection',
+      requesterId: 'owner', connectionId: 'connection', start, end: now,
       afterRepo: 'repo', afterId: first.items[0]!.runId,
     }) as { detail: string }[];
-    expect(plan.some(({ detail }) => detail.includes('SEARCH r USING INDEX runs_insights_scope'))).toBe(true);
+    expect(plan.some(({ detail }) => detail.includes('(repo_id,id)>(?,?)'))).toBe(true);
     expect(plan.some(({ detail }) => detail.includes('TEMP B-TREE'))).toBe(false);
+  } finally { db.close(); }
+});
+
+it('seeks to late cursors with and without a repository filter', () => {
+  const { db, store, session } = fixture();
+  try {
+    const ids: string[] = [];
+    db.transaction(() => {
+      for (let i = 1; i <= 2500; i++) {
+        const id = store.createRun(runInput(i));
+        ids.push(id);
+        session(id, `seek-${i}`);
+      }
+    })();
+    ids.sort();
+    let visited = 0;
+    db.function('visit_run', (_id: string) => { visited++; return 1; });
+    for (const repoFilter of [false, true]) {
+      visited = 0;
+      const predicate = repoFilter ? 'AND r.id > @afterId' : 'AND (r.repo_id,r.id) > (@afterRepo,@afterId)';
+      const sql = insightsMaterialSql(repoFilter, true).replace(predicate, `AND visit_run(r.id) ${predicate}`);
+      const params = { requesterId: 'owner', connectionId: 'connection', ...(repoFilter && { repoId: 'repo' }),
+        start, end: now, afterRepo: 'repo', afterId: ids[2497]! };
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(params) as { detail: string }[];
+      expect(plan.some(({ detail }) => detail.includes(repoFilter ? 'id>?' : '(repo_id,id)>(?,?)'))).toBe(true);
+      const rows = db.prepare(sql).all(params) as { run_id: string }[];
+      expect(rows.map(({ run_id }) => run_id)).toEqual(ids.slice(2498));
+      expect(visited).toBeLessThanOrEqual(3);
+    }
+  } finally { db.close(); }
+});
+
+it('continues in order across repositories and checked connections', () => {
+  const { db, store, session } = fixture();
+  try {
+    db.exec(`
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('repo-z','github','github.com','5','8','https://github.com/org/z');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
+        VALUES ('connection-z','repo-z','owner','identity',1);
+    `);
+    const inputs = [
+      { connectionId: 'connection', repoId: 'repo' },
+      { connectionId: 'connection', repoId: 'repo-z' },
+      { connectionId: 'connection-z', repoId: 'repo' },
+      { connectionId: 'connection-z', repoId: 'repo-z' },
+    ];
+    const runs = inputs.map((patch, i) => {
+      const id = store.createRun(runInput(i + 1, patch));
+      session(id, `cross-${i}`);
+      return { ...patch, id };
+    });
+    const base = { requesterId: 'owner', connectionIds: ['connection-z', 'connection', 'connection'], start, end: now };
+    expect([...store.insightsMaterials(base)].map(({ run }) => run.id)).toEqual(runs.map(({ id }) => id));
+    for (const [i, after] of runs.entries()) {
+      expect([...store.insightsMaterials({ ...base, after })].map(({ run }) => run.id))
+        .toEqual(runs.slice(i + 1).map(({ id }) => id));
+      for (const repoId of ['repo', 'repo-z']) {
+        expect([...store.insightsMaterials({ ...base, repoId, after })].map(({ run }) => run.id))
+          .toEqual(runs.slice(i + 1).filter((run) => run.repoId === repoId).map(({ id }) => id));
+      }
+    }
   } finally { db.close(); }
 });
 
@@ -294,7 +356,7 @@ it('bounds candidate reads by scope and streams long run histories without a glo
     })();
     for (const repoFilter of [false, true]) {
       const plan = db.prepare(`EXPLAIN QUERY PLAN ${insightsMaterialSql(repoFilter)}`).all({
-        requesterId: 'owner', connectionIds: '["connection"]', ...(repoFilter && { repoId: 'repo' }), start, end: now,
+        requesterId: 'owner', connectionId: 'connection', ...(repoFilter && { repoId: 'repo' }), start, end: now,
       }) as { detail: string }[];
       const details = plan.map(({ detail }) => detail);
       expect(details).toEqual(expect.arrayContaining([
