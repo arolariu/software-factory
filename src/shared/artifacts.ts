@@ -36,17 +36,29 @@ export type ArtifactBranchReasonCode = (typeof artifactBranchReasons)[number];
 export const artifactProviders = ['github', 'azure_devops'] as const;
 export type ArtifactProvider = (typeof artifactProviders)[number];
 
-export interface ArtifactBranchStatus {
-  connectionId: string;
-  branchName: string;
-  ownerAlias: string;
-  state: ArtifactBranchState;
-  reasonCode: ArtifactBranchReasonCode | null;
-  rootCommitSha: string | null;
-  lastFactoryCommitSha: string | null;
-  observedHeadSha: string | null;
-  lastVerifiedAt: string | null;
-}
+export type ArtifactBranchStatus =
+  | {
+    connectionId: string;
+    branchName: string;
+    ownerAlias: string;
+    state: ArtifactBranchState;
+    reasonCode: ArtifactBranchReasonCode | null;
+    rootCommitSha: string | null;
+    lastFactoryCommitSha: string | null;
+    observedHeadSha: string | null;
+    lastVerifiedAt: string | null;
+  }
+  | {
+    connectionId: string;
+    branchName: null;
+    ownerAlias: null;
+    state: 'needs_recovery';
+    reasonCode: 'OWNER_ALIAS_UNAVAILABLE';
+    rootCommitSha: null;
+    lastFactoryCommitSha: null;
+    observedHeadSha: null;
+    lastVerifiedAt: string | null;
+  };
 
 const ownerAliasRegex = new RegExp(`^${ARTIFACT_OWNER_ALIAS_PATTERN}$`, 'u');
 const hexDigestRegex = /^[0-9a-f]{8,}$/u;

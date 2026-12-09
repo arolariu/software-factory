@@ -435,10 +435,24 @@ it('validates artifact branch status and optional connection artifactBranch snap
     observedHeadSha: null,
     lastVerifiedAt: null,
   })).toBe(true);
+  expect(Value.Check(s.artifactBranchStatus, {
+    ...status,
+    branchName: null,
+    ownerAlias: null,
+    state: 'needs_recovery',
+    reasonCode: 'OWNER_ALIAS_UNAVAILABLE',
+    rootCommitSha: null,
+    lastFactoryCommitSha: null,
+    observedHeadSha: null,
+    lastVerifiedAt: null,
+  })).toBe(true);
   for (const invalid of [
     { ...status, state: 'unknown' },
     { ...status, reasonCode: 'NOT_A_REASON' },
     { ...status, branchName: 'software-factory/issue-attachments' },
+    { ...status, branchName: null, ownerAlias: null },
+    { ...status, branchName: null, ownerAlias: null, state: 'needs_recovery', reasonCode: 'PROVISIONING_UNCERTAIN', rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: null },
+    { ...status, branchName: null, state: 'needs_recovery', reasonCode: 'OWNER_ALIAS_UNAVAILABLE', rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: null },
     { ...status, ownerAlias: 'Bad/Alias' },
     { ...status, rootCommitSha: 'short-sha' },
     { ...status, lastVerifiedAt: 'not-a-date' },

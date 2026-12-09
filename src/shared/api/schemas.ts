@@ -240,17 +240,30 @@ const insightsRun = object({
 // A repository a cross-repository read leaves out because its access is unchecked.
 const withheld = object({ id, connectionId: id, name: nonempty, provider });
 const gitSha = Type.String({ pattern: '^[0-9a-f]{40,64}$' });
-const artifactBranchStatus = object({
-  connectionId: id,
-  branchName: Type.String({ pattern: `^${ARTIFACT_BRANCH_PREFIX}${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
-  ownerAlias: Type.String({ pattern: `^${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
-  state: names(...artifactBranchStates),
-  reasonCode: nullable(names(...artifactBranchReasons)),
-  rootCommitSha: nullable(gitSha),
-  lastFactoryCommitSha: nullable(gitSha),
-  observedHeadSha: nullable(gitSha),
-  lastVerifiedAt: nullable(at),
-});
+const artifactBranchStatus = Type.Union([
+  object({
+    connectionId: id,
+    branchName: Type.String({ pattern: `^${ARTIFACT_BRANCH_PREFIX}${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
+    ownerAlias: Type.String({ pattern: `^${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
+    state: names(...artifactBranchStates),
+    reasonCode: nullable(names(...artifactBranchReasons)),
+    rootCommitSha: nullable(gitSha),
+    lastFactoryCommitSha: nullable(gitSha),
+    observedHeadSha: nullable(gitSha),
+    lastVerifiedAt: nullable(at),
+  }),
+  object({
+    connectionId: id,
+    branchName: Type.Null(),
+    ownerAlias: Type.Null(),
+    state: Type.Literal('needs_recovery'),
+    reasonCode: Type.Literal('OWNER_ALIAS_UNAVAILABLE'),
+    rootCommitSha: Type.Null(),
+    lastFactoryCommitSha: Type.Null(),
+    observedHeadSha: Type.Null(),
+    lastVerifiedAt: nullable(at),
+  }),
+]);
 
 export const ApiSchemas = {
   empty: object({}),
