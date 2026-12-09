@@ -1173,7 +1173,7 @@ it('returns CAPABILITY_UNAVAILABLE when optional repository or insights ports ar
   const { issueCreateOptions: _a, updateIssue: _b, draftIssueField: _c, ...baseRepos } = f.repositories;
   const localApp = Fastify({ logger: false });
   registerPortalRoutes(localApp, {
-    modules: { ...f, repositories: baseRepos, runs: undefined },
+    modules: { ...f, repositories: baseRepos, runs: { ...f.runs!, insights: undefined, insightsRuns: undefined } },
     publicOrigin: origin,
   });
   try {

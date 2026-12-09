@@ -1384,8 +1384,14 @@ it('guards issueCreateOptions and draftIssueField access, provider errors, and e
     await expect(repo.issueCreateOptions!(world.principal, world.connection.id))
       .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
     world.transport.mockImplementationOnce(async () => Response.json([{ name: 123 }, { name: 'bug' }]));
-    await expect(repo.issueCreateOptions!(world.principal, world.connection.id))
+    const controller = new AbortController();
+    await expect(repo.issueCreateOptions!(world.principal, world.connection.id, {}, controller.signal))
       .resolves.toEqual({ labels: ['bug'], hasMore: false });
+
+    // Labels field draft without labelPage uses default page options.
+    world.transport.mockImplementationOnce(async () => Response.json([{ name: 'bug' }]));
+    await expect(repo.draftIssueField!(world.principal, world.connection.id, { field: 'labels', title: 'Hi' }, controller.signal))
+      .resolves.toEqual({ field: 'labels', value: ['bug'] });
 
     // Unknown connection & unsupported assignees field without issueKey.
     await expect(repo.draftIssueField!(world.principal, 'missing', { field: 'title', title: 'Hi' }))

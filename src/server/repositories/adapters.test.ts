@@ -385,6 +385,29 @@ it('updates and verifies GitHub work items across valid, invalid, closed, and mi
   await expect(adapter([
     Response.json(ghIssue), Response.json([]), Response.json([user]), Response.json({ ...ghIssue, title: 'Stale' }),
   ]).client.updateWorkItem!('99', date, { title: 'Expected' })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+  // Body-only update (without title/labels/assignees), paginated comments cursor, and 100-item label/assignee pagination.
+  const bodyOnly = adapter([
+    Response.json(ghIssue), Response.json([]), Response.json([]),
+    Response.json({ ...ghIssue, body: 'Only body' }),
+    Response.json({ ...ghIssue, body: 'Only body' }),
+  ]);
+  expect((await bodyOnly.client.updateWorkItem!('99', date, { body: 'Only body' })).title).toBe('Bug report');
+  expect(await bodyOnly.client.findUpdatedWorkItem!('99', { body: 'Only body' })).not.toBeNull();
+
+  const hundredLabels = Array.from({ length: 100 }, (_, i) => ({ name: `l-${i}` }));
+  const hundredUsers = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, login: `u-${i}` }));
+  const pagedClient = createRepositoryProvider(github, 'local-fixture', vi.fn<typeof fetch>(async (url) => {
+    const href = String(url);
+    if (href.includes('/comments')) return Response.json([], next);
+    if (href.includes('/labels') && href.includes('page=1')) return Response.json(hundredLabels, next);
+    if (href.includes('/labels')) return Response.json([{ name: 'l-100' }]);
+    if (href.includes('/assignees') && href.includes('page=1')) return Response.json(hundredUsers, next);
+    if (href.includes('/assignees')) return Response.json([{ id: 101, login: 'u-100' }]);
+    return Response.json(ghIssue);
+  }));
+  const fullDetail = await pagedClient.issue('99', 5, '2');
+  expect(fullDetail.comments.nextCursor).toBe('3');
 });
 
 it('updates and verifies Azure Boards work items across revision drift, unsupported fields, and mismatches', async () => {

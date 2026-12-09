@@ -401,6 +401,12 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
       VALUES ('s2',?,'resolver','github_managed','m2','src-2',?,0,null,null,null,?,?)`)
       .run(run, now, now, now);
 
+    // Session with null session_id (no source) and run with no sessions inside window.
+    session(run, 's-nosrc', { source: null, model: 'm1', usageSource: 'tasks_api', credits: 3 });
+    const emptyRun = store.createRun(runInput(9));
+    session(emptyRun, 's-old', { source: 'src-old', model: 'm1', observed: start - 10_000, created: start - 20_000, updated: start - 10_000 });
+    cost(emptyRun, 's-old', { stage: 'planning', sourceId: 'src-old', credits: 4, coverage: 4, at: start - 10_000 });
+
     const summary = summarizeInsights(store, { requesterId: 'owner', connectionIds: ['connection'], range: '1h', now });
     expect(summary.stages.some((s) => s.stage === 'merge_conflict_solving')).toBe(true);
 
