@@ -84,6 +84,18 @@ describe('publication attachment binding', () => {
       batchId: undefined,
       receiptIds: undefined,
     })).not.toThrow();
+    expect(() => validateIssueAttachments({
+      ...input,
+      body: '<a href=https://github.com/octo/repo/blob/main/docs/attachments/guide.md>Guide</a>',
+      batchId: undefined,
+      receiptIds: undefined,
+    })).not.toThrow();
+    expect(() => validateIssueAttachments({
+      ...input,
+      body: '<a href="https://example.com/docs?copy=&copy;&bad=&#99999999;">Docs</a>',
+      batchId: undefined,
+      receiptIds: undefined,
+    })).not.toThrow();
   });
 
   it('preserves literal code examples without counting them as images', () => {
@@ -216,6 +228,36 @@ describe('publication attachment binding', () => {
     }],
     ['spoofed /blob/<sha>/attachments/ HTML img with &amp;raw=true', {
       body: `<img src="https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png?foo=1&amp;raw=true">`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['HTML img with decimal entity obfuscation &#97;ttachments', {
+      body: `<img src="https://github.com/octo/repo/raw/${sha}/&#97;ttachments/${artifactUuid}.png">`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['HTML img with hex entity obfuscation &#x61;ttachments', {
+      body: `<img src="https://github.com/octo/repo/raw/${sha}/&#x61;ttachments/${artifactUuid}.png">`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['HTML img with hex query entity obfuscation &#x3f;raw=true', {
+      body: `<img src="https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png&#x3f;raw=true">`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['HTML img with named entity obfuscation (&sol;, &quest;, &equals;)', {
+      body: `<img src="https://github.com/octo/repo&sol;blob&sol;${sha}&sol;attachments&sol;${artifactUuid}.png&quest;raw&equals;true&num;p">`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['HTML unquoted spoofed raw.githubusercontent.com img', {
+      body: '<img src=https://raw.githubusercontent.com/octo/repo/main/attachments/a.png>',
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['HTML unquoted spoofed relative img', {
+      body: '<img src=attachments/a.png>',
       batchId: undefined,
       receiptIds: undefined,
     }],

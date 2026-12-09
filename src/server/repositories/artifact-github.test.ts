@@ -2375,4 +2375,191 @@ describe('artifact-github', () => {
     await expect(reused.service.ensureBranch(alice, 'conn-1', { requestId: 'reused-init-id' }))
       .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED', existingId: foreignInit.id });
   });
+
+  it('final-review #1: post-POST /git/refs verification 403/409/422 marks init_branch uncertain (not in_flight) and branch needs_recovery', async () => {
+    for (const status of [403, 409, 422] as const) {
+      const f = createFixture();
+      let getRefCalls = 0;
+      f.hooks.onGetRef = () => {
+        getRefCalls += 1;
+        // First GET /git/ref checks whether branch already exists (returns 404).
+        // Second GET /git/ref is the post-POST verification read-back -> fail with 403/409/422.
+        if (getRefCalls === 2) {
+          return Response.json({ message: `Post-create read-back ${status}` }, { status });
+        }
+        return undefined;
+      };
+
+      const requestId = `init-post-verify-${status}`;
+      const result = await f.service.ensureBranch(alice, 'conn-1', { requestId });
+      expect(result).toMatchObject({
+        state: 'needs_recovery',
+        reasonCode: 'PROVISIONING_UNCERTAIN',
+      });
+      expect(f.branches.get('conn-1')).toMatchObject({
+        state: 'needs_recovery',
+        reasonCode: 'PROVISIONING_UNCERTAIN',
+      });
+
+      const initEffect = f.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', requestId)!;
+      expect(initEffect.state).toBe('uncertain');
+      expect(initEffect.evidence?.providerRef).toBe(ARTIFACT_CANDIDATE_REF);
+      expect(initEffect.evidence?.commitSha).toBe(f.refs.get(branchName));
+    }
+  });
+
+  it('final-review #2: recheckEffect clears false-positive EXTERNAL_COMMITS_DETECTED drift after timed-out PATCH + inspectBranch, without clearing foreign or mismatched drift', async () => {
+    // Non-candidate path: PATCH lands on GitHub (C0 -> C1) then times out -> inspectBranch marks drifted -> recheckEffect restores ready at C1
+    const f = createFixture();
+    const initial = await f.service.ensureBranch(alice, 'conn-1');
+    const c0 = initial.lastFactoryCommitSha!;
+    const path1 = 'attachments/11111111-1111-1111-1111-111111111111.png';
+    let c1 = '';
+    f.hooks.onPatchRef = (b, body) => {
+      c1 = String(body['sha']);
+      f.refs.set(b, c1);
+      f.setEtag('W/"etag-c1"');
+      return new Response('gateway timeout', { status: 504 });
+    };
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-drift',
+      namespace: 'attachments',
+      requestId: 'req-timeout-drift',
+      repositoryPath: path1,
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add shot before timeout',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    f.hooks.onPatchRef = undefined;
+
+    const eff = f.effects.findByKey('alice', 'conn-1', 'batch-drift', 'put_artifact', 'req-timeout-drift')!;
+    expect(eff.state).toBe('uncertain');
+    expect(f.branches.get('conn-1')?.lastFactoryCommitSha).toBe(c0);
+
+    const driftedStatus = await f.service.inspectBranch(alice, 'conn-1');
+    expect(driftedStatus).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      lastFactoryCommitSha: c0,
+      observedHeadSha: c1,
+    });
+
+    const rechecked = await f.service.recheckEffect(alice, 'conn-1', eff.id);
+    expect(rechecked.effect.state).toBe('confirmed');
+    expect(rechecked.effect.commitSha).toBe(c1);
+    expect(f.branches.get('conn-1')).toMatchObject({
+      state: 'ready',
+      reasonCode: null,
+      lastFactoryCommitSha: c1,
+      observedHeadSha: c1,
+    });
+
+    // Candidate path (ARTIFACT_CANDIDATE_REF): PATCH returns 200, read-back fails -> inspectBranch marks drifted -> recheckEffect restores ready
+    const cand = createFixture();
+    await cand.service.ensureBranch(alice, 'conn-1');
+    let failBlobOnce = true;
+    cand.hooks.onGetBlob = () => {
+      if (failBlobOnce) {
+        failBlobOnce = false;
+        return new Response('err', { status: 502 });
+      }
+      return undefined;
+    };
+    await expect(cand.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-cand-drift',
+      namespace: 'attachments',
+      requestId: 'req-cand-drift',
+      repositoryPath: path1,
+      displayName: 'cand.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add cand',
+    })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    const candEff = cand.effects.findByKey('alice', 'conn-1', 'batch-cand-drift', 'put_artifact', 'req-cand-drift')!;
+    expect(candEff.evidence?.providerRef).toBe(ARTIFACT_CANDIDATE_REF);
+    const candHead = cand.refs.get(branchName)!;
+
+    expect(await cand.service.inspectBranch(alice, 'conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: candHead,
+    });
+
+    const recheckedCand = await cand.service.recheckEffect(alice, 'conn-1', candEff.id);
+    expect(recheckedCand.effect.state).toBe('confirmed');
+    expect(cand.branches.get('conn-1')).toMatchObject({
+      state: 'ready',
+      reasonCode: null,
+      lastFactoryCommitSha: candHead,
+      observedHeadSha: candHead,
+    });
+
+    // Guard: must NOT clear FOREIGN_BRANCH_CONTENT or EXTERNAL_COMMITS_DETECTED with a different observedHeadSha
+    const guarded = createFixture();
+    await guarded.service.ensureBranch(alice, 'conn-1');
+    let failGuardBlob = true;
+    guarded.hooks.onGetBlob = () => {
+      if (failGuardBlob) {
+        failGuardBlob = false;
+        return new Response('err', { status: 502 });
+      }
+      return undefined;
+    };
+    await expect(guarded.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-guard',
+      namespace: 'attachments',
+      requestId: 'req-guard-foreign',
+      repositoryPath: path1,
+      displayName: 'g.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add g',
+    })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    const guardHead = guarded.refs.get(branchName)!;
+    const guardEff = guarded.effects.findByKey('alice', 'conn-1', 'batch-guard', 'put_artifact', 'req-guard-foreign')!;
+    guarded.branches.markDrifted('conn-1', {
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      observedHeadSha: guardHead,
+    });
+    await guarded.service.recheckEffect(alice, 'conn-1', guardEff.id);
+    expect(guarded.branches.get('conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+    });
+
+    // Mismatched observedHeadSha on EXTERNAL_COMMITS_DETECTED must remain drifted
+    const mismatch = createFixture();
+    await mismatch.service.ensureBranch(alice, 'conn-1');
+    let failMisBlob = true;
+    mismatch.hooks.onGetBlob = () => {
+      if (failMisBlob) {
+        failMisBlob = false;
+        return new Response('err', { status: 502 });
+      }
+      return undefined;
+    };
+    await expect(mismatch.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-mis',
+      namespace: 'attachments',
+      requestId: 'req-guard-mismatch',
+      repositoryPath: path1,
+      displayName: 'm.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add m',
+    })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    const misEff = mismatch.effects.findByKey('alice', 'conn-1', 'batch-mis', 'put_artifact', 'req-guard-mismatch')!;
+    const otherObserved = fakeSha('some-other-head');
+    mismatch.branches.markDrifted('conn-1', {
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: otherObserved,
+    });
+    await mismatch.service.recheckEffect(alice, 'conn-1', misEff.id);
+    expect(mismatch.branches.get('conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: otherObserved,
+    });
+  });
 });

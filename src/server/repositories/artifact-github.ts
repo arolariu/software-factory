@@ -706,6 +706,7 @@ export function createArtifactGitHubService({
     initEffect = started;
     branches.markProvisioning(connection.id);
 
+    let verifying = false;
     try {
       const { blobSha, commitSha } = await createGitCommit(api, {
         bytes: manifestBytes,
@@ -719,6 +720,7 @@ export function createArtifactGitHubService({
         ref: `refs/heads/${branchName}`,
         sha: commitSha,
       });
+      verifying = true;
 
       effects.recordCandidate(initEffect.id, blobSha, commitSha);
 
@@ -748,6 +750,10 @@ export function createArtifactGitHubService({
       })!;
       return toStatus(ready);
     } catch (error) {
+      if (verifying) {
+        effects.uncertain(initEffect.id, evidence(null, branchName, 'provider_unavailable'));
+        return toStatus(branches.markNeedsRecovery(connection.id, 'PROVISIONING_UNCERTAIN')!);
+      }
       if (error instanceof BeforeDispatchFailure) {
         effects.fail(initEffect.id, evidence(null, branchName, 'provider_unavailable'));
         branches.markNeedsRecovery(connection.id, 'PROVISIONING_UNCERTAIN');
@@ -910,6 +916,27 @@ export function createArtifactGitHubService({
     })!);
   }
 
+  function advanceOrRecoverDriftedHead(
+    branch: ArtifactBranchRecord | undefined,
+    connectionId: string,
+    commitSha: string,
+    etag: string | null,
+  ): void {
+    if (
+      branch?.state === 'drifted'
+      && branch.reasonCode === 'EXTERNAL_COMMITS_DETECTED'
+      && branch.observedHeadSha === commitSha
+    ) {
+      branches.markReady(connectionId, {
+        lastFactoryCommitSha: commitSha,
+        observedHeadSha: commitSha,
+        etag,
+      });
+    } else {
+      branches.advanceFactoryHead(connectionId, { commitSha, etag });
+    }
+  }
+
   async function reconcileEffectLocked(
     effect: ArtifactEffect,
     connection: RepositoryAccess,
@@ -937,10 +964,8 @@ export function createArtifactGitHubService({
         const confirmed = effects.confirm(effect.id, found)!;
         const remote = await api.ref(effect.branchName);
         if (remote && remote !== 'not_modified' && remote.sha === candidate.commitSha) {
-          branches.advanceFactoryHead(connection.id, {
-            commitSha: candidate.commitSha,
-            etag: normalizeEtag(remote.etag),
-          });
+          const branch = branches.getForUser(connection.id, requester.id);
+          advanceOrRecoverDriftedHead(branch, connection.id, candidate.commitSha, normalizeEtag(remote.etag));
         }
         return confirmed;
       }
@@ -985,7 +1010,7 @@ export function createArtifactGitHubService({
       const confirmed = effects.confirm(effect.id, found)!;
       if (branch.lastFactoryCommitSha !== null) {
         if (parents === null || (parents.length === 1 && parents[0] === branch.lastFactoryCommitSha)) {
-          branches.advanceFactoryHead(connection.id, { commitSha: remote.sha, etag });
+          advanceOrRecoverDriftedHead(branch, connection.id, remote.sha, etag);
         } else {
           branches.markDrifted(connection.id, {
             reasonCode: 'EXTERNAL_COMMITS_DETECTED',

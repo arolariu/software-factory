@@ -28,6 +28,30 @@ const artifactBranchAttachmentPattern = new RegExp(`/${ARTIFACT_BRANCH_PREFIX}[^
 const schemeOrProtocolRelative = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/;
 const relativeAttachmentPattern = new RegExp(`(?:^|/)${ATTACHMENT_DIRECTORY}/`);
 const markdownEscapePattern = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
+const htmlAttributePrefixPattern = /^[a-z][a-z0-9_-]*=/i;
+const htmlNamedEntities: Record<string, string> = {
+  amp: '&',
+  sol: '/',
+  bsol: '\\',
+  colon: ':',
+  quest: '?',
+  equals: '=',
+  num: '#',
+  period: '.',
+};
+
+function decodeHtmlEntities(text: string): string {
+  return text.replace(
+    /&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi,
+    (match, dec?: string, hex?: string, named?: string) => {
+      if (dec !== undefined || hex !== undefined) {
+        const codePoint = parseInt((dec ?? hex)!, dec !== undefined ? 10 : 16);
+        return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
+      }
+      return htmlNamedEntities[named!.toLowerCase()] ?? match;
+    },
+  );
+}
 
 function decodePercentEscapes(text: string): string {
   let decoded = text;
@@ -96,7 +120,8 @@ function validateBodyUrls(body: string, urls: Set<string>): void {
         }
       }
       const tag = text.slice(start, end + 1);
-      const hasReservedPath = tag.split(/[\s"'<>`,]+/).some(reservedDestination);
+      const hasReservedPath = tag.split(/[\s"'<>`,]+/).some((part) =>
+        reservedDestination(decodeHtmlEntities(part.replace(htmlAttributePrefixPattern, ''))));
       if (hasReservedPath && (end === text.length || /\b(?:src|srcset|href)\s*=/i.test(tag))) invalid();
       cursor = end + 1;
     }
