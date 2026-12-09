@@ -155,24 +155,14 @@ fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
 }
 
 fn leader_exited(process: libc::pid_t) -> io::Result<bool> {
-    let process = libc::id_t::try_from(process).map_err(io::Error::other)?;
-    let mut information: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    // WNOWAIT observes exit without releasing the PID that pins the private PGID.
     loop {
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                process,
-                &mut information,
-                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-            )
-        };
+        let mut status = 0;
+        let result = unsafe { libc::waitpid(process, &mut status, libc::WNOHANG | libc::WNOWAIT) };
+        if result > 0 {
+            return Ok(true);
+        }
         if result == 0 {
-            return Ok(information.si_signo == libc::SIGCHLD
-                && matches!(
-                    information.si_code,
-                    libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
-                ));
+            return Ok(false);
         }
         let error = io::Error::last_os_error();
         if error.kind() == io::ErrorKind::Interrupted {

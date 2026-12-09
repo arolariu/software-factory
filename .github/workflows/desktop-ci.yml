@@ -108,6 +108,8 @@ jobs:
           export FACTORY_TEST_DESKTOP_STAGE="$GITHUB_WORKSPACE/src-tauri/target/desktop-resources"
           if [[ $RUNNER_OS == Linux ]]; then
             dbus-run-session -- bash -c '
+              export XDG_RUNTIME_DIR="$RUNNER_TEMP/factory-keyring-runtime"
+              install -d -m 700 "$XDG_RUNTIME_DIR"
               eval "$(gnome-keyring-daemon --start --components=secrets)"
               printf "\n" | gnome-keyring-daemon --unlock
               exec cargo test \
