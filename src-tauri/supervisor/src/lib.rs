@@ -95,10 +95,14 @@ impl Sidecar {
         let mut frame = Zeroizing::new([0_u8; 64]);
         frame[..32].copy_from_slice(started.token.as_slice());
         frame[32..].copy_from_slice(key.as_slice());
-        input.write_all(frame.as_slice())?;
+        input
+            .write_all(frame.as_slice())
+            .map_err(|error| startup_error("startup frame", error))?;
         drop(frame);
         drop(key);
-        started.port = started.wait_for_readiness(&mut output)?;
+        started.port = started
+            .wait_for_readiness(&mut output)
+            .map_err(|error| startup_error("readiness", error))?;
         started.guardian_closed = watch_guardian_output(output);
         Ok(started)
     }
