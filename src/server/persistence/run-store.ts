@@ -99,14 +99,7 @@ export type InsightsMaterial = {
   costs: RunCostCheckpoint[];
 };
 
-export const insightsMaterialSql = `
-  WITH selected AS MATERIALIZED (
-    SELECT DISTINCT s.run_id FROM run_sessions s INDEXED BY run_sessions_insights_window
-    JOIN runs r ON r.id=s.run_id
-    WHERE coalesce(s.observed_at,s.updated_at)>=@start AND coalesce(s.observed_at,s.updated_at)<=@end
-      AND r.requester_id=@requesterId AND (@repoId IS NULL OR r.repo_id=@repoId)
-      AND r.connection_id IN (SELECT value FROM json_each(@connectionIds))
-  )
+export const insightsMaterialSql = (repoFilter: boolean) => `
   SELECT s.*, r.repo_id AS insight_repo_id, r.connection_id AS insight_connection_id,
     r.repo_owner AS insight_repo_owner, r.repo_name AS insight_repo_name, r.work_item_key AS insight_work_item_key,
     r.title AS insight_title, r.issue_url AS insight_issue_url, r.state AS insight_state, r.updated_at AS insight_updated_at,
@@ -115,16 +108,28 @@ export const insightsMaterialSql = `
       'ai_credits',c.ai_credits,'premium_requests',c.premium_requests,'source_ai_credits',c.source_ai_credits,
       'source_premium_requests',c.source_premium_requests,'observation_marker',c.observation_marker,
       'created_at',c.created_at,'updated_at',c.updated_at) END AS insight_cost
-  FROM selected
-  JOIN runs r ON r.id=selected.run_id
-  JOIN run_sessions s ON s.run_id=r.id
-  LEFT JOIN run_cost_checkpoints c ON c.run_id=s.run_id AND c.run_session_id=s.id
-  ORDER BY r.id,s.created_at,s.rowid,c.observation_marker,c.created_at,c.stage,c.source,c.source_id`;
+  FROM runs r INDEXED BY runs_insights_scope
+  CROSS JOIN run_sessions s INDEXED BY run_sessions_insights_order
+  LEFT JOIN run_cost_checkpoints c INDEXED BY run_cost_checkpoints_by_session ON c.run_id=s.run_id AND c.run_session_id=s.id
+  WHERE r.requester_id=@requesterId AND r.connection_id IN (SELECT value FROM json_each(@connectionIds))
+    ${repoFilter ? 'AND r.repo_id=@repoId' : ''}
+    AND s.run_id=r.id
+    -- Keep the window probe on the run, before joining its full history.
+    AND EXISTS (SELECT 1 FROM run_sessions candidate INDEXED BY run_sessions_insights_scope
+      WHERE candidate.run_id=r.id AND coalesce(candidate.observed_at,candidate.updated_at)>=@start
+        AND coalesce(candidate.observed_at,candidate.updated_at)<=@end LIMIT 1 OFFSET 0)
+  ORDER BY r.connection_id,r.repo_id,r.id`;
 
 type InsightsRow = SessionRow & {
   insight_repo_id: string; insight_connection_id: string; insight_repo_owner: string; insight_repo_name: string;
   insight_work_item_key: string; insight_title: string; insight_issue_url: string; insight_state: RunState;
   insight_updated_at: number; insight_cost: string | null;
+};
+const orderedInsightsMaterial = (material: InsightsMaterial): InsightsMaterial => {
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  material.costs.sort((a, b) => a.observationMarker - b.observationMarker || a.createdAt - b.createdAt ||
+    compare(a.stage, b.stage) || compare(a.source, b.source) || compare(a.sourceId, b.sourceId));
+  return material;
 };
 
 const nonterminal = "state NOT IN ('completed','rejected','stopped','failed')";
@@ -213,9 +218,9 @@ const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
 // resume_state: entering a blocked state remembers the state to return to, and leaving one forgets it.
 export function createRunStore(db: SQLite.Database, now: () => number = Date.now) {
-  const insightsRows = db.prepare<{
-    requesterId: string; connectionIds: string; repoId: string | null; start: number; end: number;
-  }, InsightsRow>(insightsMaterialSql);
+  const insightsRows = [false, true].map((repoFilter) => db.prepare<{
+    requesterId: string; connectionIds: string; repoId?: string; start: number; end: number;
+  }, InsightsRow>(insightsMaterialSql(repoFilter)));
   const requestRow = db.prepare<[string, string], { kind: RequestKind; fingerprint: string; run_id: string; operation_id: string }>(
     'SELECT kind,fingerprint,run_id,operation_id FROM run_requests WHERE requester_id=? AND request_id=?');
   const insertRequest = db.prepare(`INSERT INTO run_requests (requester_id,request_id,kind,fingerprint,run_id,operation_id,created_at)
@@ -586,9 +591,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       if (scope.connectionIds.length === 0) return;
       let material: InsightsMaterial | undefined;
       let sessionId: string | undefined;
-      for (const row of insightsRows.iterate({ ...scope, repoId: scope.repoId ?? null, connectionIds: JSON.stringify(scope.connectionIds) })) {
+      for (const row of insightsRows[scope.repoId === undefined ? 0 : 1]!.iterate({ ...scope, connectionIds: JSON.stringify(scope.connectionIds) })) {
         if (material?.run.id !== row.run_id) {
-          if (material) yield material;
+          if (material) yield orderedInsightsMaterial(material);
           material = {
             run: {
               id: row.run_id, repoId: row.insight_repo_id, connectionId: row.insight_connection_id,
@@ -605,7 +610,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         }
         if (row.insight_cost !== null) material.costs.push(toCostCheckpoint(JSON.parse(row.insight_cost) as CostCheckpointRow));
       }
-      if (material) yield material;
+      if (material) yield orderedInsightsMaterial(material);
     },
     activeRunForIssue(repoId: string, workItemKey: string): RunRecord | undefined {
       const row = activeForIssue.get(repoId, workItemKey);

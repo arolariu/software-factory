@@ -69,6 +69,7 @@ src/server/persistence/**
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/20261206085000-runs-conflict-attempts.sql
 !src/server/persistence/20261208140000-runs-insights-window.sql
+!src/server/persistence/20261209083000-runs-insights-scope.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/

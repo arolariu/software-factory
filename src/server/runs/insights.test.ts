@@ -173,25 +173,41 @@ it('uses SDK fallback and normalizes unsupported attribution without inventing c
   } finally { db.close(); }
 });
 
-it('bounds candidate reads by window and joins sessions and checkpoints through indexes on a large fixture', () => {
+it('bounds candidate reads by scope and streams long run histories without a global sort', () => {
   const { db, store, session, cost } = fixture();
   try {
+    db.exec("INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url) " +
+      "VALUES ('other-repo','github','github.com','5','8','https://github.com/org/other')");
     db.transaction(() => {
       for (let i = 1; i <= 2500; i++) {
-        const run = store.createRun(runInput(i));
-        session(run, `s${i}`, { observed: i <= 10 ? now : start - 1 });
-        cost(run, `s${i}`);
+        const patch = i <= 100 ? {} : i <= 900 ? { repoId: 'other-repo' }
+          : i <= 1700 ? { requesterId: 'other' } : { connectionId: 'not-allowed' };
+        const run = store.createRun(runInput(i, patch));
+        for (let j = 0; j < (i <= 100 ? 12 : 1); j++) {
+          session(run, `s${i}-${j}`, { observed: j === 0 ? now : start - 1 });
+          cost(run, `s${i}-${j}`);
+        }
       }
     })();
-    const plan = db.prepare(`EXPLAIN QUERY PLAN ${insightsMaterialSql}`).all({
-      requesterId: 'owner', connectionIds: '["connection"]', repoId: null, start, end: now,
-    }) as { detail: string }[];
-    expect(plan.map(({ detail }) => detail)).toEqual(expect.arrayContaining([
-      expect.stringMatching(/SEARCH s USING (COVERING )?INDEX run_sessions_insights_window/),
-      expect.stringMatching(/SEARCH s USING INDEX run_session_run_identity/),
-      expect.stringMatching(/SEARCH c USING INDEX run_cost_checkpoints_by_session \(run_id=\? AND run_session_id=\?\)/),
-    ]));
-    expect(summarizeInsights(store, scope).totals).toMatchObject({ runs: 10, credits: 100 });
+    for (const repoFilter of [false, true]) {
+      const plan = db.prepare(`EXPLAIN QUERY PLAN ${insightsMaterialSql(repoFilter)}`).all({
+        requesterId: 'owner', connectionIds: '["connection"]', ...(repoFilter && { repoId: 'repo' }), start, end: now,
+      }) as { detail: string }[];
+      const details = plan.map(({ detail }) => detail);
+      expect(details).toEqual(expect.arrayContaining([
+        expect.stringMatching(repoFilter
+          ? /SEARCH r USING INDEX runs_insights_scope \(requester_id=\? AND connection_id=\? AND repo_id=\?\)/
+          : /SEARCH r USING INDEX runs_insights_scope \(requester_id=\? AND connection_id=\?\)/),
+        expect.stringMatching(/SEARCH candidate USING COVERING INDEX run_sessions_insights_scope/),
+        expect.stringMatching(/SEARCH s USING INDEX run_sessions_insights_order/),
+        expect.stringMatching(/SEARCH c USING INDEX run_cost_checkpoints_by_session \(run_id=\? AND run_session_id=\?\)/),
+      ]));
+      expect(details.findIndex((detail) => detail.includes('SEARCH candidate')))
+        .toBeLessThan(details.findIndex((detail) => detail.includes('SEARCH s USING')));
+      expect(details.some((detail) => detail.includes('TEMP B-TREE'))).toBe(false);
+    }
+    expect(summarizeInsights(store, { ...scope, repoId: 'repo' }).totals).toMatchObject({ runs: 100, credits: 1000 });
+    expect(summarizeInsights(store, scope).totals).toMatchObject({ runs: 900, credits: 9000 });
   } finally { db.close(); }
 });
 
