@@ -26,6 +26,10 @@ mod readiness;
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 
+fn startup_error(stage: &'static str, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("Desktop {stage} failed: {error}"))
+}
+
 pub struct Sidecar {
     child: OwnedChild,
     control: Option<std::process::ChildStdin>,
@@ -42,10 +46,14 @@ impl Sidecar {
         data_dir: &Path,
         github_client_id: Option<&str>,
     ) -> io::Result<Self> {
-        let data_dir = std::fs::canonicalize(data_dir)?;
-        let lock = InstanceLock::acquire(&data_dir)?;
-        let runtime = RuntimePaths::resolve(stage)?;
-        let key = factory_desktop_vault_key::load_or_initialize(&data_dir)?;
+        let data_dir = std::fs::canonicalize(data_dir)
+            .map_err(|error| startup_error("data directory", error))?;
+        let lock = InstanceLock::acquire(&data_dir)
+            .map_err(|error| startup_error("instance lock", error))?;
+        let runtime =
+            RuntimePaths::resolve(stage).map_err(|error| startup_error("runtime paths", error))?;
+        let key = factory_desktop_vault_key::load_or_initialize(&data_dir)
+            .map_err(|error| startup_error("vault key", error))?;
         let mut token = Zeroizing::new([0_u8; 32]);
         getrandom::fill(token.as_mut_slice())
             .map_err(|_| io::Error::other("Could not generate the desktop channel token."))?;
@@ -66,7 +74,8 @@ impl Sidecar {
         if let Some(client_id) = github_client_id {
             command.arg(client_id);
         }
-        let mut child = OwnedChild::spawn(&mut command)?;
+        let mut child = OwnedChild::spawn(&mut command)
+            .map_err(|error| startup_error("guardian launch", error))?;
         let control = child.take_stdin();
         let output = child.take_stdout();
         let mut started = Self {

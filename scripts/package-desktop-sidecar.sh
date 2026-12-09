@@ -231,6 +231,11 @@ for directory in "$stage/node_modules/@koromix"/koffi-*; do
   [[ $(basename -- "$directory") == "${koffi_package#@koromix/}" ]] ||
     rm -rf -- "$directory"
 done
+for directory in "$stage/node_modules/$koffi_package"/*; do
+  [[ -d $directory ]] || continue
+  [[ $(basename -- "$directory") == "$koffi_abi" ]] ||
+    rm -rf -- "$directory"
+done
 
 rustc_binary=$(rustup which --toolchain "$rust_toolchain" rustc)
 cargo_binary=$(rustup which --toolchain "$rust_toolchain" cargo)
