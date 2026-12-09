@@ -101,6 +101,7 @@ fn declares_exact_cross_platform_bundle_targets() {
 fn msi_template_renders_component_registry_keys() {
     let template = include_str!("../windows/msi-per-user.wxs");
     assert!(!template.contains(r#"Software\{{manufacturer}}\{{product_name}}"#));
+    assert!(!template.contains(r#"{{product_name}}\\Components"#));
 }
 
 fn url(value: &str) -> Url {

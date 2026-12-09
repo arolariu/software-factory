@@ -116,6 +116,14 @@ jobs:
                 -- \
                 --ignored
             '
+          elif [[ $RUNNER_OS == macOS ]]; then
+            bash scripts/desktop-test-macos-keyring.sh \
+              cargo test \
+                --locked \
+                --manifest-path src-tauri/Cargo.toml \
+                -p factory-desktop-supervisor \
+                -- \
+                --ignored
           else
             cargo test \
               --locked \

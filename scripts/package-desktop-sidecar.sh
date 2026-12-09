@@ -303,9 +303,16 @@ fi
   cd "$repo"
   "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" build \
     "${tauri_args[@]}" \
+    --ci \
+    --no-sign \
+    --no-bundle
+  "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" bundle \
+    "${tauri_args[@]}" \
     --bundles "$bundle" \
     --ci \
-    --no-sign
+    --verbose \
+    --no-sign \
+    --no-binary-patching
 )
 
 bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"

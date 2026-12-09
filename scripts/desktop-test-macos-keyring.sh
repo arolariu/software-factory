@@ -45,11 +45,15 @@ security list-keychains -d user -s "$keychain" >/dev/null
 security default-keychain -d user -s "$keychain" >/dev/null
 
 cd "$repo"
-cargo test \
-  --locked \
-  --manifest-path src-tauri/Cargo.toml \
-  -p factory-desktop-vault-key \
-  native_keyring_creates_reloads_and_cleans_up \
-  -- \
-  --ignored \
-  --nocapture
+if (($#)); then
+  "$@"
+else
+  cargo test \
+    --locked \
+    --manifest-path src-tauri/Cargo.toml \
+    -p factory-desktop-vault-key \
+    native_keyring_creates_reloads_and_cleans_up \
+    -- \
+    --ignored \
+    --nocapture
+fi
