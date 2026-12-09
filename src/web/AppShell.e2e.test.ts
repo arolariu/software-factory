@@ -178,6 +178,17 @@ test('publishes the composer through real factory routes and a mocked private Gi
           if (files.get(path) === url.searchParams.get('ref')) return Response.json({ type: 'file', sha: blob });
           return new Response('', { status: 404 });
         }
+        if (url.pathname.startsWith('/repos/me/disposable/git/commits/') && method === 'GET') {
+          const cSha = url.pathname.slice('/repos/me/disposable/git/commits/'.length);
+          return Response.json({ sha: cSha, tree: { sha: 'd'.repeat(40) }, parents: [] });
+        }
+        if (url.pathname === `/repos/me/disposable/git/trees/${'d'.repeat(40)}` && method === 'GET') {
+          return Response.json({
+            sha: 'd'.repeat(40),
+            truncated: false,
+            tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }],
+          });
+        }
         if (url.pathname === `/repos/me/disposable/git/blobs/${manifestBlobSha}`) {
           return Response.json({ sha: manifestBlobSha, size: manifestBytes.length, encoding: 'base64', content: manifestBytes.toString('base64') });
         }
