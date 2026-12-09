@@ -24,10 +24,10 @@ ADR 0010 accepts exactly three runtimes behind one contract. The issue is the so
 1. The portal MUST add an `information` page and rail id through the existing route registry and MUST use `/information` as its canonical, repository-unscoped route.
 2. The Information entry MUST be the first entry in the Factory group, immediately before Skills, and MUST use the shared rail anchor and icon rendering so active state, focus, narrow-screen behavior, and labels stay consistent.
 3. Runtime copy MUST be local, typed static data containing exactly three entries: GitHub-managed, Factory-managed, and BYOC. A presentational Svelte component MUST render that data into semantic sections and a comparison.
-4. The page MUST contain no editable field, selection control, mutation button, backend store, event handler that changes product state, or fetch/API code. Shell-level platform reads may continue because the shell is shared, but the Information component itself makes no network request.
+4. The page MUST contain no editable field, runtime-selection control, mutation button, backend store, event handler that changes product state, or fetch/API code. Read-only disclosure buttons and local presentation state are permitted by the 2026-12-09 amendment. Shell-level platform reads may continue because the shell is shared, but the Information component itself makes no network request.
 5. Runtime wording MUST use the facts and terms supplied by issue #44. It MUST NOT invent a task-size recommendation where the issue gives none, and it MUST NOT turn the page into runtime selection or configuration UI.
 6. Styles MUST use the portal's existing design tokens, borders, surfaces, typography, spacing, focus rule, and responsive conventions. The page MUST NOT require a new component library, i18n framework, theme system, or backend route.
-7. Focused tests MUST protect the complete rail order, route and active state, all three runtime names and required comparison dimensions, semantic content, and the absence of controls or page-level requests.
+7. Focused tests MUST protect the complete rail order, route and active state, all three runtime names and required comparison dimensions, semantic content, the read-only disclosure behavior, and the absence of runtime selection or page-level requests.
 
 ## Considered options
 
@@ -64,6 +64,12 @@ flowchart TD
 ## Amendments
 
 - 2026-12-04: Initial proposed decision for issue #44.
+- 2026-12-09: The Information page may use local native buttons and
+  presentation-only state to disclose one field-report record and keep one
+  accordion section open. These controls MUST NOT select a runtime for a run,
+  mutate product state, navigate away or make a network request. The original
+  issue #44 runtime facts, comparison dimensions and no-runtime behavior remain
+  authoritative.
 
 ## References
 
