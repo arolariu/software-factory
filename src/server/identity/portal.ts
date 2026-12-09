@@ -383,8 +383,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       linkedPr: null,
       launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     });
-    // Kick off a background sync so the local snapshot picks up the newly created work item immediately.
-    void Promise.resolve().then(() => repositories.sync(requester, connectionId)).catch(() => {});
+    // Kick off a read-only background sync so the local snapshot picks up the newly created work item immediately.
+    void Promise.resolve().then(() => repositories.sync(requester, connectionId, { provisionArtifactBranch: false })).catch(() => {});
     const description = raw.body === undefined ? body ?? '' : raw.body ?? '';
     return { issue, description: { format: 'markdown', content: description } };
   }
@@ -596,6 +596,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   } satisfies PortalOptions;
   return {
     portal, identity, transport, initializeArtifactBranch,
+    syncConnectionReadOnly(requester: Requester, connectionId: string) {
+      const result = repositories.sync(requester, connectionId, { provisionArtifactBranch: false });
+      documentation.invalidate(connectionId);
+      return result;
+    },
     start() {
       if (timer || worker.signal.aborted) return;
       repositories.recoverInterrupted();

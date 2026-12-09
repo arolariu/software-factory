@@ -863,3 +863,55 @@ it('runs read-only inspect on automatic sync only when a branch row exists, and 
   expect(inspect).toHaveBeenLastCalledWith(requester, 'conn');
   expect(ensure).toHaveBeenCalledTimes(1);
 });
+
+it('persists explicit artifact-branch provisioning intent across restart recovery and keeps issue-update/automatic syncs read-only', async () => {
+  const inspect = vi.fn(async () => undefined);
+  const ensure = vi.fn(async () => undefined);
+  const updateWorkItem = vi.fn(async () => ({ ...row('1'), title: 'Updated', revision: 'rev-2' }));
+  const editWorkItem = vi.fn(async () => ({
+    available: true as const, revision: 'rev-1',
+    fields: [{ name: 'title' as const, required: true, generation: 'available' as const, value: 'Old' }],
+  }));
+  const makeApi = () => createRepositoryService({
+    db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync: { enabled: true, cooldownMs: 1 },
+    access: { resolve, readGrant, verify, deny, recordVerification },
+    provider: () => ({
+      issues, pullRequests, issue, editWorkItem, updateWorkItem,
+      normalizeWorkItemChanges: (changes) => changes,
+      findUpdatedWorkItem: async () => null,
+    }),
+    artifactBranchHooks: { inspect, ensure },
+  });
+
+  // 1. Sync queued by updateIssue (no artifact_branches row) must NOT call ensure.
+  const api1 = makeApi();
+  await api1.updateIssue(requester, 'conn', '1', {
+    requestId: 'upd-1', expectedRevision: 'rev-1', changes: { title: 'Updated' },
+  });
+  expect(await api1.runNextOperation()).toBe(true);
+  expect(ensure).not.toHaveBeenCalled();
+  expect(inspect).not.toHaveBeenCalled();
+
+  // 2. Automatic sync interrupted while running and recovered in a fresh process must stay read-only (no ensure).
+  db.prepare("UPDATE repository_sources SET revision=NULL, fetched_at=NULL, failed=1 WHERE connection_id='conn' AND source='work_items'").run();
+  expect(api1.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
+  await new Promise<void>((resolveTick) => setTimeout(resolveTick, 0));
+  db.prepare("UPDATE repository_sync SET state='running' WHERE state='queued'").run();
+
+  const api2 = makeApi();
+  api2.recoverInterrupted();
+  expect(await api2.runNextOperation()).toBe(true);
+  expect(ensure).not.toHaveBeenCalled();
+  expect(inspect).not.toHaveBeenCalled();
+
+  // 3. Explicit owner Sync upgrades a queued read-only job and preserves provisioning intent across restart recovery.
+  const bg = api2.sync(requester, 'conn', { provisionArtifactBranch: false });
+  const upgraded = api2.sync(requester, 'conn');
+  expect(upgraded.operationId).toBe(bg.operationId);
+  db.prepare("UPDATE repository_sync SET state='running' WHERE id=?").run(upgraded.operationId);
+
+  const api3 = makeApi();
+  api3.recoverInterrupted();
+  expect(await api3.runNextOperation()).toBe(true);
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(requester, 'conn');
+});

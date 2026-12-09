@@ -138,3 +138,6 @@ CREATE TABLE artifact_effects (
 
 CREATE INDEX artifact_effects_unsettled
   ON artifact_effects(connection_id, state) WHERE state IN ('in_flight', 'uncertain');
+
+ALTER TABLE repository_sync ADD COLUMN provision_artifact_branch INTEGER NOT NULL DEFAULT 0
+  CHECK (provision_artifact_branch IN (0, 1));

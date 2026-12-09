@@ -32,7 +32,7 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
 it('upgrades existing sessions without inventing model provenance', () => {
   const db = migrated();
   try {
-    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches');
+    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.exec('ALTER TABLE identities DROP COLUMN login');
     db.exec('DROP INDEX runs_insights_scope; DROP INDEX run_sessions_insights_scope; DROP INDEX run_sessions_insights_order');
     db.exec('DROP INDEX run_sessions_insights_window; DROP INDEX run_cost_checkpoints_by_session');
@@ -54,7 +54,7 @@ it('upgrades existing sessions without inventing model provenance', () => {
 it('upgrades the prior runs schema with the Insights window index', () => {
   const db = migrated();
   try {
-    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches');
+    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.exec('ALTER TABLE identities DROP COLUMN login');
     db.exec('DROP INDEX runs_insights_scope; DROP INDEX run_sessions_insights_scope; DROP INDEX run_sessions_insights_order');
     db.exec('DROP INDEX run_sessions_insights_window; DROP INDEX run_cost_checkpoints_by_session');
@@ -71,7 +71,7 @@ it('upgrades the prior runs schema with the Insights window index', () => {
 it('upgrades the Insights indexes for scoped streaming reads', () => {
   const db = migrated();
   try {
-    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches');
+    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.exec('ALTER TABLE identities DROP COLUMN login');
     db.exec('DROP INDEX runs_insights_scope; DROP INDEX run_sessions_insights_scope; DROP INDEX run_sessions_insights_order');
     db.pragma('user_version = 26');
@@ -92,7 +92,7 @@ it('migration 28 adds nullable login column to identities without altering exist
   try {
     db.exec("INSERT INTO users VALUES ('u1')");
     db.exec("INSERT INTO identities (id,user_id,provider,issuer,subject,display_name) VALUES ('i1','u1','github','portal:github.com','42','Alex Olariu')");
-    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches');
+    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.exec('ALTER TABLE identities DROP COLUMN login');
     db.pragma('user_version = 27');
     migrate(db);
@@ -108,7 +108,7 @@ it('migration 28 adds nullable login column to identities without altering exist
 it('migration 29 creates artifact_branches, artifact_effects, and the unsettled index', () => {
   const db = migrated();
   try {
-    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches');
+    db.exec('DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.pragma('user_version = 28');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
