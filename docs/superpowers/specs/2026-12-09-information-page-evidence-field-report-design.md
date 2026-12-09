@@ -1,7 +1,7 @@
 # Evidence field report for the Information page
 
-**Status:** Proposed for review  
-**Date:** 2026-12-09  
+**Status:** Proposed for review
+**Date:** 2026-12-09
 **Scope:** `src/web/information/`
 
 ## Intent
