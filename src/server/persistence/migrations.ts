@@ -34,6 +34,8 @@ const migrations: readonly Migration[] = [
   { version: 23, sql: readMigration('./20261206085000-runs-conflict-attempts.sql') },
   { version: 24, sql: readMigration('./20261207110000-management-visual-evidence.sql') },
   { version: 25, sql: readMigration('./20261207090000-repositories-issue-updates.sql') },
+  { version: 26, sql: readMigration('./20261208140000-runs-insights-window.sql') },
+  { version: 27, sql: readMigration('./20261209083000-runs-insights-scope.sql') },
 ];
 
 const requiredTables = [
@@ -56,6 +58,8 @@ const requiredIndexes = [
   'one_active_run_per_issue', 'runs_due', 'runs_by_connection', 'one_approved_revision', 'run_session_ids',
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
   'one_active_resolver', 'run_conflict_attempts_by_run', 'run_session_run_identity', 'run_cost_checkpoints_by_run',
+  'run_sessions_insights_window', 'run_cost_checkpoints_by_session',
+  'runs_insights_scope', 'run_sessions_insights_scope', 'run_sessions_insights_order',
   'repository_issue_updates_unsettled',
 ];
 

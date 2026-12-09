@@ -20,6 +20,8 @@ src/shared/api/**
 !src/shared/api/capability-schemas.ts
 !src/shared/api/capability-schemas.test.ts
 !src/shared/api/schemas.test.ts
+!src/shared/analytics.ts
+!src/shared/analytics.test.ts
 !src/shared/work-item-draft.ts
 !src/server/
 src/server/**
@@ -68,6 +70,8 @@ src/server/persistence/**
 !src/server/persistence/20261206085000-runs-conflict-attempts.sql
 !src/server/persistence/20261207090000-repositories-issue-updates.sql
 !src/server/persistence/20261207110000-management-visual-evidence.sql
+!src/server/persistence/20261208140000-runs-insights-window.sql
+!src/server/persistence/20261209083000-runs-insights-scope.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -224,6 +228,9 @@ src/server/runs/**
 !src/server/runs/models.test.ts
 !src/server/runs/usage.ts
 !src/server/runs/usage.test.ts
+!src/server/runs/insights.ts
+!src/server/runs/insights-reads.ts
+!src/server/runs/insights.test.ts
 !src/server/runs/costs.ts
 !src/server/runs/hydrate-costs.ts
 !src/server/runs/hydrate-costs.test.ts
@@ -458,6 +465,12 @@ src/web/information/**
 !src/web/information/runtime-information.ts
 !src/web/information/InformationPage.svelte
 !src/web/information/InformationPage.test.ts
+!src/web/jobs/
+src/web/jobs/**
+!src/web/jobs/jobs-model.ts
+!src/web/jobs/jobs-model.test.ts
+!src/web/jobs/JobsPage.svelte
+!src/web/jobs/JobsPage.test.ts
 !scripts/
 scripts/**
 !scripts/build-artifacts.sh

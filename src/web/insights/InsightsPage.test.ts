@@ -1,184 +1,591 @@
 import { mount, unmount } from 'svelte';
+import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
-import type { RunsOverview } from '../runs/control-room-client.js';
+import { page, userEvent } from 'vitest/browser';
+import { costBuckets } from '../../shared/analytics.js';
+import type { ApiDto } from '../../shared/api/schemas.js';
 import { shellContext } from '../shell/context.js';
 import InsightsPage from './InsightsPage.svelte';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
-
-beforeEach(() => {
-  target = document.createElement('div');
-  document.body.append(target);
-});
-
+beforeEach(() => { target = document.createElement('div'); document.body.append(target); });
 afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   target.remove();
 });
 
-const sampleRuns: RunsOverview = {
-  days: 7,
-  repositories: [{ id: 'r1', connectionId: 'c1', name: 'contoso/catalog-api', provider: 'github' }],
-  unchecked: [],
-  runs: [
-    {
-      runId: 'run-1', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api', workItemKey: '42',
-      title: 'Fix pagination', issueUrl: 'https://github.com/contoso/catalog-api/issues/42',
-      state: 'completed', workMode: 'github_managed', stage: 'done', attention: null, pendingItems: [],
-      pull: { number: 84, url: 'https://github.com/contoso/catalog-api/pull/84', status: 'merged' },
-      pieces: [], liveSessions: 0, plannerModel: 'claude-sonnet-5',
-      usage: { measured: 5.5, unmeasuredSessions: 0, premiumRequests: 1 },
-      hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
-      createdAt: '2026-12-02T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
-    },
+const aggregate = { runs: 2, measuredRuns: 1, sessions: 2, credits: 5.5, averageCreditsPerRun: 5.5,
+  premiumRequests: 1, unmeasuredRuns: 1, unmeasuredSessions: 1 };
+const summary: ApiDto<'insights'> = {
+  range: '7d',
+  repositories: [{ id: 'r1', connectionId: 'c1', name: 'catalog', provider: 'github' }],
+  unchecked: [{ id: 'r2', connectionId: 'c2', name: 'unchecked', provider: 'github' }],
+  totals: aggregate,
+  models: [{ model: 'Unknown', ...aggregate }, { model: 'model-a', ...aggregate }],
+  stages: [{ stage: 'unknown', ...aggregate }, { stage: 'review', ...aggregate }],
+  modelStages: [
+    { model: 'model-a', stage: 'review', ...aggregate },
+    { model: 'Unknown', stage: 'review', ...aggregate, runs: 7 },
+    { model: 'model-a', stage: 'unknown', ...aggregate, runs: 3 },
   ],
-  summary: {
-    runsInFlight: 0, activeSessions: 0, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null,
-    prsOpened: 1, prsMerged: 1, prsClosedUnmerged: 0,
-    credits: { measured: 5.5, unmeasuredSessions: 0, premiumRequests: 1 },
-    medianCreditsPerMergedPr: { value: 5.5, sampleSize: 1 },
-    dailyCredits: [{ date: '2026-12-03', credits: 5.5, unmeasuredSessions: 0, partial: true }],
-    dailyRunsInFlight: [{ date: '2026-12-03', count: 1 }],
-    models: [{ model: 'claude-sonnet-5', role: 'planner', source: 'chosen', credits: 5.5, sessions: 1, unmeasuredSessions: 0 }],
-    friction: { usedAllReviewRounds: 0, failedChecks: 1, agentQuestions: 0, planRevisionsRequested: 1, strayChanges: 0, retries: 0 },
-  },
+  costBuckets: costBuckets.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as ApiDto<'insights'>['costBuckets'],
 };
-
-const sampleStats = {
-  activeTasks: 1, completed: 4, stopped: 1, failed: 0, draftPrs: 2,
-  credits: { measured: 12.0, unmeasuredTasks: 1 },
-  repositories: [{
-    repoId: 'r1', name: 'contoso/catalog-api', activeTasks: 1, completed: 4, stopped: 1, failed: 0, draftPrs: 2,
-    credits: { measured: 12.0, unmeasuredTasks: 1 },
-  }],
-  unchecked: [],
-  weekly: [{ weekStart: '2026-11-30', completed: 4, credits: 12.0 }],
+const run: ApiDto<'insightsRuns'>['items'][number] = {
+  runId: 'run-1', repoId: 'r1', repoName: 'catalog', workItemKey: '42', title: 'Fix pagination',
+  issueUrl: 'https://github.com/example/repo/issues/42', state: 'completed', credits: 5.5,
+  premiumRequests: 1, unmeasuredSessions: 1, models: ['model-a'], stages: ['review'], updatedAt: '2026-12-03T10:00:00.000Z',
 };
+const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, credits: null,
+  averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 };
 
-it('combines runs analytics, charts, models, friction, repository outcomes, and weekly outcomes', async () => {
-  const withUnchecked: RunsOverview = {
-    ...sampleRuns,
-    unchecked: [{ id: 'r-u', connectionId: 'c-u', name: 'contoso/unchecked', provider: 'github' }],
-    summary: {
-      ...sampleRuns.summary,
-      models: [
-        ...sampleRuns.summary.models,
-        { model: 'gpt-5', role: 'implementer', source: 'provider', credits: null, sessions: 1, unmeasuredSessions: 1 },
-      ],
-    },
-  };
-  const statsMultiWeek = {
-    ...sampleStats,
-    weekly: [
-      { weekStart: '2026-12-07', completed: null, credits: null },
-      { weekStart: '2026-11-30', completed: 4, credits: 12.0 },
-    ],
-  };
+function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
+function params(url: string) { return new URL(url, location.origin).searchParams; }
+
+it('shows typed tables, coverage, keyboard drills, combined filters and paginated runs', async () => {
   const fetchMock = vi.fn(async (url: string) => {
-    if (url.startsWith('/api/runs')) return Response.json(url.includes('range=30d') ? { ...withUnchecked, days: 30, range: '30d' } : withUnchecked);
-    if (url === '/api/statistics') return Response.json(statsMultiWeek);
-    return new Response(null, { status: 404 });
+    if (url.startsWith('/api/insights/runs')) {
+      return Response.json(params(url).has('cursor') ? { items: [{ ...run, runId: 'run-2', title: 'Second run' }], nextCursor: null }
+        : { items: [run], nextCursor: 'next-page' });
+    }
+    return Response.json({ ...summary, range: params(url).get('range') });
   });
   const checkAccess = vi.fn(async () => {});
   vi.stubGlobal('fetch', fetchMock);
-  instance = mount(InsightsPage, { target, context: shellContext({ checkAccess }) });
+  render({ checkAccess });
+  await expect.element(page.getByRole('heading', { name: 'Models by stage' })).toBeVisible();
+  await expect.element(page.getByText('1 runs and 1 sessions have unmeasured costs. Partly measured totals are lower bounds.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Drill into model Unknown' })).toBeVisible();
+  await page.getByRole('button', { name: 'Check access to unchecked' }).click();
+  await vi.waitFor(() => expect(checkAccess).toHaveBeenCalledWith('c2'));
 
-  await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
-  await expect.element(page.getByText('claude-sonnet-5')).toBeVisible();
-  await expect.element(page.getByText('contoso/catalog-api')).toBeVisible();
-  await expect.element(page.getByText('2026-11-30')).toBeVisible();
-  await expect.element(page.getByText('Not measured').first()).toBeVisible();
-
-  await page.getByRole('button', { name: 'Check access to contoso/unchecked' }).click();
-  await vi.waitFor(() => expect(checkAccess).toHaveBeenCalledWith('c-u'));
-
+  const model = page.getByRole('button', { name: 'Drill into model model-a' });
+  (model.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toHaveAttribute('href', '/runs/run-1');
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Drill into model model-a');
+  const breakdown = page.getByRole('button', { name: 'Show runs for model-a, Review' });
+  (breakdown.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Show runs for model-a, Review');
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('model=model-a') && url.includes('stage=review'))).toBe(true));
+  const more = page.getByRole('button', { name: 'Load more runs' });
+  (more.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('link', { name: 'Second run' })).toBeVisible();
+  expect(document.activeElement?.textContent).toBe('Load more runs');
+  await expect.element(more).toHaveAttribute('aria-disabled', 'true');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await page.getByRole('button', { name: 'Drill into stage Review' }).click();
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('stage=review') && !url.includes('model='))).toBe(true));
+  await page.getByRole('button', { name: 'Show runs for model-a, Review' }).click();
+  await page.getByRole('button', { name: 'Drill into model-a, Review' }).click();
+  for (const bucket of costBuckets) {
+    await page.getByLabelText('Filter cost bucket').selectOptions(bucket.id);
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => params(url).get('bucket') === bucket.id &&
+      params(url).get('model') === 'model-a' && params(url).get('stage') === 'review')).toBe(true));
+  }
   await page.getByLabelText('Date range').selectOptions('30d');
-  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/runs?range=30d', expect.any(Object)));
-  await page.getByLabelText('Date range').selectOptions('1y');
-  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/runs?range=1y', expect.any(Object)));
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === '/api/insights?range=30d')).toBe(true));
+  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).not.toBeInTheDocument();
+  expect(fetchMock.mock.calls.every(([url]) => url.startsWith('/api/insights'))).toBe(true);
+  expect(target.textContent).not.toContain('NaN');
 });
 
-it('handles scoped insights, partial read failures, unmeasured models/weeks, and empty states cleanly', async () => {
-  let statsMeasured: number | null = 7.5;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url.startsWith('/api/runs')) return new Response(null, { status: 503 });
-    return Response.json({
-      ...sampleStats,
-      repositories: [
-        sampleStats.repositories[0]!,
-        { ...sampleStats.repositories[0]!, repoId: 'r2', name: 'contoso/other' },
-      ],
-      weekly: [{ weekStart: '2026-11-23', completed: null, credits: null }],
-      credits: { measured: statsMeasured, unmeasuredTasks: statsMeasured === null ? 1 : 0 },
-    });
-  }));
-  instance = mount(InsightsPage, { target, context: shellContext({ scope: 'r1', scopeName: 'contoso/catalog-api' }) });
-  await expect.element(page.getByText('contoso/catalog-api')).toBeVisible();
-  await expect.element(page.getByText('7.5', { exact: true })).toBeVisible();
-  expect(target.textContent).not.toContain('contoso/other');
-  statsMeasured = null;
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect.element(page.getByText('7.5', { exact: true })).not.toBeInTheDocument();
-  await unmount(instance);
+it('matches global row drills to their totals and shows contextual breakdowns in both directions', async () => {
+  const fetchMock = vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [run], nextCursor: null }) : Response.json(summary));
+  vi.stubGlobal('fetch', fetchMock);
+  render();
+  const latest = () => params(fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/insights/runs')).at(-1)![0]);
+  const panel = () => [...target.querySelectorAll('section')].find((section) => section.querySelector('h2')?.textContent === 'Matching runs')!;
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('button', { name: 'Show runs for model-a, Review' })).toBeVisible();
+  expect(panel().textContent).not.toContain('Unknown · Review');
+  expect(panel().textContent).toContain('model-a · Unknown');
+  await page.getByRole('button', { name: 'Show runs for model-a, Review' }).click();
+  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage')]).toEqual(['model-a', 'review']));
+  expect(panel().textContent).not.toContain('model-a · Unknown');
 
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url.startsWith('/api/runs')) {
-      return Response.json({
-        ...sampleRuns,
-        runs: [],
-        summary: {
-          ...sampleRuns.summary,
-          models: [],
-        },
-      });
-    }
-    return new Response(null, { status: 503 });
-  }));
-  instance = mount(InsightsPage, { target, context: shellContext({}) });
-  await expect.element(page.getByText('No model sessions recorded in this period.')).toBeVisible();
-  await expect.element(page.getByText('No repository outcomes recorded yet.')).toBeVisible();
-  await unmount(instance);
-
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url.startsWith('/api/runs')) {
-      return Response.json({
-        ...sampleRuns,
-        runs: [
-          sampleRuns.runs[0]!,
-          { ...sampleRuns.runs[0]!, runId: 'run-f', repoId: 'r2', repoName: 'contoso/web-portal', state: 'failed', usage: { measured: null, unmeasuredSessions: 1, premiumRequests: null } },
-          { ...sampleRuns.runs[0]!, runId: 'run-a', repoId: 'r2', repoName: 'contoso/web-portal', state: 'working' },
-          { ...sampleRuns.runs[0]!, runId: 'run-s', repoId: 'r2', repoName: 'contoso/web-portal', state: 'stopped' },
-        ],
-        summary: {
-          ...sampleRuns.summary,
-          models: [{ model: 'gpt-5', role: 'implementer', source: 'provider', credits: null, sessions: 1, unmeasuredSessions: 1 }],
-          credits: { measured: null, unmeasuredSessions: 2, premiumRequests: null },
-          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
-        },
-      });
-    }
-    return new Response(null, { status: 503 });
-  }));
-  instance = mount(InsightsPage, { target, context: shellContext({}) });
-  await expect.element(page.getByText('Picked by GitHub')).toBeVisible();
-  await expect.element(page.getByText('contoso/web-portal')).toBeVisible();
+  await page.getByRole('button', { name: 'Drill into stage Review' }).click();
+  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage')]).toEqual([null, 'review']));
+  expect(panel().textContent).toContain('Unknown · Review');
+  expect(page.getByRole('button', { name: 'Show runs for Unknown, Review' }).element().closest('tr')?.textContent).toContain('7');
+  expect(panel().textContent).not.toContain('model-a · Unknown');
+  await page.getByRole('button', { name: 'Show runs for Unknown, Review' }).click();
+  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage')]).toEqual(['Unknown', 'review']));
+  await page.getByLabelText('Filter cost bucket').selectOptions('100-300');
+  await vi.waitFor(() => expect(latest().get('bucket')).toBe('100-300'));
+  await expect.element(page.getByText('The model-by-stage breakdown is unavailable with a cost bucket filter. Clear the cost bucket to see it.')).toBeVisible();
+  await page.getByLabelText('Filter cost bucket').selectOptions('');
+  await page.getByLabelText('Filter model').selectOptions('');
+  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual([null, 'review', null]));
+  await page.getByLabelText('Filter model').selectOptions('model-a');
+  await page.getByLabelText('Filter stage').selectOptions('');
+  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage')]).toEqual(['model-a', null]));
+  await page.getByLabelText('Filter cost bucket').selectOptions('0-100');
+  await page.getByRole('button', { name: 'Drill into model Unknown' }).click();
+  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual(['Unknown', null, null]));
+  for (const bucket of costBuckets) {
+    await page.getByRole('button', { name: `Drill into ${bucket.label}` }).click();
+    await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual([null, null, bucket.id]));
+  }
+  await page.getByRole('button', { name: 'Drill into model-a, Review' }).click();
+  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual(['model-a', 'review', null]));
 });
 
-it('shows signed-out panel on 401 and unavailable state when both reads fail', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
-  instance = mount(InsightsPage, { target, context: shellContext({}) });
-  await expect.element(page.getByText('Sign in to view factory insights')).toBeVisible();
-  await unmount(instance);
-
-  const failFetch = vi.fn(async () => new Response(null, { status: 503 }));
-  vi.stubGlobal('fetch', failFetch);
-  instance = mount(InsightsPage, { target, context: shellContext({}) });
+it('handles loading, retry, empty, signed-out, and scoped requests', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const fetchMock = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ ...summary, totals: emptyAggregate, models: [], stages: [], modelStages: [] }));
+  vi.stubGlobal('fetch', fetchMock);
+  render({ scope: 'r1', scopeName: 'catalog' });
+  await expect.element(page.getByText('Loading insights…')).toBeVisible();
+  pending.resolve(new Response(null, { status: 503 }));
   await expect.element(page.getByText('Insights are unavailable')).toBeVisible();
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
-  await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(4));
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect.element(page.getByText('Insights are unavailable')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect.element(page.getByText('No runs recorded in this period.')).toBeVisible();
+  await expect.element(page.getByText('No model sessions recorded in this period.')).toBeVisible();
+  await expect.element(page.getByText('No stage sessions recorded in this period.')).toBeVisible();
+  expect(fetchMock.mock.calls[0]![0]).toBe('/api/insights?range=7d&repoId=r1');
+  expect(target.textContent).not.toContain('NaN');
+  await unmount(instance!);
+  instance = undefined;
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
+  render();
+  await expect.element(page.getByText('Sign in to view factory insights')).toBeVisible();
+});
+
+it('discards late summary and drill responses and handles changed snapshots', async () => {
+  const slowSummary = Promise.withResolvers<Response>();
+  const slowDrill = Promise.withResolvers<Response>();
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.startsWith('/api/insights/runs')) {
+      if (params(url).get('model') === 'Unknown') return slowDrill.promise;
+      if (params(url).has('cursor')) return Response.json({ code: 'SNAPSHOT_CHANGED' }, { status: 409 });
+      return Response.json({ items: [run], nextCursor: 'old' });
+    }
+    if (params(url).get('range') === '30d') return slowSummary.promise;
+    return Response.json({ ...summary, range: params(url).get('range') });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  render();
+  await expect.element(page.getByRole('button', { name: 'Drill into model Unknown' })).toBeVisible();
+  await page.getByRole('button', { name: 'Drill into model Unknown' }).click();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  slowDrill.resolve(Response.json({ items: [{ ...run, title: 'Stale run' }], nextCursor: null }));
+  await page.getByRole('button', { name: 'Load more runs' }).click();
+  await expect.element(page.getByText('The run snapshot changed. Refresh insights to start again.')).toBeVisible();
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Refresh insights'));
+  expect(target.textContent).not.toContain('Stale run');
+  expect(target.textContent).not.toContain('Fix pagination');
+  await page.getByRole('button', { name: 'Refresh insights' }).click();
+  await page.getByLabelText('Date range').selectOptions('30d');
+  await page.getByLabelText('Date range').selectOptions('1y');
+  await expect.element(page.getByRole('heading', { name: 'Models' })).toBeVisible();
+  slowSummary.resolve(Response.json({ ...summary, models: [], range: '30d' }));
+  await vi.waitFor(() => expect(target.textContent).not.toContain('No model sessions recorded'));
+  expect(target.textContent).not.toContain('Stale run');
+});
+
+it('clears a drill opened while a summary refresh was in flight', async () => {
+  const pending = Promise.withResolvers<Response>();
+  let summaryReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.startsWith('/api/insights/runs')) return Response.json({ items: [run], nextCursor: null });
+    if (++summaryReads === 2) return pending.promise;
+    return Response.json(summary);
+  }));
+  render();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  pending.resolve(Response.json(summary));
+  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).not.toBeInTheDocument();
+});
+
+it('keeps the signed-out state when an older summary succeeds after a drill 401', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const consumed = Promise.withResolvers<void>();
+  let summaryReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.startsWith('/api/insights/runs')) return new Response(null, { status: 401 });
+    if (++summaryReads === 2) return pending.promise;
+    return Response.json(summary);
+  }));
+  render();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByText('Sign in to view factory insights')).toBeVisible();
+  const response = Response.json(summary);
+  const json = response.json.bind(response);
+  response.json = async () => { const data: unknown = await json(); consumed.resolve(); return data; };
+  pending.resolve(response);
+  await consumed.promise;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await expect.element(page.getByText('Sign in to view factory insights')).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Models' })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByRole('heading', { name: 'Models' })).toBeVisible();
+});
+
+it('clears every drill dimension without losing keyboard focus', async () => {
+  const fetchMock = vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [run], nextCursor: null }) : Response.json(summary));
+  vi.stubGlobal('fetch', fetchMock);
+  render();
+  await page.getByRole('button', { name: 'Drill into model-a, Review' }).click();
+  await page.getByLabelText('Filter cost bucket').selectOptions('100-300');
+  const clear = page.getByRole('button', { name: 'Clear filters' });
+  (clear.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await vi.waitFor(() => {
+    const url = fetchMock.mock.calls.filter(([path]) => path.startsWith('/api/insights/runs')).at(-1)![0];
+    expect([...params(url).keys()]).toEqual(['range']);
+  });
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  expect(document.activeElement).toBe(clear.element());
+  await expect.element(page.getByLabelText('Filter model')).toHaveValue('');
+  await expect.element(page.getByLabelText('Filter stage')).toHaveValue('');
+  await expect.element(page.getByLabelText('Filter cost bucket')).toHaveValue('');
+});
+
+it('retries a failed drill and marks a failed refresh stale', async () => {
+  let failSummary = false;
+  let failDrill = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.startsWith('/api/insights/runs')) {
+      if (failDrill) { failDrill = false; return new Response(null, { status: 503 }); }
+      return Response.json({ items: [], nextCursor: null });
+    }
+    return failSummary ? new Response(null, { status: 503 }) : Response.json(summary);
+  }));
+  render({ scope: 'r1' });
+  await page.getByRole('button', { name: 'Drill into stage Unknown' }).click();
+  await expect.element(page.getByText('Runs could not be loaded. Try again.')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry runs' }).click();
+  await expect.element(page.getByText('No matching runs.')).toBeVisible();
+  failSummary = true;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
+});
+
+it('clears the old scope and ignores its pending drill when repository scope changes', async () => {
+  let updateScope = () => {};
+  const subscribe = createSubscriber((update) => { updateScope = update; });
+  let scope = 'r1';
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0] as object, 'scope', { get() { subscribe(); return scope; } });
+  const pending = Promise.withResolvers<Response>();
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.startsWith('/api/insights/runs')) return pending.promise;
+    return Response.json({ ...summary, models: params(url).get('repoId') === 'r2' ? [] : summary.models });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  instance = mount(InsightsPage, { target, context });
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('/runs?') && params(url).get('repoId') === 'r1')).toBe(true));
+  scope = 'r2';
+  updateScope();
+  await expect.element(page.getByText('No model sessions recorded in this period.')).toBeVisible();
+  expect(fetchMock.mock.calls.some(([url]) => url === '/api/insights?range=7d&repoId=r2')).toBe(true);
+  pending.resolve(Response.json({ items: [run], nextCursor: null }));
+  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).not.toBeInTheDocument();
+  expect(target.textContent).not.toContain('Fix pagination');
+});
+
+it('preserves exact cost values, small nonzero values and bucket boundaries', async () => {
+  const amounts = { ...aggregate, credits: 5.499, averageCreditsPerRun: 0.00001, premiumRequests: 0.001 };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [{ ...run, credits: 0.000001 }], nextCursor: null })
+    : Response.json({ ...summary, totals: amounts, models: [{ model: 'model-a', ...amounts }],
+      costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket, credits: bucket.id === '0-100' ? 99.999 : 0 })) })));
+  render();
+  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.499 credits')).toBeVisible();
+  const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
+  expect(row.textContent).toContain('≥ 5.499');
+  expect(row.textContent).toContain('0.00001');
+  expect(row.textContent).toContain('0.001');
+  expect(page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')?.textContent).toContain('99.999');
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  expect(page.getByRole('link', { name: 'Fix pagination' }).element().closest('tr')?.textContent).toContain('≥ 0.000001');
+});
+
+it('truncates floating-point artifacts without overstating lower bounds or crossing buckets', async () => {
+  const amounts = { ...aggregate, credits: 0.1 + 0.2, averageCreditsPerRun: 1e-25, premiumRequests: 0 };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...summary, totals: amounts, models: [{ model: 'model-a', ...amounts }],
+    costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket, credits: bucket.id === '0-100' ? 99.99999999999999 : 0 })),
+  })));
+  render();
+  await expect.element(page.getByText('2 runs · 1 measured · ≥ 0.3 credits')).toBeVisible();
+  const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
+  expect(row.textContent).toContain('1E-25');
+  expect(row.textContent).not.toContain('0.30000000000000004');
+  const bucket = page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')!;
+  expect(bucket.querySelectorAll('td')[1]?.textContent).toBe('≈ 99.999999999');
+});
+
+it('exposes every scrolling table as a named keyboard-focusable region', async () => {
+  target.style.width = '160px';
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [run], nextCursor: null }) : Response.json(summary)));
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  for (const name of ['Models table', 'Stages table', 'Models by stage table', 'Credits per run table', 'Selected model and stage breakdown table', 'Matching runs table']) {
+    const region = page.getByRole('region', { name, exact: true }).element() as HTMLElement;
+    expect(region.getAttribute('tabindex')).toBe('0');
+    expect(region.scrollWidth).toBeGreaterThan(region.clientWidth);
+    region.focus();
+    expect(document.activeElement).toBe(region);
+    await userEvent.keyboard('{ArrowRight}');
+    await vi.waitFor(() => expect(region.scrollLeft).toBeGreaterThan(0));
+  }
+});
+
+it('moves keyboard focus to a stable control when retrying a failed page', async () => {
+  const pending = Promise.withResolvers<Response>();
+  let calls = 0;
+  const fetchMock = vi.fn(async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json(summary);
+    calls += 1;
+    if (calls === 1) return Response.json({ items: [run], nextCursor: 'next-page' });
+    if (calls === 2) return new Response(null, { status: 503 });
+    return pending.promise;
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await page.getByRole('button', { name: 'Load more runs' }).click();
+  const retry = page.getByRole('button', { name: 'Retry runs' });
+  await expect.element(retry).toBeVisible();
+  (retry.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(document.activeElement).toBe(page.getByRole('button', { name: 'Clear filters' }).element());
+  expect(params(fetchMock.mock.calls.at(-1)![0]).get('cursor')).toBe('next-page');
+  pending.resolve(Response.json({ items: [{ ...run, runId: 'run-2', title: 'Second run' }], nextCursor: null }));
+  await expect.element(page.getByRole('link', { name: 'Second run' })).toBeVisible();
+  expect(document.activeElement).toBe(page.getByRole('button', { name: 'Clear filters' }).element());
+});
+
+it('refreshes every 30 seconds when idle, deferring during drills and focused interactions', async () => {
+  let poll = () => {};
+  const intervals = vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  let reads = 0;
+  const fetchMock = vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json(params(url).has('cursor') ? { items: [{ ...run, runId: 'run-2', title: 'Second run' }], nextCursor: null }
+      : { items: [run], nextCursor: 'next-page' })
+    : Response.json({ ...summary, totals: { ...aggregate, runs: ++reads } }));
+  vi.stubGlobal('fetch', fetchMock);
+  render();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  expect(intervals.mock.calls.some(([, delay]) => delay === 30_000)).toBe(true);
+  poll();
+  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  const model = page.getByRole('button', { name: 'Drill into model model-a' });
+  (model.element() as HTMLElement).focus();
+  poll();
+  await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
+  expect(reads).toBe(2);
+  expect(document.activeElement).toBe(model.element());
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  const more = page.getByRole('button', { name: 'Load more runs' });
+  (more.element() as HTMLElement).focus();
+  poll();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('link', { name: 'Second run' })).toBeVisible();
+  expect(document.activeElement).toBe(more.element());
+  expect(reads).toBe(2);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText(/Insights may be out of date/)).not.toBeInTheDocument();
+});
+
+it('does not replace a summary or clear a drill started during a background refresh', async () => {
+  let poll = () => {};
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  const pending = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [run], nextCursor: 'next-page' })
+    : ++reads === 1 ? Response.json(summary) : pending.promise));
+  render();
+  await expect.element(page.getByRole('button', { name: 'Drill into model model-a' })).toBeVisible();
+  poll();
+  const model = page.getByRole('button', { name: 'Drill into model model-a' });
+  await model.click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  pending.resolve(Response.json({ ...summary, models: [] }));
+  await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  await expect.element(model).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Load more runs' })).toHaveAttribute('aria-disabled', 'false');
+});
+
+it('preserves focused controls when a background summary arrives during keyboard interaction', async () => {
+  let poll = () => {};
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  const pending = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async () => ++reads === 1 ? Response.json(summary) : pending.promise));
+  render();
+  const model = page.getByRole('button', { name: 'Drill into model model-a' });
+  await expect.element(model).toBeVisible();
+  poll();
+  (model.element() as HTMLElement).focus();
+  pending.resolve(Response.json({ ...summary, models: [] }));
+  await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
+  await expect.element(model).toBeVisible();
+  expect(document.activeElement).toBe(model.element());
+});
+
+it('keeps a drill and its cursor when a background refresh fails, then handles a stale cursor', async () => {
+  let poll = () => {};
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  const pending = Promise.withResolvers<Response>();
+  let reads = 0;
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.startsWith('/api/insights/runs')) {
+      return params(url).has('cursor') ? Response.json({ code: 'SNAPSHOT_CHANGED' }, { status: 409 })
+        : Response.json({ items: [run], nextCursor: 'next-page' });
+    }
+    return ++reads === 1 ? Response.json(summary) : pending.promise;
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  render();
+  await expect.element(page.getByRole('button', { name: 'Drill into model model-a' })).toBeVisible();
+  poll();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  const more = page.getByRole('button', { name: 'Load more runs' });
+  (more.element() as HTMLElement).focus();
+  pending.resolve(new Response(null, { status: 503 }));
+  await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
+  expect(document.activeElement).toBe(more.element());
+  poll();
+  expect(reads).toBe(2);
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByText('The run snapshot changed. Refresh insights to start again.')).toBeVisible();
+  expect(params(fetchMock.mock.calls.at(-1)![0]).get('cursor')).toBe('next-page');
+  await vi.waitFor(() => expect(document.activeElement).toBe(page.getByRole('button', { name: 'Refresh insights' }).element()));
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).not.toBeInTheDocument();
+});
+
+it('marks a stalled poll stale during a drill and preserves the drill', async () => {
+  let poll = () => {};
+  let expire = () => {};
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  const setTimeoutOriginal = window.setTimeout.bind(window);
+  vi.spyOn(window, 'setTimeout').mockImplementation(((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+    if (delay === 30_000) {
+      expire = callback as () => void;
+      return 1234567;
+    }
+    return setTimeoutOriginal(callback, delay, ...args);
+  }) as typeof window.setTimeout);
+  const pending = Promise.withResolvers<Response>();
+  let reads = 0;
+  let pollSignal: AbortSignal | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith('/api/insights/runs')) return Response.json({ items: [run], nextCursor: null });
+    reads += 1;
+    if (reads === 2) { pollSignal = init?.signal ?? undefined; return pending.promise; }
+    return Response.json({ ...summary, totals: { ...aggregate, runs: reads } });
+  }));
+  render();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  poll();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  expire();
+  await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
+  expect(pollSignal?.aborted).toBe(true);
+  poll();
+  await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
+  expect(reads).toBe(2);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+});
+
+it('retries automatically after a stalled poll times out while idle', async () => {
+  let poll = () => {};
+  let expire = () => {};
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  const setTimeoutOriginal = window.setTimeout.bind(window);
+  vi.spyOn(window, 'setTimeout').mockImplementation(((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+    if (delay === 30_000) { expire = callback as () => void; return 1234567; }
+    return setTimeoutOriginal(callback, delay, ...args);
+  }) as typeof window.setTimeout);
+  const pending = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async () => ++reads === 2 ? pending.promise
+    : Response.json({ ...summary, totals: { ...aggregate, runs: reads } })));
+  render();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  poll();
+  expire();
+  await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
+  poll();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+});
+
+it.each(['manual', 'poll'] as const)('resumes polling after a hung %s request is superseded', async (kind) => {
+  let poll = () => {};
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  const pending = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    reads += 1;
+    if (reads === 2) return pending.promise;
+    return Response.json({ ...summary, totals: { ...aggregate, runs: reads } });
+  }));
+  render();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  if (kind === 'poll') poll();
+  else await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  expect(reads).toBe(2);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  (document.activeElement as HTMLElement).blur();
+  poll();
+  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
 });

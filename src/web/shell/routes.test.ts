@@ -29,6 +29,8 @@ it.each([
   ['/active-sessions', route('active-sessions', 'runs', 'Active Sessions', { scoped: true })],
   ['/information', route('information', 'information', 'Information')],
   ['/information/', route('information', 'information', 'Information')],
+  ['/jobs', route('jobs', 'jobs', 'Jobs')],
+  ['/settings/jobs', route('jobs', 'jobs', 'Jobs')],
   ['/setup', settings],
   ['/settings', settings],
   ['/settings/', settings],
@@ -53,15 +55,15 @@ it('links each rail entry to its canonical control room route', () => {
   expect(hrefs({ scope: null, connections, lastConnectionId: 'b:1' })).toEqual({
     overview: '/overview', runs: '/runs', issues: '/issues',
     'pull-requests': '/pull-requests', insights: '/insights',
-    information: '/information',
+    information: '/information', jobs: '/jobs',
     skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', settings: '/settings',
   });
 });
 
-it('places Information before Skills in the Factory group', () => {
+it('places Information and Jobs before Skills in the Factory group', () => {
   expect(railEntries.map(({ id, group }) => `${group}:${id}`)).toEqual([
     'work:overview', 'work:runs', 'work:issues', 'work:pull-requests', 'work:insights',
-    'factory:information', 'factory:skills', 'factory:mcp-servers', 'factory:settings',
+    'factory:information', 'factory:jobs', 'factory:skills', 'factory:mcp-servers', 'factory:settings',
   ]);
 });
 

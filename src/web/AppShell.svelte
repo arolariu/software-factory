@@ -75,6 +75,7 @@
   let PullRequestsPage = $state<typeof import('./work/PullRequestsPage.svelte').default | null>(null);
   let InsightsPage = $state<typeof import('./insights/InsightsPage.svelte').default | null>(null);
   let InformationPage = $state<typeof import('./information/InformationPage.svelte').default | null>(null);
+  let JobsPage = $state<typeof import('./jobs/JobsPage.svelte').default | null>(null);
   let ManagementPage = $state<typeof import('./settings/Management.svelte').default | null>(null);
   let SkillsPage = $state<typeof import('./settings/SkillsPage.svelte').default | null>(null);
   let McpServersPage = $state<typeof import('./settings/McpServersPage.svelte').default | null>(null);
@@ -403,6 +404,7 @@
     if (route.page === 'pull-requests' && !PullRequestsPage) void import('./work/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
     if (route.page === 'insights' && !InsightsPage) void import('./insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
     if (route.page === 'information' && !InformationPage) void import('./information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
+    if (route.page === 'jobs' && !JobsPage) void import('./jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
     if (route.page === 'settings' && !ManagementPage) void import('./settings/Management.svelte').then((mod) => { ManagementPage = mod.default; });
     if (route.page === 'skills' && !SkillsPage) void import('./settings/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
     if (route.page === 'mcp-servers' && !McpServersPage) void import('./settings/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
@@ -541,6 +543,8 @@
         <ActiveSessions />
       {:else if route.page === 'information'}
         {#if InformationPage}<InformationPage />{/if}
+      {:else if route.page === 'jobs'}
+        {#if JobsPage}<JobsPage />{/if}
       {:else if route.page === 'settings'}
         {#if ManagementPage}<ManagementPage />{/if}
       {:else if route.page === 'skills'}

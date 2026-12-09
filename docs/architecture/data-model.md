@@ -114,6 +114,10 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 | `run_defaults` | Default runtime and models per role | `user_id` PK, `runtime` (was `work_mode`) | PR #22 | PR #22; change proposed | Kept |
 | `run_activity` | PR #22's activity log | `id` INTEGER PK, `run_id` | PR #22 | Dropped for `run_events` | — |
 
+The Insights projection uses `run_sessions_insights_window` on the observation/update timestamp and
+`run_cost_checkpoints_by_session` on `(run_id, run_session_id)` to select in-window runs and read their complete
+session histories. Both indexes are runs-owned (`20261208140000-runs-insights-window.sql`); no usage data is duplicated.
+
 ### `runtimes.github-managed` and `runtimes.factory-managed`
 
 | Table | Holds | Key columns | Source | Status | Retention |

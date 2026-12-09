@@ -47,6 +47,8 @@ The [issue #35 decision](../plans/issue-35/adr.md) proposes the cross-platform T
 
 The [issue #76 decision](../plans/issue-76/adr.md) proposes guided conflict re-launch alongside ADRs 0010, 0018 and 0023; the final merge remains governed by ADR 0026. PR #81 is still under review.
 
+The [issue #98 decision](../plans/issue-98/adr.md) proposes a runs-owned Insights projection and summary and drill reads over durable costs.
+
 ## Reserved numbers
 
 Each row holds the decision already settled by the owner or the default the owner accepted on 29 November 2026. The ADR records it and fills in the rest. Numbers 0012–0024 were written in Waves 2 and 3 and are listed under Records.

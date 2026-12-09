@@ -4,7 +4,7 @@ import { page } from 'vitest/browser';
 import PiecesBar from './PiecesBar.svelte';
 import {
   conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
-  resolvePullRequestRun, runProgressRank, scopeOverview, stageLabel, timeRangeLabel,
+  resolvePullRequestRun, runProgressRank, scopeOverview, stageLabel, timeRangeLabel, timeRanges,
   type ControlRoomRun, type RunsOverview, type TimeRange,
 } from './control-room-client.js';
 
@@ -49,6 +49,9 @@ it('formats credits, stages, pull status chips, pending families, and progress r
   expect(timeRangeLabel('1h')).toBe('Last 1 hour');
   expect(timeRangeLabel('10y')).toBe('Last 10 years');
   expect(timeRangeLabel('bad' as TimeRange)).toBe('Last 7 days');
+  expect(timeRanges.map(({ id }) => id)).toEqual([
+    '1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y',
+  ]);
   expect(pullStatusChip('ready')).toBe('ready');
   expect(pullStatusChip('other')).toBe('other');
   expect(conflictStageLabel(null)).toBeNull();
