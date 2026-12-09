@@ -847,6 +847,19 @@ it('guards attachment owner commands and validates their wire contracts', async 
   const url = '/api/connections/c/attachments';
   expect((await app.inject({ method: 'POST', url, payload: input })).statusCode).toBe(401);
   expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).statusCode).toBe(403);
+  // Pre-parse onRequest rejects unauthenticated / cross-origin callers before buffering or parsing invalid/oversized JSON.
+  const unauthInvalidJson = await app.inject({
+    method: 'POST', url, headers: { 'content-type': 'application/json' }, payload: '{not-valid-json',
+  });
+  expect(unauthInvalidJson.statusCode).toBe(401);
+  expect(unauthInvalidJson.headers['cache-control']).toBe('no-store');
+  const badCsrfOversized = await app.inject({
+    method: 'POST', url,
+    headers: { cookie, 'content-type': 'application/json' },
+    payload: 'x'.repeat(Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4 + 16384),
+  });
+  expect(badCsrfOversized.statusCode).toBe(403);
+  expect(badCsrfOversized.headers['cache-control']).toBe('no-store');
   expect((await app.inject({ method: 'POST', url, headers, payload: { ...input, contentBase64: '%' } })).statusCode).toBe(400);
   expect(uploadAttachment).not.toHaveBeenCalled();
   const uploaded = await app.inject({ method: 'POST', url, headers, payload: input });

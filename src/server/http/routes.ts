@@ -363,6 +363,10 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     bodyLimit: Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4 + 8192,
     schema: { params: s.byId, querystring: s.empty, body: AttachmentUploadRequest },
     errorHandler: sendProblem,
+    async onRequest(request, reply) {
+      noStore(reply);
+      await command(request);
+    },
     async handler(request, reply) {
       noStore(reply);
       const { principal, ports } = await command(request);
