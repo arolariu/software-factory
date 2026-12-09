@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { ApiFailure } from '../http/problems.js';
+import { isAdaptableApprovedPlan } from '../instructions/plan-v2.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { RunStore } from '../persistence/run-store.js';
 import {
@@ -7,12 +8,13 @@ import {
 } from './effects-runner.js';
 import { githubPieces, isApiFixSubject } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
+import { documentPaths } from './github-managed/documents.js';
+import { renderGitHubInstruction } from './github-managed/instructions.js';
 import { holdVisualEvidence, visualEvidenceAttention, visualEvidenceProblem } from './pull-checks.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
 import { mention, retire } from './github-managed/mentions.js';
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
-import { visualEvidenceMention } from './instructions.js';
 import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
@@ -299,9 +301,23 @@ export function createRunEngine(deps: {
         });
       };
       const postVisualFix = async (subject: string, problem: string) => {
+        const rendered = renderGitHubInstruction({
+          pass: 'fix_visual_evidence',
+          pullNumber: pull.number,
+          baseBranch: run.defaultBranch,
+          planDirectory: documentPaths(run.parentIssueNumber).directory,
+          keepDraft: pull.draft,
+          problem,
+          customInstructions: run.customInstructions,
+        });
+        if (!rendered.ok) {
+          if (activeVisual) retire(ctx, activeVisual);
+          holdVisualEvidence(ctx, `${problem} Could not request Copilot automatically. Update the pull request or retry with Copilot.`);
+          return;
+        }
         const posted = await mention(ctx, pull, {
           role: 'resolver', pieceId: null, subject,
-          body: visualEvidenceMention({ pullNumber: pull.number, problem }),
+          body: rendered.text,
         });
         if (posted.status === 'sent') {
           store.addActivity(run.id, 'note', 'Requested Copilot to add before/after visual evidence');
@@ -745,6 +761,21 @@ export function createRunEngine(deps: {
     },
     recoverInterrupted() {
       effects.recoverInterrupted();
+      for (const run of store.incompatiblePlanRuns()) {
+        if (run.workMode !== 'github_managed') continue;
+        const pieces = store.pieces(run.id);
+        if (pieces.length === 0) continue;
+        const approved = store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
+        if (!approved || !isAdaptableApprovedPlan(approved)) continue;
+        const pieceIds = new Set(approved.pieces.map(({ id }) => id));
+        if (!pieces.every(({ pieceId }) => pieceIds.has(pieceId))) continue;
+        store.atomic(() => {
+          if (store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null })) {
+            store.addActivity(run.id, 'note', 'Resumed legacy plan run');
+            store.schedule(run.id, now());
+          }
+        });
+      }
     },
   };
 }

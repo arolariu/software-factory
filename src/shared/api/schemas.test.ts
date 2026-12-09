@@ -190,6 +190,7 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.startRun, { ...startRun, merger: { model: '' } })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, merger: { model: 'x'.repeat(129) } })).toBe(false);
   expect(Value.Check(s.planDecision, { requestId: 'decision-1', revision: 2, decision: 'request_changes' })).toBe(false);
+  expect(Value.Check(s.planDecision, { requestId: 'decision-1', revision: 2, decision: 'request_changes', feedback: '   \n\t  ' })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, workMode: 'hybrid' })).toBe(false);
   expect(Value.Check(s.runAction, { requestId: 'action-1', action: 'retry_piece' })).toBe(false);
 });

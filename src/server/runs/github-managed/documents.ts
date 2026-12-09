@@ -1,7 +1,13 @@
+import { validatePlanDocuments, type PlanDocumentProblem, type PlanV2 } from '../../instructions/plan-v2.js';
+import type { ValidationDiagnostic } from '../../instructions/primitives.js';
+import {
+  validateReviewDocument,
+  type ExpectedReview,
+  type VerdictDocumentProblem,
+  type VerdictV2,
+} from '../../instructions/verdict-v2.js';
 import type { PhaseContext } from '../phase.js';
-import { parsePlanDocument, type PlanDocumentProblem } from '../plan.js';
-import type { Plan, PullFile, RunRecord, Verdict } from '../types.js';
-import { parseVerdict, type VerdictProblem } from '../verdict.js';
+import type { PullFile, RunRecord } from '../types.js';
 
 // Copilot writes a run's plan documents, and later its reviews, in the run's pull request under the parent issue's directory.
 export function documentPaths(issueNumber: number): { directory: string; plan: string; adr: string } {
@@ -20,19 +26,24 @@ export function documentUrl(run: Pick<RunRecord, 'repoOwner' | 'repoName'>, head
 }
 
 export async function readPlan(ctx: PhaseContext, headSha: string):
-  Promise<{ ok: true; plan: Plan } | { ok: false; problem: PlanDocumentProblem }> {
-  const text = await ctx.ports.github.fileAt(documentPaths(ctx.run.parentIssueNumber).plan, headSha);
-  if (text === null) return { ok: false, problem: 'PLAN_FILE_MISSING' };
-  const read = parsePlanDocument(text);
-  return read.ok ? read : { ok: false, problem: read.reason };
+  Promise<{ ok: true; plan: PlanV2 } | { ok: false; problem: PlanDocumentProblem; diagnostics: ValidationDiagnostic[] }> {
+  const paths = documentPaths(ctx.run.parentIssueNumber);
+  const [planText, adrText] = await Promise.all([
+    ctx.ports.github.fileAt(paths.plan, headSha),
+    ctx.ports.github.fileAt(paths.adr, headSha),
+  ]);
+  return validatePlanDocuments({
+    planText,
+    adrText,
+    expectedIssueNumber: ctx.run.parentIssueNumber,
+    planDirectory: paths.directory,
+  });
 }
 
-export async function readVerdict(ctx: PhaseContext, path: string, headSha: string):
-  Promise<{ ok: true; verdict: Verdict } | { ok: false; problem: VerdictProblem | 'REVIEW_FILE_MISSING' }> {
-  const text = await ctx.ports.github.fileAt(path, headSha);
-  if (text === null) return { ok: false, problem: 'REVIEW_FILE_MISSING' };
-  const read = parseVerdict(text);
-  return read.ok ? read : { ok: false, problem: read.reason };
+export async function readVerdict(ctx: PhaseContext, path: string, fileRef: string, expected: ExpectedReview):
+  Promise<{ ok: true; verdict: VerdictV2 } | { ok: false; problem: VerdictDocumentProblem; diagnostics: ValidationDiagnostic[] }> {
+  const text = await ctx.ports.github.fileAt(path, fileRef);
+  return validateReviewDocument({ text, expected });
 }
 
 // The plan documents are everything in the issue's directory outside reviews/. A renamed file counts once in each category that

@@ -904,3 +904,19 @@ it('validates cost checkpoints, fills missing checkpoints, and selects cost hydr
   // Limiting to 1 triggers early break (`if (rows.length >= limit) break;`) and default random arg
   expect(store.costHydrationCandidates(1)).toHaveLength(1);
 });
+
+it('lists only needs_attention runs held on PLAN_INCOMPATIBLE', () => {
+  const { store } = fixture();
+  const held = store.createRun(newRun(51));
+  store.transition(held, ['planning'], 'working');
+  store.transition(held, ['working'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy.' });
+
+  const otherAttention = store.createRun(newRun(52));
+  store.transition(otherAttention, ['planning'], 'needs_attention', { attentionCode: 'PLAN_INVALID', attentionNote: 'Bad.' });
+
+  const stopped = store.createRun(newRun(53));
+  store.transition(stopped, ['planning'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy.' });
+  store.transition(stopped, ['needs_attention'], 'stopped');
+
+  expect(store.incompatiblePlanRuns().map(({ id }) => id)).toEqual([held]);
+});

@@ -307,6 +307,18 @@ it('derives every pending item variant cleanly and sorts decisions before action
   store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_CLOSED' });
   expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'pull_closed']]);
 
+  store.transition(r2, ['needs_attention'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy plan cannot continue.',
+  });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toMatchObject([{
+    id: 'plan-incompatible', kind: 'action', type: 'plan_incompatible',
+    label: 'Incompatible plan schema', detail: 'Legacy plan cannot continue.', actionLabel: 'Stop run',
+  }]);
+  store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: null });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toMatchObject([{
+    type: 'plan_incompatible', detail: 'Stop this run and start a new run to replan.', actionLabel: 'Stop run',
+  }]);
+
   store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
   expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([
     expect.objectContaining({ type: 'recheck', pieceId: null, actionLabel: 'Recheck' }),

@@ -97,6 +97,8 @@ function hang(signal: AbortSignal | undefined): Promise<never> {
   });
 }
 
+export const fakeBaseMainSha = 'ba5e000000000000000000000000000000000000';
+
 // In-memory GitHub, agent tasks and cloud sessions for org/repo, as the requester alice (user 14) sees them, matching
 // seedRun's defaults. Parent issue #42 exists. A started session gets an in-progress task with the same ID and a pending
 // first turn. Each fault applies to the next call of its target, such as 'github.createIssue' or 'sessions.start'. What
@@ -107,7 +109,7 @@ export function createFakePorts(): FakePorts {
     signal: undefined,
     viewer: { login: 'alice', id: '14' },
     repository: { owner: 'org', name: 'repo', id: '7', defaultBranch: 'main', canPush: true },
-    branchHeads: new Map([['main', 'base-main']]),
+    branchHeads: new Map([['main', fakeBaseMainSha]]),
     ancestry: new Map(),
     installationPermissions: {
       issues: 'write', pull_requests: 'write', actions: 'write', checks: 'read', statuses: 'read', contents: 'write',
@@ -324,7 +326,7 @@ export function createFakePorts(): FakePorts {
   let copilotTasks = 0;
   // Keeps the tree a new commit holds, under a new SHA.
   function snapshot(files: Map<string, string>): string {
-    const sha = `commit-${++commits}`;
+    const sha = `c0${String(++commits).padStart(38, '0')}`;
     state.files.set(sha, files);
     return sha;
   }

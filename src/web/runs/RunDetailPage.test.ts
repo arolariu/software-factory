@@ -546,6 +546,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
       { id: 'off', kind: 'action', type: 'runs_disabled', label: 'Team runs off', detail: 'Off', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:08:00.000Z', actionLabel: 'Open Settings', externalUrl: null },
       { id: 'auth', kind: 'action', type: 'reconnect', label: 'Reconnect', detail: 'Expired', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:09:00.000Z', actionLabel: 'Reconnect', externalUrl: null },
       { id: 'pc', kind: 'action', type: 'pull_closed', label: 'Pull request closed', detail: 'Closed', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:10:00.000Z', actionLabel: 'Stop run', externalUrl: null },
+      { id: 'pi', kind: 'action', type: 'plan_incompatible', label: 'Incompatible plan schema', detail: 'Stop and replan', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:11:00.000Z', actionLabel: 'Stop run', externalUrl: null },
     ],
     actions: { approve: off, requestChanges: off, reject: off, retryPlanning: ok, recheck: ok, stop: ok },
   };
