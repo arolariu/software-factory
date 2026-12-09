@@ -394,8 +394,8 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
     const run = store.createRun(runInput(1));
     // Session with non-increasing source delta + second session with unmapped role.
     session(run, 's1', { source: 'src-1', model: 'm1', usageSource: 'tasks_api', credits: 10 });
-    cost(run, 's1', { stage: 'planning', sourceId: 'src-1', credits: 10, coverage: 10, at: start - 10 });
-    cost(run, 's1', { stage: 'implementation', sourceId: 'src-1', credits: 5, coverage: 5, at: now });
+    cost(run, 's1', { stage: 'planning', sourceId: 'src-1', credits: 10, coverage: 10, marker: start - 10 });
+    cost(run, 's1', { stage: 'implementation', sourceId: 'src-1', credits: 5, coverage: 5, marker: now });
     db.prepare(`INSERT INTO run_sessions
       (id,run_id,role,work_mode,model,session_id,observed_at,active,usage_source,ai_credits,premium_requests,created_at,updated_at)
       VALUES ('s2',?,'resolver','github_managed','m2','src-2',?,0,null,null,null,?,?)`)
@@ -405,7 +405,7 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
     session(run, 's-nosrc', { source: null, model: 'm1', usageSource: 'tasks_api', credits: 3 });
     const emptyRun = store.createRun(runInput(9));
     session(emptyRun, 's-old', { source: 'src-old', model: 'm1', observed: start - 10_000, created: start - 20_000, updated: start - 10_000 });
-    cost(emptyRun, 's-old', { stage: 'planning', sourceId: 'src-old', credits: 4, coverage: 4, at: start - 10_000 });
+    cost(emptyRun, 's-old', { stage: 'planning', sourceId: 'src-old', credits: 4, coverage: 4, marker: start - 10_000 });
 
     const summary = summarizeInsights(store, { requesterId: 'owner', connectionIds: ['connection'], range: '1h', now });
     expect(summary.stages.some((s) => s.stage === 'merge_conflict_solving')).toBe(true);
@@ -467,11 +467,11 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
     const baseRun = store.run(run)!;
     const baseSession = store.sessions(run)[0]!;
     const synthetic = summarizeInsights({
-      insightsMaterials: () => [
+      insightsMaterials: function* () {
         // 1. Material with zero sessions in window -> rows.length === 0 continue
-        { run: baseRun, sessions: [{ ...baseSession, observedAt: start - 50_000, updatedAt: start - 50_000 }], costs: [] },
+        yield { run: baseRun, sessions: [{ ...baseSession, observedAt: start - 50_000, updatedAt: start - 50_000 }], costs: [] };
         // 2. Multi-source session + unknown checkpoint stage + null source + unmapped role with usage + null known remainder
-        {
+        yield {
           run: baseRun,
           sessions: [
             { ...baseSession, id: 'syn-null-src', role: 'unknown_role' as unknown as typeof baseSession.role, sessionId: 'src-unmapped', observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 3, premiumRequests: null } },
@@ -480,11 +480,11 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
             { ...baseSession, id: 'syn-unmapped', role: 'unknown_role' as unknown as typeof baseSession.role, sessionId: null, observedAt: now, usageSource: null, usage: null },
           ],
           costs: [
-            { id: 1, runId: run, stage: 'weird_stage' as unknown as 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-a', usage: { aiCredits: null, premiumRequests: 1 }, sourceCoverage: { aiCredits: 8, premiumRequests: 2 }, observationMarker: now, createdAt: now },
-            { id: 2, runId: run, stage: 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-b', usage: { aiCredits: 2, premiumRequests: null }, sourceCoverage: { aiCredits: 2, premiumRequests: null }, observationMarker: now, createdAt: now },
+            { id: 1, runId: run, stage: 'weird_stage' as unknown as 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-a', usage: { aiCredits: null, premiumRequests: 1 }, sourceCoverage: { aiCredits: 8, premiumRequests: 2 }, observationMarker: now, createdAt: now, updatedAt: now },
+            { id: 2, runId: run, stage: 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-b', usage: { aiCredits: 2, premiumRequests: null }, sourceCoverage: { aiCredits: 2, premiumRequests: null }, observationMarker: now, createdAt: now, updatedAt: now },
           ],
-        },
-      ],
+        };
+      },
     }, { requesterId: 'owner', connectionIds: ['connection'], range: '1h', now });
     expect(synthetic.totals.runs).toBe(1);
     expect(synthetic.models.some((m) => m.model === 'Unknown')).toBe(true);

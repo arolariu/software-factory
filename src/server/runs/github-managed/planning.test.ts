@@ -883,7 +883,9 @@ it('falls back to planner_replan when a pre-existing pendingFeedback is whitespa
   const oversize = fixture();
   await oversize.planned();
   oversize.requestChanges('Revise plan.');
-  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({ ok: false, reason: 'EXCEEDS_MAX_CHARS' } as ReturnType<typeof renderGitHubInstruction>);
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({
+    ok: false, reason: 'INSTRUCTION_TOO_LARGE', bytes: 70_000, limit: 65_536,
+  });
   await oversize.tick();
   expect(oversize.store.run(oversize.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
 
@@ -895,7 +897,9 @@ it('falls back to planner_replan when a pre-existing pendingFeedback is whitespa
     model: oversizeActive.run.planner.model, reasoningEffort: null, sessionId: null,
     headSha: oversizeActive.head(), pendingTurnId: 'mention:revise:2',
   });
-  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({ ok: false, reason: 'EXCEEDS_MAX_CHARS' } as ReturnType<typeof renderGitHubInstruction>);
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({
+    ok: false, reason: 'INSTRUCTION_TOO_LARGE', bytes: 70_000, limit: 65_536,
+  });
   await oversizeActive.tick();
   expect(oversizeActive.store.run(oversizeActive.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
 

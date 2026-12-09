@@ -745,7 +745,11 @@ it('omits obsolete checks from cached pull requests written before the schema ch
     }
 
     // Provider without edit capabilities rejects with CAPABILITY_UNAVAILABLE.
-    const readOnlyApi = service(() => ({ issues, pullRequests, issue }));
+    const readOnlyApi = createRepositoryService({
+      db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync: defaultRepositoryAutoSyncPolicy,
+      access: { resolve, readGrant, verify, deny, recordVerification },
+      provider: () => ({ issues, pullRequests, issue }),
+    });
     await expect(readOnlyApi.updateIssue(requester, 'conn', '1', {
       requestId: 'r-ro', expectedRevision: 'rev-1', changes: { title: 'X' },
     })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });

@@ -2420,7 +2420,7 @@ it('prepares attempt 1 when a PR becomes conflicted after clean revalidation wit
       outcome: 'running', attempts: 1, manualRecheck: true,
       expectedHeadSha: pull.headSha, expectedBaseSha: fakeBaseMainSha,
     });
-    ports.state.checkRuns.set(pull.headSha, [{ name: 'ci', status: 'completed', conclusion: 'action_required' }]);
+    ports.state.checkRuns.set(pull.headSha, [{ name: 'ci', status: 'completed', conclusion: 'action_required', url: null }]);
     await enterConflictStage(ctx(), pull);
     expect(store.run(run.id)?.state).toBe('resolving_conflicts');
   }

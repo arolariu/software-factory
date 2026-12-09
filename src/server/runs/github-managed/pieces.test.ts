@@ -2208,7 +2208,7 @@ it('rebinds a deferred unattempted review reservation to the live head while pre
   // Absent observed Copilot API review returns early without advancing past reviewing state.
   const absent = fixture();
   await absent.implemented();
-  await absent.reviewed({ verdict: 'approve', summary: 'Clean', findings: [] });
+  await absent.reviewed({ verdict: 'approve', findings: [] });
   absent.store.updateRound(absent.run.id, 'a', 1, {
     apiReviewStatus: 'pending', apiReviewProviderRef: 'RR_absent', apiReviewRequestedAt: absent.clock.now,
   });

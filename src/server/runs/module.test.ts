@@ -623,8 +623,8 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
 
   // Omitted optional identity.connections falls back cleanly to empty connections, and defaults returns empty defaults for a new user.
   const noConns = fixture();
-  expect(noConns.runs.port.insights!({ id: 'nobody' }, { range: '7d' }).totals.runs).toBe(0);
-  expect(noConns.runs.port.defaults!({ id: 'nobody' })).toEqual({
+  expect((await noConns.runs.port.insights!({ id: 'nobody' }, { range: '7d' })).totals.runs).toBe(0);
+  expect(await noConns.runs.port.defaults!({ id: 'nobody' })).toEqual({
     workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
   });
   vi.restoreAllMocks();

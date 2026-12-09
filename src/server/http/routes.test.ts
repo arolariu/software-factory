@@ -1196,10 +1196,9 @@ it('propagates aborted field-draft requests into the repository port', async () 
 
 it('returns CAPABILITY_UNAVAILABLE when optional repository or insights ports are omitted', async () => {
   const f = fixtures();
-  const { issueCreateOptions: _a, updateIssue: _b, draftIssueField: _c, ...baseRepos } = f.repositories;
   const localApp = Fastify({ logger: false });
   registerPortalRoutes(localApp, {
-    modules: { ...f, repositories: baseRepos, runs: { ...f.runs!, insights: undefined, insightsRuns: undefined } },
+    modules: { ...f, runs: { insights: undefined, insightsRuns: undefined } as unknown as NonNullable<NonNullable<Parameters<typeof registerPortalRoutes>[1]>['modules']['runs']> },
     publicOrigin: origin,
   });
   try {

@@ -1376,9 +1376,11 @@ it('hydrates run session costs inside the worker signal scope and logs hydration
 });
 
 it('guards issueCreateOptions and draftIssueField access, provider errors, and existing-issue edit fields', async () => {
-  const fieldDraft = vi.fn(async (_token: string, ctx: { field: 'title' | 'description' | 'labels' | 'assignees'; title: string; body: string }) => ({
-    field: ctx.field, value: ctx.field === 'labels' ? ['bug'] : `Drafted ${ctx.title}`,
-  }));
+  const fieldDraft = vi.fn<WorkItemFieldDrafter>(async (_token, ctx) => (
+    ctx.field === 'labels' || ctx.field === 'assignees'
+      ? { field: ctx.field, value: ['bug'] }
+      : { field: ctx.field, value: `Drafted ${ctx.title}` }
+  ) as ApiDto<'draftedIssueField'>);
   const world = await teamRunPortal(() => ({ mode: 'all' }), undefined, undefined, fieldDraft);
   try {
     const repo = world.auth.portal.modules.repositories;

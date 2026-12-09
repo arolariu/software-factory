@@ -912,12 +912,33 @@ it('validates all field draft shapes, choices, SDK wrapper timeouts, and service
 
   const sdkFieldOk = createSdkWorkItemFieldDrafter(async () => ({
     ...authedEmpty,
-    createSession: async () => ({
-      sendAndWait: async () => ({ data: { content: '{"field":"title","value":"Good title"}' } }),
-      disconnect: async () => undefined,
-    }),
+    createSession: async (cfg) => {
+      expect(cfg.onPermissionRequest()).toEqual({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' });
+      return {
+        sendAndWait: async () => ({ data: { content: '{"field":"title","value":"Good title"}' } }),
+        disconnect: async () => undefined,
+      };
+    },
   }));
   await expect(sdkFieldOk('tok', { ...baseField, field: 'title' })).resolves.toEqual({ field: 'title', value: 'Good title' });
+
+  // Late session resolution after createSession timeout/rejection disconnects cleanly, and unexpected send errors wrap as DraftExecutionError.
+  const lateFieldSession = Promise.withResolvers<OfflineDraftSession>();
+  const lateFieldDisconnect = vi.fn(async () => undefined);
+  await expect(draftWorkItemFieldWithClient({
+    ...authedEmpty,
+    createSession: () => lateFieldSession.promise,
+  }, { ...baseField, field: 'title' }, { deadlineAt: Date.now() + 15 })).rejects.toMatchObject({ category: 'timeout' });
+  lateFieldSession.resolve({ sendAndWait: vi.fn(), disconnect: lateFieldDisconnect });
+  await vi.waitFor(() => expect(lateFieldDisconnect).toHaveBeenCalledOnce());
+
+  await expect(draftWorkItemFieldWithClient({
+    ...authedEmpty,
+    createSession: async () => ({
+      sendAndWait: async () => { throw new Error('unexpected transport error'); },
+      disconnect: async () => undefined,
+    }),
+  }, { ...baseField, field: 'title' })).rejects.toMatchObject({ category: 'unknown' });
 
   // createWorkItemFieldDrafter preconditions: empty input, missing account, fallback github.com account, concurrency limit.
   const noAccount = createWorkItemFieldDrafter({
@@ -934,7 +955,7 @@ it('validates all field draft shapes, choices, SDK wrapper timeouts, and service
   const fallbackDrafter = createWorkItemFieldDrafter({
     copilotAccounts: () => ({
       defaultAccountId: null,
-      items: [{ id: 'gh-acc', host: 'github.com', state: 'connected' }],
+      items: [{ id: 'gh-acc', host: 'github.com', state: 'connected', accountLabel: 'me', entitlement: 'verified' }],
     }),
     readCopilotToken: async () => 'tok',
     draft: () => hold.promise,
