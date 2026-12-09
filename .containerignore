@@ -467,6 +467,8 @@ src/web/information/**
 !src/web/information/information-model.ts
 !src/web/information/information-content.test.ts
 !src/web/information/information-model.test.ts
+!src/web/information/RuntimeSwitchyard.svelte
+!src/web/information/RuntimeSwitchyard.test.ts
 !src/web/information/InformationPage.svelte
 !src/web/information/InformationPage.test.ts
 !src/web/jobs/
