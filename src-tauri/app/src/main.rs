@@ -21,6 +21,7 @@ const RUNTIME_EXIT_CODE: i32 = 2;
 enum StartupIssue {
     AlreadyRunning,
     DataDirectory,
+    Owner,
     Vault,
     Runtime,
     Unknown,
@@ -48,6 +49,9 @@ impl StartupIssue {
                 || text.contains("data directory is not writable")
             {
                 return Self::DataDirectory;
+            }
+            if text.contains("GitHub App does not match the Factory owner") {
+                return Self::Owner;
             }
             if text.contains("Desktop vault key")
                 || text.contains("credential vault")
@@ -77,6 +81,9 @@ impl StartupIssue {
             }
             Self::DataDirectory => {
                 "Software Factory cannot access its data directory. Check that the folder is writable and that the operating system allows the app to use it."
+            }
+            Self::Owner => {
+                "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again."
             }
             Self::Vault => {
                 "Software Factory could not open its credential vault. Unlock the operating system's secure store for the same desktop account, then try again."

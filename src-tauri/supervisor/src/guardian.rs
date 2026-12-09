@@ -68,6 +68,8 @@ pub(crate) fn run(options: GuardianOptions) -> io::Result<()> {
     #[cfg(unix)]
     {
         unsafe { libc::umask(0o077) };
+        #[cfg(target_os = "linux")]
+        install_subreaper()?;
         install_signal_handler()?;
     }
 
@@ -446,23 +448,25 @@ mod platform {
     };
 
     use super::{GuardianOptions, POLL_INTERVAL, node_command};
-    use crate::unix_process::process_group_members;
+    use crate::unix_process::{PROCESS_SCOPE_ENV, process_scope_members};
 
     const FORCE_GRACE: Duration = Duration::from_millis(500);
-    const GROUP_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+    const SESSION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 
     pub(super) struct NodeTree {
         child: Child,
         child_pid: libc::pid_t,
-        group: libc::pid_t,
+        session: libc::pid_t,
         finished: bool,
     }
 
     impl NodeTree {
         pub(super) fn spawn(options: GuardianOptions) -> io::Result<Self> {
-            let group = owned_group()?;
-            // Node must inherit the guardian group so one supervisor kill reaches the full tree.
-            let mut child = node_command(&options).spawn()?;
+            let session = owned_session()?;
+            // Node inherits a private session; child tools may create additional process groups.
+            let mut command = node_command(&options);
+            command.env(PROCESS_SCOPE_ENV, session.to_string());
+            let mut child = command.spawn()?;
             let child_pid = match libc::pid_t::try_from(child.id()) {
                 Ok(pid) => pid,
                 Err(_) => {
@@ -480,17 +484,17 @@ mod platform {
                 let _ = child.wait();
                 return Err(error);
             }
-            if child_group != group {
+            if child_group != session || unsafe { libc::getsid(child_pid) } != session {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(io::Error::other(
-                    "The desktop Node did not inherit the guardian process group.",
+                    "The desktop Node did not inherit the guardian process session.",
                 ));
             }
             Ok(Self {
                 child,
                 child_pid,
-                group,
+                session,
                 finished: false,
             })
         }
@@ -508,10 +512,8 @@ mod platform {
         }
 
         pub(super) fn force_stop_after_node_exit(&mut self) -> io::Result<()> {
-            if self.child.try_wait()?.is_some() {
-                self.finished = true;
-            }
-            signal_group(self.group, libc::SIGKILL)
+            let _ = self.child.try_wait()?;
+            self.stop_descendants()
         }
 
         pub(super) fn stop_tree(&mut self, timeout: Duration) -> io::Result<()> {
@@ -521,7 +523,7 @@ mod platform {
                     return self.stop_descendants();
                 }
                 if Instant::now() >= deadline {
-                    return self.force_stop_inherited_group();
+                    return self.force_stop_inherited_session();
                 }
                 thread::sleep(POLL_INTERVAL);
             }
@@ -553,16 +555,13 @@ mod platform {
             let guardian = libc::pid_t::try_from(std::process::id()).map_err(|_| {
                 io::Error::other("The desktop guardian process identifier is invalid.")
             })?;
-            let deadline = Instant::now() + GROUP_CLEANUP_TIMEOUT;
+            let deadline = Instant::now() + SESSION_CLEANUP_TIMEOUT;
             loop {
-                let mut signalled = false;
-                for process in process_group_members(self.group)? {
-                    if process != guardian {
-                        signal_process(process, libc::SIGKILL)?;
-                        signalled = true;
-                    }
+                let members = process_scope_members(self.session, guardian)?;
+                for process in &members {
+                    signal_process(*process, libc::SIGKILL)?;
                 }
-                if !signalled {
+                if members.is_empty() {
                     self.finished = true;
                     return Ok(());
                 }
@@ -576,9 +575,15 @@ mod platform {
             }
         }
 
-        fn force_stop_inherited_group(&mut self) -> io::Result<()> {
-            // The supervisor proves group disappearance after this atomic forced shutdown.
-            signal_group(self.group, libc::SIGKILL)
+        fn force_stop_inherited_session(&mut self) -> io::Result<()> {
+            let guardian = libc::pid_t::try_from(std::process::id()).map_err(|_| {
+                io::Error::other("The desktop guardian process identifier is invalid.")
+            })?;
+            for process in process_scope_members(self.session, guardian)? {
+                signal_process(process, libc::SIGKILL)?;
+            }
+            let _ = self.child.wait()?;
+            self.stop_descendants()
         }
     }
 
@@ -590,17 +595,18 @@ mod platform {
         }
     }
 
-    fn owned_group() -> io::Result<libc::pid_t> {
+    fn owned_session() -> io::Result<libc::pid_t> {
         let guardian = libc::pid_t::try_from(std::process::id())
             .map_err(|_| io::Error::other("The desktop guardian process identifier is invalid."))?;
         let group = unsafe { libc::getpgrp() };
-        if group != guardian {
+        let session = unsafe { libc::getsid(0) };
+        if group != guardian || session != guardian {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "The desktop guardian does not own its process group.",
+                "The desktop guardian does not own its process session.",
             ));
         }
-        Ok(group)
+        Ok(session)
     }
 
     fn signal_process(process: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
@@ -612,16 +618,16 @@ mod platform {
         }
     }
 
-    fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
-        let result = unsafe { libc::kill(-group, signal) };
-        if result == 0 || last_error() == libc::ESRCH {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-
     fn last_error() -> libc::c_int {
         io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn install_subreaper() -> io::Result<()> {
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }

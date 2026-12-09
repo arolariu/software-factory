@@ -342,7 +342,8 @@ fn read_marker(child: &mut Child, marker: &str) -> String {
 fn write_process_identity(root: &Path, name: &str) {
     let pid = libc::pid_t::try_from(std::process::id()).unwrap();
     let group = unsafe { libc::getpgrp() };
-    fs::write(root.join(name), format!("{pid} {group}")).unwrap();
+    let session = unsafe { libc::getsid(0) };
+    fs::write(root.join(name), format!("{pid} {group} {session}")).unwrap();
 }
 
 #[cfg(unix)]
@@ -353,6 +354,17 @@ fn process_identity(root: &Path, name: &str) -> (libc::pid_t, libc::pid_t) {
         value.next().unwrap().parse().unwrap(),
         value.next().unwrap().parse().unwrap(),
     )
+}
+
+#[cfg(unix)]
+fn process_session(root: &Path, name: &str) -> libc::pid_t {
+    fs::read_to_string(root.join(name))
+        .unwrap()
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .parse()
+        .unwrap()
 }
 
 #[cfg(unix)]
@@ -576,13 +588,72 @@ fn guardian_exits_when_node_exits_while_control_remains_open() {
 #[cfg(unix)]
 #[test]
 fn guardian_kills_descendants_after_clean_node_exit() {
+    assert_guardian_kills_descendant_after_clean_node_exit(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn guardian_kills_reparented_descendants_from_separate_sessions() {
+    assert_guardian_kills_descendant_after_clean_node_exit(true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn outer_reaper_kills_adopted_descendants_from_separate_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    super::install_subreaper().unwrap();
+    let mut command = test_fixture("tests::reaper_parent_fixture");
+    command.env("FACTORY_TEST_GUARDIAN_ROOT", root.path());
+    let mut owned = OwnedChild::spawn_with_reaper(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+
+    let ports = read_line_marker(&mut output, "ready ");
+    let mut ports = ports.split_whitespace();
+    let owned_port = ports.next().unwrap().parse::<u16>().unwrap();
+    let external_port = ports.next().unwrap().parse::<u16>().unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, owned_port)).unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, external_port)).unwrap();
+
+    assert!(
+        owned
+            .stop_tree(Duration::from_millis(100))
+            .unwrap()
+            .success()
+    );
+    listener_closes(owned_port);
+    let external = SocketAddrV4::new(Ipv4Addr::LOCALHOST, external_port).into();
+    assert!(
+        TcpStream::connect_timeout(&external, Duration::from_millis(250)).is_ok(),
+        "desktop cleanup killed an unrelated external process"
+    );
+    signal_process(
+        process_identity(root.path(), "descendant-process").0,
+        libc::SIGKILL,
+    );
+    listener_closes(external_port);
+}
+
+#[cfg(unix)]
+fn assert_guardian_kills_descendant_after_clean_node_exit(separate_session: bool) {
     use std::os::unix::process::CommandExt;
 
     let root = tempfile::tempdir().unwrap();
     let mut command = guardian_fixture(root.path());
-    command
-        .env("FACTORY_TEST_DESCENDANT_IGNORES_TERM", "1")
-        .process_group(0);
+    command.env("FACTORY_TEST_DESCENDANT_IGNORES_TERM", "1");
+    if separate_session {
+        command.env("FACTORY_TEST_DESCENDANT_OWN_SESSION", "1");
+    } else {
+        command.env("FACTORY_TEST_DESCENDANT_OWN_GROUP", "1");
+    }
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
     let mut guardian = command.spawn().unwrap();
     let mut output = BufReader::new(guardian.stdout.take().unwrap());
 
@@ -592,7 +663,27 @@ fn guardian_kills_descendants_after_clean_node_exit() {
     control.flush().unwrap();
     read_line_marker(&mut output, "ready ");
     let (node_port, descendant_port) = tree_ports(root.path());
-    let descendant = process_identity(root.path(), "descendant-process").0;
+    let guardian_identity = process_identity(root.path(), "guardian-process");
+    let node = process_identity(root.path(), "node-process");
+    let descendant = process_identity(root.path(), "descendant-process");
+    assert_eq!(guardian_identity.0, guardian_identity.1);
+    assert_eq!(guardian_identity.1, node.1);
+    assert_ne!(guardian_identity.1, descendant.1);
+    assert_eq!(
+        process_session(root.path(), "guardian-process"),
+        process_session(root.path(), "node-process")
+    );
+    if separate_session {
+        assert_ne!(
+            process_session(root.path(), "guardian-process"),
+            process_session(root.path(), "descendant-process")
+        );
+    } else {
+        assert_eq!(
+            process_session(root.path(), "guardian-process"),
+            process_session(root.path(), "descendant-process")
+        );
+    }
 
     drop(control);
     assert!(guardian.wait().unwrap().success());
@@ -605,7 +696,7 @@ fn guardian_kills_descendants_after_clean_node_exit() {
         survived = TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok();
     }
     if survived {
-        signal_process(descendant, libc::SIGKILL);
+        signal_process(descendant.0, libc::SIGKILL);
         listener_closes(descendant_port);
     }
 
@@ -707,6 +798,50 @@ fn descendant_listener_fixture() {
     thread::sleep(Duration::from_secs(30));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "subprocess fixture for the outer subreaper cleanup test"]
+fn reaper_parent_fixture() {
+    use std::os::unix::process::CommandExt;
+
+    let Some(root) = env::var_os("FACTORY_TEST_GUARDIAN_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let mut owned = test_fixture("tests::term_ignoring_descendant_fixture");
+    owned.env("FACTORY_TEST_GUARDIAN_ROOT", &root).env(
+        "FACTORY_DESKTOP_PROCESS_SCOPE",
+        unsafe { libc::getsid(0) }.to_string(),
+    );
+    unsafe {
+        owned.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut owned = owned.spawn().unwrap();
+    let owned_port = read_marker(&mut owned, "listening ");
+
+    let mut external = test_fixture("tests::term_ignoring_descendant_fixture");
+    external.env("FACTORY_TEST_GUARDIAN_ROOT", &root);
+    unsafe {
+        external.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let mut external = external.spawn().unwrap();
+    let external_port = read_marker(&mut external, "listening ");
+    println!("ready {owned_port} {external_port}");
+    io::stdout().flush().unwrap();
+}
+
 #[test]
 #[ignore = "exec'd guardian fixture for the non-packaged lifecycle tests"]
 fn guardian_process_fixture() {
@@ -752,7 +887,24 @@ fn guardian_node_fixture() {
         test_fixture("tests::descendant_listener_fixture")
     };
     #[cfg(unix)]
-    descendant_command.env("FACTORY_TEST_GUARDIAN_ROOT", &root);
+    {
+        use std::os::unix::process::CommandExt;
+
+        descendant_command.env("FACTORY_TEST_GUARDIAN_ROOT", &root);
+        if env::var_os("FACTORY_TEST_DESCENDANT_OWN_SESSION").is_some() {
+            unsafe {
+                descendant_command.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
+        } else if env::var_os("FACTORY_TEST_DESCENDANT_OWN_GROUP").is_some() {
+            descendant_command.process_group(0);
+        }
+    }
     let mut descendant = descendant_command
         .spawn()
         .expect("could not start real descendant listener fixture");
@@ -785,6 +937,8 @@ fn guardian_node_fixture() {
 fn term_ignoring_descendant_fixture() {
     use std::os::fd::AsRawFd;
 
+    #[cfg(target_os = "linux")]
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) }, 0);
     let Some(root) = env::var_os("FACTORY_TEST_GUARDIAN_ROOT") else {
         return;
     };

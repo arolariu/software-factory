@@ -36,6 +36,21 @@ export function createSetupStore(db: SQLite.Database, clock = Date.now) {
         db.prepare('INSERT OR IGNORE INTO management_claims VALUES (?, ?)').run(sessionHash(sessionId), now + pairingAge);
       }).immediate();
     },
+    extendClaim(sessionId: string, expiresAt: number): void {
+      db.transaction(() => {
+        unclaimed();
+        const now = clock();
+        const hash = sessionHash(sessionId);
+        const current = claimExpires.get(hash, now);
+        if (!current) throw new ApiFailure('SETUP_CODE_INVALID');
+        const admittedUntil = Math.max(current.expires_at, expiresAt);
+        const refreshed = db.prepare(`UPDATE portal_sessions SET expires_at=?
+          WHERE session_hash=? AND user_id IS NULL AND expires_at>?`).run(admittedUntil, hash, now);
+        if (refreshed.changes !== 1) throw new ApiFailure('SETUP_CODE_INVALID');
+        db.prepare('UPDATE management_claims SET expires_at=? WHERE session_hash=?')
+          .run(admittedUntil, hash);
+      }).immediate();
+    },
     issueCode() {
       return db.transaction(() => {
         unclaimed();

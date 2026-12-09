@@ -1,11 +1,16 @@
 use std::io;
 
-#[cfg(target_os = "linux")]
-use std::fs;
+pub(crate) const PROCESS_SCOPE_ENV: &str = "FACTORY_DESKTOP_PROCESS_SCOPE";
 
 #[cfg(target_os = "linux")]
-pub(crate) fn process_group_members(group: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
-    let mut members = Vec::new();
+use std::{collections::HashSet, fs};
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process_scope_members(
+    session: libc::pid_t,
+    owner: libc::pid_t,
+) -> io::Result<Vec<libc::pid_t>> {
+    let mut processes = Vec::new();
     for entry in fs::read_dir("/proc")? {
         let entry = entry?;
         let name = entry.file_name();
@@ -27,35 +32,87 @@ pub(crate) fn process_group_members(group: libc::pid_t) -> io::Result<Vec<libc::
             }
             Err(error) => return Err(error),
         };
-        let Some(process_group) = stat_process_group(&stat) else {
+        let Some((parent, process_session)) = stat_process_scope(&stat) else {
             continue;
         };
-        if process_group == group {
-            members.push(process);
+        processes.push((process, parent, process_session));
+    }
+
+    let owner_session = unsafe { libc::getsid(owner) };
+    if owner_session == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut members = HashSet::new();
+    loop {
+        let previous = members.len();
+        let mut added = Vec::new();
+        for (process, parent, process_session) in &processes {
+            let adopted = *parent == owner
+                && *process_session != owner_session
+                && process_scope_matches(*process, session)?;
+            if *process_session == session || adopted || members.contains(parent) {
+                added.push(*process);
+            }
+        }
+        members.extend(added);
+        if members.len() == previous {
+            break;
         }
     }
-    Ok(members)
+    members.remove(&owner);
+    Ok(members.into_iter().collect())
 }
 
 #[cfg(target_os = "linux")]
-fn stat_process_group(stat: &str) -> Option<libc::pid_t> {
+fn stat_process_scope(stat: &str) -> Option<(libc::pid_t, libc::pid_t)> {
     let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
     let state = fields.next()?;
     if matches!(state, "Z" | "X") {
         return None;
     }
-    let _parent = fields.next()?;
-    fields.next()?.parse().ok()
+    let parent = fields.next()?.parse().ok()?;
+    let _group = fields.next()?;
+    let session = fields.next()?.parse().ok()?;
+    Some((parent, session))
+}
+
+#[cfg(target_os = "linux")]
+fn process_scope_matches(process: libc::pid_t, session: libc::pid_t) -> io::Result<bool> {
+    let environment = match fs::read(format!("/proc/{process}/environ")) {
+        Ok(environment) => environment,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(false);
+        }
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let stat = match fs::read_to_string(format!("/proc/{process}/stat")) {
+                Ok(stat) => stat,
+                Err(stat_error) if stat_error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(false);
+                }
+                Err(stat_error) => return Err(stat_error),
+            };
+            if stat_process_scope(&stat).is_none() {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
+    let expected = format!("{PROCESS_SCOPE_ENV}={session}");
+    Ok(environment
+        .split(|byte| *byte == 0)
+        .any(|entry| entry == expected.as_bytes()))
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn process_group_members(group: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
-    const PROC_PGRP_ONLY: u32 = 2;
+pub(crate) fn process_scope_members(
+    session: libc::pid_t,
+    owner: libc::pid_t,
+) -> io::Result<Vec<libc::pid_t>> {
+    const PROC_ALL_PIDS: u32 = 1;
     const MAX_GROUP_SNAPSHOT_MEMBERS: usize = 65_536;
 
-    let group_id = u32::try_from(group).map_err(io::Error::other)?;
-    let required =
-        unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group_id, std::ptr::null_mut(), 0) };
+    let required = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
     if required < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -68,9 +125,8 @@ pub(crate) fn process_group_members(group: libc::pid_t) -> io::Result<Vec<libc::
     while capacity <= MAX_GROUP_SNAPSHOT_MEMBERS {
         let size = libc::c_int::try_from(capacity * entry_size).map_err(io::Error::other)?;
         let mut members = vec![0; capacity];
-        let written = unsafe {
-            libc::proc_listpids(PROC_PGRP_ONLY, group_id, members.as_mut_ptr().cast(), size)
-        };
+        let written =
+            unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, members.as_mut_ptr().cast(), size) };
         if written < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -79,10 +135,24 @@ pub(crate) fn process_group_members(group: libc::pid_t) -> io::Result<Vec<libc::
             members.truncate(written / entry_size);
             let mut live = Vec::with_capacity(members.len());
             for process in members {
+                if process == owner {
+                    continue;
+                }
+                let process_session = unsafe { libc::getsid(process) };
+                if process_session == -1 {
+                    let error = io::Error::last_os_error();
+                    if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) {
+                        continue;
+                    }
+                    return Err(error);
+                }
+                if process_session != session {
+                    continue;
+                }
                 let Some(info) = process_info(process)? else {
                     continue;
                 };
-                if info.pbi_pgid == group_id && info.pbi_status != libc::SZOMB {
+                if info.pbi_status != libc::SZOMB {
                     live.push(process);
                 }
             }

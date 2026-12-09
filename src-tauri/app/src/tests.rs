@@ -201,6 +201,12 @@ fn startup_errors_select_actionable_sanitized_messages() {
             "The Software Factory installation is incomplete. Repair or reinstall the application, then try again.",
         ),
         (
+            io::Error::other(
+                "Desktop readiness failed: The GitHub App does not match the Factory owner. Restore the original app or rebind the owner.",
+            ),
+            "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again.",
+        ),
+        (
             io::Error::other("unclassified private failure C:\\private\\token"),
             "Software Factory could not start. Verify the installation and data directory, then try again.",
         ),

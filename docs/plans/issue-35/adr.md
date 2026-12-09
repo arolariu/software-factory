@@ -21,7 +21,7 @@ Use Tauri 2 only as the native lifecycle and WebView shell.
 
 1. The Fastify process remains the only Factory backend, and the compiled Svelte application remains the only portal.
 2. Tauri starts `factory-desktop-supervisor`, creates the one Factory window after readiness, and stops the sidecar on close or failure.
-3. The supervisor owns the data-directory instance lock, guardian, inherited-pipe protocol and process-tree cleanup.
+3. The supervisor owns the data-directory instance lock, guardian, inherited-pipe protocol and process-tree cleanup. On Unix, the guardian is a private session leader; on Linux, the guardian and outer supervisor adopt orphaned Node descendants before proving cleanup.
 4. The vault-key crate owns Secret Service, DPAPI or Keychain. It fails closed when an existing vault loses its key.
 5. A native proxy attaches the private channel token. The channel-authenticated WebView receives a bounded setup claim for a fresh desktop data directory, but never the channel token, vault key, or a native setup command.
 6. Only an exact supervised loopback origin may navigate inside the WebView. Approved HTTPS product/provider links open in the system browser.
@@ -48,7 +48,7 @@ Rejected for this scope. Signing, provenance and upgrade tests obscured the wrap
 
 ## Consequences
 
-- The install contains a Tauri application plus an owned guardian/Node tree.
+- The install contains a Tauri application plus an owned guardian/Node tree. Unix contains children that move to separate process groups; Linux's two subreapers also recover children that create a new session when they retain the non-secret process-scope marker. Unreadable markers fail cleanup proof, and unmarked external browser processes remain outside the sidecar scope.
 - Startup fails when required resources, a secure key store or a valid readiness frame are unavailable.
 - Startup errors are shown as one allowlisted action for instance locks, data access, secure-store access or installation repair; raw paths and OS details stay out of the dialog.
 - The WebView and loopback remain untrusted; the proxy and server-side channel check are both required.

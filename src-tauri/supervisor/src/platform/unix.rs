@@ -6,24 +6,43 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::unix_process::process_group_members;
+use crate::unix_process::process_scope_members;
 
 const FORCE_PROOF_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 pub(crate) struct OwnedChild {
     child: Child,
-    group: libc::pid_t,
+    session: libc::pid_t,
+    scope_owner: libc::pid_t,
     finished: bool,
-    force_requested: bool,
     identity_pinned: bool,
 }
 
 impl OwnedChild {
+    #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
-        let mut child = command.process_group(0).spawn()?;
-        let group = match libc::pid_t::try_from(child.id()) {
-            Ok(group) => group,
+        Self::spawn_scoped(command, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn spawn_with_reaper(command: &mut Command) -> io::Result<Self> {
+        Self::spawn_scoped(command, true)
+    }
+
+    fn spawn_scoped(command: &mut Command, reaper: bool) -> io::Result<Self> {
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+        let mut child = command.spawn()?;
+        let session = match libc::pid_t::try_from(child.id()) {
+            Ok(session) => session,
             Err(_) => {
                 let _ = child.kill();
                 let _ = reap_child(&mut child, Instant::now() + FORCE_PROOF_TIMEOUT);
@@ -34,9 +53,13 @@ impl OwnedChild {
         };
         Ok(Self {
             child,
-            group,
+            session,
+            scope_owner: if reaper {
+                libc::pid_t::try_from(std::process::id()).map_err(io::Error::other)?
+            } else {
+                session
+            },
             finished: false,
-            force_requested: false,
             identity_pinned: true,
         })
     }
@@ -102,7 +125,7 @@ impl StopOperations for OwnedChild {
         }
 
         #[cfg(not(target_os = "macos"))]
-        match leader_exited(self.group) {
+        match leader_exited(self.session) {
             Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
                 self.identity_pinned = false;
                 Err(error)
@@ -112,21 +135,17 @@ impl StopOperations for OwnedChild {
     }
 
     fn group_quiescent(&mut self) -> io::Result<bool> {
-        group_quiescent(self.group)
+        group_quiescent(self.session, self.scope_owner)
     }
 
     fn request_force(&mut self) -> io::Result<()> {
-        if self.force_requested {
-            return Ok(());
-        }
         if !self.identity_pinned {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "The desktop guardian process identity is no longer reserved.",
             ));
         }
-        self.force_requested = true;
-        signal_group(self.group, libc::SIGKILL)
+        signal_scope(self.session, self.scope_owner, libc::SIGKILL)
     }
 
     fn reap_before(&mut self, deadline: Instant) -> io::Result<ExitStatus> {
@@ -144,9 +163,9 @@ impl StopOperations for OwnedChild {
     }
 }
 
-fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
+fn signal_process(process: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
     loop {
-        let result = unsafe { libc::kill(-group, signal) };
+        let result = unsafe { libc::kill(process, signal) };
         if result == 0 {
             return Ok(());
         }
@@ -157,6 +176,16 @@ fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
             _ => return Err(error),
         }
     }
+}
+
+fn signal_scope(session: libc::pid_t, owner: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
+    for process in process_scope_members(session, owner)? {
+        signal_process(process, signal)?;
+    }
+    if process_session_exists(session)? {
+        signal_process(session, signal)?;
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -208,26 +237,23 @@ fn cached_exit_status(child: &mut Child) -> io::Result<ExitStatus> {
         .ok_or_else(|| io::Error::other("The desktop guardian cleanup is incomplete."))
 }
 
-fn group_quiescent(group: libc::pid_t) -> io::Result<bool> {
+fn group_quiescent(session: libc::pid_t, owner: libc::pid_t) -> io::Result<bool> {
+    Ok(process_scope_members(session, owner)?.is_empty())
+}
+
+fn process_session_exists(process: libc::pid_t) -> io::Result<bool> {
     loop {
-        let result = unsafe { libc::kill(-group, 0) };
-        if result == 0 {
-            break;
+        let result = unsafe { libc::getsid(process) };
+        if result >= 0 {
+            return Ok(result == process);
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error().unwrap_or(0) {
-            libc::ESRCH => return Ok(true),
+            libc::ESRCH => return Ok(false),
             libc::EINTR => continue,
             _ => return Err(error),
         }
     }
-
-    for process in process_group_members(group)? {
-        if process != group {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 fn settle_stop<T: StopOperations>(operations: &mut T, timeout: Duration) -> io::Result<T::Status> {
@@ -237,7 +263,6 @@ fn settle_stop<T: StopOperations>(operations: &mut T, timeout: Duration) -> io::
             return operations.reap_before(Instant::now() + FORCE_PROOF_TIMEOUT);
         }
         if Instant::now() >= deadline {
-            operations.request_force()?;
             return settle_forced_stop(operations);
         }
         thread::sleep(POLL_INTERVAL);
@@ -247,13 +272,14 @@ fn settle_stop<T: StopOperations>(operations: &mut T, timeout: Duration) -> io::
 fn settle_forced_stop<T: StopOperations>(operations: &mut T) -> io::Result<T::Status> {
     let deadline = Instant::now() + FORCE_PROOF_TIMEOUT;
     loop {
+        operations.request_force()?;
         if operations.leader_exited()? && operations.group_quiescent()? {
             return operations.reap_before(Instant::now() + FORCE_PROOF_TIMEOUT);
         }
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "The desktop guardian process group did not become quiescent.",
+                "The desktop guardian process session did not become quiescent.",
             ));
         }
         thread::sleep(POLL_INTERVAL);
@@ -321,5 +347,40 @@ mod tests {
                 "reap",
             ]
         );
+    }
+
+    #[derive(Default)]
+    struct RepeatedForceProbe {
+        force_requests: usize,
+    }
+
+    impl StopOperations for RepeatedForceProbe {
+        type Status = ();
+
+        fn leader_exited(&mut self) -> io::Result<bool> {
+            Ok(self.force_requests >= 2)
+        }
+
+        fn group_quiescent(&mut self) -> io::Result<bool> {
+            Ok(true)
+        }
+
+        fn request_force(&mut self) -> io::Result<()> {
+            self.force_requests += 1;
+            Ok(())
+        }
+
+        fn reap_before(&mut self, _deadline: Instant) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn forced_stop_repeats_signalling_while_the_leader_survives() {
+        let mut probe = RepeatedForceProbe::default();
+
+        settle_stop(&mut probe, Duration::ZERO).unwrap();
+
+        assert_eq!(probe.force_requests, 2);
     }
 }

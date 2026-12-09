@@ -23,7 +23,7 @@ flowchart LR
 ```
 
 - Tauri starts the supervisor, creates one WebView and owns shutdown.
-- The supervisor owns the single-instance lock, guardian and Node process tree.
+- The supervisor owns the single-instance lock, guardian and a private Unix process session; Linux's guardian and outer supervisor adopt orphaned descendants.
 - The guardian passes the vault key and channel token through inherited pipes.
 - The native proxy is the only component that attaches the channel token.
 - A channel-authenticated first-run browser receives the bounded setup claim needed to start owner sign-in.

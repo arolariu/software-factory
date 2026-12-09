@@ -32,6 +32,15 @@ fn startup_error(stage: &'static str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("Desktop {stage} failed: {error}"))
 }
 
+#[cfg(target_os = "linux")]
+fn install_subreaper() -> io::Result<()> {
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 pub struct Sidecar {
     child: OwnedChild,
     control: Option<std::process::ChildStdin>,
@@ -48,6 +57,8 @@ impl Sidecar {
         data_dir: &Path,
         github_client_id: Option<&str>,
     ) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        install_subreaper().map_err(|error| startup_error("process ownership", error))?;
         let data_dir = std::fs::canonicalize(data_dir)
             .map_err(|error| startup_error("data directory", error))?;
         let lock = InstanceLock::acquire(&data_dir)
@@ -76,6 +87,10 @@ impl Sidecar {
         if let Some(client_id) = github_client_id {
             command.arg(client_id);
         }
+        #[cfg(target_os = "linux")]
+        let mut child = OwnedChild::spawn_with_reaper(&mut command)
+            .map_err(|error| startup_error("guardian launch", error))?;
+        #[cfg(not(target_os = "linux"))]
         let mut child = OwnedChild::spawn(&mut command)
             .map_err(|error| startup_error("guardian launch", error))?;
         let control = child.take_stdin();
