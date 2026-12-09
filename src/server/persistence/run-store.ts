@@ -92,6 +92,49 @@ type ConflictAttemptRow = {
 };
 type ListQuery = { requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number };
 
+export type InsightsPosition = { connectionId: string; repoId: string; id: string };
+export type InsightsScope = { requesterId: string; connectionIds: readonly string[]; repoId?: string; start: number; end: number;
+  after?: InsightsPosition };
+export type InsightsMaterial = {
+  run: Pick<RunRecord, 'id' | 'repoId' | 'connectionId' | 'repoOwner' | 'repoName' | 'workItemKey' | 'title' | 'issueUrl' | 'state' | 'updatedAt'>;
+  sessions: SessionRecord[];
+  costs: RunCostCheckpoint[];
+};
+
+export const insightsMaterialSql = (repoFilter: boolean, after = false) => `
+  SELECT s.*, r.repo_id AS insight_repo_id, r.connection_id AS insight_connection_id,
+    r.repo_owner AS insight_repo_owner, r.repo_name AS insight_repo_name, r.work_item_key AS insight_work_item_key,
+    r.title AS insight_title, r.issue_url AS insight_issue_url, r.state AS insight_state, r.updated_at AS insight_updated_at,
+    CASE WHEN c.run_id IS NULL THEN NULL ELSE json_object(
+      'run_id',c.run_id,'stage',c.stage,'run_session_id',c.run_session_id,'source',c.source,'source_id',c.source_id,
+      'ai_credits',c.ai_credits,'premium_requests',c.premium_requests,'source_ai_credits',c.source_ai_credits,
+      'source_premium_requests',c.source_premium_requests,'observation_marker',c.observation_marker,
+      'created_at',c.created_at,'updated_at',c.updated_at) END AS insight_cost
+  FROM runs r INDEXED BY runs_insights_scope
+  CROSS JOIN run_sessions s INDEXED BY run_sessions_insights_order
+  LEFT JOIN run_cost_checkpoints c INDEXED BY run_cost_checkpoints_by_session ON c.run_id=s.run_id AND c.run_session_id=s.id
+  WHERE r.requester_id=@requesterId AND r.connection_id=@connectionId
+    ${repoFilter ? 'AND r.repo_id=@repoId' : ''}
+    ${after ? (repoFilter ? 'AND r.id > @afterId' : 'AND (r.repo_id,r.id) > (@afterRepo,@afterId)') : ''}
+    AND s.run_id=r.id
+    -- Keep the window probe on the run, before joining its full history.
+    AND EXISTS (SELECT 1 FROM run_sessions candidate INDEXED BY run_sessions_insights_scope
+      WHERE candidate.run_id=r.id AND coalesce(candidate.observed_at,candidate.updated_at)>=@start
+        AND coalesce(candidate.observed_at,candidate.updated_at)<=@end LIMIT 1 OFFSET 0)
+  ORDER BY r.connection_id,r.repo_id,r.id`;
+
+type InsightsRow = SessionRow & {
+  insight_repo_id: string; insight_connection_id: string; insight_repo_owner: string; insight_repo_name: string;
+  insight_work_item_key: string; insight_title: string; insight_issue_url: string; insight_state: RunState;
+  insight_updated_at: number; insight_cost: string | null;
+};
+const orderedInsightsMaterial = (material: InsightsMaterial): InsightsMaterial => {
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  material.costs.sort((a, b) => a.observationMarker - b.observationMarker || a.createdAt - b.createdAt ||
+    compare(a.stage, b.stage) || compare(a.source, b.source) || compare(a.sourceId, b.sourceId));
+  return material;
+};
+
 const nonterminal = "state NOT IN ('completed','rejected','stopped','failed')";
 const terminal: readonly RunState[] = terminalRunStates;
 const blocked: readonly RunState[] = ['needs_attention', 'needs_auth', 'needs_recovery'];
@@ -178,6 +221,12 @@ const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
 // resume_state: entering a blocked state remembers the state to return to, and leaving one forgets it.
 export function createRunStore(db: SQLite.Database, now: () => number = Date.now) {
+  const insightsRows = [false, true].map((repoFilter) => [false, true].map((after) => db.prepare<{
+    requesterId: string; connectionId: string; repoId?: string; start: number; end: number;
+    afterRepo?: string; afterId?: string;
+  }, InsightsRow>(insightsMaterialSql(repoFilter, after))));
+  const changes = db.prepare<[], { changes: number }>('SELECT total_changes() AS changes');
+  const insightsEpoch = randomUUID();
   const requestRow = db.prepare<[string, string], { kind: RequestKind; fingerprint: string; run_id: string; operation_id: string }>(
     'SELECT kind,fingerprint,run_id,operation_id FROM run_requests WHERE requester_id=? AND request_id=?');
   const insertRequest = db.prepare(`INSERT INTO run_requests (requester_id,request_id,kind,fingerprint,run_id,operation_id,created_at)
@@ -546,6 +595,44 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     costCheckpoints(runId: string): RunCostCheckpoint[] {
       return costCheckpointRows.all(runId).map(toCostCheckpoint);
+    },
+    insightsRevision(): string {
+      return `${insightsEpoch}:${db.pragma('data_version', { simple: true })}:${changes.get()!.changes}`;
+    },
+    *insightsMaterials(scope: InsightsScope): Generator<InsightsMaterial> {
+      if (scope.connectionIds.length === 0) return;
+      let material: InsightsMaterial | undefined;
+      let sessionId: string | undefined;
+      const { after, connectionIds, ...filters } = scope;
+      const compare = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+      for (const connectionId of [...new Set(connectionIds)].sort(compare)) {
+        const connectionOrder = after ? compare(connectionId, after.connectionId) : 1;
+        if (connectionOrder < 0) continue;
+        const repoOrder = after && scope.repoId !== undefined ? compare(scope.repoId, after.repoId) : 0;
+        if (connectionOrder === 0 && repoOrder < 0) continue;
+        const useAfter = !!after && connectionOrder === 0 && (scope.repoId === undefined || repoOrder === 0);
+        const params = { ...filters, connectionId, ...(useAfter && { afterRepo: after.repoId, afterId: after.id }) };
+        for (const row of insightsRows[scope.repoId === undefined ? 0 : 1]![useAfter ? 1 : 0]!.iterate(params)) {
+          if (material?.run.id !== row.run_id) {
+            if (material) yield orderedInsightsMaterial(material);
+            material = {
+              run: {
+                id: row.run_id, repoId: row.insight_repo_id, connectionId: row.insight_connection_id,
+                repoOwner: row.insight_repo_owner, repoName: row.insight_repo_name, workItemKey: row.insight_work_item_key,
+                title: row.insight_title, issueUrl: row.insight_issue_url, state: row.insight_state, updatedAt: row.insight_updated_at,
+              },
+              sessions: [], costs: [],
+            };
+            sessionId = undefined;
+          }
+          if (sessionId !== row.id) {
+            material.sessions.push(toSession(row));
+            sessionId = row.id;
+          }
+          if (row.insight_cost !== null) material.costs.push(toCostCheckpoint(JSON.parse(row.insight_cost) as CostCheckpointRow));
+        }
+      }
+      if (material) yield orderedInsightsMaterial(material);
     },
     activeRunForIssue(repoId: string, workItemKey: string): RunRecord | undefined {
       const row = activeForIssue.get(repoId, workItemKey);

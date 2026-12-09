@@ -1,32 +1,22 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
+import {
+  analyticsTimeWindowLabel, analyticsTimeWindows, type AnalyticsTimeRange,
+} from '../../shared/analytics.js';
 import { readPortal } from '../portal-read.js';
 
 export type RunsOverview = ApiDto<'runsOverview'>;
-export type TimeRange = '1h' | '3h' | '6h' | '24h' | '3d' | '7d' | '14d' | '30d' | '3m' | '6m' | '1y' | '3y' | '10y';
+export type TimeRange = AnalyticsTimeRange;
 export type ControlRoomRun = RunsOverview['runs'][number];
 export type PendingItem = ControlRoomRun['pendingItems'][number];
 export type RunStage = ControlRoomRun['stage'];
 export type RunDetail = ApiDto<'runDetail'>;
 type PullRequestRow = NonNullable<ApiDto<'pullRequests'>['items']>[number];
 
-export const timeRanges: readonly { id: TimeRange; label: string }[] = [
-  { id: '1h', label: 'Last 1 hour' },
-  { id: '3h', label: 'Last 3 hours' },
-  { id: '6h', label: 'Last 6 hours' },
-  { id: '24h', label: 'Last 24 hours' },
-  { id: '3d', label: 'Last 3 days' },
-  { id: '7d', label: 'Last 7 days' },
-  { id: '14d', label: 'Last 14 days' },
-  { id: '30d', label: 'Last 30 days' },
-  { id: '3m', label: 'Last 3 months' },
-  { id: '6m', label: 'Last 6 months' },
-  { id: '1y', label: 'Last 1 year' },
-  { id: '3y', label: 'Last 3 years' },
-  { id: '10y', label: 'Last 10 years' },
-];
+export const timeRanges: readonly { id: TimeRange; label: string }[] = analyticsTimeWindows;
 
 export function timeRangeLabel(range: TimeRange): string {
-  return timeRanges.find((r) => r.id === range)?.label ?? 'Last 7 days';
+  return analyticsTimeWindows.find((window) => window.id === range)?.label
+    ?? analyticsTimeWindowLabel('7d');
 }
 
 export function readRunsOverview(range: TimeRange, signal: AbortSignal, repoId: string | null = null): Promise<RunsOverview> {
