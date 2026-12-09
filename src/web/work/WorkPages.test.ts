@@ -67,7 +67,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
     }
     if (url.endsWith('/issues') && init?.method === 'POST') {
       issuePayload = JSON.parse(String(init.body)) as Record<string, unknown>;
-      return Response.json({ issue: sampleIssue }, { status: 201 });
+      return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: String(issuePayload['body'] ?? '') } }, { status: 201 });
     }
     return new Response(null, { status: 404 });
   }));
@@ -158,7 +158,7 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
     }
     if (url.endsWith('/issues') && init?.method === 'POST') {
       issuePayload = JSON.parse(String(init.body)) as Record<string, unknown>;
-      return Response.json({ issue: sampleIssue }, { status: 201 });
+      return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: String(issuePayload['body'] ?? '') } }, { status: 201 });
     }
     return new Response(null, { status: 404 });
   }));
