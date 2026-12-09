@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
-  buildDraftPrompt, buildFieldDraftPrompt, createSdkWorkItemDrafter, createWorkItemDrafter,
+  buildDraftPrompt, buildFieldDraftPrompt, createSdkWorkItemDrafter, createSdkWorkItemFieldDrafter, createWorkItemDrafter,
   createWorkItemFieldDrafter, draftWorkItemFieldWithClient, draftWorkItemWithClient, parseDraftResponse, parseFieldDraftResponse,
   type DraftContext, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter, type WorkItemFieldDrafter,
 } from './work-item-draft.js';
@@ -861,4 +861,90 @@ it('swallows late session disconnect or creation failures and preserves response
     category: 'unknown',
     diagnostics: { phase: 'send', attempts: 2, response: 'not valid json' },
   });
+});
+
+it('validates all field draft shapes, choices, SDK wrapper timeouts, and service preconditions', async () => {
+  const baseField = { repoName: 'org/repo', title: 'Old', body: 'Body', labels: [], assignees: [] };
+
+  // Prompt building with missing choices for labels and assignees.
+  expect(buildFieldDraftPrompt({ ...baseField, field: 'labels' })).toContain('"labels": []');
+  expect(buildFieldDraftPrompt({ ...baseField, field: 'assignees' })).toContain('"assignees": []');
+  expect(buildFieldDraftPrompt({ ...baseField, field: 'assignees', choices: { assignees: [{ id: '1', displayName: 'Ada' }] } })).toContain('Ada');
+
+  // parseFieldDraftResponse error branches for title, description, labels, and assignees.
+  expect(parseFieldDraftResponse('[]', { ...baseField, field: 'title' })).toMatchObject({ ok: false, problem: 'INVALID_TYPE' });
+  expect(parseFieldDraftResponse('{"field":"title","value":"Ok","extra":1}', { ...baseField, field: 'title' })).toMatchObject({ ok: false, problem: 'MISSING_FIELD' });
+  expect(parseFieldDraftResponse('{"field":"title","value":123}', { ...baseField, field: 'title' })).toMatchObject({ ok: false, problem: 'INVALID_TYPE' });
+  expect(parseFieldDraftResponse('{"field":"title","value":"   "}', { ...baseField, field: 'title' })).toMatchObject({ ok: false, problem: 'EMPTY_TITLE' });
+  expect(parseFieldDraftResponse(`{"field":"title","value":"${'x'.repeat(257)}"}`, { ...baseField, field: 'title' })).toMatchObject({ ok: false, problem: 'TITLE_TOO_LONG' });
+  expect(parseFieldDraftResponse('{"field":"description","value":42}', { ...baseField, field: 'description' })).toMatchObject({ ok: false, problem: 'INVALID_TYPE' });
+  expect(parseFieldDraftResponse('{"field":"description","value":"  "}', { ...baseField, field: 'description' })).toMatchObject({ ok: false, problem: 'EMPTY_BODY' });
+  expect(parseFieldDraftResponse(`{"field":"description","value":"${'x'.repeat(20_001)}"}`, { ...baseField, field: 'description' })).toMatchObject({ ok: false, problem: 'BODY_TOO_LONG' });
+  expect(parseFieldDraftResponse('{"field":"description","value":"Refined body"}', { ...baseField, field: 'description' })).toEqual({ ok: true, draft: { field: 'description', value: 'Refined body' } });
+  expect(parseFieldDraftResponse('{"field":"labels","value":"not-array"}', { ...baseField, field: 'labels' })).toMatchObject({ ok: false, problem: 'INVALID_TYPE' });
+  expect(parseFieldDraftResponse('{"field":"labels","value":[]}', { ...baseField, field: 'labels' })).toEqual({ ok: true, draft: { field: 'labels', value: [] } });
+  expect(parseFieldDraftResponse('{"field":"assignees","value":[]}', { ...baseField, field: 'assignees' })).toEqual({ ok: true, draft: { field: 'assignees', value: [] } });
+
+  // draftWorkItemFieldWithClient unauthenticated + empty reply + session failure + SDK wrapper timeout/error.
+  const baseClient: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: vi.fn(async () => undefined),
+    getAuthStatus: async () => ({ isAuthenticated: false }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait: async () => ({}), disconnect: async () => undefined }),
+  };
+  await expect(draftWorkItemFieldWithClient(baseClient, { ...baseField, field: 'title' }))
+    .rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
+
+  const authedEmpty: OfflineDraftClient = {
+    ...baseClient,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    createSession: async () => ({ sendAndWait: async () => ({}), disconnect: async () => undefined }),
+  };
+  await expect(draftWorkItemFieldWithClient(authedEmpty, { ...baseField, field: 'title' }))
+    .rejects.toMatchObject({ category: 'invalid_response', problem: 'INVALID_JSON' });
+
+  const sdkFieldFail = createSdkWorkItemFieldDrafter(async () => ({
+    ...authedEmpty,
+    start: async () => { throw new Error('boom'); },
+  }), { timeoutMs: 40, startTimeoutMs: 10 });
+  await expect(sdkFieldFail('tok', { ...baseField, field: 'title' })).rejects.toMatchObject({ category: 'unknown' });
+
+  const sdkFieldOk = createSdkWorkItemFieldDrafter(async () => ({
+    ...authedEmpty,
+    createSession: async () => ({
+      sendAndWait: async () => ({ data: { content: '{"field":"title","value":"Good title"}' } }),
+      disconnect: async () => undefined,
+    }),
+  }));
+  await expect(sdkFieldOk('tok', { ...baseField, field: 'title' })).resolves.toEqual({ field: 'title', value: 'Good title' });
+
+  // createWorkItemFieldDrafter preconditions: empty input, missing account, fallback github.com account, concurrency limit.
+  const noAccount = createWorkItemFieldDrafter({
+    copilotAccounts: () => ({ items: [], defaultAccountId: null }),
+    readCopilotToken: async () => 'tok',
+    draft: async () => ({ field: 'title', value: 'x' }),
+  });
+  await expect(noAccount(requester, { repoName: 'org/repo', field: 'title', title: '', body: '', labels: [], assignees: [] }))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(noAccount(requester, { ...baseField, field: 'title' }))
+    .rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
+
+  const hold = Promise.withResolvers<{ field: 'title'; value: string }>();
+  const fallbackDrafter = createWorkItemFieldDrafter({
+    copilotAccounts: () => ({
+      defaultAccountId: null,
+      items: [{ id: 'gh-acc', host: 'github.com', state: 'connected' }],
+    }),
+    readCopilotToken: async () => 'tok',
+    draft: () => hold.promise,
+  });
+  const inFlight = [
+    fallbackDrafter(requester, { ...baseField, field: 'title' }),
+    fallbackDrafter(requester, { ...baseField, field: 'title' }),
+    fallbackDrafter(requester, { ...baseField, field: 'title' }),
+  ];
+  await expect(fallbackDrafter(requester, { ...baseField, field: 'title' })).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+  hold.resolve({ field: 'title', value: 'Done' });
+  expect(await Promise.all(inFlight)).toHaveLength(3);
 });

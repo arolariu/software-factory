@@ -341,3 +341,76 @@ it('paginates full 100-item Azure Boards pages and handles a null target project
   expect(issues[0]?.url).toBe('https://dev.azure.com/organization//_workitems/edit/1');
   expect(fetcher).toHaveBeenCalledTimes(4);
 });
+
+it('updates and verifies GitHub work items across valid, invalid, closed, and mismatched responses', async () => {
+  // Open GitHub issue update with title, body, labels, and assignees + verification match/mismatch.
+  const updatedGh = {
+    ...ghIssue, title: 'New title', body: 'New body',
+    labels: [{ name: 'bug' }], assignees: [{ id: 42, login: 'me' }], updated_at: '2026-11-28T01:00:00Z',
+  };
+  const { client, fetcher } = adapter([
+    // updateWorkItem reads editWorkItem (issue + labels + assignees), then PATCHes
+    Response.json(ghIssue),
+    Response.json([{ name: 'bug' }]),
+    Response.json([user]),
+    Response.json(updatedGh),
+    // findUpdatedWorkItem matching
+    Response.json(updatedGh),
+    // findUpdatedWorkItem mismatching (closed, title, body, labels, assignees)
+    Response.json({ ...updatedGh, state: 'closed' }),
+    Response.json({ ...updatedGh, title: 'Other' }),
+    Response.json({ ...updatedGh, body: 'Other' }),
+    Response.json({ ...updatedGh, labels: [] }),
+    Response.json({ ...updatedGh, assignees: [] }),
+  ]);
+  const saved = await client.updateWorkItem!('99', date, {
+    title: 'New title', body: 'New body', labels: ['bug'], assignees: ['42'],
+  });
+  expect(saved.title).toBe('New title');
+  expect(fetcher.mock.calls[3]?.[1]?.method).toBe('PATCH');
+  expect(await client.findUpdatedWorkItem!('99', { title: 'New title', body: 'New body', labels: ['bug'], assignees: ['42'] })).not.toBeNull();
+  for (let i = 0; i < 5; i++) {
+    expect(await client.findUpdatedWorkItem!('99', { title: 'New title', body: 'New body', labels: ['bug'], assignees: ['42'] })).toBeNull();
+  }
+
+  // Closed GitHub issue rejects updateWorkItem with ISSUE_CHANGED.
+  await expect(adapter([Response.json({ ...ghIssue, state: 'closed' })]).client.updateWorkItem!('99', date, { title: 'X' }))
+    .rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+
+  // Unknown assignee rejects with INVALID_REQUEST, and provider mismatch rejects with PROVIDER_ERROR.
+  await expect(adapter([
+    Response.json(ghIssue), Response.json([]), Response.json([user]),
+  ]).client.updateWorkItem!('99', date, { assignees: ['999'] })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+  await expect(adapter([
+    Response.json(ghIssue), Response.json([]), Response.json([user]), Response.json({ ...ghIssue, title: 'Stale' }),
+  ]).client.updateWorkItem!('99', date, { title: 'Expected' })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+it('updates and verifies Azure Boards work items across revision drift, unsupported fields, and mismatches', async () => {
+  const openItem = { ...workItem, fields: { ...workItem.fields, 'System.State': 'Started' } };
+  const updatedItem = { ...openItem, rev: 10, fields: { ...openItem.fields, 'System.Title': 'Renamed', 'System.Description': 'Updated' } };
+  const states = [{ name: 'Started', category: 'InProgress' }, { name: 'Custom Complete', category: 'Completed' }];
+
+  const { client, fetcher } = adapter([
+    Response.json(openItem), Response.json({ value: states }), Response.json(updatedItem),
+    Response.json(updatedItem),
+    Response.json({ ...updatedItem, fields: { ...updatedItem.fields, 'System.Title': 'Other' } }),
+    Response.json({ ...updatedItem, fields: { ...updatedItem.fields, 'System.Description': 'Other' } }),
+  ], ado);
+
+  const saved = await client.updateWorkItem!('221', '9', { title: 'Renamed', body: 'Updated' });
+  expect(saved.title).toBe('Renamed');
+  expect(fetcher.mock.calls[2]?.[1]?.method).toBe('PATCH');
+  expect(await client.findUpdatedWorkItem!('221', { title: 'Renamed', body: 'Updated' })).not.toBeNull();
+  expect(await client.findUpdatedWorkItem!('221', { title: 'Renamed', body: 'Updated' })).toBeNull();
+  expect(await client.findUpdatedWorkItem!('221', { title: 'Renamed', body: 'Updated' })).toBeNull();
+
+  // Stale revision throws ISSUE_CHANGED; labels/assignees throw CAPABILITY_UNAVAILABLE; mismatched PATCH response throws PROVIDER_ERROR.
+  await expect(adapter([Response.json(openItem), Response.json({ value: states })], ado)
+    .client.updateWorkItem!('221', '8', { title: 'Renamed' })).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+  await expect(adapter([Response.json(openItem), Response.json({ value: states })], ado)
+    .client.updateWorkItem!('221', '9', { labels: ['x'] })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  await expect(adapter([Response.json(openItem), Response.json({ value: states }), Response.json(openItem)], ado)
+    .client.updateWorkItem!('221', '9', { title: 'Renamed' })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
