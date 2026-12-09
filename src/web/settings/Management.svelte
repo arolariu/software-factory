@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
+  import type { ApiDto, ArtifactBranchStatus, AuthorizationIntent } from '../../shared/api/schemas.js';
+  import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../shared/artifacts.js';
   import type { InstanceSettings, SetupStatus, FlowStatus } from '../../shared/api/management-schemas.js';
   import When from '../format/When.svelte';
   import { readCopilotCatalog, requestVersion } from '../portal-read.js';
@@ -44,6 +45,56 @@
   const runModelsAccount = $derived(copilotAccounts.find((account) => account.id === defaultCopilotAccount)
     ?? copilotAccounts.find((account) => account.state !== 'needs_auth') ?? copilotAccounts[0]);
   const quotaLabels = new Map([['chat', 'Chat'], ['completions', 'Completions'], ['premium_interactions', 'Premium interactions']]);
+  const artifactBranchStateLabels: Record<ArtifactBranchState, string> = {
+    pending: 'Pending',
+    provisioning: 'Provisioning',
+    ready: 'Ready',
+    drifted: 'Drifted',
+    unavailable: 'Unavailable',
+    needs_recovery: 'Needs recovery',
+  };
+  const artifactBranchReasonText: Record<ArtifactBranchReasonCode, string> = {
+    MISSING_WRITE_PERMISSION: 'Repository write permission is required to initialize the artifact branch.',
+    EMPTY_REPOSITORY: 'The repository is empty. Create an initial commit, then click Initialize.',
+    RULESET_BLOCKED: 'A repository ruleset or branch protection rule blocked updating the artifact branch.',
+    PLATFORM_UNSUPPORTED: 'Artifact branches are not supported for this repository platform.',
+    EXTERNAL_COMMITS_DETECTED: 'External commits were detected on the artifact branch. Review them on GitHub, then click Acknowledge drift or Recheck.',
+    FOREIGN_BRANCH_CONTENT: 'A branch with this name contains non-Factory content. Inspect, rename, or remove the conflicting branch on GitHub, then click Recheck.',
+    BRANCH_DELETED: 'The artifact branch was deleted on GitHub. Click Initialize to recreate it or Recheck to verify.',
+    OWNER_ALIAS_UNAVAILABLE: 'Could not resolve the owner alias for this connection. Reconnect the repository or click Recheck.',
+    PROVISIONING_UNCERTAIN: 'Artifact branch initialization had an uncertain outcome. Click Recheck to verify its status.',
+  };
+
+  function artifactBranchStateLabel(branch: ArtifactBranchStatus | null | undefined): string {
+    return branch ? artifactBranchStateLabels[branch.state as ArtifactBranchState] : 'Not initialized';
+  }
+
+  function artifactBranchReason(branch: ArtifactBranchStatus | null | undefined): string | null {
+    if (!branch) return 'Artifact branch has not been initialized yet.';
+    return branch.reasonCode ? artifactBranchReasonText[branch.reasonCode as ArtifactBranchReasonCode] : null;
+  }
+
+  function canInitializeArtifactBranch(branch: ArtifactBranchStatus | null | undefined): boolean {
+    return !branch
+      || branch.state === 'unavailable'
+      || branch.state === 'pending'
+      || (branch.state === 'drifted' && branch.reasonCode === 'BRANCH_DELETED');
+  }
+
+  function canRecheckArtifactBranch(branch: ArtifactBranchStatus | null | undefined): boolean {
+    return !!branch && (branch.state === 'ready' || branch.state === 'needs_recovery' || branch.state === 'drifted');
+  }
+
+  function canAcknowledgeArtifactBranchDrift(branch: ArtifactBranchStatus | null | undefined): boolean {
+    return branch?.state === 'drifted' && branch.reasonCode === 'EXTERNAL_COMMITS_DETECTED';
+  }
+
+  function runArtifactBranchAction(connectionId: string, action: 'initialize' | 'recheck' | 'acknowledge-drift') {
+    void perform(async () => {
+      await mutate(`/api/connections/${encodeURIComponent(connectionId)}/artifacts/branch/${action}`, 'POST');
+      connections = (await read<ApiDto<'connections'>>('/api/connections')).items;
+    });
+  }
   let flow = $state<Flow>();
   let flowState = $state<FlowStatus['state']>('pending');
   let copiedCode = $state(false);
@@ -332,6 +383,31 @@
               await load();
               shell.refreshSession?.();
             })}>{`Disconnect ${connection.name}`}</button>
+            {#if connection.provider === 'github'}
+              {@const branch = connection.artifactBranch}
+              {@const reason = artifactBranchReason(branch)}
+              <div class="artifact-branch">
+                <div class="artifact-branch-meta">
+                  <span class="muted">Artifact branch</span>
+                  {#if branch?.branchName}<code>{branch.branchName}</code>{/if}
+                  <span class="chip">{artifactBranchStateLabel(branch)}</span>
+                </div>
+                {#if reason}<p class="muted artifact-branch-reason">{reason}</p>{/if}
+                {#if canInitializeArtifactBranch(branch) || canAcknowledgeArtifactBranchDrift(branch) || canRecheckArtifactBranch(branch)}
+                  <div class="controls">
+                    {#if canInitializeArtifactBranch(branch)}
+                      <button type="button" disabled={busy} onclick={() => runArtifactBranchAction(connection.id, 'initialize')}>Initialize</button>
+                    {/if}
+                    {#if canAcknowledgeArtifactBranchDrift(branch)}
+                      <button type="button" disabled={busy} onclick={() => runArtifactBranchAction(connection.id, 'acknowledge-drift')}>Acknowledge drift</button>
+                    {/if}
+                    {#if canRecheckArtifactBranch(branch)}
+                      <button type="button" disabled={busy} onclick={() => runArtifactBranchAction(connection.id, 'recheck')}>Recheck</button>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/if}
           </li>
         {/each}
       </ul>
@@ -512,6 +588,10 @@
   li { align-items: center; border-top: 1px solid var(--line); padding-block: .55rem; max-inline-size: none; }
   .connection-name { flex: 1 1 10rem; }
   .connection-name strong { margin-inline-end: .35rem; }
+  .artifact-branch { flex: 1 0 100%; display: grid; gap: .35rem; padding-block-start: .25rem; }
+  .artifact-branch-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-size: var(--text-label); }
+  .artifact-branch-meta code { font-family: var(--mono); overflow-wrap: anywhere; }
+  .artifact-branch-reason { margin: 0; font-size: var(--text-label); }
   .copilot-account { border-top: 1px solid var(--line); margin-block-start: .7rem; padding-block-start: .7rem; }
   .run-defaults { border-top: 1px solid var(--line); margin-block-start: .7rem; }
   h3 { margin: .75rem 0 .25rem; font-size: var(--text-roomy); }

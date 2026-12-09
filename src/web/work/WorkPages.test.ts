@@ -131,6 +131,76 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
   }));
 });
 
+it('surfaces actionable Settings guidance when screenshot upload fails due to artifact branch state and preserves draft text', async () => {
+  const uuidUrl = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/550e8400-e29b-41d4-a716-446655440000.png`;
+  const proxy = '/api/connections/c1/attachments/receipt-uuid/preview';
+  const problemCodes = [
+    'ARTIFACT_BRANCH_DRIFTED',
+    'ARTIFACT_BRANCH_NEEDS_RECOVERY',
+    'CAPABILITY_UNAVAILABLE',
+  ] as const;
+  let attempt = 0;
+  let issuePayload: Record<string, unknown> | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      const idx = attempt++;
+      if (idx < problemCodes.length) {
+        return Response.json({ code: problemCodes[idx] }, { status: 409 });
+      }
+      return Response.json({
+        id: 'receipt-uuid', url: uuidUrl, previewUrl: proxy,
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png',
+      }, { status: 201 });
+    }
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issuePayload = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return Response.json({ issue: sampleIssue }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Artifact branch screenshot');
+  await page.getByLabelText('Description (Markdown)').fill('Keep before  and after');
+  const textarea = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+
+  const expectedPatterns = [
+    /drifted.*Settings → Repository connections/i,
+    /recovery.*Settings → Repository connections/i,
+    /unavailable.*Settings → Repository connections/i,
+  ];
+
+  for (const pattern of expectedPatterns) {
+    textarea.setSelectionRange(12, 12);
+    textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(page.getByRole('alert').element().textContent).toMatch(pattern));
+    // Placeholder removed, all surrounding user text intact, no recovery buttons spawned
+    expect(textarea.value).toBe('Keep before  and after');
+    expect(page.getByRole('button', { name: 'Recheck screenshot' }).elements()).toHaveLength(0);
+  }
+
+  // Subsequent upload succeeds with attachments/<uuid>.png, renders authenticated same-origin preview, and submits receipts
+  textarea.setSelectionRange(12, 12);
+  textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(textarea.value).toBe(`Keep before ![screenshot](${uuidUrl}) and after`));
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByRole('img', { name: 'screenshot' })).toHaveAttribute('src', proxy);
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(issuePayload).toMatchObject({
+    body: `Keep before ![screenshot](${uuidUrl}) and after`,
+    attachmentReceiptIds: ['receipt-uuid'],
+    attachmentBatchId: expect.any(String),
+  }));
+});
+
 it('recovers a lost upload response using the original command and can cancel a known effect', async () => {
   const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
   const requests: Record<string, unknown>[] = [];

@@ -260,6 +260,11 @@ test('publishes the composer through real factory routes and a mocked private Gi
         expect((await created).status()).toBe(201);
         await expect.poll(() => published).toEqual({ title: 'Document screenshot', body: `Before ![screenshot](${urls[1]})after` });
         const paths = [...files.keys()];
+        expect(paths).toHaveLength(2);
+        for (const path of paths) {
+          expect(path).toMatch(/^attachments\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$/);
+        }
+        expect(headSha).toBe(commits[1]);
         expect(urls).toEqual(paths.map((path, index) => `https://github.com/me/disposable/raw/${commits[index]}/${path}`));
         expect(JSON.stringify(published)).not.toContain('fixture-access');
       } finally {

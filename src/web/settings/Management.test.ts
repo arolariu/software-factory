@@ -745,3 +745,185 @@ it('reports non-401 identity errors and ignores aborts after unmount', async () 
   await pendingSetup.promise.catch(() => {});
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 });
+
+it('displays artifact branch status and contextual initialize/recheck/acknowledge-drift actions for GitHub connections', async () => {
+  type ConnectionItem = ApiDto<'connections'>['items'][number];
+  const makeConnection = (
+    id: string,
+    name: string,
+    artifactBranch: NonNullable<ConnectionItem['artifactBranch']> | null,
+    provider: ConnectionItem['provider'] = 'github',
+  ): ConnectionItem => ({
+    id,
+    repoId: `repo-${id}`,
+    name,
+    provider,
+    host: provider === 'github' ? 'github.com' : 'dev.azure.com',
+    repositoryUrl: provider === 'github' ? `https://github.com/arolariu/${name}` : `https://dev.azure.com/org/proj/_git/${name}`,
+    accountLabel: 'arolariu',
+    state: 'connected',
+    access: 'checked',
+    artifactBranch,
+  });
+
+  const baseBranch = (connectionId: string, overrides: Partial<Extract<NonNullable<ConnectionItem['artifactBranch']>, { branchName: string }>>) => ({
+    connectionId,
+    branchName: 'software-factory-artifacts-arolariu',
+    ownerAlias: 'arolariu',
+    state: 'ready' as const,
+    reasonCode: null,
+    rootCommitSha: 'a'.repeat(40),
+    lastFactoryCommitSha: 'b'.repeat(40),
+    observedHeadSha: 'b'.repeat(40),
+    lastVerifiedAt: '2026-12-09T10:00:00.000Z',
+    ...overrides,
+  });
+
+  let currentConnections: ConnectionItem[] = [
+    makeConnection('c-ready', 'ready-repo', baseBranch('c-ready', { state: 'ready', reasonCode: null })),
+    makeConnection('c-empty', 'empty-repo', baseBranch('c-empty', { state: 'unavailable', reasonCode: 'EMPTY_REPOSITORY', rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: null })),
+    makeConnection('c-perm', 'perm-repo', baseBranch('c-perm', { state: 'unavailable', reasonCode: 'MISSING_WRITE_PERMISSION', rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: null })),
+    makeConnection('c-ext', 'ext-drift-repo', baseBranch('c-ext', { state: 'drifted', reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: 'c'.repeat(40) })),
+    makeConnection('c-foreign', 'foreign-drift-repo', baseBranch('c-foreign', { state: 'drifted', reasonCode: 'FOREIGN_BRANCH_CONTENT', rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: 'd'.repeat(40) })),
+    makeConnection('c-deleted', 'deleted-drift-repo', baseBranch('c-deleted', { state: 'drifted', reasonCode: 'BRANCH_DELETED', observedHeadSha: null })),
+    makeConnection('c-alias', 'alias-recovery-repo', {
+      connectionId: 'c-alias', branchName: null, ownerAlias: null, state: 'needs_recovery',
+      reasonCode: 'OWNER_ALIAS_UNAVAILABLE', rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: null, lastVerifiedAt: null,
+    }),
+    makeConnection('c-null', 'null-repo', null),
+    makeConnection('c-pending', 'pending-repo', baseBranch('c-pending', { state: 'pending', reasonCode: null, rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: null })),
+    makeConnection('c-prov', 'prov-repo', baseBranch('c-prov', { state: 'provisioning', reasonCode: null, rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: null })),
+    makeConnection('c-ado', 'ado-repo', null, 'azure_devops'),
+  ];
+
+  const actions: string[] = [];
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path === '/api/connections') return json({ items: currentConnections });
+    if (path === '/api/connections/c-empty/artifacts/branch/initialize' && init?.method === 'POST') {
+      expect(init.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
+      actions.push('initialize:c-empty');
+      currentConnections = currentConnections.map((c) => c.id === 'c-empty'
+        ? makeConnection('c-empty', 'empty-repo', baseBranch('c-empty', { state: 'ready', reasonCode: null }))
+        : c);
+      return json(currentConnections.find((c) => c.id === 'c-empty')!.artifactBranch);
+    }
+    if (path === '/api/connections/c-ext/artifacts/branch/acknowledge-drift' && init?.method === 'POST') {
+      expect(init.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
+      actions.push('acknowledge-drift:c-ext');
+      currentConnections = currentConnections.map((c) => c.id === 'c-ext'
+        ? makeConnection('c-ext', 'ext-drift-repo', baseBranch('c-ext', { state: 'ready', reasonCode: null }))
+        : c);
+      return json(currentConnections.find((c) => c.id === 'c-ext')!.artifactBranch);
+    }
+    if (path === '/api/connections/c-foreign/artifacts/branch/recheck' && init?.method === 'POST') {
+      expect(init.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
+      actions.push('recheck:c-foreign');
+      currentConnections = currentConnections.map((c) => c.id === 'c-foreign'
+        ? makeConnection('c-foreign', 'foreign-drift-repo', baseBranch('c-foreign', { state: 'ready', reasonCode: null }))
+        : c);
+      return json(currentConnections.find((c) => c.id === 'c-foreign')!.artifactBranch);
+    }
+    return base(url, init);
+  });
+
+  const root = mountSetup();
+  const rowFor = (name: string) => [...root.querySelectorAll('li')].find((li) => li.querySelector('strong')?.textContent === name)!;
+  const buttonLabels = (li: Element) => [...li.querySelectorAll('button')].map((b) => b.textContent?.trim());
+
+  await vi.waitFor(() => expect(rowFor('ready-repo')).toBeDefined());
+
+  // Ready connection shows branch name, Ready chip, and Recheck only
+  const readyRow = rowFor('ready-repo');
+  expect(readyRow.textContent).toContain('software-factory-artifacts-arolariu');
+  expect(readyRow.textContent).toContain('Ready');
+  expect(buttonLabels(readyRow)).toContain('Recheck');
+  expect(buttonLabels(readyRow)).not.toContain('Initialize');
+  expect(buttonLabels(readyRow)).not.toContain('Acknowledge drift');
+
+  // Unavailable connections (EMPTY_REPOSITORY and MISSING_WRITE_PERMISSION) show Unavailable, reason, and Initialize
+  const emptyRow = rowFor('empty-repo');
+  expect(emptyRow.textContent).toContain('Unavailable');
+  expect(emptyRow.textContent).toMatch(/empty/i);
+  expect(buttonLabels(emptyRow)).toContain('Initialize');
+  expect(buttonLabels(emptyRow)).not.toContain('Recheck');
+  expect(buttonLabels(emptyRow)).not.toContain('Acknowledge drift');
+
+  const permRow = rowFor('perm-repo');
+  expect(permRow.textContent).toContain('Unavailable');
+  expect(permRow.textContent).toMatch(/write permission/i);
+  expect(buttonLabels(permRow)).toContain('Initialize');
+
+  // EXTERNAL_COMMITS_DETECTED shows Drifted, Acknowledge drift, and Recheck (no Initialize)
+  const extRow = rowFor('ext-drift-repo');
+  expect(extRow.textContent).toContain('Drifted');
+  expect(buttonLabels(extRow)).toContain('Acknowledge drift');
+  expect(buttonLabels(extRow)).toContain('Recheck');
+  expect(buttonLabels(extRow)).not.toContain('Initialize');
+
+  // FOREIGN_BRANCH_CONTENT shows Drifted, guidance about inspecting/renaming/removing on GitHub, and Recheck ONLY (NO Acknowledge drift!)
+  const foreignRow = rowFor('foreign-drift-repo');
+  expect(foreignRow.textContent).toContain('Drifted');
+  expect(foreignRow.textContent).toMatch(/inspect|rename|remove/i);
+  expect(buttonLabels(foreignRow)).toContain('Recheck');
+  expect(buttonLabels(foreignRow)).not.toContain('Acknowledge drift');
+  expect(buttonLabels(foreignRow)).not.toContain('Initialize');
+
+  // BRANCH_DELETED shows Drifted, Initialize, and Recheck (NO Acknowledge drift!)
+  const deletedRow = rowFor('deleted-drift-repo');
+  expect(deletedRow.textContent).toContain('Drifted');
+  expect(buttonLabels(deletedRow)).toContain('Initialize');
+  expect(buttonLabels(deletedRow)).toContain('Recheck');
+  expect(buttonLabels(deletedRow)).not.toContain('Acknowledge drift');
+
+  // OWNER_ALIAS_UNAVAILABLE shows Needs recovery and Recheck only (no branch code element)
+  const aliasRow = rowFor('alias-recovery-repo');
+  expect(aliasRow.textContent).toContain('Needs recovery');
+  expect(aliasRow.querySelector('code')).toBeNull();
+  expect(buttonLabels(aliasRow)).toContain('Recheck');
+  expect(buttonLabels(aliasRow)).not.toContain('Initialize');
+  expect(buttonLabels(aliasRow)).not.toContain('Acknowledge drift');
+
+  // Null, pending, and provisioning states
+  const nullRow = rowFor('null-repo');
+  expect(buttonLabels(nullRow)).toContain('Initialize');
+  expect(buttonLabels(nullRow)).not.toContain('Recheck');
+
+  const pendingRow = rowFor('pending-repo');
+  expect(pendingRow.textContent).toContain('Pending');
+  expect(buttonLabels(pendingRow)).toContain('Initialize');
+
+  const provRow = rowFor('prov-repo');
+  expect(provRow.textContent).toContain('Provisioning');
+  expect(buttonLabels(provRow)).not.toContain('Initialize');
+  expect(buttonLabels(provRow)).not.toContain('Recheck');
+  expect(buttonLabels(provRow)).not.toContain('Acknowledge drift');
+
+  // Non-GitHub (azure_devops) does not render GitHub artifact branch controls
+  const adoRow = rowFor('ado-repo');
+  expect(adoRow.textContent).not.toContain('Artifact branch');
+  expect(buttonLabels(adoRow)).not.toContain('Initialize');
+
+  // Clicking Initialize calls POST .../initialize and refreshes connections
+  await click(emptyRow, 'Initialize');
+  await vi.waitFor(() => {
+    expect(actions).toContain('initialize:c-empty');
+    expect(rowFor('empty-repo').textContent).toContain('Ready');
+  });
+
+  // Clicking Acknowledge drift calls POST .../acknowledge-drift and refreshes connections
+  await click(rowFor('ext-drift-repo'), 'Acknowledge drift');
+  await vi.waitFor(() => {
+    expect(actions).toContain('acknowledge-drift:c-ext');
+    expect(rowFor('ext-drift-repo').textContent).toContain('Ready');
+  });
+
+  // Clicking Recheck calls POST .../recheck and refreshes connections
+  await click(rowFor('foreign-drift-repo'), 'Recheck');
+  await vi.waitFor(() => {
+    expect(actions).toContain('recheck:c-foreign');
+    expect(rowFor('foreign-drift-repo').textContent).toContain('Ready');
+  });
+});
