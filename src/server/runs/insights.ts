@@ -17,6 +17,10 @@ const stages: Partial<Record<SessionRecord['role'], InsightsStage>> = {
   planner: 'planning', implementer: 'implementation', reviewer: 'review', resolver: 'merge_conflict_solving',
 };
 const add = (a: number | null, b: number | null): number | null => b === null ? a : (a ?? 0) + b;
+const modelName = (model: string | null | undefined): string => {
+  const name = model?.trim();
+  return !name || name.toLowerCase() === 'auto' ? 'Unknown' : name;
+};
 const empty = (): Aggregate => ({ runs: 0, measuredRuns: 0, sessions: 0, credits: null,
   averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 });
 const local = (): Local => ({ sessions: new Set(), unmeasured: new Set(), credits: null, premiumRequests: null });
@@ -47,15 +51,30 @@ function allocations(material: InsightsMaterial, start: number, end: number): Al
     const at = session.observedAt ?? session.updatedAt;
     return at >= start && at <= end;
   };
+  const sourcesInWindow = new Map<string, boolean>();
+  for (const { session, checkpoint } of rows) {
+    const source = checkpoint?.sourceId ?? session.sessionId;
+    if (source !== null) sourcesInWindow.set(source, (sourcesInWindow.get(source) ?? true) && inWindow(session));
+  }
+  const sourcesBySession = new Map<string, Set<string>>();
+  for (const { session, checkpoint } of rows) {
+    const source = checkpoint?.sourceId ?? session.sessionId;
+    if (source !== null) {
+      if (!sourcesBySession.has(session.id)) sourcesBySession.set(session.id, new Set());
+      sourcesBySession.get(session.id)!.add(source);
+    }
+  }
   for (const row of rows) {
-    const { session, usage, aggregateSince, aggregateUsage, checkpoint } = row;
+    const { session, usage, aggregateUsage, checkpoint } = row;
     if (!inWindow(session)) continue;
-    const model = session.model?.trim() || 'Unknown';
+    const source = checkpoint?.sourceId ?? session.sessionId;
+    const model = (sourcesBySession.get(session.id)?.size ?? 0) > 1 || (checkpoint && checkpoint.sourceId !== session.sessionId)
+      ? 'Unknown' : modelName(session.model);
     const stage = checkpoint
       ? (insightsStages.includes(checkpoint.stage) ? checkpoint.stage : 'unknown')
       : (stages[session.role] ?? 'unknown');
     const base = (value: SessionUsage | null, unit: keyof SessionUsage) => value?.[unit] ?? null;
-    const total = aggregateSince < start ? usage : aggregateUsage;
+    const total = source !== null && sourcesInWindow.get(source) ? aggregateUsage : usage;
     result.push({ sessionId: session.id, model, stage, credits: base(usage, 'aiCredits'),
       premiumRequests: base(usage, 'premiumRequests'), unmeasured: base(usage, 'aiCredits') === null });
     const remainder = (unit: keyof SessionUsage) => {
@@ -73,7 +92,7 @@ function allocations(material: InsightsMaterial, start: number, end: number): Al
   }
   for (const session of material.sessions) {
     if (!present.has(session.id) && inWindow(session)) {
-      result.push({ sessionId: session.id, model: session.model?.trim() || 'Unknown', stage: stages[session.role] ?? 'unknown',
+      result.push({ sessionId: session.id, model: modelName(session.model), stage: stages[session.role] ?? 'unknown',
         credits: null, premiumRequests: null, unmeasured: true });
     }
   }

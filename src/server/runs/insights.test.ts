@@ -111,6 +111,36 @@ it('keeps unresolved cumulative coverage in Unknown rather than assigning it to 
   } finally { db.close(); }
 });
 
+it('retains in-window reused coverage when the first session was created before the window', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const run = store.createRun(runInput(1));
+    session(run, 'one', { source: 'shared', created: start - 100, observed: start });
+    session(run, 'two', { source: 'shared', observed: now });
+    cost(run, 'one', { sourceId: 'shared', credits: 2, coverage: 2 });
+    cost(run, 'two', { sourceId: 'shared', credits: null, coverage: 5, marker: 2 });
+    const summary = summarizeInsights(store, scope);
+    expect(summary.totals).toMatchObject({ credits: 5, unmeasuredSessions: 1 });
+    expect(summary.models.find(({ model }) => model === 'Unknown')?.credits).toBe(3);
+    expect(summary.costBuckets[0]).toMatchObject({ runs: 1, credits: 5 });
+  } finally { db.close(); }
+});
+
+it('does not attribute old task checkpoints or unresolved auto selection to a model', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const run = store.createRun(runInput(1));
+    session(run, 'switched', { source: 'new-task', model: 'new-model' });
+    cost(run, 'switched', { sourceId: 'old-task', credits: 2, coverage: 2 });
+    cost(run, 'switched', { sourceId: 'new-task', credits: 3, coverage: 3, marker: 2 });
+    session(run, 'automatic', { source: 'auto-task', model: ' auto ' });
+    cost(run, 'automatic', { sourceId: 'auto-task', credits: 7, coverage: 7 });
+    const summary = summarizeInsights(store, scope);
+    expect(summary.totals.credits).toBe(12);
+    expect(summary.models).toEqual([expect.objectContaining({ model: 'Unknown', credits: 12 })]);
+  } finally { db.close(); }
+});
+
 it('does not pull reused historical coverage across the window boundary', () => {
   const { db, store, session, cost } = fixture();
   try {
