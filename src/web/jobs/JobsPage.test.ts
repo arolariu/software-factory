@@ -121,6 +121,36 @@ it('starts empty with no mock jobs and guides the owner to templates or a new bl
   await expect.element(page.getByRole('button', { name: 'Run now' })).toBeDisabled();
 });
 
+it('keeps job creation usable while live catalogs are unavailable', async () => {
+  vi.stubGlobal('fetch', vi.fn((url: string | URL) => {
+    const href = String(url);
+    if (href.includes('/api/copilot/accounts')) {
+      return Promise.resolve(Response.json({
+        defaultAccountId: 'acc-1',
+        items: [{ id: 'acc-1', state: 'needs_auth' }],
+      }));
+    }
+    return Promise.resolve(new Response(null, { status: 503 }));
+  }));
+  const stored = seedStoredJobs();
+  stored[0]!.skills = [];
+  stored[0]!.mcpServers = [];
+  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(stored));
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText(/No skills in this factory yet/)).toBeVisible();
+  await expect.element(page.getByText(/No MCP servers configured yet/)).toBeVisible();
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
+  await expect.element(page.getByText('No skills or MCP (BYOC only)')).toBeVisible();
+  await page.getByRole('button', { name: 'Use this template' }).click();
+  await page.getByRole('button', { name: 'New job' }).click();
+  await expect.element(page.getByLabelText('Job name')).toBeVisible();
+  await expect.element(page.getByLabelText('Model & reasoning effort')).toBeDisabled();
+  await expect.element(page.getByRole('option', { name: 'No Copilot models loaded' })).toBeInTheDocument();
+  await expect.element(page.getByText(/Link a Copilot account in/)).toBeVisible();
+});
+
 it('inspects stored executions, resolves staged drafts, and versions and diffs instructions', async () => {
   stubLiveApis();
   localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(seedStoredJobs()));
@@ -157,6 +187,60 @@ it('inspects stored executions, resolves staged drafts, and versions and diffs i
   await expect.element(page.getByRole('region', { name: 'Instruction line diff' })).toBeVisible();
   await page.getByLabelText('Compare against:').selectOptions('1');
   await expect.element(page.getByRole('tab', { name: /Diff v1 → v3/ })).toBeVisible();
+});
+
+it('renders every filter and execution outcome without measured credits', async () => {
+  stubLiveApis();
+  const stored = seedStoredJobs();
+  stored[0]!.executions[0]!.startedAt = 'invalid';
+  stored[0]!.executions[1]!.drafts = [stored[0]!.executions[1]!.drafts![0]!];
+  stored[0]!.executions.push(
+    {
+      number: 3,
+      startedAt: '2026-12-10T07:30:00Z',
+      durationSec: 12,
+      credits: null,
+      version: 2,
+      outcome: 'succeeded',
+      summary: 'Completed without a measured charge.',
+    },
+    {
+      number: 4,
+      startedAt: '2026-12-11T07:30:00Z',
+      durationSec: 3,
+      credits: null,
+      version: 2,
+      outcome: 'running',
+      summary: 'Still running.',
+    },
+  );
+  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(stored));
+
+  app = mount(JobsPage, { target });
+  const register = page.getByRole('region', { name: 'Jobs and starter templates' });
+  const filter = page.getByLabelText('Status filter');
+  await filter.selectOptions('decision');
+  await expect.element(register.getByRole('button', { name: /^ci-triage/ })).toBeVisible();
+  await filter.selectOptions('failed');
+  await expect.element(page.getByText('No jobs match this filter')).toBeVisible();
+  await filter.selectOptions('paused');
+  await register.getByRole('button', { name: /^pr-digest/ }).click();
+  await expect.element(page.getByText(/No executions recorded yet/i)).toBeVisible();
+
+  await filter.selectOptions('active');
+  await register.getByRole('button', { name: /^ci-triage/ }).click();
+  const contract = page.getByLabelText('Execution contract');
+  await contract.getByRole('button', { name: 'ci-triage', exact: true }).click();
+  await contract.getByRole('button', { name: 'github-mcp', exact: true }).click();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+  await page.getByRole('button', { name: /Execution #3, succeeded/ }).click();
+  await expect.element(page.getByText('Completed without a measured charge.')).toBeVisible();
+  await page.getByRole('button', { name: /Execution #4, running/ }).click();
+  await expect.element(page.getByText('Still running.')).toBeVisible();
+  await page.getByRole('button', { name: /Execution #1, failed/ }).click();
+  await expect.element(page.getByText(/invalid ·/)).toBeVisible();
+  await page.getByRole('button', { name: /Execution #2, needs decision/ }).click();
+  await expect.element(page.getByRole('button', { name: 'Review 1 draft' })).toBeVisible();
 });
 
 it('edits live contract controls from real catalogs, filters jobs, creates a blank job, and deletes with two-step confirmation', async () => {
