@@ -2834,3 +2834,54 @@ it('reconciles edited newly created issues and shows automatic background sync f
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeVisible();
   await expect.element(page.getByText(/Automatic Sync did not complete/)).toBeVisible();
 });
+
+it('creates an issue, edits it alongside existing rows, and handles issue detail load errors', async () => {
+  const secondIssue = { ...sampleIssue, key: '43', title: 'Second open issue' };
+  let failDetail43 = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) {
+      return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue, secondIssue], nextCursor: null });
+    }
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      return Response.json({
+        issue: { ...sampleIssue, key: '99', title: 'Brand new', revision: 'r1' },
+        description: { format: 'markdown', content: 'Fresh body' },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/issues/99') && init?.method === 'PATCH') {
+      return Response.json({ issue: { ...sampleIssue, key: '99', title: 'Brand new edited', revision: 'r2' } });
+    }
+    if (url.includes('/issues/99')) {
+      return Response.json({
+        issue: { ...sampleIssue, key: '99', title: 'Brand new', revision: 'r1' },
+        description: { format: 'markdown', content: 'Fresh body' },
+        edit: { available: true, revision: 'r1', fields: [{ name: 'title', required: true, generation: 'available', value: 'Brand new' }] },
+        fields: [], related: [], comments: { items: [], nextCursor: null },
+      });
+    }
+    if (url.includes('/issues/43') && failDetail43) {
+      failDetail43 = false;
+      return new Response(null, { status: 503 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+
+  // Create issue #99 (puts it in createdRows), then edit and save #99 while #42 and #43 remain in rows.
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Brand new');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Edit work item #99' })).toBeVisible();
+  await page.getByRole('button', { name: 'Edit work item #99' }).click();
+  await page.getByRole('dialog').getByLabelText('Title', { exact: true }).fill('Brand new edited');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByText(/Updated work item #99/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Brand new edited' })).toBeVisible();
+
+  // Opening #43 when detail fetch fails renders detailError cleanly.
+  await page.getByRole('button', { name: 'Second open issue' }).click();
+  await expect.element(page.getByText(/Issue details could not be loaded|unavailable/i)).toBeVisible();
+});

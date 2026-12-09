@@ -114,8 +114,8 @@
     <button type="button" onclick={() => void generate()} disabled={disabled || localBusy} aria-busy={localBusy}>
       {localBusy ? `Generating ${field}…` : localError ? `Retry ${field}` : `✨ Generate ${field} with AI`}
     </button>
-    {#if localBusy}<button type="button" onclick={cancel}>Cancel {field} generation</button>{/if}
-    {#if canUndo}<button type="button" onclick={onUndo} disabled={disabled || localBusy}>Undo {field} AI edit</button>{/if}
+    {#if localBusy}<button type="button" onclick={cancel}>{`Cancel ${field} generation`}</button>{/if}
+    {#if canUndo}<button type="button" onclick={onUndo} disabled={disabled || localBusy}>{`Undo ${field} AI edit`}</button>{/if}
     {#if localError}<span role="alert">{localError}</span>{/if}
   </div>
 {/if}

@@ -18,7 +18,7 @@
         onchange={(event) => {
           value = event.currentTarget.checked ? [...value, option] : value.filter((item) => item !== option);
         }} />
-      {option}{#if !options.includes(option)} (unavailable){/if}
+      {`${option}${options.includes(option) ? '' : ' (unavailable)'}`}
     </label>
   {/each}
 </fieldset>
