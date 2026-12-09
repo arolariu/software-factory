@@ -55,7 +55,7 @@ function seedStoredJobs(): ScheduledJob[] {
       timezone: 'UTC',
       targetRepo: FACTORY_WIDE_REPO,
       targetBranch: 'main',
-      model: 'claude-haiku-4.5',
+      model: '',
       reasoningEffort: 'low',
       runtime: 'factory_managed',
       skills: [],
@@ -107,23 +107,51 @@ afterEach(async () => {
   localStorage.removeItem(JOBS_STORAGE_KEY);
 });
 
-it('starts empty with no mock jobs and guides the owner to templates or a new blank job', async () => {
+it('starts empty with no mock jobs, handles failed API reads, and guides the owner to templates or a new blank job', async () => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(null, { status: 500 }))));
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'Jobs', level: 1 })).toBeVisible();
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
   await expect.element(page.getByText('Select a scheduled job or start from a template')).toBeVisible();
 
+  // Open blank job form, submit non-slug name, close via Cancel then Escape, switch register tabs.
+  await page.getByRole('button', { name: 'Create blank job' }).click();
+  await page.getByLabelText('Job name').fill('!!!');
+  await page.getByRole('button', { name: 'Create job' }).click();
+  await expect.element(page.getByText(/Enter a job name/i)).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Create blank job' }).click();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  await expect.element(page.getByText('Select a scheduled job or start from a template')).toBeVisible();
+
   await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('tab', { name: /My Jobs/ }).click();
+
+  // Browse templates (both BYOC and Factory-managed), clone one, inspect Output tab with 0 executions, delete last job.
+  await page.getByRole('button', { name: 'Browse starter templates' }).click();
+  await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
+  await expect.element(page.getByText('No skills or MCP (BYOC only)')).toBeVisible();
   await page.getByRole('button', { name: /Weekly Dependency & CVE Audit/ }).click();
   await page.getByRole('button', { name: 'Use this template' }).click();
   await expect.element(page.getByRole('heading', { name: 'weekly-dep-audit', level: 2 })).toBeVisible();
   await expect.element(page.getByText(/No executions recorded yet/i)).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Run now' })).toBeDisabled();
+  await page.getByRole('tab', { name: 'Output' }).click();
+  await expect.element(page.getByText('No run output yet')).toBeVisible();
+
+  // Invalid cron editing on existing job & deleting the last job returns to empty state.
+  await page.getByLabelText('Schedule & timezone').fill('bad');
+  await expect.element(page.getByText('Invalid cron')).toBeVisible();
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Confirm delete' }).click();
+  await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
 });
 
-it('inspects stored executions, resolves staged drafts, and versions and diffs instructions', async () => {
+it('inspects stored executions including Draft PR, resolves staged drafts, and versions and diffs instructions', async () => {
   stubLiveApis();
-  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(seedStoredJobs()));
+  const seeded = seedStoredJobs();
+  seeded[0]!.executions[1]!.drafts![1]!.kind = 'pr';
+  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(seeded));
 
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
@@ -135,6 +163,7 @@ it('inspects stored executions, resolves staged drafts, and versions and diffs i
 
   await page.getByRole('button', { name: /Execution #2/ }).click();
   await page.getByRole('button', { name: 'Review 2 drafts' }).click();
+  await expect.element(page.getByText('Draft PR', { exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Publish to GitHub' }).first().click();
   await expect.element(page.getByText('Draft published to target repository.')).toBeVisible();
   await page.getByRole('button', { name: 'Discard' }).first().click();
@@ -149,7 +178,7 @@ it('inspects stored executions, resolves staged drafts, and versions and diffs i
   await editor.fill('# Temp');
   await page.getByRole('button', { name: 'Discard' }).click();
   await editor.fill('# Updated CI Triage\n\nCheck main workflows.');
-  await page.getByLabelText('Version change note').fill('Trimmed prompt');
+  await page.getByLabelText('Version change note').fill('');
   await page.getByRole('button', { name: 'Save as v3' }).click();
   await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
 
@@ -159,46 +188,76 @@ it('inspects stored executions, resolves staged drafts, and versions and diffs i
   await expect.element(page.getByRole('tab', { name: /Diff v1 → v3/ })).toBeVisible();
 });
 
-it('edits live contract controls from real catalogs, filters jobs, creates a blank job, and deletes with two-step confirmation', async () => {
+it('edits live contract controls from real catalogs, filters all statuses, creates a blank job, and deletes with two-step confirmation', async () => {
   stubLiveApis();
-  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(seedStoredJobs()));
+  const seeded = seedStoredJobs();
+  seeded.push({
+    ...seeded[1]!,
+    id: 'job-failed',
+    name: 'failed-job',
+    status: 'active',
+    executions: [{ number: 1, startedAt: '2026-12-09T07:30:00Z', durationSec: 12, credits: null, version: 1, outcome: 'failed', summary: 'Failed' }],
+  });
+  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(seeded));
 
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'dep-audit', exact: true })).toBeVisible();
 
+  // Add & remove loadout items, change select controls, save BYOC contract, then switch to Factory and save.
+  await page.getByLabelText('Timezone').selectOptions('Europe/Bucharest');
+  await page.getByLabelText('Model & reasoning effort').selectOptions('claude-haiku-4.5');
+  await page.getByLabelText('Target repository & output policy').selectOptions(FACTORY_WIDE_REPO);
   await page.getByRole('button', { name: 'Daily 08:00' }).click();
   await page.getByRole('button', { name: 'High' }).click();
   await page.getByRole('button', { name: 'dep-audit', exact: true }).click();
+  await page.getByRole('button', { name: 'ci-triage', exact: true }).click();
   await page.getByRole('button', { name: 'playwright-mcp', exact: true }).click();
+  await page.getByRole('button', { name: 'github-mcp', exact: true }).click();
   await page.getByRole('button', { name: 'Draft PR', exact: true }).click();
+  await page.getByRole('button', { name: 'Save contract' }).click();
+  await expect.element(page.getByText('Saved execution contract for ci-triage.')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Low' }).click();
   await page.getByRole('button', { name: 'Revert' }).click();
   await expect.element(page.getByText('Reverted unsaved contract changes.')).toBeVisible();
 
   await page.getByRole('button', { name: 'Factory', exact: true }).click();
   await expect.element(page.getByText(/Skills and MCP tools attach to BYOC Runner sessions only/i)).toBeVisible();
   await page.getByRole('button', { name: 'Save contract' }).click();
-  await expect.element(page.getByText('Saved execution contract for ci-triage.')).toBeVisible();
 
   await page.getByRole('button', { name: 'Expand' }).click();
   await expect.element(page.getByRole('button', { name: 'Show contract' })).toBeVisible();
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   await expect.element(page.getByRole('button', { name: 'Expand' })).toBeVisible();
+  // Escape when nothing is open is a no-op; non-Escape keys are ignored.
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
 
   await page.getByRole('button', { name: 'Pause' }).click();
   await expect.element(page.getByText('Paused ci-triage.')).toBeVisible();
   await page.getByRole('button', { name: 'Resume' }).click();
   await expect.element(page.getByText('Resumed ci-triage.')).toBeVisible();
 
-  // Filter jobs and clear empty filter state
+  // Filter jobs across every status option, then clear empty filter state.
+  await page.getByLabelText('Status filter').selectOptions('decision');
+  await page.getByLabelText('Status filter').selectOptions('failed');
   await page.getByLabelText('Status filter').selectOptions('paused');
   await page.getByLabelText('Status filter').selectOptions('active');
   await page.getByLabelText('Filter jobs').fill('no-such-job');
   await expect.element(page.getByText('No jobs match this filter')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
 
-  // Create a new blank job with validation
+  // Select another job (with empty model so "Select a model…" placeholder renders).
+  await page.getByRole('button', { name: /pr-digest/ }).click();
+  await expect.element(page.getByRole('heading', { name: 'pr-digest', level: 2 })).toBeVisible();
+
+  // Create a new blank job with validation, select controls, and empty branch/instructions fallback.
   await page.getByRole('button', { name: 'New job' }).click();
+  await page.getByLabelText('New job timezone').selectOptions('Europe/London');
+  await page.getByLabelText('Model & reasoning effort').selectOptions('claude-haiku-4.5');
+  await page.getByLabelText('New job reasoning effort').selectOptions('high');
+  await page.getByLabelText('Target repository & branch').selectOptions('org/repo-a');
   await page.getByLabelText('Job name').fill('ci-triage');
   await page.getByRole('button', { name: 'Create job' }).click();
   await expect.element(page.getByText(/already exists/i)).toBeVisible();
@@ -209,12 +268,14 @@ it('edits live contract controls from real catalogs, filters jobs, creates a bla
   await expect.element(page.getByRole('alert')).toBeVisible();
 
   await page.getByRole('button', { name: 'Daily 08:00' }).click();
+  await page.getByLabelText('New job target branch').fill('');
+  await page.getByLabelText(/Session instructions \(Markdown · saved as v1\)/).fill('');
   await page.getByRole('button', { name: 'Factory-managed' }).click();
   await page.getByRole('button', { name: 'Report only' }).click();
   await page.getByRole('button', { name: 'Create job' }).click();
   await expect.element(page.getByRole('heading', { name: 'security-sweep', level: 2 })).toBeVisible();
 
-  // Two-step delete confirmation
+  // Two-step delete confirmation & Escape cancel.
   await page.getByRole('button', { name: 'Delete' }).click();
   await expect.element(page.getByRole('button', { name: 'Confirm delete' })).toBeVisible();
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));

@@ -364,6 +364,64 @@ export function formatDuration(seconds: number): string {
   return s === 0 ? `${m}m` : `${m}m ${s}s`;
 }
 
+export function runTileTone(outcome: JobExecution['outcome']): 'ready' | 'failed' | 'decision' | 'working' {
+  if (outcome === 'needs_decision') return 'decision';
+  if (outcome === 'failed') return 'failed';
+  if (outcome === 'running') return 'working';
+  return 'ready';
+}
+
+export function outcomeLabel(outcome: JobExecution['outcome']): string {
+  if (outcome === 'needs_decision') return 'Needs publish';
+  if (outcome === 'failed') return 'Failed';
+  if (outcome === 'running') return 'Running';
+  return 'Succeeded';
+}
+
+export function formatRunCredits(run: JobExecution, compact = false): string {
+  if (run.credits !== null) return compact ? `${run.credits}cr` : `${run.credits} cr`;
+  return run.outcome === 'running' ? (compact ? 'live' : 'running') : (compact ? '—' : 'unmeasured');
+}
+
+export function formatShortDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })} UTC`;
+}
+
+export function runTileMetric(run: JobExecution): string {
+  if (run.outcome === 'needs_decision') {
+    const count = run.drafts?.filter((d) => d.status === 'pending').length ?? 1;
+    return `${count} ${count === 1 ? 'draft' : 'drafts'}`;
+  }
+  if (run.outcome === 'failed') return 'failed';
+  return formatRunCredits(run, true);
+}
+
+export function jobMetricsText(job: ScheduledJob): string {
+  const rate = passRate(job.executions);
+  if (rate === null) return 'Not run yet';
+  const avg = averageCredits(job.executions);
+  return avg !== null ? `${rate}% ok · ${avg} cr avg` : `${rate}% ok`;
+}
+
+export function healthMetaText(job: ScheduledJob, nextFire: string | undefined): string {
+  const lead = nextFire && job.status === 'active'
+    ? `Next fire: ${nextFire}`
+    : job.status === 'paused' ? 'Schedule paused' : 'Check cron syntax';
+  const rate = passRate(job.executions);
+  const avg = averageCredits(job.executions);
+  return `${lead}${rate !== null ? ` · ${rate}% passed` : ''}${avg !== null ? ` · Avg ${avg} cr/run` : ''}`;
+}
+
+export function runSummaryHeading(run: JobExecution): string {
+  return `Run #${run.number} (${formatShortDate(run.startedAt)} · ${formatDuration(run.durationSec)} · ${formatRunCredits(run)} · v${run.version}):`;
+}
+
+export function runAriaLabel(run: JobExecution): string {
+  return `Execution #${run.number}, ${run.outcome.replace('_', ' ')}, ${formatRunCredits(run)}`;
+}
+
 export function createJobFromTemplate(
   template: JobTemplate,
   existingNames: readonly string[],
