@@ -137,5 +137,32 @@ describe('jobs-model', () => {
     expect(mod.healthMetaText(makeJob(), undefined)).toBe('Check cron syntax');
     expect(mod.runSummaryHeading(baseRun)).toContain('Run #3');
     expect(mod.runAriaLabel(baseRun)).toContain('Execution #3');
+
+    // loadFactoryCatalogs handles missing/needs_auth accounts, null models, and live catalogs.
+    const ac = new AbortController();
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (url) => {
+        const href = String(url);
+        if (href.includes('/api/connections')) return Response.json({ items: [{ name: 'org/a' }, { name: '' }] });
+        if (href.includes('/api/settings/skills')) return Response.json({});
+        if (href.includes('/api/settings/mcp-servers')) return new Response(null, { status: 500 });
+        return Response.json({ items: [{ id: 'a1', state: 'connected' }] });
+      };
+      const loaded = await mod.loadFactoryCatalogs(async () => ({
+        models: [{ id: 'm1', policy: 'enabled' }, { id: 'm2', policy: 'disabled' }],
+      }), ac.signal);
+      expect(loaded).toEqual({ repos: [FACTORY_WIDE_REPO, 'org/a'], models: ['m1'], skills: [], mcpServers: [] });
+
+      globalThis.fetch = async () => Response.json({ items: [{ id: 'a1', state: 'needs_auth' }] });
+      const needsAuth = await mod.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
+      expect(needsAuth.models).toEqual([]);
+
+      globalThis.fetch = async () => Response.json({});
+      const emptyAccounts = await mod.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
+      expect(emptyAccounts.models).toEqual([]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

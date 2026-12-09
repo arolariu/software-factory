@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { ApiDto } from '../../shared/api/schemas.js';
   import { readCopilotCatalog } from '../portal-read.js';
   import { lineDiff } from '../settings/line-diff.js';
   import PageHeader from '../shell/PageHeader.svelte';
@@ -9,9 +8,9 @@
   import StatusChip from '../status/StatusChip.svelte';
   import {
     availableTimezones, createJobFromTemplate, describeCron, FACTORY_WIDE_REPO, formatDuration, formatShortDate,
-    healthMetaText, jobAttention, jobMetricsText, loadJobsState, nextScheduledRuns, outcomeLabel, outputPolicyLabels,
-    pendingDraftCount, runAriaLabel, runSummaryHeading, runtimeLabels, runTileMetric, runTileTone, saveJobsState,
-    schedulePresets, starterTemplates,
+    healthMetaText, jobAttention, jobMetricsText, loadFactoryCatalogs, loadJobsState, nextScheduledRuns, outcomeLabel,
+    outputPolicyLabels, pendingDraftCount, runAriaLabel, runSummaryHeading, runtimeLabels, runTileMetric, runTileTone,
+    saveJobsState, schedulePresets, starterTemplates,
     type JobContract, type JobExecution, type JobRuntime, type JobTemplate, type OutputPolicy, type ReasoningEffort,
     type ScheduledJob,
   } from './jobs-model.js';
@@ -364,42 +363,17 @@
     else if (editorExpanded) editorExpanded = false;
   }
 
-  async function readNamedItems(url: string, signal: AbortSignal): Promise<string[] | null> {
-    const res = await fetch(url, { signal });
-    if (!res.ok) return null;
-    const body = await res.json() as { items?: Array<{ name?: string }> };
-    const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
-    return [...new Set(names)];
-  }
-
   onMount(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void Promise.allSettled([
-      readNamedItems('/api/connections', signal).then((names) => {
-        if (names && !signal.aborted) repoCatalog = [FACTORY_WIDE_REPO, ...names];
-      }),
-      readNamedItems('/api/settings/skills', signal).then((names) => {
-        if (names && !signal.aborted) skillCatalog = names;
-      }),
-      readNamedItems('/api/settings/mcp-servers', signal).then((names) => {
-        if (names && !signal.aborted) mcpCatalog = names;
-      }),
-      fetch('/api/copilot/accounts', { signal })
-        .then(async (res) => {
-          if (!res.ok) return;
-          const accounts = await res.json() as Partial<ApiDto<'copilotAccounts'>>;
-          const items = accounts.items ?? [];
-          const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
-          if (!account || account.state === 'needs_auth' || signal.aborted) return;
-          const catalog = await readCopilotCatalog(account.id, signal);
-          if (!signal.aborted && catalog.models) {
-            modelCatalog = [...new Set(catalog.models.filter((m) => m.policy !== 'disabled').map((m) => m.id))];
-            if (!newModel && modelCatalog[0]) newModel = modelCatalog[0];
-          }
-        }),
-    ]).finally(() => {
-      if (!signal.aborted) catalogsLoaded = true;
+    void loadFactoryCatalogs(readCopilotCatalog, signal).then((loaded) => {
+      if (signal.aborted) return;
+      repoCatalog = loaded.repos;
+      skillCatalog = loaded.skills;
+      mcpCatalog = loaded.mcpServers;
+      modelCatalog = loaded.models;
+      if (!newModel && loaded.models[0]) newModel = loaded.models[0];
+      catalogsLoaded = true;
     });
     return () => controller.abort();
   });

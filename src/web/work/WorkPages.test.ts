@@ -2808,3 +2808,29 @@ it('generates and undoes title and description fields with AI and rejects invali
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect.element(page.getByText(/Updated work item #42/)).toBeVisible();
 });
+
+it('reconciles edited newly created issues and shows automatic background sync failure banner', async () => {
+  let syncCalls = 0;
+  let listCalls = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/sync') && init?.method === 'POST') {
+      syncCalls++;
+      return Response.json({ operationId: `op-${syncCalls}`, state: 'queued' }, { status: 202 });
+    }
+    if (url.includes('/sync/op-')) {
+      return Response.json({ operationId: 'op-1', state: 'failed', problemCode: 'PROVIDER_ERROR' });
+    }
+    if (url.includes('/issues?')) {
+      listCalls++;
+      if (listCalls === 1) return Response.json({ freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null });
+      return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeVisible();
+  await expect.element(page.getByText(/Automatic Sync did not complete/)).toBeVisible();
+});

@@ -341,3 +341,55 @@ it('handles AI failures, label field generation/undo, description saves, >10 lab
   await page.getByRole('button', { name: 'Discard edits' }).click();
   expect(onClose).toHaveBeenCalled();
 });
+
+it('validates required labels and assignees, generates assignees with AI, passes custom prompts, and supports clean reload', async () => {
+  let loads = 0;
+  let titleAttempts = 0;
+  start(async (input, init) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (url.endsWith('/draft')) return json({ title: 'Prompted', body: 'Body', labels: ['bug'] });
+    if (url.endsWith('/draft-field')) {
+      const { field } = JSON.parse(String(init?.body)) as { field: string };
+      if (field === 'title') {
+        titleAttempts++;
+        return titleAttempts === 1 ? json({ field: 'title', value: '   ' }) : json({ field: 'title', value: 'Valid' });
+      }
+      return json({ field: 'assignees', value: ['u1'] });
+    }
+    loads++;
+    return json({
+      ...detail,
+      edit: {
+        available: true,
+        revision: `r${loads}`,
+        fields: [
+          { name: 'title', required: true, generation: 'available', value: 'Original' },
+          { name: 'labels', required: true, generation: 'available', value: ['bug'], options: ['bug'] },
+          {
+            name: 'assignees', required: true, generation: 'available',
+            value: [{ id: 'u1', displayName: 'Alice' }],
+            options: [{ id: 'u1', displayName: 'Alice' }],
+          },
+        ],
+      },
+    });
+  });
+
+  // Uncheck required label and assignee to trigger required alerts.
+  await page.getByRole('checkbox', { name: 'bug', exact: true }).click();
+  await expect.element(page.getByText('Select at least one label.')).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Alice', exact: true }).click();
+  await expect.element(page.getByText('Select at least one assignee.')).toBeVisible();
+
+  // Generate assignees with AI, pass custom prompt into whole draft, and handle empty title field response.
+  await page.getByRole('button', { name: '✨ Generate assignees with AI' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'Alice', exact: true })).toBeChecked();
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Tighten scope');
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByRole('region', { name: 'Review AI draft' })).toBeVisible();
+  await page.getByRole('button', { name: 'Apply reviewed draft' }).click();
+  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Retry title' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Valid');
+});

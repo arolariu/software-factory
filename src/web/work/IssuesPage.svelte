@@ -965,7 +965,7 @@
               <div aria-label="Label pages">
                 <button type="button" disabled={labelPage === 1 || labelOptionsLoading || aiBusy || createBusy || fieldBusy.labels}
                   onclick={() => void loadLabelOptions(selectedCreateConn.id, labelPage - 1)}>Previous labels</button>
-                <span>Page {labelPage}</span>
+                <span>{`Page ${labelPage}`}</span>
                 <button type="button" disabled={!labelHasMore || labelOptionsLoading || aiBusy || createBusy || fieldBusy.labels}
                   onclick={() => void loadLabelOptions(selectedCreateConn.id, labelPage + 1)}>Next labels</button>
               </div>

@@ -139,8 +139,7 @@
     } finally { saving = false; }
   }
   async function generateWhole(requestSignal?: AbortSignal): Promise<ApiDto<'draftedIssue'> | undefined> {
-    if (!requestSignal) return;
-    const combined = AbortSignal.any([signal, requestSignal]);
+    const combined = AbortSignal.any([signal, requestSignal!]);
     aiBusy = true; aiError = ''; aiStage = 0;
     const timers = [2_000, 5_000].map((delay, i) => setTimeout(() => { aiStage = i + 1; }, delay));
     try {
@@ -159,17 +158,16 @@
     } finally { timers.forEach(clearTimeout); aiBusy = false; }
   }
   function applyCandidate() {
-    if (!candidate) return;
+    const next = candidate!;
     wholeUndo = copy(values);
-    if (fields.some((f) => f.name === 'title')) values.title = candidate.title;
-    if (fields.some((f) => f.name === 'description')) values.description = generatedDescription(candidate.body);
-    if (labelField?.name === 'labels') values.labels = [...new Set([...candidate.labels, ...values.labels.slice(10)])];
+    if (fields.some((f) => f.name === 'title')) values.title = next.title;
+    if (fields.some((f) => f.name === 'description')) values.description = generatedDescription(next.body);
+    if (labelField?.name === 'labels') values.labels = [...new Set([...next.labels, ...values.labels.slice(10)])];
     candidate = null; fieldUndo = {};
   }
   async function generateField(field: Field, requestSignal?: AbortSignal) {
-    if (!requestSignal) return;
     const result = await post<ApiDto<'draftedIssueField'>>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
-      { field, prompt: prompt.slice(0, 4000), ...fieldContext }, AbortSignal.any([signal, requestSignal]));
+      { field, prompt: prompt.slice(0, 4000), ...fieldContext }, AbortSignal.any([signal, requestSignal!]));
     if (result.field !== field) throw new Error('Invalid field');
     if (field === 'title' || field === 'description') {
       if (typeof result.value !== 'string' || !result.value.trim() || result.value.length > (field === 'title' ? 256 : 20_000)) throw new Error('Invalid value');
@@ -200,19 +198,19 @@
     {:else}
       {#if error}<p role="alert">{error}</p>{/if}
       {#if !detail}<button type="button" onclick={() => void load()}>Retry loading</button>
-      {:else if !detail.edit.available}<p role="status">Editing is unavailable ({detail.edit.reasonCode}).</p>
+      {:else if !detail.edit.available}<p role="status">{`Editing is unavailable (${detail.edit.reasonCode}).`}</p>
       {:else}
         <AiAssistance mode="whole" bind:prompt context={fieldContext} field="enhance" busy={aiBusy}
           disabled={saving || anyBusy || uncertain} stage={aiStage} error={aiError} canUndo={wholeUndo !== null}
           note={values.labels.length > 10 ? 'Whole-draft AI considers the first 10 labels. Your remaining selections will be preserved.' : ''}
           onGenerate={generateWhole} onResult={(result) => { candidate = result as ApiDto<'draftedIssue'>; }}
-          onUndo={() => { if (wholeUndo) values = copy(wholeUndo); wholeUndo = null; }} />
+          onUndo={() => { values = copy(wholeUndo!); wholeUndo = null; }} />
         {#if candidate}
           <section aria-label="Review AI draft">
             <h3>Review AI draft</h3>
-            {#if fields.some((f) => f.name === 'title')}<p>Current title: {values.title}</p><p>Suggested title: {candidate.title}</p>{/if}
-            {#if descriptionField?.name === 'description'}<p>Current description:</p><pre>{values.description}</pre><p>Suggested description ({descriptionField.value.format}):</p><pre>{generatedDescription(candidate.body)}</pre>{/if}
-            {#if labelField?.name === 'labels'}<p>Current labels: {values.labels.join(', ')}</p><p>Suggested labels: {candidate.labels.join(', ')}</p>{/if}
+            {#if fields.some((f) => f.name === 'title')}<p>{`Current title: ${values.title}`}</p><p>{`Suggested title: ${candidate.title}`}</p>{/if}
+            {#if descriptionField?.name === 'description'}<p>Current description:</p><pre>{values.description}</pre><p>{`Suggested description (${descriptionField.value.format}):`}</p><pre>{generatedDescription(candidate.body)}</pre>{/if}
+            {#if labelField?.name === 'labels'}<p>{`Current labels: ${values.labels.join(', ')}`}</p><p>{`Suggested labels: ${candidate.labels.join(', ')}`}</p>{/if}
             <button type="button" onclick={applyCandidate} disabled={uncertain}>Apply reviewed draft</button>
             <button type="button" onclick={() => { candidate = null; }}>Keep editing</button>
           </section>
@@ -224,7 +222,7 @@
               <input id={`${uid}-title`} bind:value={values.title} maxlength="256" disabled={saving || aiBusy || busy.title || uncertain} />
               {#if field.required && !values.title.trim()}<p role="alert">Title is required.</p>{/if}
             {:else if field.name === 'description'}
-              <label for={`${uid}-description`}>Description ({field.value.format})</label>
+              <label for={`${uid}-description`}>{`Description (${field.value.format})`}</label>
               <textarea id={`${uid}-description`} bind:value={values.description} maxlength="65536" rows="8" disabled={saving || aiBusy || busy.description || uncertain}></textarea>
               {#if field.required && !values.description.trim()}<p role="alert">Description is required.</p>{/if}
             {:else if field.name === 'labels'}
@@ -235,12 +233,12 @@
                 {#each field.value.filter((person) => values.assignees.includes(person.id) && !field.options.some((option) => option.id === person.id)) as person (person.id)}
                   <label><input type="checkbox" checked onchange={() => {
                     values.assignees = values.assignees.filter((id) => id !== person.id);
-                  }} /> {person.displayName} (unavailable)</label>
+                  }} />{` ${person.displayName} (unavailable)`}</label>
                 {/each}
                 {#each field.options as option (option.id)}
                   <label><input type="checkbox" checked={values.assignees.includes(option.id)} onchange={(e) => {
                     values.assignees = e.currentTarget.checked ? [...values.assignees, option.id] : values.assignees.filter((id) => id !== option.id);
-                  }} /> {option.displayName}</label>
+                  }} />{` ${option.displayName}`}</label>
                 {/each}
               </fieldset>
               {#if field.required && !values.assignees.length}<p role="alert">Select at least one assignee.</p>{/if}

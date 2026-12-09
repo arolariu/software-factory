@@ -589,3 +589,47 @@ it.each(['manual', 'poll'] as const)('resumes polling after a hung %s request is
   await new Promise((resolve) => setTimeout(resolve, 0));
   await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
 });
+
+it('displays Not measured and exact measured totals, empty model-stage breakdowns, workItemKey fallbacks, and ignores hidden polls', async () => {
+  let poll = () => {};
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  const measuredTotals = { ...aggregate, credits: 12, unmeasuredSessions: 0, unmeasuredRuns: 0 };
+  const unmeasuredRow = { ...aggregate, model: 'model-unmeasured', credits: null, unmeasuredSessions: 0 };
+  let summaryCalls = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.includes('/api/insights/runs')) {
+      return Response.json({
+        items: [{
+          runId: 'run-fallback', repoName: 'org/repo', workItemKey: 'ISSUE-9', title: '',
+          state: 'completed', credits: null, unmeasuredSessions: 0,
+        }],
+        nextCursor: null,
+      });
+    }
+    summaryCalls++;
+    return Response.json({
+      ...summary,
+      totals: measuredTotals,
+      models: [unmeasuredRow],
+      modelStages: [],
+    });
+  }));
+  render();
+  await expect.element(page.getByText('Not measured').first()).toBeVisible();
+  await expect.element(page.getByText(/12 credits/)).toBeVisible();
+
+  // Polling while document is hidden skips refresh.
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+  poll();
+  expect(summaryCalls).toBe(1);
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+
+  // Drill into model-unmeasured with empty modelStages -> shows empty breakdown and workItemKey fallback link + disabled Load more.
+  await page.getByRole('button', { name: 'Drill into model model-unmeasured' }).click();
+  await expect.element(page.getByText('No matching model and stage sessions.')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'ISSUE-9' })).toBeVisible();
+  (page.getByRole('button', { name: 'Load more runs' }).element() as HTMLButtonElement).click();
+});
