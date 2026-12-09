@@ -95,7 +95,12 @@ it('refreshes only displayed conflict-held runs with bounded concurrency and rep
             conflictStage: { ...stage, outcome: 'resolved', problemCode: null } } : row);
         return Response.json({ run: { state: 'ready_for_review' } });
       }
-      return Response.json({ run: { state: 'needs_attention' } });
+      if (url.includes('held-2')) return Response.json({
+        run: { state: 'needs_attention' }, conflictStage: { ...stage, problemCode: 'CONFLICT_RESOLUTION_FAILED' },
+        attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: 'Still conflicted' },
+      });
+      return Response.json({ run: { state: 'needs_attention' }, conflictStage: stage,
+        attention: { code: 'CONFLICT_RESOLUTION_TIMEOUT', note: null } });
     }
     return Response.json({ ...overview, runs: rows });
   }));
@@ -105,12 +110,36 @@ it('refreshes only displayed conflict-held runs with bounded concurrency and rep
   await vi.waitFor(() => expect(posts).toHaveLength(4));
   expect(maxActive).toBe(4);
   release();
-  await expect.element(page.getByRole('alert')).toHaveTextContent('1 recovered, 4 unchanged, 1 could not be checked (#1).');
+  await expect.element(page.getByRole('alert')).toHaveTextContent('1 recovered, 1 updated, 3 unchanged, 1 could not be checked (contoso/catalog-api #1 (held-1)).');
   expect(posts).toHaveLength(6);
   expect(posts.some((url) => url.includes('hidden'))).toBe(false);
   await expect.element(page.getByText('Conflict 1')).toBeVisible();
   const recovered = target.querySelector<HTMLAnchorElement>('a[href="/runs/held-0"]')?.closest('section');
   expect(recovered?.querySelector('h2')?.textContent).toBe('Ready for review');
+});
+
+it('identifies failed refreshes across repositories with the same issue number', async () => {
+  const stage = {
+    outcome: 'failed' as const, attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+    startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  };
+  const held = {
+    ...overview.runs[0]!, state: 'needs_attention' as const, stage: 'held' as const, conflictStage: stage,
+    attention: { code: 'CONFLICT_RESOLUTION_TIMEOUT', note: null }, pendingItems: [],
+  };
+  const other = { ...held, runId: 'other', repoId: 'r2', repoName: 'contoso/other', title: 'Other run' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (init?.method === 'POST') return url.includes('/other/') ? new Response(null, { status: 503 })
+      : Response.json({ run: { state: held.state }, conflictStage: stage, attention: held.attention });
+    return Response.json({ ...overview, runs: [held, other] });
+  }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Other run')).toBeVisible();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('0 recovered, 0 updated, 1 unchanged, 1 could not be checked (contoso/other #42 (other)).');
+  await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
+  await expect.element(page.getByText('Other run')).toBeVisible();
 });
 
 it('groups runs, filters by search/facets/stages, toggles recently finished, and supports bulk stop', async () => {

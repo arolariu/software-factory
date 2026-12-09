@@ -153,7 +153,7 @@ it('reports unchanged, failed and recovered conflict refreshes without offering 
     } });
     if (init?.method === 'POST' && url.endsWith('/refresh')) {
       calls += 1;
-      if (calls === 2) return new Response(null, { status: 503 });
+      if (calls === 2) return Response.json({ code: 'PROVIDER_ERROR' }, { status: 502 });
       if (calls === 3) detail = ready;
       return Response.json(detail);
     }
@@ -172,6 +172,79 @@ it('reports unchanged, failed and recovered conflict refreshes without offering 
   await expect.element(page.getByRole('status').filter({ hasText: 'Run updated' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Merge pull request' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Re-launch with instructions' }).query()).toBeNull();
+});
+
+it('retains the reconciled detail when the following read fails', async () => {
+  const held: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_RESOLUTION_TIMEOUT', note: null },
+    pendingItems: [], actions: { ...sampleDetail.actions, merge: off, retryConflicts: ok },
+  };
+  const ready: RunDetail = {
+    ...held, run: { ...held.run, state: 'ready_for_review' }, attention: null,
+    pendingItems: [{
+      id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #84',
+      pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Review & merge', externalUrl: null,
+    }],
+    actions: { ...held.actions, merge: ok, retryConflicts: off },
+  };
+  let refreshed = false;
+  let reloadFails = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: {
+      headSha: 'head', title: 'Pull', headRef: 'branch', baseRef: 'main',
+      additions: null, deletions: null, files: [],
+      checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
+      documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
+    } });
+    if (init?.method === 'POST') { refreshed = true; return Response.json(ready); }
+    return refreshed ? (reloadFails ? new Response(null, { status: 503 }) : Response.json(ready)) : Response.json(held);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('This run could not be reloaded. Retry');
+  await expect.element(page.getByText('GitHub status checked. Run updated.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Merge pull request' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Re-launch with instructions' }).query()).toBeNull();
+  reloadFails = false;
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+});
+
+it('does not let an older pending read overwrite a reconciled refresh', async () => {
+  const held: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_RESOLUTION_TIMEOUT', note: null },
+    pendingItems: [], actions: { ...sampleDetail.actions, retryConflicts: ok },
+  };
+  const ready: RunDetail = { ...held, run: { ...held.run, state: 'ready_for_review' }, attention: null };
+  const oldRead = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+      if (url.endsWith('/pull')) return Response.json({});
+      if (init?.method === 'POST') return Response.json(ready);
+      reads += 1;
+      if (reads === 2) return oldRead.promise;
+      return reads === 1 ? Response.json(held) : new Response(null, { status: 503 });
+    }));
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(8_500);
+    await vi.waitFor(() => expect(reads).toBe(2));
+    await page.getByRole('button', { name: 'Check GitHub status' }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent('This run could not be reloaded. Retry');
+    oldRead.resolve(Response.json(held));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(page.getByRole('button', { name: 'Re-launch with instructions' }).query()).toBeNull();
+    await expect.element(page.getByText('GitHub status checked. Run updated.')).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('links the current pull request beside the unchanged issue action only when a PR exists', async () => {

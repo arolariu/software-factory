@@ -53,6 +53,9 @@
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
   let confirmMergeSha = $state('');
   const pullReads = requestVersion();
+  const detailReads = requestVersion();
+  let refreshedDetail: RunDetail | null = null;
+  let detailReloadFailed = $state(false);
 
   async function loadLivePull(detail: RunDetail, signal: AbortSignal) {
     const ticket = pullReads.next();
@@ -82,10 +85,26 @@
 
   const loader = createPageLoader<RunDetail>(
     async (signal) => {
-      const next = await readRun(runId, signal);
-      if (!tabChosen) activeTab = next.pieces.length > 0 ? 'pieces' : 'plan';
-      void loadLivePull(next, signal);
-      return { data: next, freshness: next.observedAt ? { kind: 'synced', at: next.observedAt } : null };
+      const ticket = detailReads.next();
+      const snapshot = refreshedDetail;
+      refreshedDetail = null;
+      let next: RunDetail;
+      let usedSnapshot = false;
+      try {
+        next = await readRun(runId, signal);
+      } catch (error) {
+        if (!snapshot || signal.aborted || accessProblem(error) ||
+          (error instanceof PortalReadError && error.status < 500 && error.status !== 429)) throw error;
+        next = snapshot;
+        usedSnapshot = true;
+      }
+      if (detailReads.current(ticket) && !signal.aborted) {
+        detailReloadFailed = usedSnapshot;
+        if (!tabChosen) activeTab = next.pieces.length > 0 ? 'pieces' : 'plan';
+        void loadLivePull(next, signal);
+      }
+      return { data: next, freshness: usedSnapshot ? { kind: 'stale', since: new Date().toISOString() }
+        : next.observedAt ? { kind: 'synced', at: next.observedAt } : null };
     },
     'This run could not be loaded. It may have been removed or access may have changed.',
   );
@@ -204,9 +223,14 @@
       pull: detail.pull, actions: detail.actions,
     });
     const previous = state(before);
-    void send(() => refreshRun(runId, loader.signal), (detail) =>
-      state(detail) === previous ? 'GitHub status checked. No changes found.' : 'GitHub status checked. Run updated.',
-    reasonText, 'GitHub status could not be checked. Try again.');
+    const failure = 'GitHub status could not be checked. Try again.';
+    void send(() => refreshRun(runId, loader.signal), (detail) => {
+      refreshedDetail = detail;
+      return state(detail) === previous ? 'GitHub status checked. No changes found.' : 'GitHub status checked. Run updated.';
+    }, (code) => {
+      const text = reasonText(code);
+      return text === 'Unavailable · reason not recognized' ? failure : text;
+    }, failure);
   }
 
   function openMergeConfirm(headSha: string) {
@@ -238,7 +262,7 @@
 
   onMount(() => {
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && loader.data && !terminal.has(loader.data.run.state)) {
+      if (document.visibilityState === 'visible' && !busy && loader.data && !terminal.has(loader.data.run.state)) {
         void loader.load();
       }
     }, pollMs);
@@ -347,6 +371,7 @@
       </div>
     {/if}
 
+    {#if detailReloadFailed || loader.errorText}<p class="sheet notice" role="alert">This run could not be reloaded. <button type="button" onclick={() => void loader.load()}>Retry</button></p>{/if}
     {#if notice}<p class="sheet notice" role="status">{notice}</p>{/if}
     {#if problem}<p class="sheet notice" role="alert">{problem}</p>{/if}
 

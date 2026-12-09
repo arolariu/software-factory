@@ -151,6 +151,7 @@
     let next = 0;
     let recovered = 0;
     let unchanged = 0;
+    let updated = 0;
     const failed: string[] = [];
     async function worker() {
       while (next < targets.length && !loader.signal.aborted) {
@@ -158,9 +159,12 @@
         try {
           const detail = await refreshRun(run.runId, loader.signal);
           if (detail.run.state === 'ready_for_review') recovered += 1;
-          else unchanged += 1;
+          else if (detail.run.state === run.state
+            && JSON.stringify(detail.conflictStage ?? null) === JSON.stringify(run.conflictStage ?? null)
+            && detail.attention?.code === run.attention?.code && detail.attention?.note === run.attention?.note) unchanged += 1;
+          else updated += 1;
         } catch {
-          failed.push(`#${run.workItemKey}`);
+          failed.push(`${run.repoName} #${run.workItemKey} (${run.runId})`);
         }
       }
     }
@@ -170,7 +174,7 @@
       await loader.load();
       refreshFailed = failed.length > 0;
       if (targets.length > 0) {
-        refreshNote = `${recovered} recovered, ${unchanged} unchanged, ${failed.length} could not be checked${failed.length ? ` (${failed.join(', ')})` : ''}.`;
+        refreshNote = `${recovered} recovered, ${updated} updated, ${unchanged} unchanged, ${failed.length} could not be checked${failed.length ? ` (${failed.join(', ')})` : ''}.`;
       }
       shell.refreshSummary?.();
     } finally {
