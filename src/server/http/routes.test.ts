@@ -837,7 +837,7 @@ it('guards attachment owner commands and validates their wire contracts', async 
   const f = fixtures();
   const input = { requestId: 'request', batchId: 'batch', displayName: 'screen.png',
     mimeType: 'image/png', contentBase64: 'aGVsbG8=' };
-  const result = { id: 'attachment', url: `https://github.com/org/repo/raw/${'a'.repeat(40)}/.software-factory/attachments/image.png`,
+  const result = { id: 'attachment', url: `https://github.com/org/repo/raw/${'a'.repeat(40)}/attachments/image.png`,
     previewUrl: '/api/connections/c/attachments/attachment/preview',
     mimeType: 'image/png' as const, sizeBytes: 5, displayName: 'screen.png' };
   const uploadAttachment = vi.fn(() => result);
@@ -1308,5 +1308,92 @@ it('returns CAPABILITY_UNAVAILABLE when optional repository or insights ports ar
     })).json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
   } finally {
     await localApp.close();
+  }
+});
+
+it('serves artifact branch read/initialize/recheck/acknowledge-drift routes and triggers eager post-connect initialization', async () => {
+  const f = fixtures();
+  const branchStatus: ApiDto<'artifactBranchStatus'> = {
+    connectionId: 'c',
+    branchName: 'software-factory-artifacts-alice',
+    ownerAlias: 'alice',
+    state: 'ready',
+    reasonCode: null,
+    rootCommitSha: 'a'.repeat(40),
+    lastFactoryCommitSha: 'b'.repeat(40),
+    observedHeadSha: 'b'.repeat(40),
+    lastVerifiedAt: '2026-12-09T00:00:00.000Z',
+  };
+  const getArtifactBranch = vi.fn<() => ApiDto<'artifactBranchStatus'> | null>(() => branchStatus);
+  const ensureArtifactBranch = vi.fn(() => branchStatus);
+  const recheckArtifactBranch = vi.fn(() => branchStatus);
+  const acknowledgeArtifactBranchDrift = vi.fn(() => branchStatus);
+  const initializeArtifactBranch = vi.fn();
+  const app = await server({
+    ...f,
+    repositories: {
+      ...f.repositories,
+      getArtifactBranch,
+      ensureArtifactBranch,
+      recheckArtifactBranch,
+      acknowledgeArtifactBranchDrift,
+      initializeArtifactBranch,
+    },
+  });
+
+  // GET /api/connections/:id/artifacts/branch requires session, returns no-store, supports status and null.
+  expect((await app.inject({ method: 'GET', url: '/api/connections/c/artifacts/branch' })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'HEAD', url: '/api/connections/c/artifacts/branch', headers: { cookie } })).statusCode).toBe(404);
+  const readStatus = await app.inject({ method: 'GET', url: '/api/connections/c/artifacts/branch', headers: { cookie } });
+  expect(readStatus.statusCode).toBe(200);
+  expect(readStatus.headers['cache-control']).toBe('no-store');
+  expect(readStatus.json()).toEqual(branchStatus);
+  expect(getArtifactBranch).toHaveBeenCalledExactlyOnceWith(requester, 'c');
+
+  getArtifactBranch.mockReturnValueOnce(null);
+  const readNull = await app.inject({ method: 'GET', url: '/api/connections/c/artifacts/branch', headers: { cookie } });
+  expect(readNull.statusCode).toBe(200);
+  expect(readNull.headers['cache-control']).toBe('no-store');
+  expect(readNull.json()).toBeNull();
+
+  // POST endpoints enforce session + CSRF + Origin and return ArtifactBranchStatus.
+  for (const [suffix, fn] of [
+    ['initialize', ensureArtifactBranch],
+    ['recheck', recheckArtifactBranch],
+    ['acknowledge-drift', acknowledgeArtifactBranchDrift],
+  ] as const) {
+    const url = `/api/connections/c/artifacts/branch/${suffix}`;
+    expect((await app.inject({ method: 'POST', url })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url, headers: { cookie } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url, headers: { ...headers, origin: 'https://evil.example' } })).statusCode).toBe(403);
+    expect(fn).not.toHaveBeenCalled();
+
+    const ok = await app.inject({ method: 'POST', url, headers });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers['cache-control']).toBe('no-store');
+    expect(ok.json()).toEqual(branchStatus);
+    expect(fn).toHaveBeenCalledExactlyOnceWith(requester, 'c');
+  }
+
+  // OAuth callback triggers async initializeArtifactBranch when connectionId is returned.
+  f.identity.completeAuthorization.mockReturnValueOnce({ redirectTo: '/issues', connectionId: 'conn-42' } as { redirectTo: string; sessionId?: string });
+  const cb = await app.inject({ url: '/auth/github/callback?state=s&code=c', headers: { cookie } });
+  expect(cb.statusCode).toBe(303);
+  expect(cb.headers.location).toBe('/issues');
+  expect(initializeArtifactBranch).toHaveBeenCalledExactlyOnceWith(requester, 'conn-42');
+
+  // OAuth callback without connectionId does not trigger initializeArtifactBranch.
+  f.identity.completeAuthorization.mockReturnValueOnce({ redirectTo: '/settings/copilot' });
+  expect((await app.inject({ url: '/auth/github/callback?state=s&code=c', headers: { cookie } })).statusCode).toBe(303);
+  expect(initializeArtifactBranch).toHaveBeenCalledTimes(1);
+
+  // Without optional artifact ports, all 4 endpoints return 409 CAPABILITY_UNAVAILABLE.
+  await app.close();
+  const bare = await server(fixtures());
+  expect((await bare.inject({ method: 'GET', url: '/api/connections/c/artifacts/branch', headers: { cookie } })).json())
+    .toMatchObject({ status: 409, code: 'CAPABILITY_UNAVAILABLE' });
+  for (const suffix of ['initialize', 'recheck', 'acknowledge-drift']) {
+    expect((await bare.inject({ method: 'POST', url: `/api/connections/c/artifacts/branch/${suffix}`, headers })).json())
+      .toMatchObject({ status: 409, code: 'CAPABILITY_UNAVAILABLE' });
   }
 });

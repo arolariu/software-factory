@@ -1,26 +1,14 @@
 import { marked } from 'marked';
-import { assertArtifactPath } from '../../shared/artifacts.js';
+import { ARTIFACT_BRANCH_PREFIX, assertArtifactPath } from '../../shared/artifacts.js';
 import {
-  ARTIFACT_ATTACHMENT_DIRECTORY,
   ATTACHMENT_DIRECTORY,
   ATTACHMENT_MAX_COUNT,
 } from '../../shared/attachments.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import type { ArtifactEffectStore } from './artifact-effects.js';
-import type { AttachmentEffectStore } from './attachment-effects.js';
 
 type Publication = {
-  store: Pick<AttachmentEffectStore, 'get'>;
-  requester: Requester;
-  connectionId: string;
-  target: { host: string; scope: string; name: string };
-  body: string | undefined;
-  batchId: string | undefined;
-  receiptIds: string[] | undefined;
-};
-
-type ArtifactPublication = {
   store: Pick<ArtifactEffectStore, 'get'>;
   requester: Requester;
   connectionId: string;
@@ -31,7 +19,13 @@ type ArtifactPublication = {
 };
 
 const invalid = (): never => { throw new ApiFailure('INVALID_REQUEST'); };
-const artifactReservedPattern = new RegExp(`(?:^|/)${ARTIFACT_ATTACHMENT_DIRECTORY}/`);
+const rawAttachmentPattern = new RegExp(`/raw/(?:[^/\\s]+/)+${ATTACHMENT_DIRECTORY}/`);
+const rawGithubContentPattern = new RegExp(
+  `^(?:https?:)?//raw\\.githubusercontent\\.com/[^/\\s]+/[^/\\s]+/(?:[^/\\s]+/)+${ATTACHMENT_DIRECTORY}/`,
+);
+const artifactBranchAttachmentPattern = new RegExp(`/${ARTIFACT_BRANCH_PREFIX}[^/\\s]+/${ATTACHMENT_DIRECTORY}/`);
+const schemeOrProtocolRelative = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/;
+const relativeAttachmentPattern = new RegExp(`(?:^|/)${ATTACHMENT_DIRECTORY}/`);
 
 // Decode alternate URL spellings before recognizing the reserved path.
 function normalizeDestination(text: string): string {
@@ -42,6 +36,7 @@ function normalizeDestination(text: string): string {
     decoded = next;
   }
   decoded = decoded.replace(/\\/g, '/');
+  decoded = decoded.replace(/(^\/\/|[a-z][a-z0-9+.-]*:\/\/)|\/+/gi, (_match, prefix: string | undefined) => prefix ?? '/');
   for (let i = 0; ; i++) {
     const next = decoded.replace(/\/\.\//g, '/').replace(/\/[^/\s]+\/\.\.\//g, '/');
     if (next === decoded) break;
@@ -51,16 +46,18 @@ function normalizeDestination(text: string): string {
   return decoded.toLowerCase();
 }
 
-const reservedLegacyDestination = (text: string): boolean =>
-  normalizeDestination(text).includes(`${ATTACHMENT_DIRECTORY}/`);
+const reservedDestination = (text: string): boolean => {
+  const normalized = normalizeDestination(text);
+  return rawAttachmentPattern.test(normalized) ||
+    rawGithubContentPattern.test(normalized) ||
+    artifactBranchAttachmentPattern.test(normalized) ||
+    (!schemeOrProtocolRelative.test(normalized) && relativeAttachmentPattern.test(normalized));
+};
 
-const reservedArtifactDestination = (text: string): boolean =>
-  artifactReservedPattern.test(normalizeDestination(text));
-
-function validateBodyUrls(body: string, urls: Set<string>, isReserved: (text: string) => boolean): void {
+function validateBodyUrls(body: string, urls: Set<string>): void {
   const containsReservedUrl = (text: string): boolean => {
     const candidates = text.match(/(?:https?:\/\/|\/\/)[^\s<>"'`]+/gi) ?? [];
-    return candidates.some(isReserved);
+    return candidates.some(reservedDestination);
   };
 
   const validateHtml = (text: string): void => {
@@ -80,7 +77,7 @@ function validateBodyUrls(body: string, urls: Set<string>, isReserved: (text: st
         }
       }
       const tag = text.slice(start, end + 1);
-      const hasReservedPath = tag.split(/[\s"'<>`,]+/).some(isReserved);
+      const hasReservedPath = tag.split(/[\s"'<>`,]+/).some(reservedDestination);
       if (hasReservedPath && (end === text.length || /\b(?:src|srcset|href)\s*=/i.test(tag))) invalid();
       cursor = end + 1;
     }
@@ -98,7 +95,7 @@ function validateBodyUrls(body: string, urls: Set<string>, isReserved: (text: st
   const found = new Set<string>();
   marked.walkTokens(tokens, (token) => {
     if (token.type === 'image' || token.type === 'link' || token.type === 'def') {
-      if (!isReserved(token.href)) return;
+      if (!reservedDestination(token.href)) return;
       if (token.type !== 'image' || imageDescriptions.has(token) || !urls.has(token.href)) invalid();
       const suffix = `](${token.href})`;
       if (!token.raw.startsWith('![') || !token.raw.endsWith(suffix) || found.has(token.href)) invalid();
@@ -122,29 +119,6 @@ export function validateIssueAttachments(input: Publication): void {
   for (const id of ids) {
     const receipt = store.get(id);
     if (!receipt) throw new ApiFailure('INVALID_REQUEST');
-    if (receipt.userId !== requester.id || receipt.connectionId !== connectionId ||
-      receipt.uploadBatchId !== batchId || receipt.state !== 'confirmed' || receipt.host !== target.host ||
-      !receipt.commitSha || !/^[0-9a-f]{40}$/.test(receipt.commitSha) ||
-      !receipt.repositoryPath.startsWith(`${ATTACHMENT_DIRECTORY}/`)) invalid();
-    const path = receipt.repositoryPath.split('/').map(encodeURIComponent).join('/');
-    const url = `https://${target.host}/${encodeURIComponent(target.scope)}/${encodeURIComponent(target.name)}/raw/${receipt.commitSha}/${path}`;
-    if (urls.has(url)) invalid();
-    urls.add(url);
-  }
-
-  validateBodyUrls(body, urls, reservedLegacyDestination);
-}
-
-export function validateArtifactIssueAttachments(input: ArtifactPublication): void {
-  const { store, requester, connectionId, target, body = '', batchId, receiptIds } = input;
-  if ((batchId === undefined) !== (receiptIds === undefined)) invalid();
-  const ids = receiptIds ?? [];
-  if (ids.length > ATTACHMENT_MAX_COUNT || new Set(ids).size !== ids.length) invalid();
-
-  const urls = new Set<string>();
-  for (const id of ids) {
-    const receipt = store.get(id);
-    if (!receipt) throw new ApiFailure('INVALID_REQUEST');
     if (
       receipt.userId !== requester.id ||
       receipt.connectionId !== connectionId ||
@@ -155,7 +129,7 @@ export function validateArtifactIssueAttachments(input: ArtifactPublication): vo
       receipt.host !== target.host ||
       !receipt.commitSha ||
       !/^[0-9a-f]{40}$/.test(receipt.commitSha) ||
-      !receipt.repositoryPath.startsWith(`${ARTIFACT_ATTACHMENT_DIRECTORY}/`)
+      !receipt.repositoryPath.startsWith(`${ATTACHMENT_DIRECTORY}/`)
     ) {
       invalid();
     }
@@ -170,5 +144,5 @@ export function validateArtifactIssueAttachments(input: ArtifactPublication): vo
     urls.add(url);
   }
 
-  validateBodyUrls(body, urls, reservedArtifactDestination);
+  validateBodyUrls(body, urls);
 }

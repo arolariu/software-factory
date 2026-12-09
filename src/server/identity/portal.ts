@@ -12,8 +12,10 @@ import { createIdentity } from './module.js';
 import { createOAuthTransport } from './oauth.js';
 import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
-import { createAttachmentEffectStore } from '../repositories/attachment-effects.js';
-import { createAttachmentGitHubService } from '../repositories/attachment-github.js';
+import { createArtifactAttachmentService } from '../repositories/artifact-attachments.js';
+import { createArtifactBranchStore } from '../repositories/artifact-branch-store.js';
+import { createArtifactEffectStore } from '../repositories/artifact-effects.js';
+import { createArtifactGitHubService } from '../repositories/artifact-github.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
@@ -103,6 +105,31 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     }
   }
 
+  const artifactBranches = createArtifactBranchStore(db);
+  const artifactEffects = createArtifactEffectStore(db);
+  artifactBranches.recoverInterrupted();
+  artifactEffects.recoverInterrupted();
+  const artifactGitHub = createArtifactGitHubService({
+    branches: artifactBranches,
+    effects: artifactEffects,
+    resolveOwnerAlias: identity.resolveOwnerAlias,
+    fetcher: request,
+    async resolve(requester, connectionId) {
+      const connection = identity.repositoryContext(connectionId, requester);
+      if (!connection) throw new ApiFailure('NOT_FOUND');
+      const access = identity.readGrant(connectionId, requester);
+      if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+      if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+      if (connection.provider !== 'github') return { connection, token: '' };
+      const { accessToken } = await identity.readTokens(connection.grantId, requester);
+      return { connection, token: accessToken };
+    },
+  });
+  const artifactAttachments = createArtifactAttachmentService({
+    artifacts: artifactGitHub,
+    effects: artifactEffects,
+  });
+
   const repositories = createRepositoryService({
     db, cursorKey, automaticSync,
     access: {
@@ -113,25 +140,34 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       const tokens = await identity.readTokens(connection.grantId, requester);
       return createRepositoryProvider(connection, tokens.accessToken, request);
     },
-  });
-  const attachmentEffects = createAttachmentEffectStore(db);
-  attachmentEffects.recoverInterrupted();
-  const attachments = createAttachmentGitHubService({
-    store: attachmentEffects,
-    fetcher: request,
-    async resolve(requester, connectionId) {
-      const connection = identity.repositoryContext(connectionId, requester);
-      if (!connection) throw new ApiFailure('NOT_FOUND');
-      if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const access = identity.readGrant(connectionId, requester);
-      if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
-      if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
-      const { accessToken } = await identity.readTokens(connection.grantId, requester);
-      return { connection, token: accessToken };
+    artifactBranchHooks: {
+      async inspect(requester, connectionId) {
+        await artifactGitHub.inspectBranch(requester, connectionId);
+      },
+      async ensure(requester, connectionId) {
+        await artifactGitHub.ensureBranch(requester, connectionId);
+      },
     },
   });
+
+  function connectionsWithArtifacts(requester: Requester): ApiDto<'connections'> {
+    const base = identity.connections(requester);
+    const byConnection = new Map(
+      artifactBranches.listForUser(requester.id).map((record) => [
+        record.connectionId,
+        artifactGitHub.getBranchStatus(requester, record.connectionId),
+      ]),
+    );
+    return {
+      items: base.items.map((item) => ({
+        ...item,
+        artifactBranch: byConnection.get(item.id) ?? null,
+      })),
+    };
+  }
+
   const checkAccess = createAccessChecks({
-    connections: identity.connections, resolve: identity.repositoryContext, checkedAt: identity.accessCheckedAt,
+    connections: connectionsWithArtifacts, resolve: identity.repositoryContext, checkedAt: identity.accessCheckedAt,
     verify: verifyConnection, deny: identity.markConnectionDenied, recordVerification: identity.markConnectionVerified,
   });
   const taskReads = createTaskReads(db, cursorKey, identity.readGrant);
@@ -177,12 +213,40 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   let advancing: Promise<void> | undefined;
   let hydrating: Promise<void> | undefined;
   let hydrationTimer: ReturnType<typeof setImmediate> | undefined;
+  const pendingArtifactInits = new Set<Promise<void>>();
   const worker = new AbortController();
   const stop = () => {
     clearInterval(timer);
     if (hydrationTimer) clearImmediate(hydrationTimer);
     worker.abort();
   };
+  function initializeArtifactBranch(requester: Requester, connectionId: string): void {
+    if (worker.signal.aborted) return;
+    const task = Promise.resolve()
+      .then(() => workerSignal.run(worker.signal, async () => {
+        if (worker.signal.aborted) return;
+        await artifactGitHub.ensureBranch(requester, connectionId);
+      }))
+      .catch(() => {
+        // ArtifactStore persists unavailable, needs_recovery, or drifted status.
+      });
+    pendingArtifactInits.add(task);
+    void task.finally(() => { pendingArtifactInits.delete(task); });
+  }
+  function getArtifactBranch(requester: Requester, connectionId: string) {
+    if (!identity.repositoryContext(connectionId, requester)) throw new ApiFailure('NOT_FOUND');
+    return artifactGitHub.getBranchStatus(requester, connectionId);
+  }
+  function ensureArtifactBranch(requester: Requester, connectionId: string) {
+    return artifactGitHub.ensureBranch(requester, connectionId, { allowReinitAfterDelete: true });
+  }
+  async function recheckArtifactBranch(requester: Requester, connectionId: string) {
+    const current = artifactGitHub.getBranchStatus(requester, connectionId);
+    if (!current || current.state === 'pending' || current.state === 'needs_recovery') {
+      return artifactGitHub.ensureBranch(requester, connectionId);
+    }
+    return artifactGitHub.inspectBranch(requester, connectionId);
+  }
   const unavailable = () => { throw new ApiFailure('TEMPORARILY_UNAVAILABLE'); };
   const disabled = () => { throw new ApiFailure('CAPABILITY_UNAVAILABLE'); };
   function cloudContext(requester: Requester, taskId: string) {
@@ -273,7 +337,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
     const rawTitle = input.title.trim();
     const neutralizedBody = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
-    validateIssueAttachments({ store: attachmentEffects, requester, connectionId, target: connection.target, body: neutralizedBody,
+    validateIssueAttachments({ store: artifactEffects, requester, connectionId, target: connection.target, body: neutralizedBody,
       batchId: input.attachmentBatchId, receiptIds: input.attachmentReceiptIds });
     const withBonus = runs?.settings().visualEvidenceEnabled === true
       ? appendVisualEvidenceBonus({ title: rawTitle, body: neutralizedBody, labels: input.labels ?? [] })
@@ -469,7 +533,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     modules: {
       identity: { ...identity, ...(catalog && { copilotCatalog: catalog }) },
       repositories: {
-        connections: identity.connections,
+        connections: connectionsWithArtifacts,
         checkAccess,
         issues(requester, id, query) {
           const snapshot = repositories.issues(requester, id, query);
@@ -484,10 +548,15 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         updateIssue: repositories.updateIssue,
         draftIssue,
         draftIssueField,
-        uploadAttachment: attachments.upload,
-        recheckAttachment: attachments.recheck,
-        cancelAttachment: attachments.cancel,
-        previewAttachment: attachments.preview,
+        uploadAttachment: artifactAttachments.upload,
+        recheckAttachment: artifactAttachments.recheck,
+        cancelAttachment: artifactAttachments.cancel,
+        previewAttachment: artifactAttachments.preview,
+        getArtifactBranch,
+        ensureArtifactBranch,
+        recheckArtifactBranch,
+        acknowledgeArtifactBranchDrift: artifactGitHub.acknowledgeDrift,
+        initializeArtifactBranch,
         pullRequests: repositories.pullRequests, closeIssue: disabled,
       },
       tasks: {
@@ -526,7 +595,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     },
   } satisfies PortalOptions;
   return {
-    portal, identity, transport,
+    portal, identity, transport, initializeArtifactBranch,
     start() {
       if (timer || worker.signal.aborted) return;
       repositories.recoverInterrupted();
@@ -561,7 +630,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     stop,
     async close() {
       stop();
-      await Promise.all([running, launching, advancing, hydrating]);
+      await Promise.all([running, launching, advancing, hydrating, ...pendingArtifactInits]);
       cursorKey.fill(0);
       vault.close();
     },

@@ -21,6 +21,7 @@ export interface ManagementRoutes {
   generateSkill?: SkillGenerator | undefined;
   disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
   syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
+  initializeArtifactBranch?: ((requester: Requester, connectionId: string) => void) | undefined;
 }
 
 export function registerManagementRoutes(app: FastifyInstance, management: ManagementRoutes, identity?: PortalModules['identity']) {
@@ -99,9 +100,12 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
     const id = await verified(request);
     const completed = authorization.complete(id, request.params.id);
     if (completed.sessionId) setSession(reply, completed.sessionId, management.origin.startsWith('https:'));
-    if (completed.connectionId && management.syncConnection) {
+    if (completed.connectionId && (management.syncConnection || management.initializeArtifactBranch)) {
       const requester = await resolveRequester(completed.sessionId ?? id);
-      if (requester) management.syncConnection(requester, completed.connectionId);
+      if (requester) {
+        management.syncConnection?.(requester, completed.connectionId);
+        management.initializeArtifactBranch?.(requester, completed.connectionId);
+      }
     }
     return reply.code(204).send();
   });

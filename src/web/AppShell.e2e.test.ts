@@ -118,29 +118,68 @@ test('publishes the composer through real factory routes and a mocked private Gi
       const blob = createHash('sha1').update(`blob ${image.length}\0`).update(image).digest('hex');
       const files = new Map<string, string>();
       const commits = ['a'.repeat(40), 'b'.repeat(40)];
+      const baseCommit = 'c'.repeat(40);
+      let headSha = baseCommit;
+      const manifestBytes = Buffer.from(`${JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-artifacts',
+        ownerAlias: 'me',
+        provider: 'github',
+        repositoryId: '91',
+        namespaces: {
+          attachments: { path: 'attachments', immutability: 'append-only' },
+          jobs: { path: 'jobs', immutability: 'versioned-reviewed' },
+          workers: { path: 'workers', immutability: 'versioned-hash-pinned' },
+        },
+        createdAt: '2026-12-09T00:00:00.000Z',
+      }, null, 2)}\n`, 'utf8');
+      const manifestBlobSha = createHash('sha1').update(`blob ${manifestBytes.length}\0`).update(manifestBytes).digest('hex');
+      let pendingPath: string | undefined;
+      let pendingCommit: string | undefined;
       let published: unknown;
       const github: typeof fetch = async (input, init) => {
         const url = new URL(String(input));
         const method = init?.method ?? 'GET';
         expect(url.origin).toBe('https://api.github.com');
         expect(new Headers(init?.headers).has('authorization')).toBe(true);
-        if (url.pathname === '/repos/me/disposable' && method === 'GET') {
-          return Response.json({ id: 91, private: true, name: 'disposable', default_branch: 'main', owner: { id: 42, login: 'me' } });
+        if (url.pathname === '/user' && method === 'GET') {
+          return Response.json({ id: 42, login: 'me' });
         }
-        if (url.pathname.endsWith('/git/ref/heads/software-factory/issue-attachments')) {
-          return Response.json({ object: { sha: 'c'.repeat(40) } });
+        if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+          return Response.json({ id: 91, private: true, name: 'disposable', default_branch: 'main', owner: { id: 42, login: 'me' }, permissions: { push: true } });
+        }
+        if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+          return Response.json({ object: { sha: headSha } });
+        }
+        if (url.pathname === '/repos/me/disposable/git/blobs' && method === 'POST') {
+          expect(JSON.parse(String(init?.body)).content).toBe(image.toString('base64'));
+          return Response.json({ sha: blob }, { status: 201 });
+        }
+        if (url.pathname === '/repos/me/disposable/git/trees' && method === 'POST') {
+          const body = JSON.parse(String(init?.body)) as { tree: { path: string }[] };
+          pendingPath = body.tree[0]!.path;
+          return Response.json({ sha: 'e'.repeat(40) }, { status: 201 });
+        }
+        if (url.pathname === '/repos/me/disposable/git/commits' && method === 'POST') {
+          pendingCommit = commits[files.size]!;
+          return Response.json({ sha: pendingCommit }, { status: 201 });
+        }
+        if (url.pathname.endsWith('/git/refs/heads/software-factory-artifacts-me') && method === 'PATCH') {
+          const body = JSON.parse(String(init?.body)) as { sha: string; force: boolean };
+          expect(body.force).toBe(false);
+          headSha = body.sha;
+          if (pendingPath && pendingCommit) files.set(pendingPath, pendingCommit);
+          return Response.json({ object: { sha: headSha } });
         }
         const prefix = '/repos/me/disposable/contents/';
-        if (url.pathname.startsWith(prefix)) {
+        if (url.pathname.startsWith(prefix) && method === 'GET') {
           const path = decodeURIComponent(url.pathname.slice(prefix.length));
-          if (method === 'PUT') {
-            expect(JSON.parse(String(init?.body)).content).toBe(image.toString('base64'));
-            const commit = commits[files.size]!;
-            files.set(path, commit);
-            return Response.json({ content: { sha: blob }, commit: { sha: commit } }, { status: 201 });
-          }
+          if (path === 'manifest.json') return Response.json({ type: 'file', sha: manifestBlobSha });
           if (files.get(path) === url.searchParams.get('ref')) return Response.json({ type: 'file', sha: blob });
           return new Response('', { status: 404 });
+        }
+        if (url.pathname === `/repos/me/disposable/git/blobs/${manifestBlobSha}`) {
+          return Response.json({ sha: manifestBlobSha, size: manifestBytes.length, encoding: 'base64', content: manifestBytes.toString('base64') });
         }
         if (url.pathname === `/repos/me/disposable/git/blobs/${blob}`) {
           return Response.json({ sha: blob, size: image.length, encoding: 'base64', content: image.toString('base64') });

@@ -6,9 +6,7 @@ import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from './attachment-limits.
 export { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from './attachment-limits.js';
 export const DEFAULT_ATTACHMENT_MAX_BYTES = ATTACHMENT_MAX_BYTES;
 export const DEFAULT_ATTACHMENT_MAX_COUNT = ATTACHMENT_MAX_COUNT;
-export const ATTACHMENT_BRANCH = 'software-factory/issue-attachments';
-export const ATTACHMENT_DIRECTORY = '.software-factory/attachments';
-export const ARTIFACT_ATTACHMENT_DIRECTORY = 'attachments';
+export const ATTACHMENT_DIRECTORY = 'attachments';
 export const ATTACHMENT_MAX_DISPLAY_NAME = 120;
 
 export const attachmentMimeTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
@@ -228,9 +226,5 @@ function attachmentFilename(effectId: string, mimeType: AttachmentMimeType): str
 }
 
 export function createAttachmentPath(effectId: string, mimeType: AttachmentMimeType): string {
-  return `${ATTACHMENT_DIRECTORY}/${attachmentFilename(effectId, mimeType)}`;
-}
-
-export function createArtifactAttachmentPath(effectId: string, mimeType: AttachmentMimeType): string {
-  return assertArtifactPath('attachments', `${ARTIFACT_ATTACHMENT_DIRECTORY}/${attachmentFilename(effectId, mimeType)}`);
+  return assertArtifactPath('attachments', `${ATTACHMENT_DIRECTORY}/${attachmentFilename(effectId, mimeType)}`);
 }

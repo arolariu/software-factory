@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import Value from 'typebox/value';
 import {
-  ARTIFACT_ATTACHMENT_DIRECTORY,
+  ATTACHMENT_DIRECTORY,
   ATTACHMENT_MAX_BYTES,
   AttachmentUploadRequest,
   AttachmentValidationError,
   attachmentMimeTypes,
-  createArtifactAttachmentPath,
+  createAttachmentPath,
   type AttachmentMimeType,
   type AttachmentUploadRequest as UploadInput,
   type AttachmentUploadResponse,
@@ -37,7 +37,7 @@ export interface ArtifactAttachmentService {
 
 const maxBase64Length = Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4;
 const attachmentPathPattern = new RegExp(
-  `^${ARTIFACT_ATTACHMENT_DIRECTORY}/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.[a-z]+$`,
+  `^${ATTACHMENT_DIRECTORY}/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.[a-z]+$`,
 );
 
 const sha40 = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
@@ -48,7 +48,7 @@ const isAttachmentMimeType = (value: string): value is AttachmentMimeType =>
 
 function isValidAttachmentPath(repositoryPath: string, mimeType: AttachmentMimeType): boolean {
   const match = attachmentPathPattern.exec(repositoryPath);
-  return match !== null && createArtifactAttachmentPath(match[1]!, mimeType) === repositoryPath;
+  return match !== null && createAttachmentPath(match[1]!, mimeType) === repositoryPath;
 }
 
 // Derive a stable RFC 4122 v5-shaped UUID per idempotency key so concurrent retries
@@ -146,7 +146,7 @@ export function createArtifactAttachmentService({
     );
     const repositoryPath = existing?.namespace === 'attachments'
       ? existing.repositoryPath
-      : createArtifactAttachmentPath(
+      : createAttachmentPath(
         deterministicAttachmentUuid(requester.id, connectionId, input.batchId, input.requestId),
         valid.mimeType,
       );

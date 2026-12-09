@@ -23,6 +23,8 @@ src/shared/api/**
 !src/shared/analytics.ts
 !src/shared/analytics.test.ts
 !src/shared/work-item-draft.ts
+!src/shared/artifacts.ts
+!src/shared/artifacts.test.ts
 !src/shared/attachment-limits.ts
 !src/shared/attachments.ts
 !src/shared/attachments.test.ts
@@ -75,7 +77,8 @@ src/server/persistence/**
 !src/server/persistence/20261207110000-management-visual-evidence.sql
 !src/server/persistence/20261208140000-runs-insights-window.sql
 !src/server/persistence/20261209083000-runs-insights-scope.sql
-!src/server/persistence/20261206205700-attachment-effects.sql
+!src/server/persistence/20261209170000-identity-login.sql
+!src/server/persistence/20261209170100-repositories-artifact-branch-store.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -167,10 +170,14 @@ src/server/repositories/**
 !src/server/repositories/issue-updates.test.ts
 !src/server/repositories/sync.ts
 !src/server/repositories/sync.test.ts
-!src/server/repositories/attachment-effects.ts
-!src/server/repositories/attachment-effects.test.ts
-!src/server/repositories/attachment-github.ts
-!src/server/repositories/attachment-github.test.ts
+!src/server/repositories/artifact-branch-store.ts
+!src/server/repositories/artifact-branch-store.test.ts
+!src/server/repositories/artifact-effects.ts
+!src/server/repositories/artifact-effects.test.ts
+!src/server/repositories/artifact-github.ts
+!src/server/repositories/artifact-github.test.ts
+!src/server/repositories/artifact-attachments.ts
+!src/server/repositories/artifact-attachments.test.ts
 !src/server/repositories/attachment-image-validation.ts
 !src/server/repositories/attachment-image-validation.test.ts
 !src/server/repositories/attachment-publication.ts

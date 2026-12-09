@@ -116,6 +116,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
       origin, setup, authorization, portal: configured?.portal, settings, stores, generateSkill,
       disconnectRepository: configured?.identity.disconnectRepository,
       syncConnection,
+      initializeArtifactBranch: configured?.initializeArtifactBranch,
       start() {
         configured?.start();
         if (authorization) timer = setInterval(() => {

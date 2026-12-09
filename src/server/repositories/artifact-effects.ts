@@ -9,7 +9,7 @@ import {
   type ArtifactNamespace,
 } from '../../shared/artifacts.js';
 import {
-  createArtifactAttachmentPath,
+  createAttachmentPath,
   sanitizeAttachmentDisplayName,
   validateAttachmentCount,
   type AttachmentMimeType,
@@ -353,7 +353,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
     }
 
     const id = randomUUID();
-    const repositoryPath = explicitPath ?? createArtifactAttachmentPath(id, input.mimeType as AttachmentMimeType);
+    const repositoryPath = explicitPath ?? createAttachmentPath(id, input.mimeType as AttachmentMimeType);
     const at = now();
     insert.run(
       id,

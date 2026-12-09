@@ -21,7 +21,7 @@ export interface PortalModules {
     githubHosts(): Result<ApiDto<'hosts'>['items']>;
     me: Read<'me'>;
     beginAuthorization(provider: AuthorizationProvider, intent: AuthorizationIntent, sessionId: string, requester: Requester | null): Result<ApiDto<'authorizationStarted'>>;
-    completeAuthorization(provider: AuthorizationProvider, sessionId: string, input: { state: string; code: string | null }): Result<{ redirectTo: string; sessionId?: string }>;
+    completeAuthorization(provider: AuthorizationProvider, sessionId: string, input: { state: string; code: string | null }): Result<{ redirectTo: string; sessionId?: string; connectionId?: string }>;
     logout(requester: Requester, sessionId: string): Result<void>;
     copilotAccounts: Read<'copilotAccounts'>;
     copilotCatalog?: Read<'copilotCatalog', [string]>;
@@ -42,6 +42,11 @@ export interface PortalModules {
     cancelAttachment?: (requester: Requester, connectionId: string, attachmentId: string) => Result<void>;
     previewAttachment?: (requester: Requester, connectionId: string, attachmentId: string) =>
       Result<{ bytes: Buffer; mimeType: AttachmentMimeType }>;
+    getArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'> | null>;
+    ensureArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
+    recheckArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
+    acknowledgeArtifactBranchDrift?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
+    initializeArtifactBranch?: (requester: Requester, connectionId: string) => void | Promise<void>;
     pullRequests: Read<'pullRequests', [string, ApiDto<'prQuery'>]>;
     closeIssue: Read<'issueClosed', [string, string, ApiDto<'closeIssue'>]>;
   };

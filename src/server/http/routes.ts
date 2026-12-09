@@ -1,6 +1,6 @@
 import cookiePlugin from '@fastify/cookie';
 import type { FastifyInstance, FastifyReply, FastifyRequest, HTTPMethods } from 'fastify';
-import type { TSchema } from 'typebox';
+import Type, { type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiSchemas as s, type ApiDto } from '../../shared/api/schemas.js';
 import { ATTACHMENT_MAX_BYTES, attachmentMimeTypes, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
@@ -179,12 +179,17 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
   route('GET', '/auth/:provider/callback', { params: 'providerPath', querystring: 'callbackQuery' }, async (request, reply) => {
     const session = sessionId(request);
     if (!session) throw new ApiFailure('AUTH_REQUIRED');
-    const result = await modules().identity.completeAuthorization(request.params.provider, session, {
+    const ports = modules();
+    const result = await ports.identity.completeAuthorization(request.params.provider, session, {
       state: request.query.state, code: request.query.code ?? null,
     });
     const target = result.redirectTo;
     if (!isPortalPath(target)) throw new ApiFailure('INTERNAL_ERROR');
     if (result.sessionId !== undefined) setSession(reply, result.sessionId, secureCookies);
+    if (result.connectionId && ports.repositories.initializeArtifactBranch) {
+      const principal = await ports.identity.resolveRequester(result.sessionId ?? session);
+      if (principal) void Promise.resolve(ports.repositories.initializeArtifactBranch(principal, result.connectionId)).catch(() => {});
+    }
     return reply.redirect(target, 303);
   });
   route('POST', '/api/auth/logout', { body: 'empty' }, async (request, reply) => {
@@ -325,6 +330,33 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const connectionId = request.params.id;
     const { principal, ports } = await command(request, { kind: 'remove', connectionId });
     return accepted(reply, 'operations', await ports.operations.remove(principal, connectionId));
+  });
+  const nullableArtifactBranchStatus = Type.Union([s.artifactBranchStatus, Type.Null()]);
+  route('GET', '/api/connections/:id/artifacts/branch', { params: 'byId' }, async (request, reply) => {
+    const principal = await requester(request);
+    const getBranch = modules().repositories.getArtifactBranch;
+    if (!getBranch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const result = validated<ApiDto<'artifactBranchStatus'> | null>(
+      nullableArtifactBranchStatus,
+      await getBranch(principal, request.params.id),
+    );
+    if (result === null) return reply.type('application/json; charset=utf-8').send('null');
+    return reply.send(result);
+  });
+  route('POST', '/api/connections/:id/artifacts/branch/initialize', { params: 'byId', body: 'empty' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    if (!ports.repositories.ensureArtifactBranch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return json(reply, s.artifactBranchStatus, await ports.repositories.ensureArtifactBranch(principal, request.params.id));
+  });
+  route('POST', '/api/connections/:id/artifacts/branch/recheck', { params: 'byId', body: 'empty' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    if (!ports.repositories.recheckArtifactBranch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return json(reply, s.artifactBranchStatus, await ports.repositories.recheckArtifactBranch(principal, request.params.id));
+  });
+  route('POST', '/api/connections/:id/artifacts/branch/acknowledge-drift', { params: 'byId', body: 'empty' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    if (!ports.repositories.acknowledgeArtifactBranchDrift) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return json(reply, s.artifactBranchStatus, await ports.repositories.acknowledgeArtifactBranchDrift(principal, request.params.id));
   });
   app.route<{ Params: ApiDto<'byId'>; Body: AttachmentUploadRequest }>({
     method: 'POST', url: '/api/connections/:id/attachments',

@@ -3,7 +3,7 @@ import { deflateSync } from 'node:zlib';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import {
-  ATTACHMENT_BRANCH, ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_DISPLAY_NAME,
+  ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_DISPLAY_NAME,
   AttachmentUploadRequest, AttachmentUploadResponse, AttachmentValidationError, createAttachmentPath,
   sanitizeAttachmentDisplayName, validateAttachmentCount,
   type AttachmentMimeType,
@@ -220,7 +220,7 @@ it('sanitizes display metadata without letting it select a path or extension', (
   expect(path.startsWith(`${ATTACHMENT_DIRECTORY}/`)).toBe(true);
   expect(createAttachmentPath('123e4567-e89b-12d3-a456-426614174001', 'image/png')).not.toBe(path);
   expect(() => createAttachmentPath('../request:id', 'image/png')).toThrow('UUID');
-  expect(ATTACHMENT_BRANCH).toBe('software-factory/issue-attachments');
+  expect(ATTACHMENT_DIRECTORY).toBe('attachments');
 });
 
 describe('TypeBox contracts', () => {

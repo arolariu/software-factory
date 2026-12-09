@@ -15,7 +15,8 @@ import { openManagementRuntime } from '../management/runtime.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
-import { createAttachmentEffectStore } from '../repositories/attachment-effects.js';
+import { createArtifactEffectStore } from '../repositories/artifact-effects.js';
+import { buildArtifactManifest } from '../../shared/artifacts.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
 import type { CatalogInspection } from './copilot-catalog.js';
@@ -268,7 +269,9 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     .mockResolvedValueOnce(Response.json({ installations: [{
       id: 21, account: { id: 13 }, permissions: { issues: 'read', pull_requests: 'read' },
     }] }))
-    .mockResolvedValueOnce(Response.json({ repositories: [{ id: 91 }] }));
+    .mockResolvedValueOnce(Response.json({ repositories: [{ id: 91 }] }))
+    .mockResolvedValueOnce(Response.json({ id: 91, name: 'repo', owner: { id: 13, login: 'org' }, permissions: { push: false } }))
+    .mockResolvedValueOnce(new Response('', { status: 404 }));
   const authorize = vi.fn(async () => {
     const stored = data.prepare<[], {
       connectionId: string; repoId: string; identityId: string; generation: number;
@@ -348,7 +351,7 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     if (!enabled) expect((await server.inject({ method: 'POST', url: '/api/tasks/fixture-task/record-cloud-outcome', headers,
       payload: { expectedState: 'completed' } })).json().code)
       .toBe('CAPABILITY_UNAVAILABLE');
-    expect(transport).toHaveBeenCalledTimes(7);
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(9));
     const attempt = (repoId: string, requestHeaders = headers) => server.inject({
       method: 'POST', url: `/api/connections/${repoId}/tasks`, headers: requestHeaders,
       payload: { workItemKey: '1', copilotAccountId: 'not-configured', startRequestId: 'request-one' },
@@ -370,7 +373,7 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     expect(issues.json().freshness).toBe('not_synced');
     const accepted = await server.inject({ method: 'POST', url: `/api/connections/${repo.id}/sync`, headers });
     expect(accepted.statusCode).toBe(202);
-    expect(transport).toHaveBeenCalledTimes(7);
+    expect(transport).toHaveBeenCalledTimes(9);
     const receipt = accepted.headers.location;
     if (typeof receipt !== 'string') throw new Error('Missing receipt');
     transport.mockResolvedValueOnce(Response.json({ id: 91, name: 'repo', owner: { id: 13, login: 'org' } }))
@@ -379,7 +382,9 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
       }] }))
       .mockResolvedValueOnce(Response.json({ repositories: [{ id: 91 }] }))
       .mockResolvedValueOnce(Response.json([]))
-      .mockResolvedValueOnce(Response.json([]));
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json({ id: 91, name: 'repo', owner: { id: 13, login: 'org' }, permissions: { push: false } }))
+      .mockResolvedValueOnce(new Response('', { status: 404 }));
     auth.start();
     if (enabled) {
       const location = launched.headers.location;
@@ -394,9 +399,9 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     await vi.waitFor(async () => {
       expect((await server.inject({ url: receipt, headers })).json().state).toBe('completed');
     }, { timeout: 3000 });
+    await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(16), { timeout: 3000 });
     const cached = await server.inject({ url: `/api/connections/${repo.id}/issues?state=open`, headers });
     expect(cached.json()).toMatchObject({ freshness: 'current', items: [] });
-    expect(transport).toHaveBeenCalledTimes(12);
 
     transport.mockResolvedValueOnce(Response.json({
       number: 42, state: 'open', title: 'Document startup', user: null, body: '', assignees: [],
@@ -961,17 +966,18 @@ it('binds private repository attachment receipts before publishing an issue', as
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   try {
     const { server, headers, connection, data, transport, principal } = world;
-    const effects = createAttachmentEffectStore(data);
+    const effects = createArtifactEffectStore(data);
     const reserve = (requestId: string) => effects.reserve({
-      userId: principal.id, connectionId: connection.id, uploadBatchId: 'batch', requestId,
+      userId: principal.id, connectionId: connection.id, scopeId: 'batch', namespace: 'attachments',
+      operation: 'put_artifact', requestId, branchName: 'software-factory-artifacts-alice',
       displayName: 'screen.png', mimeType: 'image/png', sizeBytes: 10, contentDigest: 'a'.repeat(64),
-      host: 'github.com', issueUrl: null,
+      host: 'github.com',
     });
     const receipt = reserve('first');
     reserve('orphan');
-    effects.begin(receipt.id);
-    effects.confirm(receipt.id, { kind: 'path_confirmed', providerRef: null, path: receipt.repositoryPath,
-      blobSha: 'b'.repeat(40), commitSha: 'c'.repeat(40), observedAt: Date.now() });
+    effects.begin(receipt.id, 'software-factory-artifacts-alice');
+    effects.confirm(receipt.id, { kind: 'path_confirmed', providerRef: 'software-factory-artifacts-alice',
+      path: receipt.repositoryPath, blobSha: 'b'.repeat(40), commitSha: 'c'.repeat(40), observedAt: Date.now() });
     const url = `https://github.com/me/disposable/raw/${'c'.repeat(40)}/${receipt.repositoryPath}`;
     const posts: Record<string, unknown>[] = [];
     let providerId = 91;
@@ -1004,35 +1010,64 @@ it('binds private repository attachment receipts before publishing an issue', as
 it('uploads, previews and publishes a receipt through the private repository boundary', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   try {
-    const { server, headers, connection, transport } = world;
+    const { server, headers, connection, transport, principal, data } = world;
+    data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
     const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
     const blob = createHash('sha1').update(`blob ${image.length}\0`).update(image).digest('hex');
+    const baseCommit = 'a'.repeat(40);
+    const treeSha = 'b'.repeat(40);
     const commit = 'd'.repeat(40);
-    let path: string | undefined;
+    const manifestBytes = Buffer.from(`${JSON.stringify(buildArtifactManifest({
+      ownerAlias: 'alice', provider: 'github', repositoryId: '91', createdAt: '2026-12-09T00:00:00.000Z',
+    }), null, 2)}\n`, 'utf8');
+    const manifestBlobSha = createHash('sha1').update(`blob ${manifestBytes.length}\0`).update(manifestBytes).digest('hex');
+    let headSha = baseCommit;
+    let uploadedPath: string | undefined;
     let published: Record<string, unknown> | undefined;
     transport.mockImplementation(async (href, init) => {
       const request = new URL(String(href));
       const method = init?.method ?? 'GET';
       expect(new Headers(init?.headers).has('authorization')).toBe(true);
       if (request.pathname === '/repos/me/disposable' && method === 'GET') {
-        return Response.json({ id: 91, private: true, default_branch: 'main' });
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
       }
-      if (request.pathname.endsWith('/git/ref/heads/software-factory/issue-attachments')) {
-        return Response.json({ object: { sha: 'a'.repeat(40) } });
+      if (request.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
+        return Response.json({ object: { sha: headSha } });
+      }
+      if (request.pathname === '/repos/me/disposable/git/blobs' && method === 'POST') {
+        expect(JSON.parse(String(init?.body)).content).toBe(image.toString('base64'));
+        return Response.json({ sha: blob }, { status: 201 });
+      }
+      if (request.pathname === '/repos/me/disposable/git/trees' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { base_tree?: string; tree: { path: string }[] };
+        expect(body.base_tree).toBe(baseCommit);
+        uploadedPath = body.tree[0]!.path;
+        return Response.json({ sha: treeSha }, { status: 201 });
+      }
+      if (request.pathname === '/repos/me/disposable/git/commits' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { parents: string[] };
+        expect(body.parents).toEqual([baseCommit]);
+        return Response.json({ sha: commit }, { status: 201 });
+      }
+      if (request.pathname.endsWith('/git/refs/heads/software-factory-artifacts-alice') && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body)) as { sha: string; force: boolean };
+        expect(body).toEqual({ sha: commit, force: false });
+        headSha = commit;
+        return Response.json({ object: { sha: headSha } });
       }
       const prefix = '/repos/me/disposable/contents/';
-      if (request.pathname.startsWith(prefix)) {
+      if (request.pathname.startsWith(prefix) && method === 'GET') {
         const requestedPath = decodeURIComponent(request.pathname.slice(prefix.length));
-        if (method === 'PUT') {
-          expect(JSON.parse(String(init?.body)).content).toBe(image.toString('base64'));
-          path = requestedPath;
-          return Response.json({ content: { sha: blob }, commit: { sha: commit } }, { status: 201 });
+        if (requestedPath === 'manifest.json') {
+          return Response.json({ type: 'file', sha: manifestBlobSha });
         }
-        if (path === requestedPath) {
-          expect(request.searchParams.get('ref')).toBe(commit);
+        if (uploadedPath === requestedPath && request.searchParams.get('ref') === commit) {
           return Response.json({ type: 'file', sha: blob });
         }
         return new Response('', { status: 404 });
+      }
+      if (request.pathname === `/repos/me/disposable/git/blobs/${manifestBlobSha}`) {
+        return Response.json({ sha: manifestBlobSha, size: manifestBytes.length, encoding: 'base64', content: manifestBytes.toString('base64') });
       }
       if (request.pathname === `/repos/me/disposable/git/blobs/${blob}`) {
         return Response.json({ sha: blob, size: image.length, encoding: 'base64', content: image.toString('base64') });
@@ -1050,7 +1085,8 @@ it('uploads, previews and publishes a receipt through the private repository bou
     });
     expect(uploaded.statusCode).toBe(201);
     const receipt = uploaded.json() as { id: string; url: string; previewUrl: string };
-    expect(receipt.url).toBe(`https://github.com/me/disposable/raw/${commit}/${path}`);
+    expect(receipt.url).toBe(`https://github.com/me/disposable/raw/${commit}/${uploadedPath}`);
+    expect(uploadedPath).toMatch(/^attachments\/[0-9a-f-]+\.png$/);
     expect((await server.inject({ url: receipt.previewUrl })).statusCode).toBe(401);
     const preview = await server.inject({ url: receipt.previewUrl, headers });
     expect(preview.statusCode).toBe(200);
@@ -1068,7 +1104,7 @@ it('uploads, previews and publishes a receipt through the private repository bou
   } finally {
     await world.close();
   }
-});
+}, 15_000);
 
 it('rejects missing or unreadable identity configuration and credential key files on startup', () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-files-'));
@@ -1163,6 +1199,12 @@ it('verifies multi-provider connections, enforces host guards on task options an
     expect((await server.inject({ url: `/api/connections/${gheConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
     expect((await server.inject({ url: `/api/connections/${adoConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
     expect((await server.inject({ url: `/api/connections/${adoConn.id}/issue-create-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
+    const adoArtifacts = await server.inject({
+      method: 'POST', url: `/api/connections/${adoConn.id}/artifacts/branch/initialize`, headers,
+    });
+    expect(adoArtifacts.statusCode).toBe(200);
+    expect(adoArtifacts.json()).toMatchObject({ state: 'unavailable', reasonCode: 'PLATFORM_UNSUPPORTED' });
     transport.mockResolvedValueOnce(Response.json([{ name: 'ghe-label' }]));
     expect((await server.inject({ url: `/api/connections/${gheConn.id}/issue-create-options`, headers })).json()).toEqual({ labels: ['ghe-label'], hasMore: false });
     data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(ghConn.id);
@@ -1567,3 +1609,283 @@ it('guards issueCreateOptions and draftIssueField access, provider errors, and e
     await world.close();
   }
 });
+
+it('keeps read-only and empty repos connected on eager artifact init and returns 409 CAPABILITY_UNAVAILABLE on attachment upload', async () => {
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
+  // 1. Read-only repo (403 on write while read succeeds) stays connected with MISSING_WRITE_PERMISSION.
+  const readOnlyWorld = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, principal, transport, auth, data } = readOnlyWorld;
+    data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
+        return new Response('', { status: 404 });
+      }
+      if (url.pathname === '/repos/me/disposable/git/blobs' && method === 'POST') {
+        return Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    auth.initializeArtifactBranch(principal, connection.id);
+    await vi.waitFor(async () => {
+      const conns = (await server.inject({ url: '/api/connections', headers })).json() as ApiDto<'connections'>;
+      expect(conns.items[0]?.state).toBe('connected');
+      expect(conns.items[0]?.artifactBranch).toMatchObject({
+        connectionId: connection.id,
+        branchName: 'software-factory-artifacts-alice',
+        ownerAlias: 'alice',
+        state: 'unavailable',
+        reasonCode: 'MISSING_WRITE_PERMISSION',
+      });
+    });
+  } finally {
+    await readOnlyWorld.close();
+  }
+
+  // 2. Empty repo (409 on git blob) stays connected with EMPTY_REPOSITORY and attachment upload returns 409 CAPABILITY_UNAVAILABLE.
+  const emptyWorld = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, principal, transport, auth, data } = emptyWorld;
+    data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
+        return new Response('', { status: 404 });
+      }
+      if (url.pathname === '/repos/me/disposable/git/blobs' && method === 'POST') {
+        return Response.json({ message: 'Git Repository is empty.' }, { status: 409 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    auth.initializeArtifactBranch(principal, connection.id);
+    await vi.waitFor(async () => {
+      const conns = (await server.inject({ url: '/api/connections', headers })).json() as ApiDto<'connections'>;
+      expect(conns.items[0]?.state).toBe('connected');
+      expect(conns.items[0]?.artifactBranch).toMatchObject({
+        connectionId: connection.id,
+        state: 'unavailable',
+        reasonCode: 'EMPTY_REPOSITORY',
+      });
+    });
+
+    const upload = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/attachments`, headers,
+      payload: {
+        requestId: 'req-empty', batchId: 'batch-empty', displayName: 'screen.png',
+        mimeType: 'image/png', contentBase64: image.toString('base64'),
+      },
+    });
+    expect(upload.statusCode).toBe(409);
+    expect(upload.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  } finally {
+    await emptyWorld.close();
+  }
+});
+
+it('recovers interrupted artifact rows on startup and drains pending post-connect initialization on close', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { connection, principal, data, transport, auth } = world;
+  data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
+
+  // Verify close() awaits pending post-connect initializeArtifactBranch before resolving.
+  const gate = Promise.withResolvers<Response>();
+  let fetched = false;
+  transport.mockImplementationOnce(async () => {
+    fetched = true;
+    return gate.promise;
+  });
+  auth.initializeArtifactBranch(principal, connection.id);
+  await vi.waitFor(() => expect(fetched).toBe(true));
+  let closed = false;
+  const closing = world.close().then(() => { closed = true; });
+  await new Promise<void>((resolveTick) => setTimeout(resolveTick, 25));
+  expect(closed).toBe(false);
+  gate.resolve(new Response('', { status: 500 }));
+  await closing;
+  expect(closed).toBe(true);
+
+  // Verify startup calls recoverInterrupted() on both artifact_branches and artifact_effects.
+  const root = mkdtempSync(join(tmpdir(), 'factory-artifact-recovery-'));
+  const db = openDatabase(join(root, 'factory.sqlite'));
+  migrate(db);
+  try {
+    db.exec(`INSERT INTO users VALUES ('u1');
+      INSERT INTO identities (id,user_id,provider,issuer,subject,display_name,login) VALUES ('i1','u1','github','portal:github.com','42','Alice','alice');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url,name) VALUES ('r1','github','github.com','42','91','https://github.com/alice/repo','alice/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+      INSERT INTO artifact_branches (connection_id,user_id,host,owner_alias,branch_name,manifest_version,state,created_at,updated_at)
+        VALUES ('c1','u1','github.com','alice','software-factory-artifacts-alice',1,'provisioning',1,1);
+      INSERT INTO artifact_effects (id,user_id,connection_id,scope_id,namespace,operation,request_id,branch_name,repository_path,display_name,mime_type,size_bytes,content_digest,host,attempts,state,reserved_at,updated_at)
+        VALUES ('11111111-1111-4111-8111-111111111111','u1','c1','c1','manifest','init_branch','req-1','software-factory-artifacts-alice','manifest.json','manifest.json','application/json',10,'${'a'.repeat(64)}','github.com',1,'in_flight',1,1);`);
+    const vault = openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32));
+    const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'app-id' }]);
+    const recovered = createConfiguredPortal(db, { origin: 'https://factory.example', registry }, vault, randomBytes(32), vi.fn());
+    try {
+      expect(db.prepare("SELECT state, reason_code FROM artifact_branches WHERE connection_id='c1'").get())
+        .toEqual({ state: 'needs_recovery', reason_code: 'PROVISIONING_UNCERTAIN' });
+      expect(db.prepare("SELECT state FROM artifact_effects WHERE id='11111111-1111-4111-8111-111111111111'").get())
+        .toEqual({ state: 'uncertain' });
+    } finally {
+      await recovered.close();
+    }
+  } finally {
+    db.close();
+    rmSync(root, { recursive: true });
+  }
+});
+
+it('serves artifact branch lifecycle routes (get, initialize, recheck, acknowledge-drift) and access guards through portal', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, principal, data, transport } = world;
+    data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
+
+    // Unknown connection -> 404; uninitialized owned connection -> 200 null.
+    expect((await server.inject({ url: '/api/connections/missing/artifacts/branch', headers })).statusCode).toBe(404);
+    const initial = await server.inject({ url: `/api/connections/${connection.id}/artifacts/branch`, headers });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json()).toBeNull();
+
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    let headSha: string | null = null;
+    let manifestBytes: Buffer | null = null;
+    let manifestBlobSha: string | null = null;
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, name: 'disposable', owner: { id: 42, login: 'me' }, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
+        if (headSha === null) return new Response('', { status: 404 });
+        return Response.json({ object: { sha: headSha } });
+      }
+      if (url.pathname === '/repos/me/disposable/git/blobs' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { content: string };
+        manifestBytes = Buffer.from(body.content, 'base64');
+        manifestBlobSha = createHash('sha1').update(`blob ${manifestBytes.length}\0`).update(manifestBytes).digest('hex');
+        return Response.json({ sha: manifestBlobSha }, { status: 201 });
+      }
+      if (url.pathname === '/repos/me/disposable/git/trees' && method === 'POST') {
+        return Response.json({ sha: '3'.repeat(40) }, { status: 201 });
+      }
+      if (url.pathname === '/repos/me/disposable/git/commits' && method === 'POST') {
+        return Response.json({ sha: commit1 }, { status: 201 });
+      }
+      if (url.pathname === '/repos/me/disposable/git/refs' && method === 'POST') {
+        headSha = commit1;
+        return Response.json({ object: { sha: headSha } }, { status: 201 });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET' && manifestBlobSha) {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (manifestBlobSha && manifestBytes && url.pathname === `/repos/me/disposable/git/blobs/${manifestBlobSha}`) {
+        return Response.json({
+          sha: manifestBlobSha, size: manifestBytes.length, encoding: 'base64', content: manifestBytes.toString('base64'),
+        });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // Recheck on missing row invokes ensureBranch and provisions the orphan branch.
+    const rechecked = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/recheck`, headers,
+    });
+    expect(rechecked.statusCode).toBe(200);
+    expect(rechecked.json()).toMatchObject({
+      connectionId: connection.id,
+      branchName: 'software-factory-artifacts-alice',
+      state: 'ready',
+      rootCommitSha: commit1,
+      lastFactoryCommitSha: commit1,
+    });
+
+    // GET now returns the ready branch status.
+    const fetched = await server.inject({ url: `/api/connections/${connection.id}/artifacts/branch`, headers });
+    expect(fetched.statusCode).toBe(200);
+    expect(fetched.json()).toMatchObject({ state: 'ready', lastFactoryCommitSha: commit1 });
+
+    // External commit detected on recheck -> drifted; acknowledge-drift returns ready at commit2.
+    headSha = commit2;
+    const drifted = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/recheck`, headers,
+    });
+    expect(drifted.statusCode).toBe(200);
+    expect(drifted.json()).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: commit2,
+    });
+
+    const acked = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/acknowledge-drift`, headers,
+    });
+    expect(acked.statusCode).toBe(200);
+    expect(acked.json()).toMatchObject({
+      state: 'ready',
+      lastFactoryCommitSha: commit2,
+      observedHeadSha: commit2,
+    });
+
+    // Branch deleted -> recheck detects BRANCH_DELETED -> initialize re-provisions with allowReinitAfterDelete.
+    headSha = null;
+    const deleted = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/recheck`, headers,
+    });
+    expect(deleted.json()).toMatchObject({ state: 'drifted', reasonCode: 'BRANCH_DELETED' });
+
+    const reinit = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/initialize`, headers,
+    });
+    expect(reinit.statusCode).toBe(200);
+    expect(reinit.json()).toMatchObject({ state: 'ready', lastFactoryCommitSha: commit1 });
+
+    // Explicit sync on a pre-existing connection with no artifact_branches row calls ensureBranch via sync hook.
+    data.prepare('DELETE FROM artifact_branches WHERE connection_id=?').run(connection.id);
+    const baseTransport = transport.getMockImplementation()!;
+    transport.mockImplementation(async (href, init) => {
+      const path = new URL(String(href)).pathname;
+      if (path === '/user/installations') {
+        return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } }] });
+      }
+      if (path === '/user/installations/13/repositories') return Response.json({ repositories: [{ id: 91 }] });
+      if (path === '/repositories/91/issues' || path === '/repositories/91/pulls') return Response.json([]);
+      return baseTransport(href, init);
+    });
+    const syncAccepted = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/sync`, headers,
+    });
+    expect(syncAccepted.statusCode).toBe(202);
+    world.auth.start();
+    await vi.waitFor(async () => {
+      const branch = (await server.inject({ url: `/api/connections/${connection.id}/artifacts/branch`, headers })).json();
+      expect(branch).toMatchObject({ state: 'ready', lastFactoryCommitSha: commit1 });
+    }, { timeout: 3000 });
+    world.auth.stop();
+
+    // Unverified and denied grant paths on artifact branch operations.
+    data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(connection.id);
+    expect((await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/recheck`, headers,
+    })).statusCode).toBe(503);
+    data.prepare('UPDATE connection_access SET denied_at=1 WHERE connection_id=?').run(connection.id);
+    expect((await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/recheck`, headers,
+    })).statusCode).toBe(403);
+  } finally {
+    await world.close();
+  }
+}, 15_000);

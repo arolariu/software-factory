@@ -1,9 +1,9 @@
 import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
 import {
-  ARTIFACT_ATTACHMENT_DIRECTORY, ATTACHMENT_BRANCH, ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT,
+  ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT,
   ATTACHMENT_MAX_DISPLAY_NAME, AttachmentUploadRequest, AttachmentUploadResponse, AttachmentValidationError,
-  createArtifactAttachmentPath, createAttachmentPath, detectAttachmentMimeTypePreflight, preflightAttachmentImage,
+  createAttachmentPath, detectAttachmentMimeTypePreflight, preflightAttachmentImage,
   sanitizeAttachmentDisplayName, validateAttachmentCount, type AttachmentMimeType,
 } from './attachments.js';
 
@@ -92,15 +92,14 @@ it('sanitizes display metadata without letting it select a path or extension', (
   expect(path.startsWith(`${ATTACHMENT_DIRECTORY}/`)).toBe(true);
   expect(createAttachmentPath('123e4567-e89b-12d3-a456-426614174001', 'image/png')).not.toBe(path);
   expect(() => createAttachmentPath('../request:id', 'image/png')).toThrow('UUID');
-  expect(ATTACHMENT_BRANCH).toBe('software-factory/issue-attachments');
-  expect(ARTIFACT_ATTACHMENT_DIRECTORY).toBe('attachments');
-  expect(createArtifactAttachmentPath('123E4567-E89B-12D3-A456-426614174000', 'image/png'))
+  expect(ATTACHMENT_DIRECTORY).toBe('attachments');
+  expect(createAttachmentPath('123E4567-E89B-12D3-A456-426614174000', 'image/png'))
     .toBe(`attachments/${effectId}.png`);
-  expect(createArtifactAttachmentPath(effectId, 'image/jpeg')).toBe(`attachments/${effectId}.jpg`);
-  expect(createArtifactAttachmentPath(effectId, 'image/gif')).toBe(`attachments/${effectId}.gif`);
-  expect(createArtifactAttachmentPath(effectId, 'image/webp')).toBe(`attachments/${effectId}.webp`);
-  expect(() => createArtifactAttachmentPath('../request:id', 'image/png')).toThrow('UUID');
-  expect(() => createArtifactAttachmentPath(effectId, 'image/svg+xml' as AttachmentMimeType)).toThrow('MIME');
+  expect(createAttachmentPath(effectId, 'image/jpeg')).toBe(`attachments/${effectId}.jpg`);
+  expect(createAttachmentPath(effectId, 'image/gif')).toBe(`attachments/${effectId}.gif`);
+  expect(createAttachmentPath(effectId, 'image/webp')).toBe(`attachments/${effectId}.webp`);
+  expect(() => createAttachmentPath('../request:id', 'image/png')).toThrow('UUID');
+  expect(() => createAttachmentPath(effectId, 'image/svg+xml' as AttachmentMimeType)).toThrow('MIME');
 });
 
 describe('TypeBox contracts', () => {

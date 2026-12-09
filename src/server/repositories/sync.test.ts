@@ -811,3 +811,55 @@ it('omits obsolete checks from cached pull requests written before the schema ch
     db.prepare("UPDATE repository_sync SET state='failed', problem_code=NULL WHERE id=?").run(op.operationId);
     expect(api.read(requester, op.operationId).state).toBe('failed');
   });
+
+it('runs read-only inspect on automatic sync only when a branch row exists, and ensure/inspect on explicit sync', async () => {
+  const inspect = vi.fn(async () => undefined);
+  const ensure = vi.fn(async () => undefined);
+  const api = createRepositoryService({
+    db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync: { enabled: true, cooldownMs: 1 },
+    access: { resolve, readGrant, verify, deny, recordVerification },
+    provider: () => ({ issues, pullRequests, issue }),
+    artifactBranchHooks: { inspect, ensure },
+  });
+
+  // 1. Automatic background sync with NO artifact_branches row: calls neither inspect nor ensure.
+  db.prepare("INSERT INTO repository_sources VALUES ('conn','work_items',1,NULL,NULL,1)").run();
+  expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
+  await new Promise<void>((resolveTick) => setTimeout(resolveTick, 0));
+  expect(await api.runNextOperation()).toBe(true);
+  expect(inspect).not.toHaveBeenCalled();
+  expect(ensure).not.toHaveBeenCalled();
+
+  // 2. Explicit owner sync with NO artifact_branches row: calls ensure (not inspect), and failure is non-fatal.
+  ensure.mockRejectedValueOnce(new Error('transient artifact error'));
+  const explicit1 = api.sync(requester, 'conn');
+  expect(await api.runNextOperation()).toBe(true);
+  expect(api.read(requester, explicit1.operationId).state).toBe('completed');
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(requester, 'conn');
+  expect(inspect).not.toHaveBeenCalled();
+
+  // Seed an artifact_branches row for 'conn'.
+  db.prepare(`INSERT INTO artifact_branches
+    (connection_id, user_id, host, owner_alias, branch_name, manifest_version, state,
+     last_factory_commit_sha, observed_head_sha, created_at, updated_at)
+    VALUES ('conn', 'user', 'github.com', 'octo', 'software-factory-artifacts-octo', 1, 'ready',
+            '${'a'.repeat(40)}', '${'a'.repeat(40)}', 1, 1)`).run();
+
+  // 3. Explicit owner sync with an existing artifact_branches row: calls inspect (not ensure), non-fatal on failure.
+  inspect.mockRejectedValueOnce(new Error('inspect network failure'));
+  const explicit2 = api.sync(requester, 'conn');
+  expect(await api.runNextOperation()).toBe(true);
+  expect(api.read(requester, explicit2.operationId).state).toBe('completed');
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(requester, 'conn');
+  expect(ensure).toHaveBeenCalledTimes(1);
+
+  // 4. Automatic background sync with an existing artifact_branches row: calls ONLY inspect (never ensure).
+  clock += 100;
+  db.prepare("UPDATE repository_sources SET revision=NULL, fetched_at=NULL, failed=1 WHERE connection_id='conn' AND source='work_items'").run();
+  expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
+  await new Promise<void>((resolveTick) => setTimeout(resolveTick, 0));
+  expect(await api.runNextOperation()).toBe(true);
+  expect(inspect).toHaveBeenCalledTimes(2);
+  expect(inspect).toHaveBeenLastCalledWith(requester, 'conn');
+  expect(ensure).toHaveBeenCalledTimes(1);
+});

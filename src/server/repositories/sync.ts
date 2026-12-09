@@ -16,6 +16,10 @@ interface Access {
   deny(id: string, requester: Requester, generation: number): void;
   recordVerification(id: string, requester: Requester, generation: number): void;
 }
+export interface ArtifactBranchSyncHooks {
+  inspect(requester: Requester, connectionId: string): Promise<void>;
+  ensure(requester: Requester, connectionId: string): Promise<void>;
+}
 interface Options {
   db: SQLite.Database;
   cursorKey: Uint8Array;
@@ -23,6 +27,7 @@ interface Options {
   provider(connection: RepositoryAccess, requester: Requester): RepositoryProvider | Promise<RepositoryProvider>;
   now?: () => number;
   automaticSync?: RepositoryAutoSyncPolicy;
+  artifactBranchHooks?: ArtifactBranchSyncHooks;
 }
 export interface RepositoryAutoSyncPolicy { enabled: boolean; cooldownMs: number }
 type Source = 'work_items' | 'pull_requests';
@@ -136,8 +141,12 @@ export function parseRepositoryAutoSyncPolicy(env: Partial<Pick<NodeJS.ProcessEn
 
 export function createRepositoryService({
   db, cursorKey, access, provider, now = Date.now, automaticSync = defaultRepositoryAutoSyncPolicy,
+  artifactBranchHooks,
 }: Options) {
   const byJob = db.prepare<[string], Job>('SELECT * FROM repository_sync WHERE id=?');
+  const hasArtifactBranch = db.prepare<[string, string], { found: number }>(
+    'SELECT 1 AS found FROM artifact_branches WHERE connection_id=? AND user_id=?',
+  );
   const source = db.prepare<[string, Source, number], {
     revision: string | null; fetched_at: number | null; failed: number;
   }>('SELECT revision,fetched_at,failed FROM repository_sources WHERE connection_id=? AND source=? AND generation=?');
@@ -438,7 +447,9 @@ export function createRepositoryService({
       }, () => confirmed);
     },
     sync(requester: Requester, id: string) {
-      return { operationId: queueSync(requester, id).operationId };
+      const queued = queueSync(requester, id);
+      automaticJobs.delete(queued.operationId);
+      return { operationId: queued.operationId };
     },
     read(requester: Requester, id: string): OperationView {
       const job = byJob.get(id);
@@ -457,6 +468,7 @@ export function createRepositoryService({
       const job = claimJob();
       if (!job) return false;
       const requester = { id: job.user_id };
+      const isAutomatic = automaticJobs.has(job.id);
       let original: RepositoryAccess | undefined;
       try {
         original = access.resolve(job.connection_id, requester);
@@ -468,6 +480,20 @@ export function createRepositoryService({
         }
         if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
         const outcome = storeResults(job, original, requester, results);
+        if (artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
+          const hasRow = hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;
+          try {
+            if (isAutomatic) {
+              if (hasRow) await artifactBranchHooks.inspect(requester, job.connection_id);
+            } else if (hasRow) {
+              await artifactBranchHooks.inspect(requester, job.connection_id);
+            } else {
+              await artifactBranchHooks.ensure(requester, job.connection_id);
+            }
+          } catch {
+            // Artifact branch checks are non-fatal to issue/PR sync snapshots.
+          }
+        }
         reportAutomaticOutcome(job, outcome.state, outcome.state === 'completed' ? null : 'PROVIDER_ERROR', outcome.terminal);
       } catch (error) {
         if (signal?.aborted) return true;

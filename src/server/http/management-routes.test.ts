@@ -465,13 +465,18 @@ it('handles anonymous flow queries, missing capability stores, and unresolved re
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
   const origin = 'https://factory.example';
   const syncConnection = vi.fn();
+  const initializeArtifactBranch = vi.fn();
   const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' });
   if (!management.portal || !management.authorization) throw new Error('Expected configured management runtime');
-  const completeSpy = vi.spyOn(management.authorization, 'complete').mockReturnValueOnce({ redirectTo: '/', connectionId: 'conn-1' });
-  const resolveSpy = vi.spyOn(management.portal.modules.identity, 'resolveRequester').mockReturnValueOnce(null);
+  const completeSpy = vi.spyOn(management.authorization, 'complete')
+    .mockReturnValueOnce({ redirectTo: '/', connectionId: 'conn-1' })
+    .mockReturnValueOnce({ redirectTo: '/', connectionId: 'conn-2' });
+  const resolveSpy = vi.spyOn(management.portal.modules.identity, 'resolveRequester')
+    .mockReturnValueOnce(null)
+    .mockReturnValueOnce({ id: 'owner-1' });
   const app = await buildApp({
     db,
-    management: { ...management, stores: undefined, syncConnection },
+    management: { ...management, stores: undefined, syncConnection, initializeArtifactBranch },
     portal: management.portal,
     staticRoot: root,
     build: { revision: null, builtAt: null, runUrl: null },
@@ -481,7 +486,7 @@ it('handles anonymous flow queries, missing capability stores, and unresolved re
     expect((await app.inject('/api/authorization/flows')).json()).toEqual({ flow: null });
     // Capability routes are absent when management.stores is omitted
     expect((await app.inject('/api/settings/skills')).statusCode).toBe(404);
-    // Complete with connectionId when resolveRequester returns null skips syncConnection
+    // Complete with connectionId when resolveRequester returns null skips syncConnection and initializeArtifactBranch
     const pre = await app.inject('/api/auth/csrf');
     const cookie = String(pre.headers['set-cookie']).split(';')[0] ?? '';
     const csrf = pre.json().csrfToken as string;
@@ -491,6 +496,16 @@ it('handles anonymous flow queries, missing capability stores, and unresolved re
     });
     expect(completed.statusCode).toBe(204);
     expect(syncConnection).not.toHaveBeenCalled();
+    expect(initializeArtifactBranch).not.toHaveBeenCalled();
+
+    // Complete with connectionId and resolved requester invokes both syncConnection and initializeArtifactBranch
+    const completed2 = await app.inject({
+      method: 'POST', url: '/api/authorization/flows/00000000-0000-4000-8000-000000000002/complete',
+      headers: { cookie, origin, 'x-csrf-token': csrf },
+    });
+    expect(completed2.statusCode).toBe(204);
+    expect(syncConnection).toHaveBeenCalledExactlyOnceWith({ id: 'owner-1' }, 'conn-2');
+    expect(initializeArtifactBranch).toHaveBeenCalledExactlyOnceWith({ id: 'owner-1' }, 'conn-2');
   } finally {
     completeSpy.mockRestore();
     resolveSpy.mockRestore();

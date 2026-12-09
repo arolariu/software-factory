@@ -36,9 +36,8 @@ const migrations: readonly Migration[] = [
   { version: 25, sql: readMigration('./20261207090000-repositories-issue-updates.sql') },
   { version: 26, sql: readMigration('./20261208140000-runs-insights-window.sql') },
   { version: 27, sql: readMigration('./20261209083000-runs-insights-scope.sql') },
-  { version: 28, sql: readMigration('./20261206205700-attachment-effects.sql') },
-  { version: 29, sql: readMigration('./20261209170000-identity-login.sql') },
-  { version: 30, sql: readMigration('./20261209170100-repositories-artifact-branch-store.sql') },
+  { version: 28, sql: readMigration('./20261209170000-identity-login.sql') },
+  { version: 29, sql: readMigration('./20261209170100-repositories-artifact-branch-store.sql') },
 ];
 
 const requiredTables = [
@@ -52,7 +51,6 @@ const requiredTables = [
   'run_review_rounds', 'run_effects', 'run_requests', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
   'run_cost_checkpoints',
   'repository_issue_updates',
-  'attachment_effects',
   'artifact_branches', 'artifact_effects',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
@@ -66,7 +64,6 @@ const requiredIndexes = [
   'run_sessions_insights_window', 'run_cost_checkpoints_by_session',
   'runs_insights_scope', 'run_sessions_insights_scope', 'run_sessions_insights_order',
   'repository_issue_updates_unsettled',
-  'attachment_effects_unsettled',
   'artifact_effects_unsettled',
 ];
 

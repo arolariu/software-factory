@@ -48,7 +48,7 @@ const samplePull = {
 
 it('uploads screenshots at the cursor and preserves concurrent edits on failure', async () => {
   const pending = Promise.withResolvers<Response>();
-  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
   const proxy = '/api/connections/c1/attachments/receipt/preview';
   const secondPinned = pinned.replace('/a.png', '/b.png');
   let uploads = 0;
@@ -132,7 +132,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
 });
 
 it('recovers a lost upload response using the original command and can cancel a known effect', async () => {
-  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
   const requests: Record<string, unknown>[] = [];
   let rechecks = 0;
   let cancelled = 0;
@@ -184,7 +184,7 @@ it('recovers a lost upload response using the original command and can cancel a 
 
 it('keeps a successful upload when repository scope changes during the request', async () => {
   const pending = Promise.withResolvers<Response>();
-  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
   const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
   const scope = new SvelteMap<string, string | null>([['value', null]]);
   const context = shellContext({});
@@ -255,7 +255,7 @@ it('counts unresolved effects and allows another upload after cancelling one', a
 
 it('prevents AI and recovery from racing and counts a confirmed cancelled upload', async () => {
   const draft = Promise.withResolvers<Response>();
-  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
   let uploads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: connections });
@@ -306,7 +306,7 @@ it('prevents AI and recovery from racing and counts a confirmed cancelled upload
 
 it('does not reinsert removed pending placeholders and supports successful drop', async () => {
   const pending = Promise.withResolvers<Response>();
-  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/c.png`;
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/c.png`;
   let uploads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });

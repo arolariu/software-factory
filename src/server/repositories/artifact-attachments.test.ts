@@ -7,7 +7,7 @@ import {
   buildArtifactManifest,
 } from '../../shared/artifacts.js';
 import {
-  ARTIFACT_ATTACHMENT_DIRECTORY,
+  ATTACHMENT_DIRECTORY,
   ATTACHMENT_MAX_BYTES,
   AttachmentUploadResponse,
   type AttachmentMimeType,
@@ -289,7 +289,7 @@ describe('createArtifactAttachmentService', () => {
     expect(effect.scopeId).toBe('batch-1');
     expect(effect.state).toBe('confirmed');
     expect(effect.repositoryPath).toMatch(
-      new RegExp(`^${ARTIFACT_ATTACHMENT_DIRECTORY}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.png$`),
+      new RegExp(`^${ATTACHMENT_DIRECTORY}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.png$`),
     );
     expect(result).toEqual({
       id: effect.id,
