@@ -135,6 +135,18 @@ sequenceDiagram
       end
     end
   end
+  opt Timeout-held run, owner checks GitHub status
+    Owner->>Portal: Refresh or Check GitHub status
+    Portal->>Factory: POST /api/runs/:id/refresh
+    Factory->>GitHub: read live PR, checks, ancestry, changed files and markers
+    Factory->>GitHub: re-read head and validate visual evidence
+    alt Clean, complete, head-bound evidence
+      Factory->>Factory: atomically resolve stage and latest applicable attempt
+      Factory-->>Portal: ready_for_review
+    else Conflicted, unknown, incomplete evidence or read failure
+      Factory-->>Portal: needs_attention or refresh error
+    end
+  end
   opt Failed conflict stage, owner chooses re-launch
     Owner->>Portal: Re-launch with optional instructions
     Portal->>Factory: retry_conflicts with request id

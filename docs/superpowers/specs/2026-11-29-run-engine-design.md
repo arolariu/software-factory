@@ -50,6 +50,7 @@ The store is SQLite in WAL mode with one writer (ADR 0004); PR #22's migration a
 | `working` | `resolving_conflicts` | Work ready: last round or review skipped; inspect the pull request before merge readiness | A supported pull request target and a runtime-declared conflict capability | `conflict_resolution.started` | — |
 | `resolving_conflicts` | `ready_for_review` | No conflicts (`skipped`) or conflicts resolved and revalidated | Mergeability is no longer conflicted; required checks pass | `conflict_resolution.settled` | — |
 | `needs_attention` | `resolving_conflicts` | Owner requests `retry_conflicts` | Retryable conflict failure, PR present, no active resolver or uncertain resolver write | Attempt recorded | Resolves the item |
+| `needs_attention` | `ready_for_review` | Owner refresh reconciles a conflict timeout | Live, open PR passes head-bound conflict validation | — | Resolves conflict attention |
 | `ready_for_review` | `working` | A piece starts; a retry | — | — | — |
 | `working`, `waiting_for_merge`, `ready_for_review` | `completed` | Every pull request merged, or closed where the runtime counts that as done | GitHub-managed: from any phase on a merge (ADR 0012) | `pr.state_changed` | Closes all |
 | Unblocked, not `stopping` | A `needs_*` state | A blocker opens | [Precedence](#blockers-and-the-resume-state) | — | Opens `grant_renewal`, `recovery` or `attention` |
@@ -63,6 +64,33 @@ The store is SQLite in WAL mode with one writer (ADR 0004); PR #22's migration a
 Phases change only by `run.phase_changed`: `plan` to `implement` on approval, `implement` to `review` when a round starts, back when work returns for fixes (ADR 0019 says how several pieces report it). Each row is one transaction: the run row (`state`, `resume_state`, `state_reason`, `last_event_seq`), its events, its Needs you items and the notices `run.listed` and `needs_you.changed` (ADR 0020). The event hub hears of it after the commit.
 
 `resolving_conflicts` is an optional pre-merge stage, not a new run phase. Its durable row copies the three-attempt and 30-minute limits, binds the expected pull-request head, and records `skipped`, `running`, `resolved` or `failed`. If a required check passes only on GitHub's test merge, the row also binds that exact base and test-merge pair; a later change to either value reopens validation. Indeterminate mergeability waits only until the copied deadline. A missing resolver capability or a terminal stage failure moves to `needs_attention`; neither path exposes merge readiness.
+
+At expiry the engine records `CONFLICT_RESOLUTION_TIMEOUT` on the conflict
+stage and active attempt, retires the resolver session and holds the run in
+`needs_attention`. Previously, automatic GitHub phase dispatch had no conflict
+validation phase for that state, the in-run refresh used that same dispatch,
+and Runs page Refresh only reloaded stored projections. A PR made clean after
+the timeout could therefore remain blocked.
+
+The explicit owner refresh now enters a separate observation-only path for a
+timeout-held GitHub-managed run. It reads the live PR and validates supported
+target, reviewed lineage, expected base, required checks, markers, visual
+evidence and a stable head before atomically aligning the stage and latest
+applicable attempt and transitioning to `ready_for_review`. Unknown or
+incomplete evidence does not establish readiness; provider failures surface
+as refresh errors. Conflicts stay in `needs_attention` with guided re-launch.
+No resolver effect or merge is initiated by refresh, and automatic deadlines
+and effect-ledger rules are unchanged. The proposed [issue #105 decision](../../plans/issue-105/adr.md)
+describes the contract; its PR retains open review findings concerning later
+refresh eligibility, missing base evidence, and marker batches.
+
+Run detail's **Check GitHub status** calls the single-run refresh and reports
+updated, unchanged or failed results. Runs page **Refresh** calls it with
+bounded concurrency for displayed conflict-held runs, then reloads the
+overview and reports counts and individual failures. Both project the server
+result rather than deciding mergeability in the portal. The round-three
+refresh-feedback review records two unresolved access-error races in detail
+reload handling; these remain blocking review findings.
 
 For a retryable conflict failure, the owner can submit `retry_conflicts` with optional trimmed guidance (at most 4,000 characters). A request receipt makes the action idempotent; admission requires a PR, a retryable state and no active resolver or uncertain resolver write. It records an ordered owner attempt, resets transient stage evidence and returns the same run to conflict resolution, without restarting planning, implementation or review. Automatic and owner attempts have separate history from the mutable stage: each retains its trigger, guidance, pinned merger and expected heads, with state, safe outcome and optional observed model updated as evidence arrives. The portal displays guidance in run detail, not activity.
 

@@ -120,7 +120,14 @@ Pieces never run past a blocked piece: the next piece starts only when every ear
 
 ### Completion
 
-When every piece is `ready`, Factory marks the pull request ready for review (the GraphQL `markPullRequestReadyForReview` mutation, effect `mark_ready`), and the run is `ready_for_review`. A refused `mark_ready` adds a run note and still moves the run to `ready_for_review`. A merged pull request completes the run. A pull request closed without merging, or one GitHub no longer returns, holds the run in Needs attention (`PULL_CLOSED`), where only Stop is offered.
+When every piece is `ready`, the optional conflict stage runs before the run
+becomes `ready_for_review`. A timeout holds it in Needs attention; an explicit
+owner refresh can reconcile the timeout using live, head-bound PR validation
+without restarting a resolver. The PR remains draft until the owner explicitly
+merges; `mark_ready` and `merge_pull` then run through the effect ledger under
+ADR 0026. A merged pull request completes the run. A pull request closed
+without merging, or one GitHub no longer returns, holds the run in Needs
+attention (`PULL_CLOSED`), where only Stop is offered.
 
 ### Stop
 

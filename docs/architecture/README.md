@@ -127,6 +127,12 @@ Planned module names are proposals; the [data model](data-model.md) gives each t
 | Stop and recover | Stop, crash and restart; the effect ledger and reconcile keep it safe | [S11](diagrams/s11-stop-and-recovery.md), [M6](diagrams/m6-effect-ledger-entry.md) |
 | Tokens | Issue, refresh, rotate, revoke | [S12](diagrams/s12-token-lifecycle.md) |
 
+An owner refresh can also reconcile a GitHub-managed conflict timeout against
+live pull-request evidence, without relaunching the resolver or merging. The
+run engine records the state correction only after validation; automatic ticks
+retain the original deadline. See [M1](diagrams/m1-run-states.md), [S5](diagrams/s5-github-managed-run.md)
+and the proposed [issue #105 decision](../plans/issue-105/adr.md).
+
 ## 8. Deployment view
 
 | Mode | Shape | Notes |
