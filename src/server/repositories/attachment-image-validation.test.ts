@@ -167,7 +167,7 @@ it('validates WebP RIFF chunks and rejects unsafe WebP variants', async () => {
     0, 0, 255, 255, 0, 0, 255, 255,
     0, 0, 255, 255, 0, 0, 255, 255,
   ]);
-  const animated = await sharp(rawFrames, { raw: { width: 2, height: 4, channels: 4, pages: 2, pageHeight: 2 } })
+  const animated = await sharp(rawFrames, { raw: { width: 2, height: 4, channels: 4, pageHeight: 2 } })
     .webp({ lossless: true, delay: [100, 100] })
     .toBuffer();
   expect(animated.subarray(12, 16).toString()).toBe('VP8X');

@@ -24,13 +24,14 @@ import type { RepositoryAccess } from './provider.js';
 
 export interface ArtifactAttachmentServiceOptions {
   artifacts: Pick<ArtifactGitHubService, 'putArtifact' | 'readArtifactBlob' | 'recheckEffect' | 'abandonEffect'>;
-  effects: Pick<ArtifactEffectStore, 'get' | 'findByKey'>;
+  effects: Pick<ArtifactEffectStore, 'get' | 'findByKey' | 'abandonAttachmentBatch'>;
 }
 
 export interface ArtifactAttachmentService {
   upload(requester: Requester, connectionId: string, input: UploadInput): Promise<AttachmentUploadResponse>;
   recheck(requester: Requester, connectionId: string, attachmentId: string): Promise<AttachmentUploadResponse>;
   cancel(requester: Requester, connectionId: string, attachmentId: string): Promise<void>;
+  abandonBatch(requester: Requester, connectionId: string, batchId: string): Promise<void>;
   preview(requester: Requester, connectionId: string, attachmentId: string):
     Promise<{ bytes: Buffer; mimeType: AttachmentMimeType }>;
 }

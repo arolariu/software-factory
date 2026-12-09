@@ -745,8 +745,7 @@ export function createArtifactGitHubService({
         })!;
         return toStatus(drifted);
       }
-      const adoptable = verified !== null && treeCheck?.safe === true && (record.lastFactoryCommitSha !== null || orphanOk);
-      if (adoptable) {
+      if (verified !== null && treeCheck?.safe === true && (record.lastFactoryCommitSha !== null || orphanOk)) {
         reconcileUnsettledInitsWithRemote(connection.id, branchName, remote.sha, verified);
         if (options?.requestId !== undefined) {
           const existingInit = effects.findByKey(
