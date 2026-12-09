@@ -1,8 +1,9 @@
 import { mount, tick, unmount } from 'svelte';
-import { createSubscriber } from 'svelte/reactivity';
+import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../shared/attachments.js';
 import { shellContext } from '../shell/context.js';
 import IssuesPage from './IssuesPage.svelte';
 import PullRequestsPage from './PullRequestsPage.svelte';
@@ -45,11 +46,309 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
+it('uploads screenshots at the cursor and preserves concurrent edits on failure', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const proxy = '/api/connections/c1/attachments/receipt/preview';
+  const secondPinned = pinned.replace('/a.png', '/b.png');
+  let uploads = 0;
+  let issuePayload: Record<string, unknown> | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      uploads += 1;
+      if (uploads === 1) return pending.promise;
+      if (uploads === 2) return new Response(null, { status: 400 });
+      return Response.json({ id: 'receipt2', url: secondPinned, previewUrl: proxy, mimeType: 'image/png',
+        sizeBytes: 68, displayName: 'screen.png' });
+    }
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issuePayload = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return Response.json({ issue: sampleIssue }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Screenshot');
+  await page.getByLabelText('Description (Markdown)').fill('before after');
+  const textarea = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const file = new File([bytes], 'screen.png', { type: 'image/png' });
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  textarea.setSelectionRange(7, 7);
+  textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  await expect.element(page.getByText('Uploading screenshots…')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
+  textarea.value += ' edited';
+  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  pending.resolve(Response.json({ id: 'receipt', url: pinned, previewUrl: proxy, mimeType: 'image/png',
+    sizeBytes: bytes.length, displayName: 'screen.png' }));
+  await vi.waitFor(() => expect(textarea.value).toBe(`before ![screenshot](${pinned})after edited`));
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByRole('img', { name: 'screenshot' })).toHaveAttribute('src', proxy);
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+  const current = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  current.setSelectionRange(0, 7);
+  current.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Screenshot upload failed. Your description has been preserved.');
+  expect(current.value).toBe(`before ![screenshot](${pinned})after edited`);
+  const picker = target.querySelector('input[type=file]') as HTMLInputElement;
+  const openPicker = vi.spyOn(picker, 'click').mockImplementation(() => {});
+  current.setSelectionRange(0, 0);
+  (page.getByRole('button', { name: 'Attach screenshot' }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(openPicker).toHaveBeenCalledOnce();
+  picker.files = transfer.files;
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(current.value).toBe(`![screenshot](${secondPinned})before ![screenshot](${pinned})after edited`));
+  current.value = current.value.replace(`![screenshot](${secondPinned})`, '');
+  current.dispatchEvent(new Event('input', { bubbles: true }));
+
+  const tooMany = new DataTransfer();
+  for (let i = 0; i < ATTACHMENT_MAX_COUNT; i++) tooMany.items.add(file);
+  current.dispatchEvent(new ClipboardEvent('paste', { clipboardData: tooMany, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A work item can have at most 10 screenshots.');
+  const invalid = new DataTransfer();
+  invalid.items.add(new File(['bad'], 'bad.txt', { type: 'text/plain' }));
+  current.dispatchEvent(new ClipboardEvent('paste', { clipboardData: invalid, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Choose a valid PNG, JPEG, GIF, or WebP screenshot.');
+  const oversized = new DataTransfer();
+  oversized.items.add(new File([new Uint8Array(ATTACHMENT_MAX_BYTES + 1)], 'big.png', { type: 'image/png' }));
+  current.dispatchEvent(new ClipboardEvent('paste', { clipboardData: oversized, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Screenshots must be at most 10 MiB.');
+  expect(uploads).toBe(3);
+  expect(current.value).toBe(`before ![screenshot](${pinned})after edited`);
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(issuePayload).toMatchObject({
+    body: `before ![screenshot](${pinned})after edited`, attachmentReceiptIds: ['receipt'],
+    attachmentBatchId: expect.any(String),
+  }));
+});
+
+it('recovers a lost upload response using the original command and can cancel a known effect', async () => {
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const requests: Record<string, unknown>[] = [];
+  let rechecks = 0;
+  let cancelled = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      requests.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      if (requests.length === 1) throw new TypeError('network failure');
+      if (requests.length === 2 || requests.length === 4) return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 });
+      return Response.json({ id: 'receipt', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    }
+    if (url.endsWith('/recheck')) {
+      if (cancelled) return Response.json({ code: 'ATTACHMENT_ABANDONED' }, { status: 409 });
+      rechecks += 1;
+      return Response.json({ code: 'ATTACHMENT_RETRYABLE', existingId: 'effect' }, { status: 409 });
+    }
+    if (url.endsWith('/cancel')) { cancelled += 1; return new Response(null, { status: 204 }); }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('Screenshot');
+  await page.getByLabelText('Description (Markdown)').fill('original');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
+  expect(input.value).toBe('original');
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Recheck screenshot' }).click();
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
+  expect(requests[0]).toEqual(requests[1]);
+  await page.getByRole('button', { name: 'Recheck screenshot' }).click();
+  await vi.waitFor(() => expect(input.value).toContain(`![screenshot](${pinned})`));
+  expect(rechecks).toBe(1);
+  expect(requests[0]).toEqual(requests[2]);
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
+  await vi.waitFor(() => expect(cancelled).toBe(1));
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
+});
+
+it('keeps a successful upload when repository scope changes during the request', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  const scope = new SvelteMap<string, string | null>([['value', null]]);
+  const context = shellContext({});
+  const ports = [...context.values()][0] as Record<string, unknown>;
+  Object.defineProperty(ports, 'scope', { get: () => scope.get('value') });
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments')) { uploads += 1; return pending.promise; }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('body');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  scope.set('value', 'r2');
+  await vi.waitFor(() => expect(page.getByText('contoso/other').elements().length).toBeGreaterThan(0));
+  pending.resolve(Response.json({ id: 'receipt', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+    mimeType: 'image/png', sizeBytes: bytes.length, displayName: 'screen.png' }));
+  await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
+  scope.set('value', 'r1');
+  await vi.waitFor(() => expect((page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value)
+    .toContain(`![screenshot](${pinned})`));
+});
+
+it('counts unresolved effects and allows another upload after cancelling one', async () => {
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments')) {
+      uploads += 1;
+      return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: `effect-${uploads}` }, { status: 409 });
+    }
+    if (url.endsWith('/cancel') && init?.method === 'POST') return new Response(null, { status: 204 });
+    if (url.endsWith('/recheck')) return Response.json({ code: 'ATTACHMENT_ABANDONED' }, { status: 409 });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('body');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  for (let i = 1; i <= ATTACHMENT_MAX_COUNT; i++) {
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i));
+  }
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A work item can have at most 10 screenshots.');
+  expect(uploads).toBe(ATTACHMENT_MAX_COUNT);
+  (page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()[0] as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(ATTACHMENT_MAX_COUNT - 1));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(ATTACHMENT_MAX_COUNT + 1));
+  expect(input.value).toBe('body');
+});
+
+it('prevents AI and recovery from racing and counts a confirmed cancelled upload', async () => {
+  const draft = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/a.png`;
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/issues/draft')) return draft.promise;
+    if (url.endsWith('/attachments')) {
+      uploads += 1;
+      return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: `effect-${uploads}` }, { status: 409 });
+    }
+    if (url.endsWith('/cancel')) return new Response(null, { status: 204 });
+    if (url.endsWith('/effect-1/recheck')) return Response.json({ id: 'receipt-1', url: pinned,
+      previewUrl: '/api/connections/c1/attachments/receipt/preview', mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    if (url.endsWith('/recheck')) return Response.json({ id: 'receipt-2', url: pinned.replace('/a.png', '/b.png'),
+      previewUrl: '/api/connections/c1/attachments/receipt-2/preview', mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('original');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeDisabled();
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeDisabled();
+  draft.resolve(Response.json({ title: 'Title', body: 'enhanced', labels: [] }));
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Recheck screenshot' }).click();
+  await vi.waitFor(() => expect(input.value).toContain(`![screenshot](${pinned})`));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(0));
+  expect(input.value).toContain(`![screenshot](${pinned})`);
+  for (let i = 0; i < ATTACHMENT_MAX_COUNT - 2; i++) {
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i + 1));
+  }
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A work item can have at most 10 screenshots.');
+  expect(uploads).toBe(ATTACHMENT_MAX_COUNT);
+});
+
+it('does not reinsert removed pending placeholders and supports successful drop', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/.software-factory/attachments/c.png`;
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      uploads += 1;
+      const response = { id: `receipt${uploads}`, url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' };
+      return uploads === 1 ? pending.promise : Response.json(response);
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('original');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.setSelectionRange(0, 0);
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  input.value = 'owner edits';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  pending.resolve(Response.json({ id: 'receipt1', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+    mimeType: 'image/png', sizeBytes: bytes.length, displayName: 'screen.png' }));
+  await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
+  expect(input.value).toBe('owner edits');
+  input.setSelectionRange(6, 6);
+  input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(input.value).toBe(`owner ![screenshot](${pinned})edits`));
+});
+
+
 it('edits an open work item and refreshes the issue list after saving', async () => {
   let updated = false;
   let reads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.includes('/issues?')) {
       reads++;

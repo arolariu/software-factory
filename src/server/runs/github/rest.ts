@@ -6,10 +6,12 @@ import { ApiFailure } from '../../http/problems.js';
 import { bearerHeaders, record } from '../../provider-http.js';
 
 export type ApiVersion = '2022-11-28' | '2026-03-10';
+export type ContentMediaType = 'application/vnd.github.object+json';
 export type Query = Record<string, string | number | readonly (string | number)[]>;
 export interface GitHubRest {
   request<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string,
-    options?: { body?: unknown; query?: Query; apiVersion?: ApiVersion; acceptedStatuses?: readonly number[] }):
+    options?: { body?: unknown; query?: Query; apiVersion?: ApiVersion; acceptedStatuses?: readonly number[];
+      accept?: ContentMediaType }):
     Promise<{ status: number; data: T; link: string | null; retryAfter?: number }>;
   paginate<T>(path: string, options: { query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string }):
     Promise<{ items: T[]; complete: boolean }>;   // key = array property of an object page (e.g. 'check_runs')
@@ -121,13 +123,13 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
   }
 
   async function send(method: Method, url: URL, body: unknown, apiVersion: ApiVersion = '2022-11-28',
-    acceptedStatuses: readonly number[] = []) {
+    acceptedStatuses: readonly number[] = [], accept: ContentMediaType | 'application/vnd.github+json' = 'application/vnd.github+json') {
     let response: Response;
     try {
       response = await fetcher(url.href, {
         method, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
         headers: {
-          ...bearerHeaders(token), Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': apiVersion,
+          ...bearerHeaders(token), Accept: accept, 'X-GitHub-Api-Version': apiVersion,
           ...(body !== undefined && { 'Content-Type': 'application/json' }),
         },
         ...(body !== undefined && { body: JSON.stringify(body) }),
@@ -154,12 +156,12 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
   }
 
   return {
-    async request<T>(method: Method, path: string, { body, query, apiVersion, acceptedStatuses }: {
+    async request<T>(method: Method, path: string, { body, query, apiVersion, acceptedStatuses, accept }: {
       body?: unknown; query?: Query; apiVersion?: ApiVersion;
-      acceptedStatuses?: readonly number[];
+      acceptedStatuses?: readonly number[]; accept?: ContentMediaType;
     } = {}) {
       if (method !== 'GET') await spaceWrite();
-      const { status, headers, data, retryAfter } = await send(method, address(path, query), body, apiVersion, acceptedStatuses);
+      const { status, headers, data, retryAfter } = await send(method, address(path, query), body, apiVersion, acceptedStatuses, accept);
       return { status, data: data as T, link: headers.get('link'), ...(retryAfter === undefined ? {} : { retryAfter }) };
     },
     async paginate<T>(path: string, { query, apiVersion, maxPages, key }: {

@@ -54,11 +54,15 @@ flowchart TB
 
   owner -->|"Clicks and typed text"| portal
   portal -->|"JSON with session cookie and CSRF token"| server
+  portal -->|"Authenticated receipt preview request"| server
+  server -->|"Validated image, no-store and nosniff"| portal
   server -.->|"Events: ids and states, no secrets"| portal
   server -->|"Encrypted grants and MCP secrets"| vault
   server -->|"Device flow, user-to-server tokens"| github
   github -->|"Issue, PR, review and documentation text (untrusted)"| server
   server -.->|"Neutralized text and marker, as the owner"| github
+  server -->|"Owner grant; read receipt's pinned image"| github
+  github -->|"Repository image bytes (untrusted)"| server
   ado -->|"Work-item and PR text (untrusted)"| server
   server -.->|"Neutralized writes, Entra access token"| ado
   server -.->|"Device flow, refresh token"| entra

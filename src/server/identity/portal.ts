@@ -12,6 +12,8 @@ import { createIdentity } from './module.js';
 import { createOAuthTransport } from './oauth.js';
 import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
+import { createAttachmentEffectStore } from '../repositories/attachment-effects.js';
+import { createAttachmentGitHubService } from '../repositories/attachment-github.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
@@ -34,6 +36,7 @@ import { createTaskOutcomes } from '../persistence/task-outcomes.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
+import { validateIssueAttachments } from '../repositories/attachment-publication.js';
 
 export interface IdentityFiles { configFile: string; keyFile: string }
 
@@ -109,6 +112,22 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     async provider(connection, requester) {
       const tokens = await identity.readTokens(connection.grantId, requester);
       return createRepositoryProvider(connection, tokens.accessToken, request);
+    },
+  });
+  const attachmentEffects = createAttachmentEffectStore(db);
+  attachmentEffects.recoverInterrupted();
+  const attachments = createAttachmentGitHubService({
+    store: attachmentEffects,
+    fetcher: request,
+    async resolve(requester, connectionId) {
+      const connection = identity.repositoryContext(connectionId, requester);
+      if (!connection) throw new ApiFailure('NOT_FOUND');
+      if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const access = identity.readGrant(connectionId, requester);
+      if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+      if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+      const { accessToken } = await identity.readTokens(connection.grantId, requester);
+      return { connection, token: accessToken };
     },
   });
   const checkAccess = createAccessChecks({
@@ -252,18 +271,22 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     const access = identity.readGrant(connectionId, requester);
     if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
     if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
-    const { accessToken } = await identity.readTokens(connection.grantId, requester);
-    const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
-    const owner = encodeURIComponent(connection.target.scope);
-    const repo = encodeURIComponent(connection.target.name);
-    const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
     const rawTitle = input.title.trim();
     const neutralizedBody = input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
+    validateIssueAttachments({ store: attachmentEffects, requester, connectionId, target: connection.target, body: neutralizedBody,
+      batchId: input.attachmentBatchId, receiptIds: input.attachmentReceiptIds });
     const withBonus = runs?.settings().visualEvidenceEnabled === true
       ? appendVisualEvidenceBonus({ title: rawTitle, body: neutralizedBody, labels: input.labels ?? [] })
       : neutralizedBody;
     const title = neutralizeGitHubText(rawTitle);
     const body = withBonus !== undefined ? neutralizeGitHubText(withBonus) : undefined;
+    const { accessToken } = await identity.readTokens(connection.grantId, requester);
+    const origin = connection.target.host === 'github.com' ? 'https://api.github.com' : `https://api.${connection.target.host}`;
+    const owner = encodeURIComponent(connection.target.scope);
+    const repo = encodeURIComponent(connection.target.name);
+    const rest = createGitHubRest({ token: accessToken, fetcher: request, origin });
+    const { data: repository } = await rest.request<{ id?: number | string }>('GET', `/repos/${owner}/${repo}`);
+    if (!repository || String(repository.id) !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
     const { data: raw } = await rest.request<{
       number?: number; title?: string; body?: string | null; html_url?: string; created_at?: string; updated_at?: string;
       user?: { id?: number | string; login?: string } | null;
@@ -461,6 +484,10 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         updateIssue: repositories.updateIssue,
         draftIssue,
         draftIssueField,
+        uploadAttachment: attachments.upload,
+        recheckAttachment: attachments.recheck,
+        cancelAttachment: attachments.cancel,
+        previewAttachment: attachments.preview,
         pullRequests: repositories.pullRequests, closeIssue: disabled,
       },
       tasks: {

@@ -32,6 +32,24 @@ it('sends bearer, accept and API version headers', async () => {
   });
 });
 
+it('requests the GitHub content object representation without changing the default or following redirects', async () => {
+  const { fetcher, rest } = setup('example', [
+    Response.json({ type: 'file', encoding: 'none', content: '', sha: 'a'.repeat(40) }),
+    new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/image' } }),
+    Response.json({ id: 7 }),
+  ]);
+  const accept = 'application/vnd.github.object+json' as const;
+  expect((await rest.request('GET', '/repos/o/n/contents/image', { accept })).data)
+    .toMatchObject({ type: 'file', encoding: 'none', content: '' });
+  await expect(rest.request('GET', '/repos/o/n/contents/image', { accept }))
+    .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await rest.request('GET', '/repos/o/n');
+  expect(fetcher.mock.calls.map(([, init]) => [new Headers(init?.headers).get('accept'), init?.redirect])).toEqual([
+    [accept, 'manual'], [accept, 'manual'], ['application/vnd.github+json', 'manual'],
+  ]);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
 it('returns explicitly accepted error responses without changing normal error handling', async () => {
   const { rest } = setup('ghu_status', [
     Response.json({ failure_reason: 'RATE_LIMITED' }, { status: 429, headers: { 'retry-after': '9' } }),

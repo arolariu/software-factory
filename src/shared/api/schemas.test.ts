@@ -1,6 +1,15 @@
 import Value from 'typebox/value';
 import { expect, expectTypeOf, it } from 'vitest';
+import { ATTACHMENT_MAX_COUNT } from '../attachments.js';
 import { ApiSchemas as s, type ApiDto } from './schemas.js';
+
+it('bounds publication receipts by the shared attachment limit without changing legacy requests', () => {
+  const receiptIds = Array.from({ length: ATTACHMENT_MAX_COUNT }, (_, index) => `receipt-${index}`);
+  const issue = { title: 'Issue', attachmentBatchId: 'batch', attachmentReceiptIds: receiptIds };
+  expect(Value.Check(s.createIssue, { title: 'Issue' })).toBe(true);
+  expect(Value.Check(s.createIssue, issue)).toBe(true);
+  expect(Value.Check(s.createIssue, { ...issue, attachmentReceiptIds: [...receiptIds, 'extra'] })).toBe(false);
+});
 
 it('strictly validates task starts, paging, and purpose-specific authorization intents', () => {
   const start = { startRequestId: 'request-1', workItemKey: '42', copilotAccountId: 'copilot-1' };

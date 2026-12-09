@@ -5,6 +5,7 @@ import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { costBuckets } from '../../shared/analytics.js';
+import { ATTACHMENT_MAX_BYTES } from '../../shared/attachments.js';
 import { buildApp } from '../build-app.js';
 import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
 import { openDatabase } from '../persistence/open.js';
@@ -830,6 +831,95 @@ it('serves sparse revision-checked issue updates with auth, CSRF, and exact wire
   expect((await app.inject({ method: 'PATCH', url, headers, payload })).json()).toMatchObject({
     status: 409, code: 'ISSUE_CHANGED',
   });
+});
+
+it('guards attachment owner commands and validates their wire contracts', async () => {
+  const f = fixtures();
+  const input = { requestId: 'request', batchId: 'batch', displayName: 'screen.png',
+    mimeType: 'image/png', contentBase64: 'aGVsbG8=' };
+  const result = { id: 'attachment', url: `https://github.com/org/repo/raw/${'a'.repeat(40)}/.software-factory/attachments/image.png`,
+    previewUrl: '/api/connections/c/attachments/attachment/preview',
+    mimeType: 'image/png' as const, sizeBytes: 5, displayName: 'screen.png' };
+  const uploadAttachment = vi.fn(() => result);
+  const recheckAttachment = vi.fn(() => result);
+  const cancelAttachment = vi.fn(() => undefined);
+  const app = await server({ ...f, repositories: { ...f.repositories, uploadAttachment, recheckAttachment, cancelAttachment } });
+  const url = '/api/connections/c/attachments';
+  expect((await app.inject({ method: 'POST', url, payload: input })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url, headers, payload: { ...input, contentBase64: '%' } })).statusCode).toBe(400);
+  expect(uploadAttachment).not.toHaveBeenCalled();
+  const uploaded = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(uploaded.statusCode).toBe(201);
+  expect(uploaded.json()).toEqual(result);
+  expect(uploaded.headers['cache-control']).toBe('no-store');
+  expect(uploadAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', input);
+  const maxInput = { ...input, contentBase64: Buffer.alloc(ATTACHMENT_MAX_BYTES).toString('base64') };
+  expect((await app.inject({ method: 'POST', url, headers, payload: maxInput })).statusCode).toBe(201);
+  expect((await app.inject({ method: 'POST', url, headers,
+    payload: { ...input, contentBase64: `${maxInput.contentBase64}AAAA` } })).statusCode).toBe(400);
+  expect((await app.inject({ method: 'POST', url: `${url}/attachment/recheck`, headers })).json()).toEqual(result);
+  expect(recheckAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'attachment');
+  expect((await app.inject({ method: 'POST', url: `${url}/attachment/cancel`, headers: { cookie } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: `${url}/attachment/cancel`, headers })).statusCode).toBe(204);
+  expect(cancelAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'attachment');
+});
+
+it('serves authenticated receipt previews with fixed image type and restrictive headers', async () => {
+  const f = fixtures();
+  const bytes = Buffer.from([1, 2, 3]);
+  const previewAttachment = vi.fn(() => ({ bytes, mimeType: 'image/png' as const }));
+  const app = await server({ ...f, repositories: { ...f.repositories, previewAttachment } });
+  const url = '/api/connections/c/attachments/receipt/preview';
+  const anonymous = await app.inject({ method: 'GET', url });
+  expect(anonymous.statusCode).toBe(401);
+  expect(anonymous.headers['cache-control']).toBe('no-store');
+  expect(anonymous.headers['x-content-type-options']).toBe('nosniff');
+  expect(previewAttachment).not.toHaveBeenCalled();
+  expect((await app.inject({ method: 'GET', url: `${url}?url=https://evil.example`, headers: { cookie } })).statusCode).toBe(400);
+  for (const extra of [
+    { origin: 'https://evil.example' },
+    { origin: 'null' },
+    { 'sec-fetch-site': 'cross-site' },
+    { 'sec-fetch-site': 'same-site' },
+    { origin, 'sec-fetch-site': 'cross-site' },
+  ]) {
+    const denied = await app.inject({ method: 'GET', url, headers: { cookie, ...extra } });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.headers['cache-control']).toBe('no-store');
+    expect(denied.headers['x-content-type-options']).toBe('nosniff');
+  }
+  expect(previewAttachment).not.toHaveBeenCalled();
+  const response = await app.inject({ method: 'GET', url, headers: { cookie } });
+  expect(response.statusCode).toBe(200);
+  expect(response.rawPayload).toEqual(bytes);
+  expect(response.headers).toMatchObject({
+    'content-type': 'image/png', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+  });
+  expect(previewAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'receipt');
+  expect((await app.inject({ method: 'GET', url, headers: { cookie, origin, 'sec-fetch-site': 'same-origin' } })).statusCode).toBe(200);
+  expect((await app.inject({ method: 'GET', url, headers: { cookie, 'sec-fetch-site': 'none' } })).statusCode).toBe(200);
+  expect((await app.inject({ method: 'HEAD', url, headers: { cookie } })).statusCode).toBe(404);
+});
+
+it('does not expose malformed previews or inaccessible receipts', async () => {
+  const f = fixtures();
+  const previewAttachment = vi.fn((_: unknown, _connection: string, id: string) => {
+    if (id === 'bad-type') return { bytes: Buffer.from('text'), mimeType: 'text/html' as 'image/png' };
+    if (id === 'empty') return { bytes: Buffer.alloc(0), mimeType: 'image/png' as const };
+    throw new ApiFailure('NOT_FOUND');
+  });
+  const app = await server({ ...f, repositories: { ...f.repositories, previewAttachment } });
+  const url = '/api/connections/c/attachments/other/preview';
+  const missing = await app.inject({ method: 'GET', url, headers: { cookie } });
+  expect(missing.statusCode).toBe(404);
+  expect(missing.headers['cache-control']).toBe('no-store');
+  expect(missing.headers['x-content-type-options']).toBe('nosniff');
+  for (const id of ['bad-type', 'empty']) {
+    const invalid = await app.inject({ method: 'GET', url: `/api/connections/c/attachments/${id}/preview`, headers: { cookie } });
+    expect(invalid.statusCode).toBe(500);
+    expect(invalid.headers['x-content-type-options']).toBe('nosniff');
+  }
 });
 
 it('serves draft enhancements with stable classified failures, without creating issues', async () => {

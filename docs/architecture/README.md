@@ -97,7 +97,7 @@ Server modules on `main`, and the ones planned:
 |---|---|---|
 | `identity` | Sign-in, device flows, grants and the token service, portal sessions, the vault | Built; one owner grant in [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) |
 | `management` | Setup, owner claim, settings, desktop sidecar | Built |
-| `repositories` | GitHub and Azure DevOps reads, sync and unavailable-snapshot recovery | Built, read-only; unavailable reads use the existing single-flight Sync worker ([issue #39 ADR](../plans/issue-39/adr.md)); becomes the read half of `connectors` ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
+| `repositories` | GitHub and Azure DevOps reads, sync, unavailable-snapshot recovery and GitHub screenshot attachment effects | Built; unavailable reads use the existing single-flight Sync worker ([issue #39 ADR](../plans/issue-39/adr.md)); screenshot uploads use the owner's grant and an isolated branch, with rejected writes rechecked for absence and successful candidate commits verified independently of branch changes. Issue publication binds referenced receipts to pinned image destinations after neutralization; authenticated preview reads only a confirmed receipt's recorded image ([issue #91 decision](../plans/issue-91/adr.md)). Becomes the read half of `connectors` ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
 | `tasks` | Single-session tasks | Built; replaced by runs |
 | `persistence` | Migrations and stores | Built; [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (proposed): timestamped migrations, a ledger, pre-migration backups |
 | `http` | Routes | Built |
@@ -110,6 +110,16 @@ Server modules on `main`, and the ones planned:
 | `mcp-gateway` | Tool calls from BYOC sessions; remote and local MCP servers | Planned ([ADR 0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)) |
 | `byoc` | Pairing, runner registry, leases, scheduler, token broker | Planned (ADRs 0008, 0009, [ADR 0019](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md)) |
 | `events` | Change notices, event hub, event streams, pollers, poll cursors, rate budgets | Planned ([ADR 0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed) |
+
+The current GitHub issue composer accepts up to 10 screenshots of 10 MiB each.
+It uploads validated images to `software-factory/issue-attachments` under
+`.software-factory/attachments/`, and previews receipt-bound images through
+the authenticated factory proxy. The issue body carries a token-free URL
+pinned to the image commit; private access still depends on GitHub authorizing
+the viewer. Unreferenced uploads remain as orphans on the attachment branch;
+the factory does not automatically delete them. The real private-rendering
+smoke proof and the batch lifecycle and composer recovery review findings
+remain open before this proposed decision can be accepted.
 
 Planned module names are proposals; the [data model](data-model.md) gives each table one owner module ([ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), proposed), and [C3a](diagrams/c3a-factory-server-components.md) draws the modules and their ports.
 

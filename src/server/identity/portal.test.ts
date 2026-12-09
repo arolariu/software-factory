@@ -15,6 +15,7 @@ import { openManagementRuntime } from '../management/runtime.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
+import { createAttachmentEffectStore } from '../repositories/attachment-effects.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
 import type { CatalogInspection } from './copilot-catalog.js';
@@ -850,6 +851,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     let issuePosts = 0;
     let rateLimitNextPost = false;
     transport.mockImplementation(async (url, init) => {
+      if (init?.method === 'GET' && String(url).endsWith('/repos/me/disposable')) return Response.json({ id: 91 });
       if (init?.method === 'POST' && String(url).endsWith('/repos/me/disposable/issues')) {
         if (rateLimitNextPost) {
           rateLimitNextPost = false;
@@ -954,6 +956,119 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     await world.close();
   }
 }, 10_000);
+
+it('binds private repository attachment receipts before publishing an issue', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, data, transport, principal } = world;
+    const effects = createAttachmentEffectStore(data);
+    const reserve = (requestId: string) => effects.reserve({
+      userId: principal.id, connectionId: connection.id, uploadBatchId: 'batch', requestId,
+      displayName: 'screen.png', mimeType: 'image/png', sizeBytes: 10, contentDigest: 'a'.repeat(64),
+      host: 'github.com', issueUrl: null,
+    });
+    const receipt = reserve('first');
+    reserve('orphan');
+    effects.begin(receipt.id);
+    effects.confirm(receipt.id, { kind: 'path_confirmed', providerRef: null, path: receipt.repositoryPath,
+      blobSha: 'b'.repeat(40), commitSha: 'c'.repeat(40), observedAt: Date.now() });
+    const url = `https://github.com/me/disposable/raw/${'c'.repeat(40)}/${receipt.repositoryPath}`;
+    const posts: Record<string, unknown>[] = [];
+    let providerId = 91;
+    transport.mockImplementation(async (href, init) => {
+      if (init?.method === 'GET' && String(href).endsWith('/repos/me/disposable')) return Response.json({ id: providerId });
+      if (init?.method === 'POST' && String(href).endsWith('/repos/me/disposable/issues')) {
+        posts.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return Response.json({ number: 99, title: 'Private issue', created_at: '2026-12-03T22:00:00Z' }, { status: 201 });
+      }
+      return new Response('', { status: 404 });
+    });
+    const submit = (body: string, ids = [receipt.id], batch = 'batch') => server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Private issue', body, attachmentBatchId: batch, attachmentReceiptIds: ids },
+    });
+    expect((await submit(`![screen](${url})`, [receipt.id], 'other')).statusCode).toBe(400);
+    expect((await submit(`![screen](${url})`, [receipt.id, receipt.id])).statusCode).toBe(400);
+    expect((await submit(`\`![screen](${url})\``)).statusCode).toBe(400);
+    providerId = 999;
+    expect((await submit(`![screen](${url})`)).statusCode).toBe(404);
+    expect(posts).toHaveLength(0);
+    providerId = 91;
+    expect((await submit(`![screen @owner](${url})`)).statusCode).toBe(201);
+    expect(posts).toEqual([{ title: 'Private issue', body: `![screen @\u200bowner](${url})` }]);
+  } finally {
+    await world.close();
+  }
+});
+
+it('uploads, previews and publishes a receipt through the private repository boundary', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, transport } = world;
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const blob = createHash('sha1').update(`blob ${image.length}\0`).update(image).digest('hex');
+    const commit = 'd'.repeat(40);
+    let path: string | undefined;
+    let published: Record<string, unknown> | undefined;
+    transport.mockImplementation(async (href, init) => {
+      const request = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      expect(new Headers(init?.headers).has('authorization')).toBe(true);
+      if (request.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main' });
+      }
+      if (request.pathname.endsWith('/git/ref/heads/software-factory/issue-attachments')) {
+        return Response.json({ object: { sha: 'a'.repeat(40) } });
+      }
+      const prefix = '/repos/me/disposable/contents/';
+      if (request.pathname.startsWith(prefix)) {
+        const requestedPath = decodeURIComponent(request.pathname.slice(prefix.length));
+        if (method === 'PUT') {
+          expect(JSON.parse(String(init?.body)).content).toBe(image.toString('base64'));
+          path = requestedPath;
+          return Response.json({ content: { sha: blob }, commit: { sha: commit } }, { status: 201 });
+        }
+        if (path === requestedPath) {
+          expect(request.searchParams.get('ref')).toBe(commit);
+          return Response.json({ type: 'file', sha: blob });
+        }
+        return new Response('', { status: 404 });
+      }
+      if (request.pathname === `/repos/me/disposable/git/blobs/${blob}`) {
+        return Response.json({ sha: blob, size: image.length, encoding: 'base64', content: image.toString('base64') });
+      }
+      if (request.pathname === '/repos/me/disposable/issues' && method === 'POST') {
+        published = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return Response.json({ number: 100, title: 'Private issue', created_at: '2026-12-03T22:00:00Z' }, { status: 201 });
+      }
+      return new Response('', { status: 404 });
+    });
+    const uploaded = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/attachments`, headers,
+      payload: { requestId: 'upload-one', batchId: 'batch', displayName: 'screen.png',
+        mimeType: 'image/png', contentBase64: image.toString('base64') },
+    });
+    expect(uploaded.statusCode).toBe(201);
+    const receipt = uploaded.json() as { id: string; url: string; previewUrl: string };
+    expect(receipt.url).toBe(`https://github.com/me/disposable/raw/${commit}/${path}`);
+    expect((await server.inject({ url: receipt.previewUrl })).statusCode).toBe(401);
+    const preview = await server.inject({ url: receipt.previewUrl, headers });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.rawPayload).toEqual(image);
+    expect(preview.headers).toMatchObject({
+      'content-type': 'image/png', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+    });
+    const body = `![screen](${receipt.url})`;
+    const created = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Private issue', body, attachmentBatchId: 'batch', attachmentReceiptIds: [receipt.id] },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(published).toEqual({ title: 'Private issue', body });
+  } finally {
+    await world.close();
+  }
+});
 
 it('rejects missing or unreadable identity configuration and credential key files on startup', () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-files-'));
@@ -1087,12 +1202,13 @@ it('verifies multi-provider connections, enforces host guards on task options an
       method: 'POST', url: `/api/connections/${adoConn.id}/issues`, headers, payload: { title: 'ADO' },
     })).json().code).toBe('CAPABILITY_UNAVAILABLE');
 
-    transport.mockResolvedValueOnce(Response.json({ unexpected: true }, { status: 201 }));
+    transport.mockResolvedValueOnce(Response.json({ id: 91 }))
+      .mockResolvedValueOnce(Response.json({ unexpected: true }, { status: 201 }));
     expect((await server.inject({
       method: 'POST', url: `/api/connections/${ghConn.id}/issues`, headers, payload: { title: 'Bad payload' },
     })).json().code).toBe('PROVIDER_ERROR');
 
-    transport.mockImplementationOnce(async (url) => {
+    transport.mockResolvedValueOnce(Response.json({ id: 92 })).mockImplementationOnce(async (url) => {
       expect(String(url)).toBe('https://api.tenant.ghe.com/repos/org/ghe-repo/issues');
       // Deny connection right before background sync microtask executes so its catch handler runs safely.
       data.prepare('UPDATE connection_access SET denied_at=? WHERE connection_id=?').run(Date.now(), gheConn.id);

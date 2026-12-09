@@ -2,6 +2,7 @@ import Type, { type Static, type TSchema } from 'typebox';
 import {
   analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages,
 } from '../analytics.js';
+import { ATTACHMENT_MAX_COUNT } from '../attachment-limits.js';
 import { opaqueIdSegment } from './opaque-id.js';
 
 export { opaqueIdSegment } from './opaque-id.js';
@@ -390,6 +391,8 @@ export const ApiSchemas = {
     title: Type.String({ minLength: 1, maxLength: 256 }),
     body: Type.Optional(Type.String({ maxLength: 65536 })),
     labels: Type.Optional(Type.Array(nonempty, { maxItems: 20 })),
+    attachmentBatchId: Type.Optional(id),
+    attachmentReceiptIds: Type.Optional(Type.Array(id, { maxItems: ATTACHMENT_MAX_COUNT })),
   }),
   issueCreateOptions: object({
     labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),

@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { marked } from 'marked';
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import {
+    ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT, attachmentMimeTypes, preflightAttachmentImage,
+    sanitizeAttachmentDisplayName, type AttachmentUploadResponse,
+  } from '../../shared/attachments.js';
   import { classifyDraftFailure, draftFailureMessage, type DraftFailureCategory } from '../../shared/work-item-draft.js';
   import MarkdownPreview from '../format/MarkdownPreview.svelte';
   import When from '../format/When.svelte';
@@ -105,6 +110,185 @@
   let customRunOpen = $state(false);
   let runStartBusy = $state(false);
   let pendingRun = $state<PendingRunStart | null>(null);
+  let attachmentBatch = crypto.randomUUID();
+  let attachmentConnectionId = $state('');
+  let receipts = $state<AttachmentUploadResponse[]>([]);
+  let uploadsPending = $state(0);
+  let attachmentError = $state('');
+  let attachmentStatus = $state('');
+  let bodyInput = $state<HTMLTextAreaElement>();
+  let fileInput = $state<HTMLInputElement>();
+  let pickerSelection = { start: 0, end: 0 };
+  type Recovery = {
+    id: string; connectionId: string; batch: string; displayName: string;
+    mimeType: string; contentBase64: string; effectId?: string; busy: boolean;
+  };
+  let recoveries = $state<Recovery[]>([]);
+
+  const imagePreviews = $derived(new Map(receipts.map((receipt) => [receipt.url, receipt.previewUrl])));
+  const referencedReceipts = $derived.by(() => {
+    const destinations = new Set<string>();
+    const descriptions = new WeakSet<object>();
+    const tokens = marked.lexer(newBody);
+    marked.walkTokens(tokens, (token) => {
+      if (token.type === 'image' && !descriptions.has(token)) {
+        marked.walkTokens(token.tokens ?? [], (child) => { descriptions.add(child); });
+      }
+    });
+    marked.walkTokens(tokens, (token) => {
+      if (token.type === 'image' && !descriptions.has(token) &&
+          token.raw.startsWith('![') && token.raw.endsWith(`](${token.href})`)) destinations.add(token.href);
+    });
+    return receipts.filter((receipt) => destinations.has(receipt.url));
+  });
+
+  function selection() {
+    return { start: bodyInput?.selectionStart ?? newBody.length, end: bodyInput?.selectionEnd ?? newBody.length };
+  }
+
+  function uploadError(error: unknown): string {
+    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+    if (code === 'ATTACHMENT_TOO_LARGE') return `Screenshots must be at most ${ATTACHMENT_MAX_BYTES / (1024 * 1024)} MiB.`;
+    if (code === 'ATTACHMENT_COUNT_EXCEEDED') return `A work item can have at most ${ATTACHMENT_MAX_COUNT} screenshots.`;
+    if (['ATTACHMENT_UNSUPPORTED_TYPE', 'ATTACHMENT_TYPE_MISMATCH', 'ATTACHMENT_INVALID_IMAGE'].includes(code)) {
+      return 'Choose a valid PNG, JPEG, GIF, or WebP screenshot.';
+    }
+    return 'Screenshot upload failed. Your description has been preserved.';
+  }
+
+  function uploadFiles(files: FileList | File[], range = selection()) {
+    const conn = selectedCreateConn;
+    if (!conn || aiBusy || createBusy || !files.length) return;
+    if (attachmentConnectionId && attachmentConnectionId !== conn.id) {
+      if (uploadsPending || referencedReceipts.length || recoveries.length) {
+        attachmentError = 'Return to the original repository or remove its screenshots before attaching more.';
+        return;
+      }
+      receipts = [];
+      attachmentBatch = crypto.randomUUID();
+    }
+    const candidates = Array.from(files);
+    attachmentError = '';
+    if (receipts.length + uploadsPending + recoveries.length + candidates.length > ATTACHMENT_MAX_COUNT) {
+      attachmentError = uploadError({ code: 'ATTACHMENT_COUNT_EXCEEDED' });
+      return;
+    }
+    if (candidates.some((file) => !file.size || file.size > ATTACHMENT_MAX_BYTES)) {
+      attachmentError = uploadError({ code: 'ATTACHMENT_TOO_LARGE' });
+      return;
+    }
+    if (candidates.some((file) => !attachmentMimeTypes.includes(file.type as typeof attachmentMimeTypes[number]))) {
+      attachmentError = uploadError({ code: 'ATTACHMENT_UNSUPPORTED_TYPE' });
+      return;
+    }
+    const batch = attachmentBatch;
+    attachmentConnectionId = conn.id;
+    const entries = candidates.map((file) => ({ file, id: crypto.randomUUID() }));
+    const placeholders = entries.map(({ id }) => `<!-- screenshot-upload-${id} -->`).join('');
+    newBody = newBody.slice(0, range.start) + placeholders + newBody.slice(range.start);
+    uploadsPending += entries.length;
+    attachmentStatus = 'Uploading screenshots…';
+    for (const { file, id } of entries) void uploadFile(file, id, conn.id, batch);
+  }
+
+  async function uploadFile(file: File, id: string, connectionId: string, batch: string) {
+    const placeholder = `<!-- screenshot-upload-${id} -->`;
+    let command: Recovery | undefined;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { mimeType } = preflightAttachmentImage(bytes, file.type);
+      let binary = '';
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+      }
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
+      command = { id, connectionId, batch, displayName: sanitizeAttachmentDisplayName(file.name),
+        mimeType, contentBase64: btoa(binary), busy: false };
+      const receipt = await readPortal<AttachmentUploadResponse>(
+        `/api/connections/${encodeURIComponent(connectionId)}/attachments`, loader.signal, {
+          method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: id, batchId: batch, displayName: command.displayName,
+            mimeType, contentBase64: command.contentBase64 }),
+        },
+      );
+      if (attachmentBatch !== batch) return;
+      receipts = [...receipts, receipt];
+      newBody = newBody.replace(placeholder, `![screenshot](${receipt.url})`);
+    } catch (error) {
+      if (attachmentBatch !== batch) return;
+      newBody = newBody.replace(placeholder, '');
+      const effectId = error && typeof error === 'object' && 'existingId' in error && typeof error.existingId === 'string'
+        ? error.existingId : undefined;
+      if (command && (effectId || !(error && typeof error === 'object' && 'status' in error) ||
+        typeof error.status === 'number' && error.status >= 500)) {
+        recoveries = [...recoveries, { ...command, ...(effectId && { effectId }) }];
+      }
+      attachmentError = uploadError(error);
+    } finally {
+      if (attachmentBatch === batch) {
+        uploadsPending -= 1;
+        if (!uploadsPending) attachmentStatus = attachmentError ? '' : 'Screenshot uploaded.';
+      }
+    }
+  }
+
+  async function recoverUpload(item: Recovery, cancel = false) {
+    if (item.busy || uploadsPending || aiBusy || createBusy) return;
+    item.busy = true;
+    uploadsPending += 1;
+    attachmentError = '';
+    attachmentStatus = cancel ? 'Cancelling screenshot upload…' : 'Rechecking screenshot upload…';
+    const placeholder = `<!-- screenshot-upload-${item.id} -->`;
+    if (!cancel) {
+      const { start } = selection();
+      newBody = newBody.slice(0, start) + placeholder + newBody.slice(start);
+    }
+    try {
+      const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal);
+      const base = `/api/connections/${encodeURIComponent(item.connectionId)}/attachments`;
+      const headers = { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' };
+      if (cancel && item.effectId) {
+        const response = await fetch(`${base}/${encodeURIComponent(item.effectId)}/cancel`, {
+          method: 'POST', headers, body: '{}', signal: loader.signal,
+        });
+        if (!response.ok) throw new Error('Cancel failed');
+        try {
+          const receipt = await readPortal<AttachmentUploadResponse>(`${base}/${encodeURIComponent(item.effectId)}/recheck`,
+            loader.signal, { method: 'POST', headers, body: '{}' });
+          receipts = [...receipts, receipt];
+        } catch (error) {
+          if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ATTACHMENT_ABANDONED')) throw error;
+        }
+      } else {
+        let receipt: AttachmentUploadResponse | undefined;
+        if (item.effectId) {
+          try {
+            receipt = await readPortal<AttachmentUploadResponse>(`${base}/${encodeURIComponent(item.effectId)}/recheck`,
+              loader.signal, { method: 'POST', headers, body: '{}' });
+          } catch (error) {
+            if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ATTACHMENT_RETRYABLE')) throw error;
+          }
+        }
+        if (!receipt) receipt = await readPortal<AttachmentUploadResponse>(base, loader.signal, {
+          method: 'POST', headers, body: JSON.stringify({ requestId: item.id, batchId: item.batch,
+            displayName: item.displayName, mimeType: item.mimeType, contentBase64: item.contentBase64 }),
+        });
+        receipts = [...receipts, receipt];
+        newBody = newBody.replace(placeholder, `![screenshot](${receipt.url})`);
+      }
+      recoveries = recoveries.filter((entry) => entry.id !== item.id);
+    } catch (error) {
+      newBody = newBody.replace(placeholder, '');
+      if (error && typeof error === 'object' && 'existingId' in error && typeof error.existingId === 'string') {
+        item.effectId = error.existingId;
+      }
+      attachmentError = 'Screenshot outcome is still uncertain. Recheck or cancel the upload.';
+    } finally {
+      item.busy = false;
+      uploadsPending -= 1;
+      attachmentStatus = attachmentError ? '' : cancel ? 'Screenshot upload cancelled.' : 'Screenshot uploaded.';
+    }
+  }
 
   let expandedKey = $state<string | null>(null);
   let detail = $state<ApiDto<'issue'> | null>(null);
@@ -353,7 +537,7 @@
 
   async function enhanceWithAi() {
     const conn = selectedCreateConn;
-    if (!conn || aiBusy || createBusy || !hasDraftInput || !validLabels) return undefined;
+    if (!conn || aiBusy || createBusy || uploadsPending || !hasDraftInput || !validLabels) return undefined;
     const mode = aiMode;
     const ticket = ++aiRequest;
     activeConnection = conn.id;
@@ -482,10 +666,14 @@
   }
 
   async function createWorkItem(launch?: RunLaunchInput, shouldStart = launch !== undefined) {
-    if (aiBusy || anyFieldBusy || createBusy || runStartBusy || pendingRun) return;
+    if (aiBusy || anyFieldBusy || createBusy || runStartBusy || pendingRun || uploadsPending || recoveries.length) return;
     const conn = selectedCreateConn;
     const title = newTitle.trim();
     if (!conn || !title || !validLabels) return;
+    if (referencedReceipts.length && attachmentConnectionId !== conn.id) {
+      attachmentError = 'Return to the original repository or remove its screenshots before publishing.';
+      return;
+    }
     createBusy = true;
     createError = '';
     const requestId = shouldStart ? crypto.randomUUID() : null;
@@ -495,6 +683,10 @@
       const payload: ApiDto<'createIssue'> = { title };
       if (newBody.trim()) payload.body = newBody.trim();
       if (labels.length > 0) payload.labels = labels;
+      if (referencedReceipts.length) {
+        payload.attachmentBatchId = attachmentBatch;
+        payload.attachmentReceiptIds = referencedReceipts.map((receipt) => receipt.id);
+      }
       const { issue, description } = await readPortal<ApiDto<'issueCreated'>>(
         `/api/connections/${encodeURIComponent(conn.id)}/issues`,
         loader.signal,
@@ -509,6 +701,9 @@
       aiPrompt = '';
       newTitle = '';
       newBody = '';
+      receipts = [];
+      attachmentBatch = crypto.randomUUID();
+      attachmentConnectionId = '';
       newLabels = [];
       previousDraft = null;
       previousFields = {};
@@ -536,6 +731,7 @@
 
   async function submitWorkItem(event: SubmitEvent) {
     event.preventDefault();
+    if (uploadsPending) return;
     const action = (event.submitter as HTMLButtonElement | null)?.value;
     if (action === 'custom') customRunOpen = true;
     else await createWorkItem(undefined, action === 'start');
@@ -896,14 +1092,14 @@
           {#if githubTargets.length > 1}
             <div class="field">
               <label for={`${uid}-repo`}>Repository</label>
-              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; previousFields = {}; }}>
+              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy || uploadsPending > 0 || recoveries.length > 0 || referencedReceipts.length > 0} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; previousFields = {}; receipts = []; attachmentBatch = crypto.randomUUID(); attachmentConnectionId = ''; }}>
                 {#each githubTargets as conn (conn.id)}
                   <option value={conn.id}>{conn.name}</option>
                 {/each}
               </select>
             </div>
           {/if}
-          <AiAssistance mode="whole" bind:prompt={aiPrompt} context={fieldContext} field={aiMode} busy={aiBusy} disabled={createBusy || anyFieldBusy || !validLabels}
+          <AiAssistance mode="whole" bind:prompt={aiPrompt} context={fieldContext} field={aiMode} busy={aiBusy} disabled={createBusy || anyFieldBusy || uploadsPending > 0 || !validLabels}
             canGenerate={hasDraftInput} stage={aiStage} error={createError} note={aiNote} canUndo={!!previousDraft}
             onGenerate={enhanceWithAi} onResult={applyWholeResult} onUndo={() => { if (previousDraft) undoAiEdit(previousDraft); }} />
           {#if newLabels.length > 10}
@@ -933,16 +1129,33 @@
               {#if bodyPreview}
                 <div class="composer-preview" inert={aiBusy}>
                   {#if newBody.trim()}
-                    <MarkdownPreview markdown={newBody} />
+                    <MarkdownPreview markdown={newBody} images={imagePreviews} />
                   {:else}
                     <p class="muted">Nothing to preview yet. Write Markdown or use Generate with AI.</p>
                   {/if}
                 </div>
               {:else}
-                <textarea id={`${uid}-body`} rows="8" bind:value={newBody} placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || createBusy || fieldBusy.description}></textarea>
+                <textarea id={`${uid}-body`} rows="8" bind:this={bodyInput} bind:value={newBody} placeholder="Summary, context, requirements, and acceptance criteria…" disabled={aiBusy || createBusy || fieldBusy.description}
+                  onpaste={(event) => { const files = event.clipboardData?.files; if (files?.length) { event.preventDefault(); uploadFiles(files); } }}
+                  ondragover={(event) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
+                  ondrop={(event) => { const files = event.dataTransfer?.files; if (files?.length) { event.preventDefault(); uploadFiles(files); } }}></textarea>
               {/if}
               {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-description" aria-hidden="true"></span>{/if}
             </div>
+            <input bind:this={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden
+              onchange={(event) => { const input = event.currentTarget; if (input.files) uploadFiles(input.files, pickerSelection); input.value = ''; }} />
+            <button type="button" disabled={aiBusy || createBusy || bodyPreview} onclick={() => { pickerSelection = selection(); fileInput?.click(); }}>Attach screenshot</button>
+            {#if attachmentStatus}<p role="status">{attachmentStatus}</p>{/if}
+            {#if attachmentError}<p class="notice" role="alert">{attachmentError}</p>{/if}
+            {#each recoveries as recovery (recovery.id)}
+              <div>
+                <span>Screenshot upload needs recovery.</span>
+                <button type="button" disabled={aiBusy || createBusy || uploadsPending > 0} onclick={() => void recoverUpload(recovery)}>Recheck screenshot</button>
+                {#if recovery.effectId}
+                  <button type="button" disabled={aiBusy || createBusy || uploadsPending > 0} onclick={() => void recoverUpload(recovery, true)}>Cancel screenshot upload</button>
+                {/if}
+              </div>
+            {/each}
             {#key selectedCreateConn.id}
               <AiAssistance mode="field" field="description" context={fieldContext} disabled={aiBusy || createBusy} canUndo={previousFields.description !== undefined}
                 onGenerate={(signal, context) => generateField('description', signal, context)} onResult={(value) => applyField('description', value)} onUndo={() => undoField('description')}
@@ -978,17 +1191,17 @@
           </div>
         </div>
         <div class="composer-actions">
-          <button type="submit" class="primary" value="create" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || !newTitle.trim() || !validLabels}>
+          <button type="submit" class="primary" value="create" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || uploadsPending > 0 || recoveries.length > 0 || !newTitle.trim() || !validLabels}>
             {createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
           </button>
-          <button type="submit" value="start" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || !newTitle.trim() || !validLabels}>
+          <button type="submit" value="start" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || uploadsPending > 0 || recoveries.length > 0 || !newTitle.trim() || !validLabels}>
             Create work item and start agentic run
           </button>
-          <button type="submit" value="custom" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || !newTitle.trim() || !validLabels}>
+          <button type="submit" value="custom" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || uploadsPending > 0 || recoveries.length > 0 || !newTitle.trim() || !validLabels}>
             Create work item and start custom agentic run
           </button>
           <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }}
-            disabled={aiBusy || createBusy || runStartBusy}>Cancel</button>
+            disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0}>Cancel</button>
         </div>
       </form>
     {/if}

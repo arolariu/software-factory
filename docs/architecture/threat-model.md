@@ -53,6 +53,19 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 | B9 | (7), (8) and (9) | Pushes, model calls, egress | Push guard; a token per push |
 | B10 | Untrusted text and agents | Platform text, agent output, tool results, customizations | Fences; owner-only comments; schema checks |
 
+Screenshot preview crosses B1 and B6: the authenticated request identifies only
+a receipt and connection, and the factory reads the recorded commit and path
+with the owner grant. It validates the returned bytes and serves a fixed image
+type with no-store and nosniff; a client cannot choose a provider URL. Issue
+publication binds the neutralized Markdown destinations to confirmed receipts
+for that owner, connection and upload batch. Uploads accept only validated
+PNG, JPEG, GIF or WebP bytes, up to 10 MiB per image and 10 per batch, at
+generated paths on the dedicated attachment branch. Pinned GitHub URLs carry
+no token; viewing a private image still requires GitHub authorization.
+Unreferenced images are retained, not automatically deleted. The real
+private-repository rendering proof and active-batch enforcement remain open
+review items.
+
 ## Data flows
 
 [T1](diagrams/t1-trust-boundaries-and-data-flows.md) draws every flow, each edge naming the data or token it carries. Throughout: tokens and secrets travel only as [ADR 0022][a0022]'s custody table allows, never in events, logs or prompts; platform, agent, tool and plugin text travels as untrusted data and reaches agents only fenced; each platform write is one ledger effect ([ADR 0018][a0018]) with neutralized text and a marker; MCP secrets go only from the vault to the factory MCP gateway and the server it calls ([S9][s9]).
@@ -102,6 +115,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B6.9 | I | A leaked Azure DevOps token works for about an hour | One token per push; push guard; issuances recorded; Azure DevOps may reject it early | [ADR 0015][a0015] rule 16 | Accepted risk (AR5) |
 | B6.10 | R | The owner can't tell what was written in their name | Ledger rows with markers; request ids; issuance records | [ADR 0018][a0018] | Proposed |
 | B6.11 | S | Device-code phishing: the owner approves a code someone else started | Only codes the portal shows; GitHub and Entra name the App | [ADR 0022][a0022] | Proposed |
+| B6.12 | T, I, D | A screenshot upload targets another repository, carries malformed image data, or is repeated after an unknown write | Owner connection and CSRF checks; bounded decoded images and batch; generated path; effect receipt and evidence-based reconciliation, never a blind retry | [Issue #91 decision](../plans/issue-91/adr.md) | Proposed |
 | B7.1 | S | A stranger's runner pairs | A single-use ticket valid 10 minutes; both keys verified | [ADR 0008][a0008] | Proposed |
 | B7.2 | S, E | A stolen runner key asks for tokens | Only for a lease held at its epoch in a live run; unpairing refuses the key and rotates its grant | [ADR 0009][a0009] | Proposed |
 | B7.3 | E | A runner asks for a push token for another branch | The push names branch and head; the broker checks the lease and reserves `push_branch` | [ADR 0015][a0015] rule 15 | Proposed |
