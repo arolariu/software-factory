@@ -5,6 +5,7 @@ import { ApiSchemas } from '../../shared/api/schemas.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunStore, insightsMaterialSql, type NewRun } from '../persistence/run-store.js';
 import { summarizeInsights } from './insights.js';
+import { createInsightsReads } from './insights-reads.js';
 
 const now = 1_000_000_000;
 const start = now - 3_600_000;
@@ -53,6 +54,48 @@ function fixture() {
   return { db, store, session, cost };
 }
 const scope = { requesterId: 'owner', connectionIds: ['connection'], range: '1h' as const, now };
+
+it('serves scoped drill intersections and binds signed pages to requester and filters', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const ids = Array.from({ length: 3 }, (_, i) => store.createRun(runInput(i + 1)));
+    for (const [i, id] of ids.entries()) {
+      session(id, `s${i}`, { model: 'model-a' });
+      cost(id, `s${i}`, { credits: 100, coverage: 100 });
+    }
+    session(ids[0]!, 'other-model', { model: 'model-b' });
+    cost(ids[0]!, 'other-model', { stage: 'review', credits: 1, coverage: 1 });
+    const privateRun = store.createRun(runInput(5, { requesterId: 'other' }));
+    session(privateRun, 'private');
+    const connection = { id: 'connection', repoId: 'repo', name: 'org/repo', provider: 'github' as const,
+      host: 'github.com', repositoryUrl: 'https://github.com/org/repo', accountLabel: 'owner',
+      state: 'connected' as const, access: 'checked' as const };
+    const reads = createInsightsReads({ store, connections: () => ({ items: [connection] }),
+      access: () => 'valid', cursorKey: new Uint8Array(32).fill(3), now: () => now });
+    const owner = { id: 'owner' };
+    const query = { range: '1h', model: 'model-a', stage: 'planning', bucket: '100-300', limit: '1' };
+    expect(reads.insights(owner, { range: '1h' }).totals.runs).toBe(3);
+    expect(reads.insights(owner, { range: '1h', repoId: 'missing' }).totals.runs).toBe(0);
+    expect(reads.insightsRuns(owner, { range: '1h', model: 'model-a', stage: 'review' }).items).toEqual([]);
+    expect(reads.insightsRuns(owner, { range: '1h', model: 'model-b', stage: 'review' }).items).toHaveLength(1);
+    const first = reads.insightsRuns(owner, query);
+    expect(first.items).toHaveLength(1);
+    expect(first.nextCursor).not.toBeNull();
+    const second = reads.insightsRuns(owner, { ...query, cursor: first.nextCursor! });
+    const third = reads.insightsRuns(owner, { ...query, cursor: second.nextCursor! });
+    expect(new Set([...first.items, ...second.items, ...third.items].map(({ runId }) => runId)).size).toBe(3);
+    expect(third.nextCursor).toBeNull();
+    for (const change of [{ range: '7d' }, { repoId: 'repo' }, { model: 'model-b' },
+      { stage: 'review' }, { bucket: '0-100' }]) {
+      expect(() => reads.insightsRuns(owner, { ...query, ...change, cursor: first.nextCursor! })).toThrow('INVALID_REQUEST');
+    }
+    expect(() => reads.insightsRuns({ id: 'other' }, { ...query, cursor: first.nextCursor! })).toThrow('INVALID_REQUEST');
+    expect(() => reads.insightsRuns(owner, { ...query, cursor: `${first.nextCursor}x` })).toThrow('INVALID_REQUEST');
+    const withheld = createInsightsReads({ store, connections: () => ({ items: [connection] }),
+      access: () => 'unverified', cursorKey: new Uint8Array(32), now: () => now });
+    expect(withheld.insightsRuns(owner, { range: '1h' }).items).toEqual([]);
+  } finally { db.close(); }
+});
 
 it('projects durable source precedence, reuse, unknown costs and reconciled buckets', () => {
   const { db, store, session, cost } = fixture();

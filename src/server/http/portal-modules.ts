@@ -62,6 +62,8 @@ export interface PortalModules {
     start: Read<'runAccepted', [string, ApiDto<'startRun'>]>;
     list: Read<'runs', [string, ApiDto<'runQuery'>]>;
     overview?: Read<'runsOverview', [ApiDto<'runsOverviewQuery'>]>;
+    insights?: Read<'insights', [ApiDto<'insightsQuery'>]>;
+    insightsRuns?: Read<'insightsRuns', [ApiDto<'insightsRunsQuery'>]>;
     detail: Read<'runDetail', [string]>;
     pull?: Read<'runPull', [string]>;
     refresh?: Read<'runDetail', [string]>;

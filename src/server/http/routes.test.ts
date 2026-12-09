@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { costBuckets } from '../../shared/analytics.js';
 import { buildApp } from '../build-app.js';
 import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
 import { openDatabase } from '../persistence/open.js';
@@ -16,6 +17,41 @@ const cookie = 'factory_session=session-one';
 const headers = { cookie, origin, 'x-csrf-token': 'test-token' };
 const requester = { id: 'user-one' };
 const empty = { repositories: [], unchecked: [], sessions: [] };
+
+it('validates and authorizes Insights reads', async () => {
+  const insights = vi.fn(() => ({
+    range: '1h', repositories: [], unchecked: [],
+    totals: { runs: 0, measuredRuns: 0, sessions: 0, credits: null, averageCreditsPerRun: null,
+      premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 },
+    models: [], stages: [], modelStages: [],
+    costBuckets: costBuckets.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })),
+  })) as unknown as NonNullable<NonNullable<PortalModules['runs']>['insights']>;
+  const insightsRuns = vi.fn((): ApiDto<'insightsRuns'> => ({ items: [], nextCursor: null }));
+  const serverApp = await server({ ...fixtures(), runs: { ...runFixtures(), insights, insightsRuns } });
+  for (const path of ['/api/insights?range=1h', '/api/insights/runs?range=1h']) {
+    expect((await serverApp.inject(path)).statusCode).toBe(401);
+    const response = await serverApp.inject({ url: path, headers: { cookie } });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+  }
+  for (const query of ['range=bad', 'range=1h&repoId=', 'range=1h&model=', 'range=1h&stage=bad',
+    'range=1h&bucket=bad', 'range=1h&limit=101', 'range=1h&cursor=', 'range=1h&extra=x']) {
+    const response = await serverApp.inject({ url: `/api/insights/runs?${query}`, headers: { cookie } });
+    expect(response.statusCode, query).toBe(400);
+    expect(response.json()).toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  insightsRuns.mockReturnValueOnce({ items: [], nextCursor: 'page-two' });
+  expect((await serverApp.inject({ url: '/api/insights/runs?range=1h&limit=1', headers: { cookie } })).json())
+    .toEqual({ items: [], nextCursor: 'page-two' });
+  expect((await serverApp.inject({ url: '/api/insights/runs?range=1h&limit=1&cursor=page-two', headers: { cookie } })).json())
+    .toEqual({ items: [], nextCursor: null });
+  insightsRuns.mockImplementationOnce(() => { throw new ApiFailure('INVALID_REQUEST'); });
+  const invalidCursor = await serverApp.inject({ url: '/api/insights/runs?range=1h&cursor=tampered', headers: { cookie } });
+  expect(invalidCursor.statusCode).toBe(400);
+  expect(invalidCursor.json()).toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(insights).toHaveBeenCalledWith(requester, { range: '1h' });
+  expect(insightsRuns).toHaveBeenCalledWith(requester, { range: '1h' });
+});
 const issue = {
   key: '42', title: 'Sample', url: 'https://github.com/org/repo/issues/42', state: 'open' as 'open' | 'closed',
   author: null, createdAt: '2026-11-26T21:32:00Z', assignees: [], revision: 'head-1', taskId: null,

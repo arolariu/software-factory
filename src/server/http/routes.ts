@@ -235,6 +235,16 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (!readOverview) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return readOverview(p, r.query);
   });
+  read('/api/insights', { querystring: 'insightsQuery' }, 'insights', (m, p, r) => {
+    const readInsights = runs(m).insights;
+    if (!readInsights) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return readInsights(p, r.query);
+  });
+  read('/api/insights/runs', { querystring: 'insightsRunsQuery' }, 'insightsRuns', (m, p, r) => {
+    const readInsightsRuns = runs(m).insightsRuns;
+    if (!readInsightsRuns) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return readInsightsRuns(p, r.query);
+  });
   read('/api/runs/:id', { params: 'byId' }, 'runDetail', (m, p, r) => runs(m).detail(p, r.params.id));
   read('/api/runs/:id/pull', { params: 'byId' }, 'runPull', (m, p, r) => {
     const readPull = runs(m).pull;

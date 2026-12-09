@@ -12,6 +12,7 @@ import { createRunCommands } from './commands.js';
 import { createRunEngine } from './engine.js';
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
+import { createInsightsReads } from './insights-reads.js';
 import { createRunReads } from './reads.js';
 import { isTerminal } from './states.js';
 import { RunAccessLost, type AccessLostCode } from './types.js';
@@ -58,6 +59,8 @@ export function createRuns(deps: {
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
     cursorKey, now,
   });
+  const insights = createInsightsReads({ store, cursorKey, access: identity.readGrant,
+    connections: (requester) => identity.connections?.(requester) ?? { items: [] }, now });
   const engine = createRunEngine({
     store, effects, access, requestKey, now,
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
@@ -136,6 +139,8 @@ export function createRuns(deps: {
       return reads.list(requester, connectionId, query);
     },
     overview: reads.overview,
+    insights: insights.insights,
+    insightsRuns: insights.insightsRuns,
     detail: reads.detail,
     async pull(requester, runId) {
       const run = visibleRun(requester, runId);
