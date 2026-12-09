@@ -106,6 +106,21 @@ it('updates one issue through a sparse revision-checked effect and replays a con
     .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
 });
 
+it('marks only a recorded failed issue update as terminal on replay', async () => {
+  editWorkItem.mockResolvedValue({
+    available: true, revision: 'rev-1',
+    fields: [{ name: 'title', required: true, generation: 'available', value: 'Old title' }],
+  });
+  updateWorkItem.mockRejectedValue(new ApiFailure('RATE_LIMITED'));
+  const api = service();
+  const input = { requestId: 'update-failed', expectedRevision: 'rev-1', changes: { title: 'New title' } };
+  await expect(api.updateIssue(requester, 'conn', '1', input))
+    .rejects.toMatchObject({ code: 'RATE_LIMITED', effectFailed: false });
+  await expect(api.updateIssue(requester, 'conn', '1', input))
+    .rejects.toMatchObject({ code: 'RATE_LIMITED', effectFailed: true });
+  expect(updateWorkItem).toHaveBeenCalledTimes(1);
+});
+
 it('rejects stale, unsupported, unknown, and no-op issue changes before the provider write', async () => {
   editWorkItem.mockResolvedValue({
     available: true,

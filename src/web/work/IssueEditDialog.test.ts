@@ -112,6 +112,35 @@ it('uses a fresh request ID after a definitive rate-limit failure', async () => 
   expect(updates[1]?.['changes']).toEqual(updates[0]?.['changes']);
 });
 
+it('replays an uncertain save until a definitive failure allows a fresh request', async () => {
+  const updates: Record<string, unknown>[] = [];
+  const { onSaved } = start(async (input, init) => {
+    if (String(input) === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') {
+      updates.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      if (updates.length === 1) throw new TypeError('Network failure');
+      if (updates.length === 2) return Response.json({ code: 'ISSUE_UPDATE_PENDING' }, { status: 409 });
+      if (updates.length === 3) return Response.json({ code: 'ISSUE_UPDATE_UNCERTAIN' }, { status: 409 });
+      if (updates.length === 4) return Response.json({ code: 'RATE_LIMITED' }, { status: 429 });
+      if (updates.length === 5) return Response.json({ code: 'RATE_LIMITED' }, { status: 429, headers: { 'X-Effect-State': 'failed' } });
+      return json({ issue });
+    }
+    return json(detail);
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Changed');
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await expect.element(page.getByLabelText('Title', { exact: true })).toBeDisabled();
+  }
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not save the work item. Your edits are preserved; retry or reload.');
+  await expect.element(page.getByLabelText('Title', { exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(updates.slice(0, 5).every((update) => update['requestId'] === updates[0]?.['requestId'])).toBe(true);
+  expect(updates[5]?.['requestId']).not.toEqual(updates[0]?.['requestId']);
+});
+
 it('omits reordered labels and assignees from the sparse patch', async () => {
   let update: Record<string, unknown> | undefined;
   const { onSaved } = start(async (input, init) => {

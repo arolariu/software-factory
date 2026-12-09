@@ -29,6 +29,7 @@
 
   type IssueRow = ApiDto<'issue'>['issue'];
   interface ScopedIssue { connection: Connection; item: IssueRow }
+  interface EditedIssue extends ScopedIssue { baselineRevision: string | null }
   interface IssuesData { connections: Connection[]; rows: ScopedIssue[]; unsynced: Connection[]; syncing: Connection[]; failed: Connection[]; truncated: TruncatedSnapshot[] }
   interface PendingRunStart { connection: Connection; issue: IssueRow; requestId: string; launch: RunLaunchInput | undefined; error: string }
 
@@ -79,7 +80,8 @@
   let createBusy = $state(false);
   let createError = $state('');
   let createdRows = $state<ScopedIssue[]>([]);
-  let editedRows = $state<ScopedIssue[]>([]);
+  let editedRows = $state<EditedIssue[]>([]);
+  let snapshotLoad = 0;
   let customRunOpen = $state(false);
   let runStartBusy = $state(false);
   let pendingRun = $state<PendingRunStart | null>(null);
@@ -93,17 +95,49 @@
 
   const loader = createPageLoader<IssuesData>(
     async (signal) => {
+      const load = ++snapshotLoad;
+      const state = stateFilter;
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
       const targets = splitScopeConnections(items, shell.scope).checked;
       if (targets.length === 0) return { data: { connections: items, rows: [], unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
       const loaded = await loadScopedSnapshots<IssueRow>(
         targets,
-        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${stateFilter}`,
+        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${state}`,
         signal,
       );
-      editedRows = editedRows.filter((edited) => !loaded.entries.some((row) =>
-        rowId(row.connection.id, row.item.key) === rowId(edited.connection.id, edited.item.key) &&
-        row.item.revision != null && row.item.revision === edited.item.revision));
+      const reconciled = state === 'open' ? await Promise.all(editedRows.map(async (edited) => {
+        if (!targets.some((connection) => connection.id === edited.connection.id) ||
+          loaded.unsynced.some((connection) => connection.id === edited.connection.id) ||
+          loaded.syncing.some((connection) => connection.id === edited.connection.id) ||
+          loaded.failed.some((connection) => connection.id === edited.connection.id)) return { edited };
+        const row = loaded.entries.find((entry) =>
+          rowId(entry.connection.id, entry.item.key) === rowId(edited.connection.id, edited.item.key));
+        if (row?.item.revision != null && row.item.revision === edited.item.revision) return { edited, remove: true };
+        try {
+          const live = await readPortal<ApiDto<'issue'>>(
+            `/api/connections/${encodeURIComponent(edited.connection.id)}/issues/${encodeURIComponent(edited.item.key)}?limit=1`,
+            signal,
+          );
+          if (live.issue.revision == null || live.issue.revision === edited.baselineRevision) return { edited };
+          const complete = !loaded.truncated.some((entry) => entry.connection.id === edited.connection.id);
+          const remove = live.issue.state === 'closed'
+            ? !row && complete
+            : row?.item.revision === live.issue.revision;
+          return { edited, issue: live.issue, remove };
+        } catch {
+          return { edited };
+        }
+      })) : [];
+      signal.throwIfAborted();
+      if (load !== snapshotLoad) return { data: { connections: items, rows: loaded.entries, unsynced: loaded.unsynced, syncing: loaded.syncing, failed: loaded.failed, truncated: loaded.truncated }, freshness: loaded.freshness };
+      for (const result of reconciled) {
+        if (!editedRows.includes(result.edited)) continue;
+        if (result.issue || result.remove) {
+          createdRows = createdRows.filter((row) => rowId(row.connection.id, row.item.key) !== rowId(result.edited.connection.id, result.edited.item.key));
+        }
+        editedRows = editedRows.flatMap((row) => row !== result.edited ? [row] :
+          result.remove ? [] : [{ ...row, item: result.issue ?? row.item }]);
+      }
       rowsOverride = null;
       remainingTruncated = null;
       return {
@@ -132,11 +166,15 @@
     if (stateFilter !== 'open') return [...base];
     const checked = new Set(scopeParts.checked.map((connection) => connection.id));
     const overlays = editedRows.filter((r) => checked.has(r.connection.id));
-    const updated = base.map((r) => overlays.find((edited) => rowId(edited.connection.id, edited.item.key) === rowId(r.connection.id, r.item.key)) ?? r);
+    const updated = base.flatMap((r) => {
+      const edited = overlays.find((entry) => rowId(entry.connection.id, entry.item.key) === rowId(r.connection.id, r.item.key));
+      return edited?.item.state === 'closed' ? [] : [edited ?? r];
+    });
     const seen = new Set(updated.map((r) => rowId(r.connection.id, r.item.key)));
+    for (const row of overlays) if (row.item.state === 'closed') seen.add(rowId(row.connection.id, row.item.key));
     const additional = [...overlays, ...createdRows].filter((r) => {
       const id = rowId(r.connection.id, r.item.key);
-      if (!checked.has(r.connection.id) || seen.has(id)) return false;
+      if (!checked.has(r.connection.id) || seen.has(id) || r.item.state !== 'open') return false;
       seen.add(id);
       return true;
     });
@@ -700,12 +738,12 @@
     {#if editing}
       <IssueEditDialog connectionId={editing.connection.id} issueKey={editing.item.key} lifetime={loader.signal}
         onClose={() => { editing = null; }}
-        onSaved={(issue) => {
+        onSaved={(issue, baselineRevision) => {
           const entry = editing;
           if (!entry) return;
           rowsOverride = (rowsOverride ?? loader.data?.rows ?? []).map((row) =>
             rowId(row.connection.id, row.item.key) === rowId(entry.connection.id, issue.key) ? { ...row, item: issue } : row);
-          editedRows = [{ connection: entry.connection, item: issue }, ...editedRows.filter((row) =>
+          editedRows = [{ connection: entry.connection, item: issue, baselineRevision }, ...editedRows.filter((row) =>
             rowId(row.connection.id, row.item.key) !== rowId(entry.connection.id, issue.key))];
           createdRows = createdRows.map((row) =>
             rowId(row.connection.id, row.item.key) === rowId(entry.connection.id, issue.key) ? { ...row, item: issue } : row);

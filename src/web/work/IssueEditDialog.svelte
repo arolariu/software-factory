@@ -8,7 +8,7 @@
 
   let { connectionId, issueKey, lifetime, onClose, onSaved }: {
     connectionId: string; issueKey: string; lifetime: AbortSignal;
-    onClose: () => void; onSaved: (issue: ApiDto<'issueUpdated'>['issue']) => void;
+    onClose: () => void; onSaved: (issue: ApiDto<'issueUpdated'>['issue'], baselineRevision: string) => void;
   } = $props();
   type Field = 'title' | 'description' | 'labels' | 'assignees';
   type Values = { title: string; description: string; labels: string[]; assignees: string[] };
@@ -124,11 +124,14 @@
         method: 'PATCH', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
         body: JSON.stringify({ requestId: pending.id, expectedRevision: detail.edit.revision, changes }),
       });
-      onSaved(result.issue);
+      onSaved(result.issue, detail.edit.revision);
     } catch (e) {
       const code = problemCode(e);
-      conflict = code === 'ISSUE_CHANGED' || code === 'ISSUE_CLOSED' || code === 'CAPABILITY_UNAVAILABLE';
-      uncertain = !conflict && (uncertain || (writeStarted && (!(e instanceof PortalReadError) || e.status >= 500 || code === 'ISSUE_UPDATE_PENDING' || code === 'ISSUE_UPDATE_UNCERTAIN')));
+      const terminal = writeStarted && e instanceof PortalReadError && e.effectFailed;
+      conflict = (!uncertain || terminal) && (code === 'ISSUE_CHANGED' || code === 'ISSUE_CLOSED' || code === 'CAPABILITY_UNAVAILABLE');
+      uncertain = !conflict && (uncertain
+        ? !terminal
+        : writeStarted && (!(e instanceof PortalReadError) || e.status >= 500 || code === 'ISSUE_UPDATE_PENDING' || code === 'ISSUE_UPDATE_UNCERTAIN'));
       if (!uncertain) pending = undefined;
       error = conflict ? 'This work item changed or closed remotely. Reload from the host to continue.' :
         uncertain ? 'The save outcome is not yet known. Retry the same save or reload from the host before making further changes.' :

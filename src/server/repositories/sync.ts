@@ -51,6 +51,11 @@ const refusedUpdateCodes = new Set<ApiFailure['code']>([
   'ACCESS_DENIED', 'ACCESS_UNVERIFIED', 'AUTH_REQUIRED', 'CAPABILITY_UNAVAILABLE', 'INVALID_REQUEST',
   'ISSUE_CHANGED', 'NOT_FOUND', 'RATE_LIMITED', 'REQUEST_ID_REUSED',
 ]);
+function failedIssueUpdate(code: ApiFailure['code']) {
+  const failure = new ApiFailure(code);
+  failure.effectFailed = true;
+  return failure;
+}
 
 function sameValues(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && new Set(left).size === left.length && left.every((value) => right.includes(value));
@@ -389,7 +394,7 @@ export function createRepositoryService({
             confirmed = true;
             return existing.result.result;
           }
-          if (existing.result.state === 'failed') throw new ApiFailure(existing.result.code);
+          if (existing.result.state === 'failed') throw failedIssueUpdate(existing.result.code);
           if (existing.result.state === 'pending') throw new ApiFailure('ISSUE_UPDATE_PENDING');
           if (existing.result.state === 'uncertain') {
             const verified = await client.findUpdatedWorkItem(key, input.changes);
@@ -413,7 +418,7 @@ export function createRepositoryService({
           confirmed = true;
           return started.result;
         }
-        if (started.state === 'failed') throw new ApiFailure(started.code);
+        if (started.state === 'failed') throw failedIssueUpdate(started.code);
         if (started.state === 'pending') throw new ApiFailure('ISSUE_UPDATE_PENDING');
         if (started.state === 'uncertain') {
           const verified = await client.findUpdatedWorkItem(key, input.changes);

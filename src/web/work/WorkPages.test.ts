@@ -118,6 +118,97 @@ it('retains the saved issue over a stale snapshot and hides it outside checked s
   await expect.element(page.getByText('Later update', { exact: true })).toBeVisible();
 });
 
+it.each(['later revision', 'closed'] as const)('reconciles an edited issue when the next snapshot has a %s', async (outcome) => {
+  let updateScope = () => {};
+  const subscribe = createSubscriber((update) => { updateScope = update; });
+  const context = shellContext({});
+  const shell = [...context.values()][0] as object;
+  let version = 0;
+  Object.defineProperty(shell, 'accessVersion', { get() { subscribe(); return version; } });
+  let snapshot: typeof sampleIssue[] = [sampleIssue];
+  let live = sampleIssue;
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) {
+      reads++;
+      return Response.json({ freshness: 'current', fetchedAt: null, items: snapshot, nextCursor: null });
+    }
+    if (init?.method === 'PATCH') return Response.json({ issue: { ...sampleIssue, title: 'Saved issue', revision: 'rev-2' } });
+    if (url.includes('/issues/42')) return Response.json({
+      issue: live, description: { format: 'markdown', content: '' },
+      edit: { available: true, revision: 'rev-1', fields: [{ name: 'title', required: true, generation: 'available', value: sampleIssue.title }] },
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await page.getByLabelText('Title', { exact: true }).fill('Saved issue');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(reads).toBeGreaterThan(1));
+  await expect.element(page.getByText('Saved issue', { exact: true })).toBeVisible();
+  live = { ...sampleIssue, title: 'Later update', revision: 'rev-3', state: outcome === 'closed' ? 'closed' : 'open' };
+  snapshot = outcome === 'closed' ? [sampleIssue] : [live];
+  version++; updateScope();
+  if (outcome === 'closed') {
+    await expect.element(page.getByText('Saved issue', { exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByText('No open issues match')).toBeVisible();
+    snapshot = []; version++; updateScope();
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(3));
+    live = { ...live, state: 'open', title: 'Reopened issue', revision: 'rev-4' };
+    snapshot = [live]; version++; updateScope();
+    await expect.element(page.getByText('Reopened issue', { exact: true })).toBeVisible();
+  } else {
+    await expect.element(page.getByText('Later update', { exact: true })).toBeVisible();
+    live = { ...live, title: 'Another update', revision: 'rev-4' };
+    snapshot = [live]; version++; updateScope();
+    await expect.element(page.getByText('Another update', { exact: true })).toBeVisible();
+  }
+});
+
+it('retains a closed overlay when the open snapshot is truncated and live reads fail', async () => {
+  let updateScope = () => {};
+  const subscribe = createSubscriber((update) => { updateScope = update; });
+  const context = shellContext({});
+  const shell = [...context.values()][0] as object;
+  let version = 0;
+  Object.defineProperty(shell, 'accessVersion', { get() { subscribe(); return version; } });
+  let mode: 'initial' | 'closed' | 'unavailable' = 'initial';
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) {
+      reads++;
+      return Response.json({
+        freshness: 'current', fetchedAt: null, items: mode === 'closed' ? [] : [sampleIssue],
+        nextCursor: mode === 'initial' ? null : 'more',
+      });
+    }
+    if (init?.method === 'PATCH') return Response.json({ issue: { ...sampleIssue, title: 'Saved issue', revision: 'rev-2' } });
+    if (url.includes('/issues/42')) {
+      if (mode === 'unavailable') return new Response(null, { status: 503 });
+      return Response.json({
+        issue: mode === 'closed' ? { ...sampleIssue, state: 'closed', revision: 'rev-3' } : sampleIssue,
+        description: { format: 'markdown', content: '' },
+        edit: { available: true, revision: 'rev-1', fields: [{ name: 'title', required: true, generation: 'available', value: sampleIssue.title }] },
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await page.getByLabelText('Title', { exact: true }).fill('Saved issue');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByText('Saved issue', { exact: true })).toBeVisible();
+  mode = 'closed'; version++; updateScope();
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  mode = 'unavailable'; const before = reads; version++; updateScope();
+  await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(before + 10));
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+});
+
 it('preserves exact label choices across field generation, enhancement, undo and creation', async () => {
   const choices = ['bug, urgent', ...Array.from({ length: 19 }, (_, i) => `label-${i}`)];
   const calls: { url: string; body: Record<string, unknown> }[] = [];
