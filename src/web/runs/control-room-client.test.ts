@@ -43,6 +43,7 @@ it('formats credits, stages, pull status chips, pending families, and progress r
   expect(formatCreditsCompact({ measured: null, unmeasuredSessions: 2 })).toBe('—');
   expect(formatCreditsCompact({ measured: 12.5, unmeasuredSessions: 0 })).toBe('12.5');
   expect(formatCreditsCompact({ measured: 12.5, unmeasuredSessions: 1 })).toBe('≥ 12.5');
+  expect(formatCreditsCompact({ measured: 12.599, unmeasuredSessions: 1 })).toBe('≥ 12.59');
   expect(stageLabel('review')).toBe('Reviewing');
   expect(stageLabel('resolve_conflicts')).toBe('Resolving conflicts');
   expect(stageLabel('unknown_stage')).toBe('Unknown');

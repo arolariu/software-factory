@@ -80,7 +80,7 @@ const pullNames: Record<NonNullable<ControlRoomRun['pull']>['status'], string> =
   closed: 'closed',
 };
 
-const numberFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const numberFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, roundingMode: 'floor' });
 
 export function stageLabel(stage: string): string {
   return stageNames[stage as keyof typeof stageNames] ?? 'Unknown';

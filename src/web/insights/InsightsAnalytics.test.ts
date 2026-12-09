@@ -70,22 +70,60 @@ it('renders a ruled overview and named chart evidence for every analytics dimens
   render();
   const overview = page.getByRole('region', { name: 'Insights overview' });
   await expect.element(overview).toBeVisible();
-  await expect.element(overview.getByText('2 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(overview.getByText('2 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   await expect.element(overview.getByText('Runs', { exact: true })).toBeVisible();
   await expect.element(overview.getByText('Measured runs', { exact: true })).toBeVisible();
-  await expect.element(overview.getByText('Credits', { exact: true })).toBeVisible();
+  await expect.element(overview.getByText('AI credits', { exact: true })).toBeVisible();
   await expect.element(overview.getByText('Sessions', { exact: true })).toBeVisible();
   await expect.element(overview.getByText('Premium requests', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Models', exact: true })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Stages', exact: true })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Models by stage', exact: true })).toBeVisible();
-  await expect.element(page.getByRole('heading', { name: 'Credits per run', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'AI credits per run', exact: true })).toBeVisible();
   await expect.element(page.getByRole('group', { name: 'Models contribution chart' })).toBeVisible();
   await expect.element(page.getByRole('group', { name: 'Stage mix chart' })).toBeVisible();
-  await expect.element(page.getByRole('group', { name: 'Credits per run distribution' })).toBeVisible();
+  await expect.element(page.getByRole('group', { name: 'AI credits per run distribution' })).toBeVisible();
   await expect.element(page.getByRole('img', {
     name: '1 fully measured run, 0 partly measured runs, 1 not measured run',
   })).toBeVisible();
+});
+
+it('explains large AI-credit totals without exposing raw precision in the overview', async () => {
+  const large = {
+    ...summary,
+    totals: {
+      ...summary.totals,
+      runs: 33,
+      measuredRuns: 33,
+      sessions: 604,
+      credits: 29_976.2783183,
+      averageCreditsPerRun: 908.371767221,
+      premiumRequests: null,
+      unmeasuredRuns: 17,
+      unmeasuredSessions: 17,
+    },
+    models: [{
+      ...summary.models[0],
+      model: 'mai-code-2',
+      runs: 19,
+      measuredRuns: 19,
+      sessions: 575,
+      credits: 1_225.196124,
+      averageCreditsPerRun: 64.484006526,
+      premiumRequests: null,
+      unmeasuredRuns: 0,
+      unmeasuredSessions: 0,
+    }],
+  } satisfies InsightsSummary;
+  render(large);
+  const overview = page.getByRole('region', { name: 'Insights overview' });
+  await expect.element(overview.getByText('AI credits', { exact: true })).toBeVisible();
+  await expect.element(overview.getByText('≥ 29,976.27', { exact: true })).toBeVisible();
+  await expect.element(overview.getByText('Estimated ≈ $299.76 USD')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Drill into model mai-code-2' })
+    .getByText('≈ 1,225.19', { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('29,976.2783183');
+  expect(target.textContent).not.toContain('1,225.196124');
 });
 
 it('drills with the keyboard and exposes exact contribution tables for every lens', async () => {
@@ -133,7 +171,7 @@ it('keeps wholly unmeasured usage explicit and chart-safe', async () => {
     costBuckets: costBuckets.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as InsightsSummary['costBuckets'],
   } satisfies InsightsSummary;
   render(unmeasured);
-  await expect.element(page.getByText('2 runs · 0 measured · Not measured credits')).toBeVisible();
+  await expect.element(page.getByText('2 runs · 0 measured · Not measured AI credits')).toBeVisible();
   await expect.element(page.getByText('Not measured').first()).toBeVisible();
   expect(target.textContent).not.toContain('NaN');
   expect(target.textContent).not.toContain('Infinity');

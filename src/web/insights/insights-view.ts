@@ -49,6 +49,14 @@ function formatNumber(n: number): string {
   }).format(n);
 }
 
+function formatCompactNumber(n: number): string {
+  if (n !== 0 && (Math.abs(n) < 0.1 || n >= 1e15)) return formatNumber(n);
+  return new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: 2,
+    roundingMode: 'floor',
+  }).format(n);
+}
+
 export function formatValue(n: number | null): string {
   if (n === null) return 'Not measured';
   const formatted = formatNumber(n);
@@ -58,6 +66,17 @@ export function formatValue(n: number | null): string {
 export function formatCredits(n: number | null, unmeasured: number | null): string {
   if (n === null) return 'Not measured';
   return unmeasured === null || unmeasured > 0 ? `≥ ${formatNumber(n)}` : formatValue(n);
+}
+
+export function formatValueCompact(n: number | null): string {
+  if (n === null) return 'Not measured';
+  const formatted = formatCompactNumber(n);
+  return `${Number(formatted.replaceAll(',', '')) === n ? '' : '≈ '}${formatted}`;
+}
+
+export function formatCreditsCompact(n: number | null, unmeasured: number | null): string {
+  if (n === null) return 'Not measured';
+  return unmeasured === null || unmeasured > 0 ? `≥ ${formatCompactNumber(n)}` : formatValueCompact(n);
 }
 
 export function boundedRatio(value: number | null, total: number): number {

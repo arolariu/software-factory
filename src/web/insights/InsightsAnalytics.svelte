@@ -3,6 +3,7 @@
     boundedRatio,
     contributionRows,
     formatCredits,
+    formatCreditsCompact,
     formatValue,
     measurementBreakdown,
     measurementRatio,
@@ -11,6 +12,7 @@
     type InsightsFilter,
     type InsightsSummary,
   } from './insights-view.js';
+  import { formatAiCreditsUsdEstimate } from '../format/units.js';
 
   const { summary, filter, onSelect }: {
     summary: InsightsSummary;
@@ -31,6 +33,7 @@
   const lensLabel = $derived(lensOptions.find(({ id }) => id === lens)?.label ?? 'Models');
   const contributions = $derived(contributionRows(summary, lens));
   const measuredPercent = $derived(measurementRatio(summary.totals.measuredRuns, summary.totals.runs));
+  const creditsUsdEstimate = $derived(formatAiCreditsUsdEstimate(summary.totals.credits));
   const coverage = $derived(measurementBreakdown(
     summary.totals.runs,
     summary.totals.measuredRuns,
@@ -107,9 +110,9 @@
         <span>{`${Math.round(measuredPercent * 100)}% coverage`}</span>
       </div>
       <div>
-        <dt>Credits</dt>
-        <dd>{formatCredits(summary.totals.credits, summary.totals.unmeasuredSessions)}</dd>
-        <span>{summary.totals.unmeasuredSessions > 0 ? 'Known lower bound' : 'Measured total'}</span>
+        <dt>AI credits</dt>
+        <dd>{formatCreditsCompact(summary.totals.credits, summary.totals.unmeasuredSessions)}</dd>
+        <span>{creditsUsdEstimate ? `Estimated ≈ ${creditsUsdEstimate} USD` : 'Not estimated'}</span>
       </div>
       <div>
         <dt>Sessions</dt>
@@ -123,7 +126,7 @@
       </div>
     </dl>
     <div class="summary-copy">
-      <p class="summary-line">{`${summary.totals.runs} runs · ${summary.totals.measuredRuns} measured · ${formatCredits(summary.totals.credits, summary.totals.unmeasuredSessions)} credits`}</p>
+      <p class="summary-line">{`${summary.totals.runs} runs · ${summary.totals.measuredRuns} measured · ${formatCreditsCompact(summary.totals.credits, summary.totals.unmeasuredSessions)} AI credits`}</p>
       <p class="muted">
         {`${summary.totals.unmeasuredRuns} runs and ${summary.totals.unmeasuredSessions} sessions have unmeasured costs. Partly measured totals are lower bounds.`}
       </p>
@@ -166,9 +169,9 @@
                 <th scope="col">{lens === 'buckets' ? 'Cost band' : lens.slice(0, -1)}</th>
                 <th scope="col">Runs</th>
                 {#if lens !== 'buckets'}<th scope="col">Measured runs</th><th scope="col">Sessions</th>{/if}
-                <th scope="col">Credits</th>
+                <th scope="col">AI credits</th>
                 {#if lens !== 'buckets'}
-                  <th scope="col">Average credits per measured run</th>
+                  <th scope="col">Average AI credits per measured run</th>
                   <th scope="col">Premium requests</th>
                   <th scope="col">Unmeasured runs</th>
                 {/if}
@@ -200,7 +203,7 @@
         </div>
       {:else}
         <div class="contribution-chart" role="group" aria-label={`${lensLabel} contribution chart`}>
-          <div class="axis-note"><span>Known credits</span><span>Share of visible total</span></div>
+          <div class="axis-note"><span>Known AI credits</span><span>Share of visible total</span></div>
           {#each contributions as row (row.id)}
             <button
               type="button"
@@ -208,7 +211,7 @@
               class:selected={isSelected(row.filter)}
               aria-label={row.ariaLabel}
               aria-pressed={isSelected(row.filter)}
-              title={`${row.label}: ${formatCredits(row.credits, row.unmeasuredSessions)} credits across ${row.runs} runs`}
+              title={`${row.label}: ${formatCredits(row.credits, row.unmeasuredSessions)} AI credits across ${row.runs} runs`}
               onclick={() => select(row.filter)}
             >
               <span class="contribution-label" title={row.label}>{row.label}</span>
@@ -220,7 +223,7 @@
                 ></span>
               </span>
               <span class="contribution-value" data-numeric>
-                <span>{formatCredits(row.credits, row.unmeasuredSessions)}</span>
+                <span>{formatCreditsCompact(row.credits, row.unmeasuredSessions)}</span>
                 <small>{`${row.runs} ${row.runs === 1 ? 'run' : 'runs'}`}</small>
               </span>
             </button>
@@ -228,7 +231,7 @@
         </div>
       {/if}
       <footer class="panel-foot muted">
-        <span>Lower bounds stay exact; missing usage is never shown as zero.</span>
+        <span>1 AI credit ≈ $0.01 USD · exact values are available in Table</span>
         <span>{`${contributions.length} ${contributions.length === 1 ? 'group' : 'groups'}`}</span>
       </footer>
     </section>
@@ -298,11 +301,11 @@
     <section class="sheet cost-distribution" aria-labelledby={`${uid}-buckets`}>
       <header class="panel-head">
         <div>
-          <h2 id={`${uid}-buckets`}>Credits per run</h2>
+          <h2 id={`${uid}-buckets`}>AI credits per run</h2>
           <p class="muted">Runs grouped by known lower bound</p>
         </div>
       </header>
-      <div class="cost-chart" role="group" aria-label="Credits per run distribution">
+      <div class="cost-chart" role="group" aria-label="AI credits per run distribution">
         {#each summary.costBuckets as bucket (bucket.id)}
           {@const filterValue = { bucket: bucket.id }}
           <button
@@ -311,7 +314,7 @@
             class:selected={isSelected(filterValue)}
             aria-label={`Drill into ${bucket.label}`}
             aria-pressed={isSelected(filterValue)}
-            title={`${bucket.label}: ${bucket.runs} runs, ${formatCredits(bucket.credits, bucket.credits > 0 ? null : 0)} credits`}
+            title={`${bucket.label}: ${bucket.runs} runs, ${formatCredits(bucket.credits, bucket.credits > 0 ? null : 0)} AI credits`}
             onclick={() => select(filterValue)}
           >
             <span class="cost-value" data-numeric>{bucket.runs}</span>
@@ -319,7 +322,7 @@
               <span style:height={`${boundedRatio(bucket.runs, maxBucketRuns) * 100}%`}></span>
             </span>
             <span class="cost-label">{bucket.label}</span>
-            <small data-numeric>{formatCredits(bucket.credits, bucket.credits > 0 ? null : 0)}</small>
+            <small data-numeric>{formatCreditsCompact(bucket.credits, bucket.credits > 0 ? null : 0)}</small>
           </button>
         {/each}
       </div>
@@ -358,9 +361,9 @@
                           class:selected={isSelected({ model, stage })}
                           aria-label={`Drill into ${model}, ${label}`}
                           aria-pressed={isSelected({ model, stage })}
-                          title={`${model}, ${label}: ${formatCredits(row.credits, row.unmeasuredSessions)} credits across ${row.runs} runs`}
+                          title={`${model}, ${label}: ${formatCredits(row.credits, row.unmeasuredSessions)} AI credits across ${row.runs} runs`}
                           onclick={() => select({ model, stage })}
-                        >{formatCredits(row.credits, row.unmeasuredSessions)}</button>
+                        >{formatCreditsCompact(row.credits, row.unmeasuredSessions)}</button>
                       {:else}
                         <span class="matrix-empty" aria-label={`No ${label} sessions for ${model}`}>—</span>
                       {/if}

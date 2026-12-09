@@ -371,13 +371,17 @@ it('preserves exact cost values, small nonzero values and bucket boundaries', as
     : Response.json({ ...summary, totals: amounts, models: [{ model: 'model-a', ...amounts }],
       costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket, credits: bucket.id === '0-100' ? 99.999 : 0 })) })));
   render();
-  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.499 credits')).toBeVisible();
+  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.49 AI credits')).toBeVisible();
   await page.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
   expect(row.textContent).toContain('≥ 5.499');
   expect(row.textContent).toContain('≥ 0.00001');
   expect(row.textContent).toContain('0.001');
-  expect(page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().textContent).toContain('≥ 99.999');
+  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  const costTable = page.getByRole('region', { name: 'Cost bands contribution table' });
+  expect(costTable.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')?.textContent)
+    .toContain('≥ 99.999');
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   expect(page.getByRole('link', { name: 'Fix pagination' }).element().closest('tr')?.textContent).toContain('≥ 0.000001');
@@ -390,13 +394,15 @@ it('truncates floating-point artifacts without overstating lower bounds or cross
     costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket, credits: bucket.id === '0-100' ? 99.99999999999999 : 0 })),
   })));
   render();
-  await expect.element(page.getByText('2 runs · 1 measured · ≥ 0.3 credits')).toBeVisible();
+  await expect.element(page.getByText('2 runs · 1 measured · ≥ 0.3 AI credits')).toBeVisible();
   await page.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
   expect(row.textContent).toContain('≥ 1E-25');
   expect(row.textContent).not.toContain('0.30000000000000004');
-  const bucket = page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element();
-  expect(bucket.textContent).toContain('≥ 99.999999999');
+  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  const costTable = page.getByRole('region', { name: 'Cost bands contribution table' });
+  expect(costTable.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')?.textContent)
+    .toContain('≥ 99.999999999');
 });
 
 it('exposes every scrolling table as a named keyboard-focusable region', async () => {
@@ -467,10 +473,10 @@ it('refreshes every 30 seconds when idle, deferring during drills and focused in
     : Response.json({ ...summary, totals: { ...aggregate, runs: ++reads } }));
   vi.stubGlobal('fetch', fetchMock);
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   expect(intervals.mock.calls.some(([, delay]) => delay === 30_000)).toBe(true);
   poll();
-  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   const model = page.getByRole('button', { name: 'Drill into model model-a' });
   (model.element() as HTMLElement).focus();
   poll();
@@ -487,7 +493,7 @@ it('refreshes every 30 seconds when idle, deferring during drills and focused in
   expect(document.activeElement).toBe(more.element());
   expect(reads).toBe(2);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   await expect.element(page.getByText(/Insights may be out of date/)).not.toBeInTheDocument();
 });
 
@@ -595,7 +601,7 @@ it('marks a stalled poll stale during a drill and preserves the drill', async ()
     return Response.json({ ...summary, totals: { ...aggregate, runs: reads } });
   }));
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   poll();
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
@@ -606,10 +612,10 @@ it('marks a stalled poll stale during a drill and preserves the drill', async ()
   await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
   expect(reads).toBe(2);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
 });
 
 it('retries automatically after a stalled poll times out while idle', async () => {
@@ -629,15 +635,15 @@ it('retries automatically after a stalled poll times out while idle', async () =
   vi.stubGlobal('fetch', vi.fn(async () => ++reads === 2 ? pending.promise
     : Response.json({ ...summary, totals: { ...aggregate, runs: reads } })));
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   poll();
   expire();
   await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
   poll();
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
 });
 
 it.each(['manual', 'poll'] as const)('resumes polling after a hung %s request is superseded', async (kind) => {
@@ -654,18 +660,18 @@ it.each(['manual', 'poll'] as const)('resumes polling after a hung %s request is
     return Response.json({ ...summary, totals: { ...aggregate, runs: reads } });
   }));
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   if (kind === 'poll') poll();
   else await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   expect(reads).toBe(2);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   (document.activeElement as HTMLElement).blur();
   poll();
-  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
 });
 
 it('displays Not measured and exact measured totals, empty model-stage breakdowns, workItemKey fallbacks, and ignores hidden polls', async () => {
@@ -697,7 +703,7 @@ it('displays Not measured and exact measured totals, empty model-stage breakdown
   }));
   render();
   await expect.element(page.getByText('Not measured').first()).toBeVisible();
-  await expect.element(page.getByText(/12 credits/)).toBeVisible();
+  await expect.element(page.getByText(/12 AI credits/)).toBeVisible();
 
   // Polling while document is hidden skips refresh.
   Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });

@@ -4,7 +4,9 @@ import {
   boundedRatio,
   contributionRows,
   formatCredits,
+  formatCreditsCompact,
   formatValue,
+  formatValueCompact,
   measurementBreakdown,
   measurementRatio,
   type InsightsSummary,
@@ -53,6 +55,13 @@ it('formats lower-bound credits without rounding up or overstating precision', (
   expect(formatCredits(5.499, 1)).toBe('≥ 5.499');
   expect(formatCredits(5.499, null)).toBe('≥ 5.499');
   expect(formatCredits(null, 0)).toBe('Not measured');
+});
+
+it('formats large AI credits compactly without displaying zero or overstating a lower bound', () => {
+  expect(formatValueCompact(29_976.2783183)).toBe('≈ 29,976.27');
+  expect(formatCreditsCompact(29_976.2783183, 1)).toBe('≥ 29,976.27');
+  expect(formatValueCompact(0.00001)).toBe('0.00001');
+  expect(formatCreditsCompact(null, 0)).toBe('Not measured');
 });
 
 it('bounds chart geometry for absent, invalid, empty, and overflowing values', () => {

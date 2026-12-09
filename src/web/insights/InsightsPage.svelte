@@ -266,7 +266,7 @@
       {/snippet}
       {#snippet headings()}
         <th scope="col">Runs</th><th scope="col">Measured runs</th><th scope="col">Sessions</th>
-        <th scope="col">Credits</th><th scope="col">Average credits per measured run</th>
+        <th scope="col">AI credits</th><th scope="col">Average AI credits per measured run</th>
         <th scope="col">Premium requests</th><th scope="col">Unmeasured runs</th>
       {/snippet}
       <section class="sheet run-inspector" aria-labelledby={`${uid}-runs`} aria-busy={drillLoading}>
@@ -362,7 +362,7 @@
           {#if items.length > 0}
             <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
             <div class="table-wrap runs-table" tabindex="0" role="region" aria-label="Matching runs table"
-              use:keyboardScroll><table><thead><tr><th scope="col">Run</th><th scope="col">Repository</th><th scope="col">State</th><th scope="col">Credits</th><th scope="col">Unmeasured sessions</th></tr></thead><tbody>
+              use:keyboardScroll><table><thead><tr><th scope="col">Run</th><th scope="col">Repository</th><th scope="col">State</th><th scope="col">AI credits</th><th scope="col">Unmeasured sessions</th></tr></thead><tbody>
               {#each items as run (run.runId)}
                 <tr><th scope="row"><a href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title || run.workItemKey}</a></th><td>{run.repoName}</td><td><span class="run-state">{run.state}</span></td><td>{formatCredits(run.credits, run.unmeasuredSessions)}</td><td>{run.unmeasuredSessions}</td></tr>
               {/each}
