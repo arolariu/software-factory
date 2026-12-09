@@ -60,6 +60,10 @@ describe('Information page content', () => {
       expect(record.fields.length).toBeGreaterThan(0);
       expect(record.evidence.length).toBeGreaterThan(0);
     }
+
+    expect(informationRecords.destination.fields.find((field) => field.label === 'Merge')?.value)
+      .toContain('in the portal or on GitHub');
+    expect(informationRecords['factory-implement'].evidence.join(' ')).toContain('.github/workflows');
   });
 
   it('keeps the switchyard to fifteen distinct readable controls', () => {

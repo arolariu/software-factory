@@ -85,3 +85,15 @@ it('focuses one complete runtime route while retaining the other route shapes', 
   expect(routes).toEqual({ github: 'false', factory: 'false', byoc: 'true' });
   expect(target.querySelectorAll('path[data-runtime-route]')).toHaveLength(3);
 });
+
+it('keeps review stations on their route before converging', () => {
+  app = mount(RuntimeSwitchyard, {
+    target,
+    props: { selectedRecord: 'runtime-contract', onSelect: vi.fn() },
+  });
+
+  for (const runtime of ['github', 'byoc']) {
+    const path = target.querySelector<SVGPathElement>(`path[data-runtime-route="${runtime}"]`);
+    expect(path?.getAttribute('d')).toContain('H 960 L 1020');
+  }
+});

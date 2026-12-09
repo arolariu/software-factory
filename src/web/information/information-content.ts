@@ -147,12 +147,12 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     section: 'factory',
     label: 'Pull request',
     title: 'The pull request returns the work to the source platform.',
-    summary: 'The factory coordinates and records the run, but GitHub or Azure DevOps remains the authoritative destination. The owner and team inspect, review and merge the pull request there.',
+    summary: 'The factory coordinates and records the run, but GitHub or Azure DevOps remains the authoritative destination. GitHub-managed pull requests can be inspected and merged in the portal or on GitHub; other runtimes return the pull request to the connected source platform.',
     fields: [
       { label: 'GitHub-managed', value: 'One pull request per run, from plan through review.' },
       { label: 'Factory-managed', value: 'One pull request per local-session run.' },
       { label: 'BYOC', value: 'One draft pull request per approved piece.' },
-      { label: 'Merge', value: 'Always an explicit person-owned platform action.' },
+      { label: 'Merge', value: 'GitHub-managed in the portal or on GitHub; Factory-managed and BYOC on the connected source platform.' },
     ],
     evidence: [
       'Ready means reviewable, not merged.',
@@ -349,7 +349,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
       'Drafting sessions do not use this task-session slot.',
     ],
     runtime: 'factory',
-    stage: 'plan',
+    stage: 'implement',
   },
   'factory-implement': {
     id: 'factory-implement',
@@ -365,7 +365,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     ],
     evidence: [
       'The workspace is isolated to the run.',
-      'Changes outside the task root or into .git/workflows are rejected by the check.',
+      'Changes outside the task root or into .github/workflows are rejected by the check.',
       'A session question becomes a Needs you item.',
     ],
     runtime: 'factory',

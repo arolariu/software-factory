@@ -58,6 +58,7 @@ it('renders the complete semantic runtime comparison from the preserved facts', 
     'Runtime',
     'Repository support',
     'Recommended task size',
+    'Session creation',
     'Compute location',
     'Communication',
     'Session shape',
@@ -72,6 +73,15 @@ it('renders the complete semantic runtime comparison from the preserved facts', 
   );
   expect(table.getByRole('row', { name: /BYOC/ }).element().textContent).toContain('bi-directional');
   expect(table.getByRole('row', { name: /GitHub-managed/ }).element().textContent).toContain('@copilot and the GitHub API.');
+});
+
+it('shows the direct route as implementation rather than a separate plan', async () => {
+  mountReport('path', 'factory-direct');
+
+  await expect.element(page.getByRole('heading', {
+    name: 'Factory-managed goes directly to implementation.',
+  })).toBeVisible();
+  expect(target.querySelector<HTMLElement>('.production-chain .on')?.textContent).toContain('Implement');
 });
 
 const routeRecords: readonly [InformationSectionId, InformationRecordId, string, string][] = [

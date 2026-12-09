@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import PageHeader from '../shell/PageHeader.svelte';
   import InformationReport from './InformationReport.svelte';
   import RuntimeSwitchyard from './RuntimeSwitchyard.svelte';
@@ -24,11 +23,6 @@
     selectedRecord = defaultRecordForSection(section);
   }
 
-  onMount(() => {
-    const anchor = location.hash.slice(1);
-    if (anchor !== 'runtime-switchyard' && anchor !== 'information-report') return;
-    document.getElementById(anchor)?.scrollIntoView({ block: 'start' });
-  });
 </script>
 
 <div class="information-page">

@@ -17,9 +17,9 @@
     label: string;
     path: string;
   }[] = [
-    { id: 'github', label: 'GitHub-managed route', path: 'M 75 150 H 286 L 350 55 H 855 L 925 150 H 1080' },
+    { id: 'github', label: 'GitHub-managed route', path: 'M 75 150 H 286 L 350 55 H 960 L 1020 150 H 1080' },
     { id: 'factory', label: 'Factory-managed route', path: 'M 75 150 H 1080' },
-    { id: 'byoc', label: 'BYOC route', path: 'M 75 150 H 286 L 350 245 H 855 L 925 150 H 1080' },
+    { id: 'byoc', label: 'BYOC route', path: 'M 75 150 H 286 L 350 245 H 960 L 1020 150 H 1080' },
   ];
 
   function nodeClasses(node: InformationMapNode): string {
@@ -89,7 +89,6 @@
 
 <style>
   .switchyard { overflow: hidden; }
-  .switchyard { scroll-margin-block-start: 0; }
   .switchyard-header {
     display: flex;
     align-items: center;
@@ -122,7 +121,14 @@
     background: var(--surface);
     isolation: isolate;
   }
-  .routes { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; }
+  .routes {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    overflow: visible;
+    animation: sf-route-entry 780ms cubic-bezier(.16, 1, .3, 1) both;
+  }
   .route {
     fill: none;
     stroke-width: 4;
@@ -131,7 +137,6 @@
     stroke-dasharray: 100;
     stroke-dashoffset: 0;
     transition: opacity 220ms ease-out;
-    animation: sf-route-entry 780ms cubic-bezier(.16, 1, .3, 1) both;
   }
   .route-github { stroke: var(--action); }
   .route-factory { stroke: #7c74d6; }
@@ -139,8 +144,8 @@
   .routes[data-focused='true'] .route[data-active='false'] { opacity: .13; }
   .route[data-active='true'] { animation: sf-route-trace 780ms cubic-bezier(.16, 1, .3, 1) both; }
   @keyframes sf-route-entry {
-    from { stroke-dashoffset: 100; }
-    to { stroke-dashoffset: 0; }
+    from { clip-path: inset(0 100% 0 0); }
+    to { clip-path: inset(0); }
   }
   @keyframes sf-route-trace {
     from { stroke-dashoffset: 100; }
@@ -265,7 +270,7 @@
     .route-legend { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .route { animation: none !important; transition: none; }
+    .routes, .route { animation: none !important; transition: none; }
     .map-node, .node-stage .node-mark { animation: none; transition: none; }
     .route { stroke-dashoffset: 0; }
     .map-node:not(.selected):hover { transform: translate(-50%, -50%); }

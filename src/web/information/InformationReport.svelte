@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, onMount, untrack } from 'svelte';
   import {
     informationRecords,
     informationSections,
@@ -17,12 +18,59 @@
   } = $props();
 
   const uid = $props.id();
-  const record = $derived(informationRecords[selection.record]);
+  let renderedSelection = $state<InformationSelection | null>(null);
+  let outgoingSelection = $state<InformationSelection | null>(null);
+  let transitionCleanupTimer: ReturnType<typeof setTimeout> | undefined;
+  const currentSelection = $derived(renderedSelection ?? selection);
+  const record = $derived(informationRecords[currentSelection.record]);
   const panelId = (section: InformationSectionId) => `${uid}-${section}-panel`;
 
   function isOpen(section: InformationSectionId): boolean {
     return selection.section === section;
   }
+
+  $effect(() => {
+    const nextSelection = { section: selection.section, record: selection.record };
+    untrack(() => {
+      if (renderedSelection === null) {
+        renderedSelection = nextSelection;
+        return;
+      }
+      if (
+        renderedSelection.section === nextSelection.section
+        && renderedSelection.record === nextSelection.record
+      ) return;
+
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        retireOutgoingRecord();
+        renderedSelection = nextSelection;
+        return;
+      }
+
+      outgoingSelection = renderedSelection;
+      renderedSelection = nextSelection;
+      clearTimeout(transitionCleanupTimer);
+      transitionCleanupTimer = setTimeout(retireOutgoingRecord, 2_000);
+    });
+  });
+
+  function retireOutgoingRecord(): void {
+    clearTimeout(transitionCleanupTimer);
+    transitionCleanupTimer = undefined;
+    outgoingSelection = null;
+  }
+
+  onMount(() => {
+    const query = matchMedia('(prefers-reduced-motion: reduce)');
+    const retireForReducedMotion = () => {
+      if (query.matches) retireOutgoingRecord();
+    };
+    retireForReducedMotion();
+    query.addEventListener('change', retireForReducedMotion);
+    return () => query.removeEventListener('change', retireForReducedMotion);
+  });
+
+  onDestroy(() => clearTimeout(transitionCleanupTimer));
 </script>
 
 <section id="information-report" class="sheet report" aria-label="Software Factory Information report">
@@ -48,30 +96,53 @@
 
   <div class="report-panels">
     {#each informationSections as section (section.id)}
-      {@const open = isOpen(section.id)}
-      <section
-        id={panelId(section.id)}
-        class="report-panel"
-        data-report-panel
-        data-open={open ? 'true' : 'false'}
-        aria-labelledby={`${uid}-${section.id}-heading`}
-        hidden={!open}
-      >
-        {#if open}
-          {@render report(section.id, record)}
-        {/if}
-      </section>
+      {#if section.id !== selection.section}
+        <section
+          id={panelId(section.id)}
+          class="report-panel"
+          data-report-panel
+          data-open="false"
+          hidden
+        ></section>
+      {/if}
     {/each}
+    <section
+      id={panelId(selection.section)}
+      class="report-panel"
+      data-report-panel
+      data-open="true"
+      aria-labelledby={`${uid}-${currentSelection.section}-${record.id}-heading`}
+    >
+      {#if outgoingSelection}
+        {@render report(
+          outgoingSelection.section,
+          informationRecords[outgoingSelection.record],
+          'outgoing',
+        )}
+      {/if}
+      {@render report(currentSelection.section, record, outgoingSelection ? 'incoming' : 'static')}
+    </section>
   </div>
   {@render runtimeComparison()}
 </section>
 
-{#snippet report(section: InformationSectionId, current: InformationRecord)}
-  {#key current.id}
-    <article class="report-record" data-record={current.id}>
+{#snippet report(
+  section: InformationSectionId,
+  current: InformationRecord,
+  motion: 'incoming' | 'outgoing' | 'static',
+)}
+    <article
+      class="report-record"
+      class:record-incoming={motion === 'incoming'}
+      class:record-outgoing={motion === 'outgoing'}
+      data-record={current.id}
+      aria-hidden={motion === 'outgoing' ? 'true' : undefined}
+      inert={motion === 'outgoing'}
+      onanimationend={motion === 'incoming' ? retireOutgoingRecord : undefined}
+    >
       <div class="record-copy">
         <span class="record-label">{current.label}</span>
-        <h2 id={`${uid}-${section}-heading`}>{current.title}</h2>
+        <h2 id={`${uid}-${section}-${current.id}-heading`}>{current.title}</h2>
         <p class="record-summary">{current.summary}</p>
         <div class="record-pull">
           <strong>Why this matters</strong>
@@ -115,7 +186,6 @@
       </aside>
 
     </article>
-  {/key}
 {/snippet}
 
 {#snippet runtimeComparison()}
@@ -132,6 +202,7 @@
           <th scope="col">Runtime</th>
           <th scope="col">Repository support</th>
           <th scope="col">Recommended task size</th>
+          <th scope="col">Session creation</th>
           <th scope="col">Compute location</th>
           <th scope="col">Communication</th>
           <th scope="col">Session shape</th>
@@ -147,6 +218,7 @@
             <th scope="row">{runtime.name}</th>
             <td>{runtime.repositorySupport}</td>
             <td>{runtime.recommendedUse}</td>
+            <td>{runtime.sessionCreation}</td>
             <td>{runtime.computeLocation}</td>
             <td>{runtime.communication}</td>
             <td>{runtime.sessionModel}</td>
@@ -164,7 +236,6 @@
 
 <style>
   .report { overflow: hidden; }
-  .report { scroll-margin-block-start: 0; }
   .report-headers {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -207,18 +278,22 @@
   .section-copy strong { display: block; font-size: var(--text-label); }
   .section-copy > span { display: block; margin-block-start: 1px; color: var(--muted); font-size: var(--text-label); font-weight: 400; }
   .section-mark { justify-self: end; font-size: var(--text-section); }
+  .report-panel { display: grid; }
   .report-panel[hidden] { display: none; }
   .report-record {
+    grid-area: 1 / 1;
     display: grid;
     grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr) minmax(190px, .58fr);
-    animation: sf-record-reveal 240ms cubic-bezier(.16, 1, .3, 1) both;
+    background: var(--surface);
   }
+  .record-incoming { animation: sf-record-reveal 240ms cubic-bezier(.16, 1, .3, 1) both; }
+  .record-outgoing { pointer-events: none; }
   @keyframes sf-record-reveal {
-    from { opacity: 0; clip-path: inset(0 0 65% 0); }
+    from { opacity: 1; clip-path: inset(0 0 100% 0); }
     to { opacity: 1; clip-path: inset(0); }
   }
   .record-copy, .record-facts, .record-proof { min-inline-size: 0; padding: var(--space-5); }
-  .record-copy, .record-facts { min-block-size: 344px; }
+  .record-copy, .record-facts { min-block-size: 432px; }
   .record-proof { min-block-size: 260px; }
   .record-copy, .record-facts { border-inline-end: 1px solid var(--line); }
   .record-facts { background: color-mix(in srgb, var(--surface) 72%, var(--rail)); }
@@ -327,7 +402,7 @@
     .record-proof ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .runtime-comparison { padding: var(--space-4); }
   }
-  @media (max-width: 700px) {
+  @media (max-width: 767.98px) {
     .report-headers { grid-template-columns: 1fr; }
     .report-headers button { border-inline-end: 0; border-block-end: 1px solid var(--line); }
     .report-record { grid-template-columns: 1fr; }
@@ -337,6 +412,6 @@
     .comparison-heading { align-items: flex-start; flex-direction: column; gap: 2px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .report-record { animation: none; }
+    .record-incoming { animation: none; }
   }
 </style>
