@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { costBuckets } from '../../shared/analytics.js';
 import InsightsAnalytics from './InsightsAnalytics.svelte';
-import type { InsightsSummary } from './insights-view.js';
+import type { InsightsFilter, InsightsSummary } from './insights-view.js';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -58,10 +58,10 @@ const summary: InsightsSummary = {
   })) as InsightsSummary['costBuckets'],
 };
 
-function render(data = summary, onSelect = vi.fn()) {
+function render(data = summary, onSelect = vi.fn(), filter: InsightsFilter | null = null) {
   instance = mount(InsightsAnalytics, {
     target,
-    props: { summary: data, filter: null, onSelect },
+    props: { summary: data, filter, onSelect },
   });
   return onSelect;
 }
@@ -124,6 +124,53 @@ it('explains large AI-credit totals without exposing raw precision in the overvi
     .getByText('≈ 1,225.19', { exact: true })).toBeVisible();
   expect(target.textContent).not.toContain('29,976.2783183');
   expect(target.textContent).not.toContain('1,225.196124');
+});
+
+it('expresses stage percentages against unique sessions when memberships overlap', async () => {
+  const overlapping = {
+    ...summary,
+    totals: { ...summary.totals, sessions: 2 },
+    stages: [
+      { ...summary.stages[0]!, sessions: 2 },
+      { ...summary.stages[1]!, stage: 'unknown', sessions: 1 },
+    ],
+  } satisfies InsightsSummary;
+  render(overlapping);
+  const stage = page.getByRole('region', { name: 'Stages' });
+  await expect.element(stage.getByText('2 unique sessions')).toBeVisible();
+  await expect.element(stage.getByText('Memberships can overlap')).toBeVisible();
+  await expect.element(stage.getByRole('button', { name: 'Drill into stage Implementation' })
+    .getByText('100%')).toBeVisible();
+  await expect.element(stage.getByRole('button', { name: 'Drill into stage Unknown' })
+    .getByText('50%')).toBeVisible();
+});
+
+it('keeps a selected chart mark visibly distinct when keyboard focused', async () => {
+  render(summary, vi.fn(), { model: 'model-a' });
+  const selected = page.getByRole('button', { name: 'Drill into model model-a' });
+  const table = page.getByRole('button', { name: 'Table', exact: true });
+  (table.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Tab}{Tab}');
+  expect(document.activeElement).toBe(selected.element());
+  const style = getComputedStyle(selected.element());
+  expect(style.outlineWidth).toBe('2px');
+  expect(style.outlineOffset).toBe('2px');
+  expect(style.outlineStyle).toBe('solid');
+});
+
+it('marks a populated zero-credit bucket as lower-bound evidence', async () => {
+  const zeroBucket = {
+    ...summary,
+    costBuckets: summary.costBuckets.map((bucket, index) =>
+      index === 0 ? { ...bucket, runs: 1, credits: 0 } : bucket) as InsightsSummary['costBuckets'],
+  } satisfies InsightsSummary;
+  render(zeroBucket);
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  const row = page.getByRole('region', { name: 'Cost bands contribution table' })
+    .getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')!;
+  expect(row.textContent).toContain('≥ 0');
+  expect(row.textContent).toContain('Not reported');
 });
 
 it('drills with the keyboard and exposes exact contribution tables for every lens', async () => {

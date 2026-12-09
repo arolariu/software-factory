@@ -164,7 +164,7 @@ export function contributionRows(
     averageCreditsPerRun: null,
     premiumRequests: null,
     unmeasuredRuns: null,
-    unmeasuredSessions: aggregate.credits > 0 ? null : 0,
+    unmeasuredSessions: aggregate.runs > 0 ? null : 0,
     ratio: boundedRatio(aggregate.credits, total),
     filter: { bucket: aggregate.id },
     ariaLabel: `Drill into ${aggregate.label}`,

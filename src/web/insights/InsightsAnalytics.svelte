@@ -44,7 +44,6 @@
     `${coverage.partlyMeasured} partly measured ${coverage.partlyMeasured === 1 ? 'run' : 'runs'}, ` +
     `${coverage.notMeasured} not measured ${coverage.notMeasured === 1 ? 'run' : 'runs'}`,
   );
-  const totalStageSessions = $derived(summary.stages.reduce((total, stage) => total + stage.sessions, 0));
   const maxBucketRuns = $derived(Math.max(1, ...summary.costBuckets.map(({ runs }) => runs)));
   const matrixModels = $derived([...new Set(summary.modelStages.map(({ model }) => model))]);
   const matrixStages = $derived([...new Set(summary.modelStages.map(({ stage }) => stage))]
@@ -267,9 +266,9 @@
         <header class="panel-head">
           <div>
             <h2 id={`${uid}-stages`}>Stages</h2>
-            <p class="muted">Session mix by run phase</p>
+            <p class="muted">Memberships can overlap</p>
           </div>
-          <span class="muted panel-total" data-numeric>{`${summary.totals.sessions} sessions`}</span>
+          <span class="muted panel-total" data-numeric>{`${summary.totals.sessions} unique ${summary.totals.sessions === 1 ? 'session' : 'sessions'}`}</span>
         </header>
         {#if summary.stages.length === 0}
           <p class="empty compact-empty">No stage sessions recorded in this period.</p>
@@ -277,7 +276,7 @@
           <div class="stage-chart" role="group" aria-label="Stage mix chart">
             {#each summary.stages as stage (stage.stage)}
               {@const label = stageNames[stage.stage] ?? stage.stage}
-              {@const ratio = boundedRatio(stage.sessions, totalStageSessions)}
+              {@const ratio = boundedRatio(stage.sessions, summary.totals.sessions)}
               <button
                 type="button"
                 class="stage-row"
@@ -314,7 +313,7 @@
             class:selected={isSelected(filterValue)}
             aria-label={`Drill into ${bucket.label}`}
             aria-pressed={isSelected(filterValue)}
-            title={`${bucket.label}: ${bucket.runs} runs, ${formatCredits(bucket.credits, bucket.credits > 0 ? null : 0)} AI credits`}
+            title={`${bucket.label}: ${bucket.runs} runs, ${formatCredits(bucket.credits, bucket.runs > 0 ? null : 0)} AI credits`}
             onclick={() => select(filterValue)}
           >
             <span class="cost-value" data-numeric>{bucket.runs}</span>
@@ -322,7 +321,7 @@
               <span style:height={`${boundedRatio(bucket.runs, maxBucketRuns) * 100}%`}></span>
             </span>
             <span class="cost-label">{bucket.label}</span>
-            <small data-numeric>{formatCreditsCompact(bucket.credits, bucket.credits > 0 ? null : 0)}</small>
+            <small data-numeric>{formatCreditsCompact(bucket.credits, bucket.runs > 0 ? null : 0)}</small>
           </button>
         {/each}
       </div>
@@ -427,6 +426,15 @@
   .contribution-row:last-child { border-block-end: 0; }
   .contribution-row:hover { background: var(--quiet); }
   .contribution-row.selected, .stage-row.selected, .cost-column.selected, .matrix-cell.selected { outline: 1px solid var(--action); outline-offset: -1px; background-color: var(--selection); }
+  .contribution-row.selected:focus-visible,
+  .stage-row.selected:focus-visible,
+  .cost-column.selected:focus-visible,
+  .matrix-cell.selected:focus-visible {
+    position: relative;
+    z-index: 1;
+    outline: 2px solid var(--link, #2456a5);
+    outline-offset: 2px;
+  }
   .contribution-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
   .contribution-track, .stage-track { display: block; block-size: 18px; overflow: hidden; background: var(--quiet); }
   .contribution-fill, .stage-track > span { display: block; block-size: 100%; min-inline-size: 0; background: var(--chart-1); transform-origin: left; animation: sf-insights-grow 420ms cubic-bezier(.22, 1, .36, 1) both; }

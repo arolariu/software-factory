@@ -460,6 +460,10 @@ src/web/work/**
 src/web/insights/**
 !src/web/insights/InsightsPage.svelte
 !src/web/insights/InsightsPage.test.ts
+!src/web/insights/InsightsAnalytics.svelte
+!src/web/insights/InsightsAnalytics.test.ts
+!src/web/insights/insights-view.ts
+!src/web/insights/insights-view.test.ts
 !src/web/information/
 src/web/information/**
 !src/web/information/runtime-information.ts

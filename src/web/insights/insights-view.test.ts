@@ -107,6 +107,6 @@ it('projects every contribution lens without dropping unmeasured rows', () => {
     costBuckets.map((bucket) => ({ label: bucket.label, filter: { bucket: bucket.id } })),
   );
   expect(buckets[0]?.aggregate).toBe(summary.costBuckets[0]);
-  expect(buckets[0]?.unmeasuredSessions).toBe(0);
+  expect(buckets[0]?.unmeasuredSessions).toBeNull();
   expect(buckets[1]?.unmeasuredSessions).toBeNull();
 });

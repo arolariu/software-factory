@@ -369,7 +369,8 @@ it('preserves exact cost values, small nonzero values and bucket boundaries', as
   vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
     ? Response.json({ items: [{ ...run, credits: 0.000001 }], nextCursor: null })
     : Response.json({ ...summary, totals: amounts, models: [{ model: 'model-a', ...amounts }],
-      costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket, credits: bucket.id === '0-100' ? 99.999 : 0 })) })));
+      costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket,
+        runs: bucket.id === '0-100' ? 1 : 0, credits: bucket.id === '0-100' ? 99.999 : 0 })) })));
   render();
   await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.49 AI credits')).toBeVisible();
   await page.getByRole('button', { name: 'Table', exact: true }).click();
@@ -391,7 +392,8 @@ it('truncates floating-point artifacts without overstating lower bounds or cross
   const amounts = { ...aggregate, credits: 0.1 + 0.2, averageCreditsPerRun: 1e-25, premiumRequests: 0 };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({
     ...summary, totals: amounts, models: [{ model: 'model-a', ...amounts }],
-    costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket, credits: bucket.id === '0-100' ? 99.99999999999999 : 0 })),
+    costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket,
+      runs: bucket.id === '0-100' ? 1 : 0, credits: bucket.id === '0-100' ? 99.99999999999999 : 0 })),
   })));
   render();
   await expect.element(page.getByText('2 runs · 1 measured · ≥ 0.3 AI credits')).toBeVisible();
