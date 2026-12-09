@@ -85,6 +85,8 @@ async function locked<T>(key: string, operation: () => Promise<T>): Promise<T> {
 }
 
 const sha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+const ALLOWED_ARTIFACT_ROOT_TREES = new Set(['attachments', 'jobs', 'workers']);
+const MAX_ORPHAN_WALK_DEPTH = 20;
 function requireSha(value: unknown, label: string): string {
   if (!sha(value)) throw new Error(`Invalid GitHub ${label} response`);
   return value;
@@ -341,14 +343,17 @@ export function createArtifactGitHubService({
       })).data;
     }
 
-    async function verifyRepository(): Promise<{ pushAllowed: boolean | undefined }> {
+    async function verifyRepository(): Promise<{ pushAllowed: boolean | undefined; defaultBranch: string | null }> {
       const repo = object(await request(''));
       if (String(repo['id']) !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
       const permissions = repo['permissions'];
       const push = permissions !== null && typeof permissions === 'object' && !Array.isArray(permissions)
         ? (permissions as Record<string, unknown>)['push']
         : undefined;
-      return { pushAllowed: typeof push === 'boolean' ? push : undefined };
+      const defaultBranch = typeof repo['default_branch'] === 'string' && repo['default_branch'].trim()
+        ? repo['default_branch'].trim()
+        : null;
+      return { pushAllowed: typeof push === 'boolean' ? push : undefined, defaultBranch };
     }
 
     async function ref(
@@ -391,14 +396,47 @@ export function createArtifactGitHubService({
       }
     }
 
-    async function commitParents(commitSha: string): Promise<string[]> {
+    async function commit(commitSha: string): Promise<{ sha: string; treeSha: string; parents: string[] }> {
       const data = object(await request(`/git/commits/${commitSha}`));
+      const treeSha = requireSha(object(data['tree'])['sha'], 'commit tree');
       const parents = data['parents'];
       if (!Array.isArray(parents)) throw new Error('Invalid GitHub commit');
-      return parents.map((entry) => requireSha(object(entry)['sha'], 'commit parent'));
+      return {
+        sha: commitSha,
+        treeSha,
+        parents: parents.map((entry) => requireSha(object(entry)['sha'], 'commit parent')),
+      };
     }
 
-    return { request, requestWithMeta, verifyRepository, ref, pathBlob, commitParents };
+    async function commitParents(commitSha: string): Promise<string[]> {
+      return (await commit(commitSha)).parents;
+    }
+
+    async function tree(treeSha: string): Promise<{ truncated: boolean; entries: Array<{ path: string; type: string }> }> {
+      const data = object(await request(`/git/trees/${treeSha}`));
+      const rawEntries = data['tree'];
+      if (!Array.isArray(rawEntries)) throw new Error('Invalid GitHub tree');
+      const entries = rawEntries.map((entry) => {
+        const rec = object(entry);
+        if (typeof rec['path'] !== 'string' || typeof rec['type'] !== 'string') {
+          throw new Error('Invalid GitHub tree entry');
+        }
+        return { path: rec['path'], type: rec['type'] };
+      });
+      return { truncated: data['truncated'] === true, entries };
+    }
+
+    async function hasCommonAncestor(baseRef: string, headSha: string): Promise<boolean> {
+      try {
+        await request(`/compare/${pathEncode(baseRef)}...${headSha}`);
+        return true;
+      } catch (error) {
+        if (error instanceof ProviderFailure && error.status === 404) return false;
+        throw error;
+      }
+    }
+
+    return { request, requestWithMeta, verifyRepository, ref, pathBlob, commit, commitParents, tree, hasCommonAncestor };
   }
 
   type ApiClient = ReturnType<typeof client>;
@@ -473,6 +511,88 @@ export function createArtifactGitHubService({
       repositoryId: expected.repositoryId,
     });
     return parsed ? { blobSha: entry.sha, digest: digest(bytes) } : null;
+  }
+
+  async function verifySafeTreeAt(
+    api: ApiClient,
+    commitSha: string,
+  ): Promise<{ safe: boolean; commit: { sha: string; treeSha: string; parents: string[] } }> {
+    const commitInfo = await api.commit(commitSha);
+    const rootTree = await api.tree(commitInfo.treeSha);
+    if (rootTree.truncated) return { safe: false, commit: commitInfo };
+    let sawManifest = false;
+    for (const entry of rootTree.entries) {
+      if (entry.path === ARTIFACT_MANIFEST_PATH) {
+        if (entry.type !== 'blob') return { safe: false, commit: commitInfo };
+        sawManifest = true;
+      } else if (ALLOWED_ARTIFACT_ROOT_TREES.has(entry.path)) {
+        if (entry.type !== 'tree') return { safe: false, commit: commitInfo };
+      } else {
+        return { safe: false, commit: commitInfo };
+      }
+    }
+    return { safe: sawManifest, commit: commitInfo };
+  }
+
+  async function verifyOrphanAncestry(
+    api: ApiClient,
+    startCommit: { sha: string; treeSha: string; parents: string[] },
+    defaultBranch: string | null,
+  ): Promise<boolean> {
+    let current = startCommit;
+    for (let depth = 0; depth <= MAX_ORPHAN_WALK_DEPTH; depth += 1) {
+      if (current.parents.length === 0) {
+        if (current.sha === startCommit.sha) return true;
+        return (await verifySafeTreeAt(api, current.sha)).safe;
+      }
+      if (current.parents.length > 1) return false;
+      if (depth === MAX_ORPHAN_WALK_DEPTH) break;
+      current = await api.commit(current.parents[0]!);
+    }
+    if (!defaultBranch) return false;
+    return !(await api.hasCommonAncestor(defaultBranch, startCommit.sha));
+  }
+
+  function reconcileUnsettledInitsWithRemote(
+    connectionId: string,
+    branchName: string,
+    remoteSha: string,
+    verified: { blobSha: string; digest: string },
+  ): void {
+    const unsettled = effects.listUnsettled(connectionId, 'init_branch');
+    for (const effect of unsettled) {
+      if (effect.contentDigest !== verified.digest) continue;
+      if (
+        effect.evidence?.providerRef === ARTIFACT_CANDIDATE_REF
+        && (effect.evidence.commitSha !== remoteSha || effect.evidence.blobSha !== verified.blobSha)
+      ) {
+        continue;
+      }
+      effects.confirm(effect.id, {
+        kind: 'path_confirmed',
+        providerRef: branchName,
+        path: ARTIFACT_MANIFEST_PATH,
+        blobSha: verified.blobSha,
+        commitSha: remoteSha,
+        observedAt: now(),
+      });
+    }
+  }
+
+  function releaseUnsettledInitsOnAbsence(
+    connectionId: string,
+    branchName: string,
+  ): { exhausted: ArtifactEffect | undefined } {
+    const unsettled = effects.listUnsettled(connectionId, 'init_branch');
+    let exhausted: ArtifactEffect | undefined;
+    for (const effect of unsettled) {
+      const released = effects.releaseAfterAbsence(
+        effect.id,
+        evidence(ARTIFACT_MANIFEST_PATH, branchName, 'path_absent'),
+      );
+      if (!released && !exhausted) exhausted = effect;
+    }
+    return { exhausted };
   }
 
   async function observeEffect(effect: ArtifactEffect, api: ApiClient, commitSha: string): Promise<ArtifactEvidence | null> {
@@ -590,7 +710,7 @@ export function createArtifactGitHubService({
     }
 
     const api = client(connection, resolved.token, requester, connection.id, responseLimit(MANIFEST_MAX_BYTES));
-    let repo: { pushAllowed: boolean | undefined };
+    let repo: { pushAllowed: boolean | undefined; defaultBranch: string | null };
     let remote: { sha: string; etag: string | null } | null;
     try {
       repo = await api.verifyRepository();
@@ -602,12 +722,31 @@ export function createArtifactGitHubService({
 
     if (remote !== null) {
       let verified: { blobSha: string; digest: string } | null;
+      let treeCheck: { safe: boolean; commit: { sha: string; treeSha: string; parents: string[] } } | null = null;
+      let orphanOk = false;
       try {
         verified = await readManifestAt(api, remote.sha, { ownerAlias, repositoryId: connection.repositoryId });
+        if (verified) {
+          treeCheck = await verifySafeTreeAt(api, remote.sha);
+          if (treeCheck.safe && record.lastFactoryCommitSha === null) {
+            orphanOk = await verifyOrphanAncestry(api, treeCheck.commit, repo.defaultBranch);
+          }
+        }
       } catch (error) {
         throw providerFailure(error);
       }
-      if (verified) {
+      const etag = normalizeEtag(remote.etag);
+      if (record.lastFactoryCommitSha !== null && remote.sha !== record.lastFactoryCommitSha) {
+        const drifted = branches.markDrifted(connection.id, {
+          reasonCode: verified && treeCheck?.safe ? 'EXTERNAL_COMMITS_DETECTED' : 'FOREIGN_BRANCH_CONTENT',
+          observedHeadSha: remote.sha,
+          etag,
+        })!;
+        return toStatus(drifted);
+      }
+      const adoptable = verified !== null && treeCheck?.safe === true && (record.lastFactoryCommitSha !== null || orphanOk);
+      if (adoptable) {
+        reconcileUnsettledInitsWithRemote(connection.id, branchName, remote.sha, verified);
         if (options?.requestId !== undefined) {
           const existingInit = effects.findByKey(
             requester.id,
@@ -635,16 +774,22 @@ export function createArtifactGitHubService({
           rootCommitSha: record.rootCommitSha ?? remote.sha,
           lastFactoryCommitSha: remote.sha,
           observedHeadSha: remote.sha,
-          etag: normalizeEtag(remote.etag),
+          etag,
         })!;
         return toStatus(ready);
       }
       const drifted = branches.markDrifted(connection.id, {
         reasonCode: 'FOREIGN_BRANCH_CONTENT',
         observedHeadSha: remote.sha,
-        etag: normalizeEtag(remote.etag),
+        etag,
       })!;
       return toStatus(drifted);
+    }
+
+    const { exhausted } = releaseUnsettledInitsOnAbsence(connection.id, branchName);
+    if (exhausted) {
+      branches.markNeedsRecovery(connection.id, 'PROVISIONING_UNCERTAIN');
+      throw effectFailure('ATTACHMENT_CONFLICT', exhausted.id);
     }
 
     if (repo.pushAllowed === false) {
@@ -661,6 +806,11 @@ export function createArtifactGitHubService({
     const manifestDigest = digest(manifestBytes);
     const expectedBlobSha = gitBlob(manifestBytes);
 
+    const reusableInit = options?.requestId === undefined
+      ? effects.findLatestReusableInit(requester.id, connection.id)
+      : undefined;
+    const initRequestId = options?.requestId ?? reusableInit?.requestId ?? randomUUID();
+
     let initEffect: ArtifactEffect;
     try {
       initEffect = effects.reserve({
@@ -669,7 +819,7 @@ export function createArtifactGitHubService({
         scopeId: connection.id,
         namespace: 'manifest',
         operation: 'init_branch',
-        requestId: options?.requestId ?? randomUUID(),
+        requestId: initRequestId,
         branchName,
         repositoryPath: ARTIFACT_MANIFEST_PATH,
         displayName: ARTIFACT_MANIFEST_PATH,
@@ -782,8 +932,12 @@ export function createArtifactGitHubService({
           const raced = await api.ref(branchName);
           if (raced && raced !== 'not_modified') {
             const verified = await readManifestAt(api, raced.sha, { ownerAlias, repositoryId: connection.repositoryId });
+            const treeCheck = verified ? await verifySafeTreeAt(api, raced.sha) : null;
+            const orphanOk = verified && treeCheck?.safe
+              ? await verifyOrphanAncestry(api, treeCheck.commit, repo.defaultBranch)
+              : false;
             effects.fail(initEffect.id, evidence(null, branchName, 'provider_unavailable'));
-            if (verified) {
+            if (verified && treeCheck?.safe && orphanOk) {
               const ready = branches.markReady(connection.id, {
                 rootCommitSha: record.rootCommitSha ?? raced.sha,
                 lastFactoryCommitSha: raced.sha,
@@ -827,9 +981,10 @@ export function createArtifactGitHubService({
     const branchName = record.branchName!;
     const api = client(connection, resolved.token, requester, connection.id, responseLimit(MANIFEST_MAX_BYTES));
 
+    let repo: { pushAllowed: boolean | undefined; defaultBranch: string | null };
     let refCheck: { sha: string; etag: string | null } | 'not_modified' | null;
     try {
-      await api.verifyRepository();
+      repo = await api.verifyRepository();
       refCheck = await api.ref(branchName, record.state === 'ready' ? record.etag : null);
     } catch (error) {
       throw providerFailure(error);
@@ -844,6 +999,7 @@ export function createArtifactGitHubService({
     }
 
     if (refCheck === null) {
+      const { exhausted } = releaseUnsettledInitsOnAbsence(connection.id, branchName);
       if (record.state === 'ready' || record.lastFactoryCommitSha !== null ||
         (record.state === 'drifted' && record.reasonCode === 'BRANCH_DELETED')) {
         const drifted = branches.markDrifted(connection.id, {
@@ -853,8 +1009,11 @@ export function createArtifactGitHubService({
         })!;
         return toStatus(drifted);
       }
-      if (record.state === 'drifted' && record.reasonCode === 'FOREIGN_BRANCH_CONTENT') {
+      if (exhausted) {
         return toStatus(branches.markNeedsRecovery(connection.id, 'PROVISIONING_UNCERTAIN')!);
+      }
+      if (record.state === 'needs_recovery' || (record.state === 'drifted' && record.reasonCode === 'FOREIGN_BRANCH_CONTENT')) {
+        return toStatus(branches.markPending(connection.id) ?? record);
       }
       return toStatus(record);
     }
@@ -867,12 +1026,15 @@ export function createArtifactGitHubService({
         return toStatus(branches.recordVerification(connection.id, { observedHeadSha: headSha, etag })!);
       }
       let verified: { blobSha: string; digest: string } | null;
+      let treeSafe = false;
       try {
         verified = await readManifestAt(api, headSha, { ownerAlias, repositoryId: connection.repositoryId });
+        if (verified) treeSafe = (await verifySafeTreeAt(api, headSha)).safe;
       } catch (error) {
         throw providerFailure(error);
       }
-      if (verified) {
+      if (verified && treeSafe) {
+        reconcileUnsettledInitsWithRemote(connection.id, branchName, headSha, verified);
         return toStatus(branches.markReady(connection.id, {
           lastFactoryCommitSha: headSha,
           observedHeadSha: headSha,
@@ -887,14 +1049,23 @@ export function createArtifactGitHubService({
     }
 
     let verified: { blobSha: string; digest: string } | null;
+    let treeCheck: { safe: boolean; commit: { sha: string; treeSha: string; parents: string[] } } | null = null;
+    let orphanOk = false;
     try {
       verified = await readManifestAt(api, headSha, { ownerAlias, repositoryId: connection.repositoryId });
+      if (verified) {
+        treeCheck = await verifySafeTreeAt(api, headSha);
+        if (treeCheck.safe && record.lastFactoryCommitSha === null) {
+          orphanOk = await verifyOrphanAncestry(api, treeCheck.commit, repo.defaultBranch);
+        }
+      }
     } catch (error) {
       throw providerFailure(error);
     }
 
     if (record.lastFactoryCommitSha === null) {
-      if (verified) {
+      if (verified && treeCheck?.safe && orphanOk) {
+        reconcileUnsettledInitsWithRemote(connection.id, branchName, headSha, verified);
         return toStatus(branches.markReady(connection.id, {
           rootCommitSha: record.rootCommitSha ?? headSha,
           lastFactoryCommitSha: headSha,
@@ -910,7 +1081,7 @@ export function createArtifactGitHubService({
     }
 
     return toStatus(branches.markDrifted(connection.id, {
-      reasonCode: verified ? 'EXTERNAL_COMMITS_DETECTED' : 'FOREIGN_BRANCH_CONTENT',
+      reasonCode: verified && treeCheck?.safe ? 'EXTERNAL_COMMITS_DETECTED' : 'FOREIGN_BRANCH_CONTENT',
       observedHeadSha: headSha,
       etag,
     })!);
@@ -997,7 +1168,8 @@ export function createArtifactGitHubService({
         ownerAlias: branch.ownerAlias,
         repositoryId: connection.repositoryId,
       });
-      if (!manifestOk) {
+      const treeCheck = manifestOk ? await verifySafeTreeAt(api, remote.sha) : null;
+      if (!manifestOk || !treeCheck?.safe) {
         branches.markDrifted(connection.id, {
           reasonCode: 'FOREIGN_BRANCH_CONTENT',
           observedHeadSha: remote.sha,
@@ -1006,7 +1178,7 @@ export function createArtifactGitHubService({
         return effect;
       }
 
-      const parents = remote.sha === branch.lastFactoryCommitSha ? null : await api.commitParents(remote.sha);
+      const parents = remote.sha === branch.lastFactoryCommitSha ? null : treeCheck.commit.parents;
       const confirmed = effects.confirm(effect.id, found)!;
       if (branch.lastFactoryCommitSha !== null) {
         if (parents === null || (parents.length === 1 && parents[0] === branch.lastFactoryCommitSha)) {
@@ -1040,6 +1212,22 @@ export function createArtifactGitHubService({
     }
   }
 
+  async function reconcilePriorUnsettled(
+    requester: Requester,
+    connection: RepositoryAccess,
+    token: string,
+    excludeEffectId?: string,
+  ): Promise<void> {
+    const prior = effects.listUnsettled(connection.id).filter((item) => item.id !== excludeEffectId);
+    for (const item of prior) {
+      await reconcileEffectLocked(item, connection, token, requester);
+    }
+    const remaining = effects.listUnsettled(connection.id).filter((item) => item.id !== excludeEffectId);
+    if (remaining.length > 0) {
+      throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY', undefined, undefined, remaining[0]!.id);
+    }
+  }
+
   return {
     getBranchStatus(requester, connectionId) {
       const record = branches.getForUser(connectionId, requester.id);
@@ -1058,6 +1246,7 @@ export function createArtifactGitHubService({
 
     async acknowledgeDrift(requester, connectionId) {
       return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
+        await reconcilePriorUnsettled(requester, connection, token);
         const record = branches.getForUser(connectionId, requester.id);
         if (!record || record.ownerAlias === null || record.branchName === null) {
           throw new ApiFailure('NOT_FOUND');
@@ -1089,17 +1278,19 @@ export function createArtifactGitHubService({
         }
 
         let verified: { blobSha: string; digest: string } | null;
+        let treeSafe = false;
         try {
           verified = await readManifestAt(api, remote.sha, {
             ownerAlias: record.ownerAlias,
             repositoryId: connection.repositoryId,
           });
+          if (verified) treeSafe = (await verifySafeTreeAt(api, remote.sha)).safe;
         } catch (error) {
           throw providerFailure(error);
         }
 
         const etag = normalizeEtag(remote.etag);
-        if (!verified) {
+        if (!verified || !treeSafe) {
           branches.markDrifted(connectionId, {
             reasonCode: 'FOREIGN_BRANCH_CONTENT',
             observedHeadSha: remote.sha,
@@ -1140,6 +1331,15 @@ export function createArtifactGitHubService({
       const expectedBlobSha = gitBlob(input.bytes);
 
       return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
+        const existingSelf = effects.findByKey(
+          requester.id,
+          connectionId,
+          input.scopeId,
+          'put_artifact',
+          input.requestId,
+        );
+        await reconcilePriorUnsettled(requester, connection, token, existingSelf?.id);
+
         let branch = branches.getForUser(connectionId, requester.id);
         if (!branch || branch.state === 'pending') {
           await ensureBranchLocked(requester, { kind: 'github', connection, token });

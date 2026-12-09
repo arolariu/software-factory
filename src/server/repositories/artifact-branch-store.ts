@@ -30,6 +30,7 @@ export interface ArtifactBranchStore {
   listForUser(userId: string): ArtifactBranchRecord[];
   ensureRecord(input: { connectionId: string; userId: string; host: string; ownerAlias: string }): ArtifactBranchRecord;
   markAliasUnavailable(input: { connectionId: string; userId: string; host: string }): ArtifactBranchRecord;
+  markPending(connectionId: string): ArtifactBranchRecord | undefined;
   markProvisioning(connectionId: string): ArtifactBranchRecord | undefined;
   markReady(
     connectionId: string,
@@ -124,6 +125,13 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
     `UPDATE artifact_branches
       SET host = ?, state = 'needs_recovery', reason_code = 'OWNER_ALIAS_UNAVAILABLE', updated_at = ?
       WHERE connection_id = ? AND owner_alias IS NULL AND branch_name IS NULL RETURNING *`,
+  );
+  const setPending = db.prepare<[number, string], Row>(
+    `UPDATE artifact_branches
+      SET state = 'pending', reason_code = NULL, etag = NULL, updated_at = ?
+      WHERE connection_id = ? AND owner_alias IS NOT NULL AND branch_name IS NOT NULL
+        AND state IN ('needs_recovery', 'drifted', 'unavailable')
+      RETURNING *`,
   );
   const setProvisioning = db.prepare<[number, string], Row>(
     `UPDATE artifact_branches
@@ -261,6 +269,10 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
     },
     ensureRecord,
     markAliasUnavailable,
+    markPending(connectionId) {
+      const row = setPending.get(now(), connectionId);
+      return row && toRecord(row);
+    },
     markProvisioning(connectionId) {
       const row = setProvisioning.get(now(), connectionId);
       return row && toRecord(row);

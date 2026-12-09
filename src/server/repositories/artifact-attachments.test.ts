@@ -172,7 +172,27 @@ function createFixture() {
       const sha = path.slice('/git/commits/'.length);
       const commit = commits.get(sha);
       if (!commit) return json({ message: 'Not Found' }, 404);
-      return json({ sha: commit.sha, parents: commit.parents.map((p) => ({ sha: p })) });
+      return json({ sha: commit.sha, tree: { sha: commit.treeSha }, parents: commit.parents.map((p) => ({ sha: p })) });
+    }
+    if (path.startsWith('/git/trees/') && method === 'GET') {
+      const tSha = path.slice('/git/trees/'.length);
+      const treeFiles = trees.get(tSha);
+      if (!treeFiles) return json({ message: 'Not Found' }, 404);
+      const topLevel = new Map<string, 'blob' | 'tree'>();
+      for (const filePath of treeFiles.keys()) {
+        const slash = filePath.indexOf('/');
+        if (slash < 0) topLevel.set(filePath, 'blob');
+        else topLevel.set(filePath.slice(0, slash), 'tree');
+      }
+      return json({
+        sha: tSha,
+        truncated: false,
+        tree: [...topLevel.entries()].map(([entryPath, type]) => ({
+          path: entryPath,
+          type,
+          sha: fakeSha(`entry:${tSha}:${entryPath}`),
+        })),
+      });
     }
     if (path === '/git/refs' && method === 'POST') {
       const ref = String(body['ref']);

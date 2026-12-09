@@ -92,12 +92,15 @@ export interface ArtifactEffectStore {
     operation: ArtifactEffectOperation,
     requestId: string,
   ): ArtifactEffect | undefined;
+  listUnsettled(connectionId: string, operation?: ArtifactEffectOperation): ArtifactEffect[];
+  findLatestReusableInit(userId: string, connectionId: string): ArtifactEffect | undefined;
   begin(id: string, providerRef?: string | null): ArtifactEffect | undefined;
   recordCandidate(id: string, blobSha: string, commitSha: string): ArtifactEffect | undefined;
   confirm(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
   uncertain(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
   fail(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
   releaseForRetry(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
+  releaseAfterAbsence(id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined;
   abandon(id: string): number;
   confirmedCount(
     userId: string,
@@ -234,6 +237,22 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
     `SELECT * FROM artifact_effects
       WHERE user_id = ? AND connection_id = ? AND scope_id = ? AND operation = ? AND request_id = ?`,
   );
+  const unsettledAll = db.prepare<[string], Row>(
+    `SELECT * FROM artifact_effects
+      WHERE connection_id = ? AND state IN ('in_flight', 'uncertain')
+      ORDER BY reserved_at ASC, id ASC`,
+  );
+  const unsettledByOp = db.prepare<[string, ArtifactEffectOperation], Row>(
+    `SELECT * FROM artifact_effects
+      WHERE connection_id = ? AND state IN ('in_flight', 'uncertain') AND operation = ?
+      ORDER BY reserved_at ASC, id ASC`,
+  );
+  const reusableInitStmt = db.prepare<[string, string], Row>(
+    `SELECT * FROM artifact_effects
+      WHERE user_id = ? AND connection_id = ? AND operation = 'init_branch'
+        AND state = 'reserved' AND attempts < 3
+      ORDER BY updated_at DESC, id DESC LIMIT 1`,
+  );
   const activeConnection = db.prepare<[string, string], { id: string }>(
     `SELECT id FROM repo_connections
       WHERE id = ? AND user_id = ? AND retired_at IS NULL AND removal_requested_at IS NULL`,
@@ -306,6 +325,15 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
           evidence_blob_sha = NULL, evidence_commit_sha = NULL,
           evidence_observed_at = ?, updated_at = ?
       WHERE id = ? AND state = 'failed' AND attempts < 3
+      RETURNING *`,
+  );
+  const releaseAfterAbsenceStmt = db.prepare<[string | null, string, number, number, string], Row>(
+    `UPDATE artifact_effects
+      SET state = 'reserved', evidence_kind = 'path_absent',
+          evidence_provider_ref = ?, evidence_path = ?,
+          evidence_blob_sha = NULL, evidence_commit_sha = NULL,
+          evidence_observed_at = ?, updated_at = ?
+      WHERE id = ? AND state IN ('failed', 'uncertain') AND attempts < 3
       RETURNING *`,
   );
   const abandonStmt = db.prepare<[number, string]>(
@@ -398,11 +426,42 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
     return row && toEffect(row);
   }).immediate;
 
+  const releaseAfterAbsence = db.transaction((id: string, evidence: ArtifactEvidence): ArtifactEffect | undefined => {
+    const current = get(id);
+    if (
+      !current
+      || (current.state !== 'failed' && current.state !== 'uncertain')
+      || current.attempts >= 3
+      || evidence.kind !== 'path_absent'
+      || evidence.blobSha !== null
+      || evidence.commitSha !== null
+      || evidence.path !== current.repositoryPath
+      || !activeConnection.get(current.connectionId, current.userId)
+    ) {
+      return undefined;
+    }
+    if (current.namespace === 'attachments') {
+      validateAttachmentCount(occupiedAttachments.get(current.userId, current.connectionId, current.scopeId)?.count ?? 0);
+    }
+    const row = releaseAfterAbsenceStmt.get(evidence.providerRef, evidence.path, evidence.observedAt, now(), id);
+    return row && toEffect(row);
+  }).immediate;
+
   return {
     reserve,
     get,
     findByKey(userId, connectionId, scopeId, operation, requestId) {
       const row = byKey.get(userId, connectionId, scopeId, operation, requestId);
+      return row && toEffect(row);
+    },
+    listUnsettled(connectionId, operation) {
+      const rows = operation === undefined
+        ? unsettledAll.all(connectionId)
+        : unsettledByOp.all(connectionId, operation);
+      return rows.map(toEffect);
+    },
+    findLatestReusableInit(userId, connectionId) {
+      const row = reusableInitStmt.get(userId, connectionId);
       return row && toEffect(row);
     },
     begin(id, providerRef = null) {
@@ -478,6 +537,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
       return row && toEffect(row);
     },
     releaseForRetry,
+    releaseAfterAbsence,
     abandon(id) {
       return abandonStmt.run(now(), id).changes;
     },

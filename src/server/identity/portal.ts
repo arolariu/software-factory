@@ -240,11 +240,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   function ensureArtifactBranch(requester: Requester, connectionId: string) {
     return artifactGitHub.ensureBranch(requester, connectionId, { allowReinitAfterDelete: true });
   }
-  async function recheckArtifactBranch(requester: Requester, connectionId: string) {
-    const current = artifactGitHub.getBranchStatus(requester, connectionId);
-    if (!current || current.state === 'pending' || current.state === 'needs_recovery') {
-      return artifactGitHub.ensureBranch(requester, connectionId);
-    }
+  function recheckArtifactBranch(requester: Requester, connectionId: string) {
     return artifactGitHub.inspectBranch(requester, connectionId);
   }
   const unavailable = () => { throw new ApiFailure('TEMPORARILY_UNAVAILABLE'); };

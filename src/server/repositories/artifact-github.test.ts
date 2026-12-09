@@ -314,6 +314,31 @@ function createFixture(options?: {
       });
     }
 
+    if (path.startsWith('/git/trees/') && method === 'GET') {
+      const tSha = path.slice('/git/trees/'.length);
+      const treeFiles = trees.get(tSha);
+      if (!treeFiles) return json({ message: 'Not Found' }, 404);
+      const topLevel = new Map<string, 'blob' | 'tree'>();
+      for (const filePath of treeFiles.keys()) {
+        const slash = filePath.indexOf('/');
+        if (slash < 0) topLevel.set(filePath, 'blob');
+        else topLevel.set(filePath.slice(0, slash), 'tree');
+      }
+      return json({
+        sha: tSha,
+        truncated: false,
+        tree: [...topLevel.entries()].map(([entryPath, type]) => ({
+          path: entryPath,
+          type,
+          sha: fakeSha(`entry:${tSha}:${entryPath}`),
+        })),
+      });
+    }
+
+    if (path.startsWith('/compare/') && method === 'GET') {
+      return json({ message: 'No common ancestor' }, 404);
+    }
+
     if (path.startsWith('/git/commits/') && method === 'GET') {
       const cSha = path.slice('/git/commits/'.length);
       const custom = hooks.onGetCommit?.(cSha);
@@ -1154,8 +1179,8 @@ describe('artifact-github', () => {
     expect((await f2.service.inspectBranch(alice, 'conn-1')).reasonCode).toBe('FOREIGN_BRANCH_CONTENT');
     f2.refs.delete(branchName);
     expect(await f2.service.inspectBranch(alice, 'conn-1')).toMatchObject({
-      state: 'needs_recovery',
-      reasonCode: 'PROVISIONING_UNCERTAIN',
+      state: 'pending',
+      reasonCode: null,
     });
 
     // Unavailable stays unavailable on 404
@@ -1329,6 +1354,8 @@ describe('artifact-github', () => {
       requestId: 'req-500',
       repositoryPath: 'attachments/77777777-7777-7777-7777-777777777777.png',
     })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    const uncertain500 = f.effects.findByKey('alice', 'conn-1', 'batch-1', 'put_artifact', 'req-500')!;
+    await f.service.abandonEffect(alice, 'conn-1', uncertain500.id);
 
     // Retrying an abandoned effect -> ATTACHMENT_ABANDONED; retrying a failed effect -> ATTACHMENT_CONFLICT
     const failedEffect = f.effects.findByKey('alice', 'conn-1', 'batch-1', 'put_artifact', 'req-429')!;
@@ -2302,7 +2329,7 @@ describe('artifact-github', () => {
     expect(f.requests.slice(reqCountBeforeConfirmedReuse).every((r) => r.method === 'GET')).toBe(true);
 
     // Retry after PROVISIONING_UNCERTAIN (502):
-    // (a) remote branch missing -> throws ATTACHMENT_UNCERTAIN without dispatching writes or raw ArtifactRequestIdReuseError
+    // (a) remote branch proven absent (404) -> reconciles & reuses the original init_branch effect (attempts: 2, no duplicate row)
     const unc = createFixture();
     unc.hooks.onPostRef = () => new Response('bad gateway', { status: 502 });
     expect(await unc.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-retry' })).toMatchObject({
@@ -2313,10 +2340,9 @@ describe('artifact-github', () => {
     expect(uncEff.state).toBe('uncertain');
     unc.clock.now += 30_000;
     unc.hooks.onPostRef = undefined;
-    const reqBeforeUncRetry = unc.requests.length;
-    await expect(unc.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-retry' }))
-      .rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN', existingId: uncEff.id });
-    expect(unc.requests.slice(reqBeforeUncRetry).every((r) => r.method === 'GET')).toBe(true);
+    const retriedAfterAbsence = await unc.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-retry' });
+    expect(retriedAfterAbsence.state).toBe('ready');
+    expect(unc.effects.get(uncEff.id)).toMatchObject({ state: 'confirmed', attempts: 2 });
 
     // (b) remote branch DID materialize with matching manifest -> adopts branch AND confirms uncertain init_branch effect
     const uncAdopted = createFixture();
@@ -2335,11 +2361,16 @@ describe('artifact-github', () => {
     expect(uncAdopted.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-unc-adopt')?.state).toBe('confirmed');
 
     // Abandoned init_branch effect -> ATTACHMENT_ABANDONED without writes
-    await unc.service.abandonEffect(alice, 'conn-1', uncEff.id);
-    const reqBeforeAbandon = unc.requests.length;
-    await expect(unc.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-retry' }))
-      .rejects.toMatchObject({ code: 'ATTACHMENT_ABANDONED', existingId: uncEff.id });
-    expect(unc.requests.slice(reqBeforeAbandon).every((r) => r.method === 'GET')).toBe(true);
+    const aband = createFixture();
+    aband.hooks.onPostRef = () => new Response('bad gateway', { status: 502 });
+    await aband.service.ensureBranch(alice, 'conn-1', { requestId: 'init-aband' });
+    const abandEff = aband.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-aband')!;
+    aband.hooks.onPostRef = undefined;
+    await aband.service.abandonEffect(alice, 'conn-1', abandEff.id);
+    const reqBeforeAbandon = aband.requests.length;
+    await expect(aband.service.ensureBranch(alice, 'conn-1', { requestId: 'init-aband' }))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_ABANDONED', existingId: abandEff.id });
+    expect(aband.requests.slice(reqBeforeAbandon).every((r) => r.method === 'GET')).toBe(true);
 
     // Exhausted retry budget (3 failed attempts) -> ATTACHMENT_CONFLICT without 4th write
     const exhausted = createFixture();
@@ -2560,6 +2591,202 @@ describe('artifact-github', () => {
       state: 'drifted',
       reasonCode: 'EXTERNAL_COMMITS_DETECTED',
       observedHeadSha: otherObserved,
+    });
+  });
+
+  it('PR #109 Thread 1: rejects branches containing .github/workflows or non-orphan ancestry on adoption and drift acknowledgement', async () => {
+    // 1. Adoption rejects a branch with a valid manifest alongside .github/workflows/ci.yml
+    const wf = createFixture();
+    const wfSha = wf.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: wf.validManifestText(),
+      '.github/workflows/ci.yml': 'on: push\njobs: {}',
+    });
+    const adoptedWf = await wf.service.ensureBranch(alice, 'conn-1');
+    expect(adoptedWf).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      observedHeadSha: wfSha,
+      lastFactoryCommitSha: null,
+    });
+
+    // 2. Adoption rejects non-orphan history whose root contains source files (even if HEAD stripped them)
+    const nonOrphan = createFixture();
+    const mainRoot = nonOrphan.seedBranch('main', { 'README.md': '# app', '.github/workflows/ci.yml': 'on: push' });
+    const strippedHead = nonOrphan.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: nonOrphan.validManifestText(),
+    }, [mainRoot]);
+    const adoptedNonOrphan = await nonOrphan.service.ensureBranch(alice, 'conn-1');
+    expect(adoptedNonOrphan).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      observedHeadSha: strippedHead,
+      lastFactoryCommitSha: null,
+    });
+
+    // 3. acknowledgeDrift rejects a drifted commit containing .github/workflows/ci.yml
+    const ackWf = createFixture();
+    const ready = await ackWf.service.ensureBranch(alice, 'conn-1');
+    const c0 = ready.lastFactoryCommitSha!;
+    const badExt = ackWf.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: ackWf.validManifestText(),
+      '.github/workflows/evil.yml': 'on: push',
+    }, [c0]);
+    ackWf.branches.markDrifted('conn-1', {
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: badExt,
+    });
+    await expect(ackWf.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'ARTIFACT_BRANCH_DRIFTED',
+    });
+    expect(ackWf.branches.get('conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      lastFactoryCommitSha: c0,
+      observedHeadSha: badExt,
+    });
+  });
+
+  it('PR #109 Thread 2: reconciles original init_branch effect on Recheck and reuses it on Initialize', async () => {
+    // Case A: uncertain POST /git/refs that actually landed -> Recheck confirms original init_branch effect
+    const landed = createFixture();
+    let createdRefSha: string | null = null;
+    landed.hooks.onPostRef = (body) => {
+      createdRefSha = String(body['sha']);
+      landed.refs.set(branchName, createdRefSha);
+      return new Response('gateway timeout', { status: 504 });
+    };
+    const uncertainStatus = await landed.service.ensureBranch(alice, 'conn-1');
+    expect(uncertainStatus).toMatchObject({ state: 'needs_recovery', reasonCode: 'PROVISIONING_UNCERTAIN' });
+    const unsettledBefore = landed.effects.listUnsettled('conn-1', 'init_branch');
+    expect(unsettledBefore).toHaveLength(1);
+    const originalInitId = unsettledBefore[0]!.id;
+    landed.hooks.onPostRef = undefined;
+
+    const rechecked = await landed.service.inspectBranch(alice, 'conn-1');
+    expect(rechecked).toMatchObject({ state: 'ready', lastFactoryCommitSha: createdRefSha });
+    expect(landed.effects.get(originalInitId)).toMatchObject({
+      state: 'confirmed',
+      commitSha: createdRefSha,
+    });
+    expect(landed.effects.listUnsettled('conn-1', 'init_branch')).toHaveLength(0);
+
+    // Case B: uncertain POST /git/refs that did NOT land -> Recheck releases original effect without writing,
+    // and Initialize reuses that exact init_branch effect rather than creating a fresh one.
+    const missed = createFixture();
+    missed.hooks.onPostRef = () => new Response('gateway timeout', { status: 504 });
+    expect(await missed.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'needs_recovery',
+      reasonCode: 'PROVISIONING_UNCERTAIN',
+    });
+    const [missedInit] = missed.effects.listUnsettled('conn-1', 'init_branch');
+    expect(missedInit).toBeDefined();
+    missed.hooks.onPostRef = undefined;
+
+    const postsBeforeRecheck = missed.requests.filter((r) => r.method === 'POST').length;
+    const afterRecheck = await missed.service.inspectBranch(alice, 'conn-1');
+    expect(afterRecheck).toMatchObject({ state: 'pending', reasonCode: null });
+    expect(missed.requests.filter((r) => r.method === 'POST')).toHaveLength(postsBeforeRecheck);
+    expect(missed.effects.get(missedInit!.id)).toMatchObject({ state: 'reserved', attempts: 1 });
+
+    const afterInit = await missed.service.ensureBranch(alice, 'conn-1', { allowReinitAfterDelete: true });
+    expect(afterInit.state).toBe('ready');
+    expect(missed.effects.get(missedInit!.id)).toMatchObject({ state: 'confirmed', attempts: 2 });
+    const allInits = missed.db.prepare("SELECT id FROM artifact_effects WHERE connection_id='conn-1' AND operation='init_branch'").all();
+    expect(allInits).toHaveLength(1);
+  });
+
+  it('PR #109 Thread 4: blocks new putArtifact writes while a prior ref write is unsettled (including after restart) and reconciles first', async () => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+
+    // First upload times out on PATCH /git/refs without landing on GitHub -> effect stays uncertain
+    f.hooks.onPatchRef = () => new Response('timeout', { status: 504 });
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-race',
+      namespace: 'attachments',
+      requestId: 'req-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'first.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'First',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    const firstEff = f.effects.findByKey('alice', 'conn-1', 'batch-race', 'put_artifact', 'req-1')!;
+    expect(firstEff.state).toBe('uncertain');
+    f.hooks.onPatchRef = undefined;
+
+    // Simulate restart recovery and verify a second upload is BLOCKED instead of racing a sibling commit
+    f.effects.recoverInterrupted();
+    const patchesBefore = f.requests.filter((r) => r.method === 'PATCH').length;
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-race',
+      namespace: 'attachments',
+      requestId: 'req-2',
+      repositoryPath: 'attachments/22222222-2222-2222-2222-222222222222.png',
+      displayName: 'second.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Second',
+    })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY', existingId: firstEff.id });
+    expect(f.requests.filter((r) => r.method === 'PATCH')).toHaveLength(patchesBefore);
+
+    // If the prior write actually landed on GitHub, the next upload reconciles it first and chains cleanly on its commit
+    const landed = createFixture();
+    await landed.service.ensureBranch(alice, 'conn-1');
+    let firstCommitSha = '';
+    landed.hooks.onPatchRef = (branch, body) => {
+      firstCommitSha = String(body['sha']);
+      landed.refs.set(branch, firstCommitSha);
+      return new Response('timeout', { status: 504 });
+    };
+    await expect(landed.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-chain',
+      namespace: 'attachments',
+      requestId: 'req-1',
+      repositoryPath: 'attachments/33333333-3333-3333-3333-333333333333.png',
+      displayName: 'first.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'First',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    landed.hooks.onPatchRef = undefined;
+
+    const second = await landed.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-chain',
+      namespace: 'attachments',
+      requestId: 'req-2',
+      repositoryPath: 'attachments/44444444-4444-4444-4444-444444444444.png',
+      displayName: 'second.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Second',
+    });
+    expect(second.effect.state).toBe('confirmed');
+    const firstReconciled = landed.effects.findByKey('alice', 'conn-1', 'batch-chain', 'put_artifact', 'req-1')!;
+    expect(firstReconciled).toMatchObject({ state: 'confirmed', commitSha: firstCommitSha });
+    const secondCommit = landed.commits.get(second.effect.commitSha!)!;
+    expect(secondCommit.parents).toEqual([firstCommitSha]);
+  });
+
+  it('PR #109 Thread 7: Initialize on unavailable branch compares remote head against lastFactoryCommitSha and preserves drift', async () => {
+    const f = createFixture();
+    const ready = await f.service.ensureBranch(alice, 'conn-1');
+    const c0 = ready.lastFactoryCommitSha!;
+
+    // Permissions temporarily blocked -> branch marked unavailable (retaining lastFactoryCommitSha = c0)
+    f.branches.markUnavailable('conn-1', 'MISSING_WRITE_PERMISSION');
+    // External commit lands on GitHub with valid manifest
+    const c1 = f.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+      'attachments/ext.png': samplePng,
+    }, [c0]);
+
+    const afterInit = await f.service.ensureBranch(alice, 'conn-1', { allowReinitAfterDelete: true });
+    expect(afterInit).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      lastFactoryCommitSha: c0,
+      observedHeadSha: c1,
     });
   });
 });

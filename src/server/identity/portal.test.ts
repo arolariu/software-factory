@@ -1066,6 +1066,15 @@ it('uploads, previews and publishes a receipt through the private repository bou
         }
         return new Response('', { status: 404 });
       }
+      if (request.pathname === `/repos/me/disposable/git/commits/${baseCommit}` && method === 'GET') {
+        return Response.json({ sha: baseCommit, tree: { sha: 'b'.repeat(40) }, parents: [] });
+      }
+      if (request.pathname === `/repos/me/disposable/git/trees/${'b'.repeat(40)}` && method === 'GET') {
+        return Response.json({
+          sha: 'b'.repeat(40), truncated: false,
+          tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }],
+        });
+      }
       if (request.pathname === `/repos/me/disposable/git/blobs/${manifestBlobSha}`) {
         return Response.json({ sha: manifestBlobSha, size: manifestBytes.length, encoding: 'base64', content: manifestBytes.toString('base64') });
       }
@@ -1789,6 +1798,21 @@ it('serves artifact branch lifecycle routes (get, initialize, recheck, acknowled
         headSha = commit1;
         return Response.json({ object: { sha: headSha } }, { status: 201 });
       }
+      if (url.pathname.startsWith('/repos/me/disposable/git/commits/') && method === 'GET') {
+        const cSha = url.pathname.slice('/repos/me/disposable/git/commits/'.length);
+        return Response.json({
+          sha: cSha,
+          tree: { sha: '3'.repeat(40) },
+          parents: cSha === commit2 ? [{ sha: commit1 }] : [],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${'3'.repeat(40)}` && method === 'GET') {
+        return Response.json({
+          sha: '3'.repeat(40),
+          truncated: false,
+          tree: manifestBlobSha ? [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] : [],
+        });
+      }
       if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET' && manifestBlobSha) {
         return Response.json({ type: 'file', sha: manifestBlobSha });
       }
@@ -1800,12 +1824,24 @@ it('serves artifact branch lifecycle routes (get, initialize, recheck, acknowled
       return new Response('', { status: 404 });
     });
 
-    // Recheck on missing row invokes ensureBranch and provisions the orphan branch.
-    const rechecked = await server.inject({
+    // Recheck on missing branch is read-only (does not create a remote branch); Initialize provisions it.
+    const recheckedMissing = await server.inject({
       method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/recheck`, headers,
     });
-    expect(rechecked.statusCode).toBe(200);
-    expect(rechecked.json()).toMatchObject({
+    expect(recheckedMissing.statusCode).toBe(200);
+    expect(recheckedMissing.json()).toMatchObject({
+      connectionId: connection.id,
+      branchName: 'software-factory-artifacts-alice',
+      state: 'pending',
+      lastFactoryCommitSha: null,
+    });
+    expect(headSha).toBeNull();
+
+    const initialized = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/initialize`, headers,
+    });
+    expect(initialized.statusCode).toBe(200);
+    expect(initialized.json()).toMatchObject({
       connectionId: connection.id,
       branchName: 'software-factory-artifacts-alice',
       state: 'ready',
