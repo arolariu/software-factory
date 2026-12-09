@@ -219,4 +219,13 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
     'github.pull', 'github.closingIssueNumbers', 'github.pullFiles', 'tasks.task', 'github.fileAt', 'github.compare',
     'github.markReadyForReview', 'github.branch', 'github.fileForScan', 'github.compareAncestry',
   ]));
+
+  // Covers remaining fake-port edge queries: absent/pending copilot reviews, merge SHA guard, requesterComments, and findIssueByMarker.
+  await expect(github.findIssueByMarker('missing-marker', 0, 'nobody')).resolves.toBeNull();
+  await expect(github.requesterComments(43, 'nobody')).resolves.toEqual([]);
+  await expect(github.observeCopilotReview({ pullNumber: 43, headSha: next, providerRef: 'pending' }))
+    .resolves.toEqual({ status: 'pending', headSha: next, providerRef: 'pending' });
+  await expect(github.observeCopilotReview({ pullNumber: 43, headSha: next, providerRef: null }))
+    .resolves.toEqual({ status: 'absent', headSha: next, providerRef: null });
+  await expect(github.mergePull(43, { method: 'squash', sha: 'wrong-sha' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
 });

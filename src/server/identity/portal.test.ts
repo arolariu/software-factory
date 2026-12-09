@@ -1047,6 +1047,9 @@ it('verifies multi-provider connections, enforces host guards on task options an
     // taskOptions rejects non-github.com hosts and unverified github.com grants
     expect((await server.inject({ url: `/api/connections/${gheConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
     expect((await server.inject({ url: `/api/connections/${adoConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    expect((await server.inject({ url: `/api/connections/${adoConn.id}/issue-create-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    transport.mockResolvedValueOnce(Response.json([{ name: 'ghe-label' }]));
+    expect((await server.inject({ url: `/api/connections/${gheConn.id}/issue-create-options`, headers })).json()).toEqual({ labels: ['ghe-label'], hasMore: false });
     data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(ghConn.id);
     expect((await server.inject({ url: `/api/connections/${ghConn.id}/task-options`, headers })).json().code).toBe('ACCESS_UNVERIFIED');
 

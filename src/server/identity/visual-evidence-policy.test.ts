@@ -558,8 +558,9 @@ it('appends a valid Before and after bonus section only for frontend items witho
   const custom = '## Summary\nAdd toggle.\n\n## Before and after\nOwner notes only.';
   expect(appendVisualEvidenceBonus({ title: 'Add dark mode toggle', body: custom, labels: ['frontend'] })).toBe(custom);
 
-  // Non-frontend items stay untouched (including undefined body).
+  // Non-frontend items stay untouched (including undefined body and undefined labels).
   expect(appendVisualEvidenceBonus({ title: 'Fix cursor pagination', labels: ['backend'] })).toBeUndefined();
+  expect(appendVisualEvidenceBonus({ title: 'Fix cursor pagination' })).toBeUndefined();
   expect(appendVisualEvidenceBonus({
     title: 'Fix cursor pagination', body: '## Summary\nBackend only.', labels: ['backend'],
   })).toBe('## Summary\nBackend only.');

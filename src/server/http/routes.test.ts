@@ -1142,27 +1142,53 @@ it('propagates request abort and ignores post-response close on draft requests',
 it('propagates aborted field-draft requests into the repository port', async () => {
   const f = fixtures();
   let raw: import('node:http').IncomingMessage | undefined;
+  let mode: 'pre-aborted' | 'abort' | 'close-ended' = 'pre-aborted';
+  let capturedSignal: AbortSignal | undefined;
   const draftIssueField = vi.fn(async (
     _req: { id: string }, _id: string, _input: ApiDto<'draftIssueField'>, signal?: AbortSignal,
   ) => {
-    raw!.emit('aborted');
-    expect(signal?.aborted).toBe(true);
-    throw signal!.reason;
+    capturedSignal = signal;
+    if (mode === 'abort') {
+      raw!.emit('aborted');
+      expect(signal?.aborted).toBe(true);
+      throw signal!.reason;
+    }
+    return { field: 'title' as const, value: 'Still ok' };
   });
   const localApp = Fastify({ logger: false });
-  localApp.addHook('preHandler', async (request) => { raw = request.raw; });
+  localApp.addHook('preHandler', async (request) => {
+    raw = request.raw;
+    if (mode === 'pre-aborted') Object.defineProperty(request.raw, 'aborted', { value: true, configurable: true });
+  });
   registerPortalRoutes(localApp, {
     modules: { ...f, repositories: { ...f.repositories, draftIssueField } },
     publicOrigin: origin,
   });
   try {
+    const preAborted = await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft-field', headers,
+      payload: { field: 'title', title: 'Existing', body: 'Current body' },
+    });
+    expect(preAborted.statusCode).not.toBe(200);
+    expect(draftIssueField).not.toHaveBeenCalled();
+
+    mode = 'abort';
     const response = await localApp.inject({
       method: 'POST', url: '/api/connections/c/issues/draft-field', headers,
       payload: { field: 'title', title: 'Existing', body: 'Current body' },
     });
     expect(response.statusCode).toBe(409);
     expect(response.json()).toMatchObject({ code: 'DRAFT_CANCELLED' });
-    expect(draftIssueField).toHaveBeenCalledTimes(1);
+
+    mode = 'close-ended';
+    const address = await localApp.listen({ host: '127.0.0.1', port: 0 });
+    const res = await fetch(`${address}/api/connections/c/issues/draft-field`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ field: 'title', title: 'Existing', body: 'Current body' }),
+    });
+    expect(res.status).toBe(200);
+    expect(capturedSignal?.aborted).toBe(false);
   } finally {
     await localApp.close();
   }
