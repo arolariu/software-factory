@@ -20,42 +20,80 @@ function fixture() {
       VALUES ('grant','owner','identity','github.com','portal','binding','vault-ref');
   `);
   const audit = () => db.prepare<[], { actor: string; action: string }>('SELECT actor,action FROM management_audit ORDER BY id').all();
-  return { audit, settings: createManagementSettings(db, 'factory-client') };
+  return { db, audit, settings: createManagementSettings(db, 'factory-client') };
 }
 
-it('defaults team runs to every work mode', () => {
+it('defaults team runs to every work mode and visual evidence off', () => {
   const { settings } = fixture();
-  expect(settings.teamRuns()).toEqual({ mode: 'all' });
+  expect(settings.teamRuns()).toEqual({ mode: 'all', visualEvidenceEnabled: false });
   expect(settings.read(owner)).toEqual({
-    version: 0, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'all',
+    version: 0, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'all', visualEvidenceEnabled: false,
   });
 });
 
 it('saves the mode and audits the change', () => {
   const { settings, audit } = fixture();
   expect(settings.update(owner, { version: 0, repositoryEnabled: true, teamRuns: 'factory_managed' })).toEqual({
-    version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed',
+    version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed', visualEvidenceEnabled: false,
   });
-  expect(settings.teamRuns()).toEqual({ mode: 'factory_managed' });
+  expect(settings.teamRuns()).toEqual({ mode: 'factory_managed', visualEvidenceEnabled: false });
   settings.update(owner, { version: 1, repositoryEnabled: true, teamRuns: 'off' });
-  expect(settings.teamRuns()).toEqual({ mode: 'off' });
+  expect(settings.teamRuns()).toEqual({ mode: 'off', visualEvidenceEnabled: false });
   expect(audit()).toEqual([
     { actor: 'owner', action: 'REPOSITORY_POLICY_UPDATED' }, { actor: 'owner', action: 'TEAM_RUNS_UPDATED' },
     { actor: 'owner', action: 'REPOSITORY_POLICY_UPDATED' }, { actor: 'owner', action: 'TEAM_RUNS_UPDATED' },
   ]);
 });
 
-it('keeps team runs when an update omits them', () => {
+it('keeps team runs and visual evidence when an update omits them', () => {
   const { settings, audit } = fixture();
-  expect(settings.update(owner, { version: 0, repositoryEnabled: false })).toMatchObject({ version: 1, teamRuns: 'all' });
-  settings.update(owner, { version: 1, repositoryEnabled: false, teamRuns: 'factory_managed' });
-  expect(settings.update(owner, { version: 2, repositoryEnabled: true })).toMatchObject({
-    version: 3, repositoryEnabled: true, teamRuns: 'factory_managed',
+  expect(settings.update(owner, { version: 0, repositoryEnabled: false })).toMatchObject({
+    version: 1, teamRuns: 'all', visualEvidenceEnabled: false,
   });
-  expect(settings.teamRuns()).toEqual({ mode: 'factory_managed' });
+  settings.update(owner, { version: 1, repositoryEnabled: false, teamRuns: 'factory_managed', visualEvidenceEnabled: true });
+  expect(settings.update(owner, { version: 2, repositoryEnabled: true })).toMatchObject({
+    version: 3, repositoryEnabled: true, teamRuns: 'factory_managed', visualEvidenceEnabled: true,
+  });
+  expect(settings.teamRuns()).toEqual({ mode: 'factory_managed', visualEvidenceEnabled: true });
   expect(audit().map(({ action }) => action)).toEqual([
-    'REPOSITORY_POLICY_UPDATED', 'REPOSITORY_POLICY_UPDATED', 'TEAM_RUNS_UPDATED', 'REPOSITORY_POLICY_UPDATED',
+    'REPOSITORY_POLICY_UPDATED', 'REPOSITORY_POLICY_UPDATED', 'TEAM_RUNS_UPDATED', 'VISUAL_EVIDENCE_UPDATED',
+    'REPOSITORY_POLICY_UPDATED',
   ]);
+});
+
+it('toggles visual evidence and immediately reschedules held VISUAL_EVIDENCE_INVALID runs when turned off', () => {
+  const { db, settings, audit } = fixture();
+  db.exec(`
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo-1','github','github.com','100','org','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn-1','repo-1','owner','identity',1);
+    INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+      repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+      parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+      state,attention_code,next_poll_at,created_at,updated_at)
+    VALUES
+      ('run-visual','owner','conn-1','repo-1','identity',1,'copilot-1','org','repo','100','main','owner','42','1',1,
+        'UI','https://github.com/org/repo/issues/1','github_managed','gpt-5','gpt-5','gpt-5',0,'needs_attention',
+        'VISUAL_EVIDENCE_INVALID',9999999999999,1,1),
+      ('run-other','owner','conn-1','repo-1','identity',1,'copilot-1','org','repo','100','main','owner','42','2',2,
+        'API','https://github.com/org/repo/issues/2','github_managed','gpt-5','gpt-5','gpt-5',0,'needs_attention',
+        'PIECES_BLOCKED',9999999999999,1,1);
+  `);
+  expect(settings.update(owner, { version: 0, repositoryEnabled: true, visualEvidenceEnabled: true })).toMatchObject({
+    version: 1, visualEvidenceEnabled: true,
+  });
+  // Turning it on leaves existing next_poll_at values untouched.
+  expect(db.prepare("SELECT next_poll_at FROM runs WHERE id='run-visual'").get()).toEqual({ next_poll_at: 9999999999999 });
+
+  const beforeDisable = Date.now();
+  expect(settings.update(owner, { version: 1, repositoryEnabled: true, visualEvidenceEnabled: false })).toMatchObject({
+    version: 2, visualEvidenceEnabled: false,
+  });
+  const visualPoll = (db.prepare("SELECT next_poll_at FROM runs WHERE id='run-visual'").get() as { next_poll_at: number }).next_poll_at;
+  expect(visualPoll).toBeGreaterThanOrEqual(beforeDisable);
+  expect(visualPoll).toBeLessThan(9999999999999);
+  expect(db.prepare("SELECT next_poll_at FROM runs WHERE id='run-other'").get()).toEqual({ next_poll_at: 9999999999999 });
+  expect(audit().filter(({ action }) => action === 'VISUAL_EVIDENCE_UPDATED')).toHaveLength(2);
 });
 
 it('rejects a stale version with SETTINGS_CHANGED', () => {

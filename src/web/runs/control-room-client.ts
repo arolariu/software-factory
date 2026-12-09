@@ -10,6 +10,7 @@ export type ControlRoomRun = RunsOverview['runs'][number];
 export type PendingItem = ControlRoomRun['pendingItems'][number];
 export type RunStage = ControlRoomRun['stage'];
 export type RunDetail = ApiDto<'runDetail'>;
+type PullRequestRow = NonNullable<ApiDto<'pullRequests'>['items']>[number];
 
 export const timeRanges: readonly { id: TimeRange; label: string }[] = analyticsTimeWindows;
 
@@ -22,6 +23,34 @@ export function readRunsOverview(range: TimeRange, signal: AbortSignal, repoId: 
   const params = new URLSearchParams({ range });
   if (repoId) params.set('repoId', repoId);
   return readPortal<RunsOverview>(`/api/runs?${params}`, signal);
+}
+
+function normalizedPullUrl(value: string): string {
+  try {
+    const parsed = new URL(value);
+    parsed.hash = '';
+    parsed.hostname = parsed.hostname.toLowerCase();
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return value.replace(/\/+$/, '');
+  }
+}
+
+export function resolvePullRequestRun(
+  connectionId: string,
+  pull: Pick<PullRequestRow, 'key' | 'url'>,
+  runs: readonly ControlRoomRun[],
+): ControlRoomRun | null {
+  const scoped = runs.filter((run) => run.connectionId === connectionId && run.pull !== null);
+  const pullUrl = normalizedPullUrl(pull.url);
+  const matches = scoped.filter((run) =>
+    normalizedPullUrl(run.pull!.url) === pullUrl || String(run.pull!.number) === pull.key
+  );
+  return matches.toSorted((left, right) =>
+    right.createdAt.localeCompare(left.createdAt) ||
+    right.updatedAt.localeCompare(left.updatedAt) ||
+    right.runId.localeCompare(left.runId)
+  )[0] ?? null;
 }
 
 export const pipelineStages: readonly { id: Exclude<RunStage, 'held' | 'done'>; label: string }[] = [

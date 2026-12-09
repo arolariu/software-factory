@@ -135,9 +135,14 @@
     );
   }
 
-  function runCommand(action: 'retry_planning' | 'recheck') {
-    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal),
-      action === 'retry_planning' ? 'Retrying planning.' : 'Rechecking GitHub status.');
+  const runCommandNotice = {
+    retry_planning: 'Retrying planning.',
+    recheck: 'Rechecking GitHub status.',
+    retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
+  } as const;
+
+  function runCommand(action: keyof typeof runCommandNotice) {
+    void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, loader.signal), runCommandNotice[action]);
   }
 
   function retryConflicts(guidance: string, accepted: () => void) {
@@ -310,6 +315,12 @@
           Open issue
           <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
         </a>
+        {#if detail.pull}
+          <a class="control-link" href={detail.pull.url} target="_blank" rel="noopener noreferrer">
+            Open PR
+            <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
+          </a>
+        {/if}
         <button type="button" onclick={checkGitHubNow} disabled={busy}>Check GitHub status</button>
         {#if detail.actions.stop.available}
           <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
@@ -509,6 +520,9 @@
                 {:else if item.type === 'retry_planning' && detail.actions.retryPlanning.available}
                   <button type="button" onclick={() => runCommand('retry_planning')} disabled={busy}>Retry planning</button>
                 {:else if item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
+                  {#if item.id === 'visual-evidence' && detail.actions.retryVisualEvidence?.available}
+                    <button type="button" class="primary" onclick={() => runCommand('retry_visual_evidence')} disabled={busy}>Retry with Copilot</button>
+                  {/if}
                   <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
                 {:else if item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
@@ -519,7 +533,7 @@
                   <a class="control-link" href="/settings/factory">Open Settings</a>
                 {:else if item.type === 'reconnect'}
                   <a class="control-link" href="/settings/repository">Reconnect</a>
-                {:else if item.type === 'pull_closed' && detail.actions.stop.available}
+                {:else if (item.type === 'pull_closed' || item.type === 'plan_incompatible') && detail.actions.stop.available}
                   <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
                 {/if}
               </div>
@@ -1070,7 +1084,7 @@
   .pending-body { display: grid; gap: var(--space-1); min-inline-size: 0; flex: 1 1 300px; }
   .pending-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-label); }
   .pending-copy { margin: 0; color: var(--ink); }
-  .pending-action { flex: none; }
+  .pending-action { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-2); }
 
   .tabs-bar { display: flex; flex-wrap: wrap; gap: var(--space-1); border-block-end: 1px solid var(--line); }
   .tabs-bar button {

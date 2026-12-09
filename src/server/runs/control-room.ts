@@ -302,6 +302,32 @@ export function runPendingItems(
       actionLabel: 'Stop run',
       externalUrl: null,
     });
+  } else if (run.state === 'needs_attention' && code === 'PLAN_INCOMPATIBLE') {
+    items.push({
+      id: 'plan-incompatible',
+      kind: 'action',
+      type: 'plan_incompatible',
+      label: 'Incompatible plan schema',
+      detail: run.attentionNote ?? 'Stop this run and start a new run to replan.',
+      pieceId: null,
+      pieceOrdinal: null,
+      since: iso(run.updatedAt),
+      actionLabel: 'Stop run',
+      externalUrl: null,
+    });
+  } else if (run.state === 'needs_attention' && code === 'VISUAL_EVIDENCE_INVALID') {
+    items.push({
+      id: 'visual-evidence',
+      kind: 'action',
+      type: 'recheck',
+      label: 'Visual evidence needed',
+      detail: run.attentionNote ?? 'Add before and after screenshots to the pull request, then recheck.',
+      pieceId: null,
+      pieceOrdinal: null,
+      since: iso(run.updatedAt),
+      actionLabel: 'Recheck',
+      externalUrl: null,
+    });
   } else if (run.state === 'needs_attention' &&
     (code?.startsWith('CONFLICT_') === true || (code === 'PULL_HEAD_INVALID' && run.pull !== null))) {
     items.push({

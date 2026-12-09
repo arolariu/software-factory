@@ -181,7 +181,10 @@ it('approving a GitHub-managed plan starts its pieces without filing', () => {
 it('requests changes on the planner that wrote the plan', () => {
   const { store, commands } = fixture();
   const { runId, planner } = awaiting(store);
-  commands.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'request_changes', feedback: 'Split the docs' });
+  expect(() => commands.decide(alice, runId, {
+    requestId: 'decision-blank', revision: 1, decision: 'request_changes', feedback: '   \n\t  ',
+  })).toThrow('INVALID_REQUEST');
+  commands.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'request_changes', feedback: '  Split the docs  ' });
   expect(store.run(runId)).toMatchObject({ state: 'planning', pendingFeedback: 'Split the docs' });
   expect(store.revisions(runId)).toMatchObject([{ decision: 'request_changes', feedback: 'Split the docs' }]);
   expect(store.activeSession(runId, 'planner', null)?.id).toBe(planner.id);
@@ -713,4 +716,38 @@ it('records retry guidance when provided and skips a piece while abandoning its 
   expect(effects.find(runId, 'post_comment', 'comment:p1:1')?.state).toBe('failed');
   expect(effects.find(runId, 'assign_copilot', 'assign:p2:1')?.state).toBe('uncertain');
   expect(store.activity(runId, 10).some((row) => row.label === 'Piece 1 skipped')).toBe(true);
+});
+
+it('reserves the next visual-evidence retry subject idempotently and rejects concurrent or uncertain attempts', () => {
+  const { store, effects, commands } = fixture();
+  const runId = store.createRun({ ...newRun(42), workMode: 'github_managed' });
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.transition(runId, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  const prior = effects.reserve({
+    runId, pieceId: null, kind: 'post_comment', subject: 'mention:visual-evidence:43:1', generation: 1,
+  });
+  effects.begin(prior.id);
+  effects.confirm(prior.id, 'IC_1');
+
+  const first = commands.act(alice, runId, { requestId: 've-retry-1', action: 'retry_visual_evidence' });
+  expect(commands.act(alice, runId, { requestId: 've-retry-1', action: 'retry_visual_evidence' })).toEqual(first);
+  const active = store.activeSession(runId, 'resolver', null);
+  expect(active).toMatchObject({ pendingTurnId: 'mention:visual-evidence:43:2', headSha: 'head-1', model: 'auto' });
+  expect(() => commands.act(alice, runId, { requestId: 've-retry-2', action: 'retry_visual_evidence' })).toThrow('PIECE_BUSY');
+
+  // Once the session ends and an uncertain visual-evidence effect exists, retry is blocked until settled.
+  store.updateSession(active!.id, { active: false, pendingTurnId: null });
+  const uncertainEff = effects.reserve({
+    runId, pieceId: null, kind: 'post_comment', subject: 'mention:visual-evidence:43:2', generation: 1,
+  });
+  effects.begin(uncertainEff.id);
+  effects.uncertain(uncertainEff.id, 'PROVIDER_ERROR');
+  expect(() => commands.act(alice, runId, { requestId: 've-retry-3', action: 'retry_visual_evidence' })).toThrow('ACTION_UNAVAILABLE');
+
+  // After failing/settling that effect, a new retry reserves :3.
+  effects.abandon(uncertainEff.id, 'PROVIDER_ERROR');
+  commands.act(alice, runId, { requestId: 've-retry-4', action: 'retry_visual_evidence' });
+  expect(store.activeSession(runId, 'resolver', null)?.pendingTurnId).toBe('mention:visual-evidence:43:3');
 });

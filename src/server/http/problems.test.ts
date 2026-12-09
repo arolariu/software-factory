@@ -33,3 +33,10 @@ it('returns the existing ID only when a failure has one', async () => {
   expect(taken.json()).toMatchObject({ code: 'SKILL_NAME_TAKEN', existingId: 'skill-1' });
   expect((await problemFor(new ApiFailure('SKILL_NAME_TAKEN'))).json()).not.toHaveProperty('existingId');
 });
+
+it('marks recorded effect failures without marking ordinary problems', async () => {
+  const failed = new ApiFailure('RATE_LIMITED');
+  failed.effectFailed = true;
+  expect((await problemFor(failed)).headers['x-effect-state']).toBe('failed');
+  expect((await problemFor(new ApiFailure('RATE_LIMITED'))).headers['x-effect-state']).toBeUndefined();
+});

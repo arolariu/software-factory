@@ -2,8 +2,9 @@ import { expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
-  buildDraftPrompt, createSdkWorkItemDrafter, createWorkItemDrafter, draftWorkItemWithClient, parseDraftResponse,
-  type DraftContext, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter,
+  buildDraftPrompt, buildFieldDraftPrompt, createSdkWorkItemDrafter, createWorkItemDrafter,
+  createWorkItemFieldDrafter, draftWorkItemFieldWithClient, draftWorkItemWithClient, parseDraftResponse, parseFieldDraftResponse,
+  type DraftContext, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter, type WorkItemFieldDrafter,
 } from './work-item-draft.js';
 import { withCopilotRuntime } from './copilot-runtime.js';
 
@@ -55,6 +56,43 @@ it('builds a structured prompt that fences repository context, available labels,
     input: { prompt: 'quick task' },
   });
   expect(noIssues).not.toContain('Recent open issues');
+});
+
+it('builds a focused field prompt with only minimal fenced context', () => {
+  const prompt = buildFieldDraftPrompt({
+    repoName: 'org/repo', field: 'labels', prompt: 'Emphasize UI work',
+    title: 'Add settings control', body: 'Current description', labels: ['bug'], assignees: [],
+    choices: { labels: ['bug', 'frontend'] },
+  });
+  expect(prompt).toContain('Generate only the labels field');
+  expect(prompt).toContain('<untrusted-data source="field-generation-input">');
+  expect(prompt).toContain('"choices"');
+  expect(prompt).toContain('"bug"');
+  expect(prompt).not.toContain('Recent open issues');
+  expect(prompt).not.toContain('repository-documents');
+  expect(prompt).not.toContain('Generate a complete, well-structured work item');
+});
+
+it('strictly parses one generated field and only server-declared choices', () => {
+  const base = {
+    repoName: 'org/repo', field: 'labels' as const, title: 'Title', body: 'Body',
+    labels: ['bug'], assignees: [], choices: { labels: ['bug', 'frontend'] },
+  };
+  expect(parseFieldDraftResponse('```json\n{"field":"labels","value":["Frontend","bug"]}\n```', base))
+    .toEqual({ ok: true, draft: { field: 'labels', value: ['frontend', 'bug'] } });
+  expect(parseFieldDraftResponse('{"field":"labels","value":["invented"]}', base))
+    .toMatchObject({ ok: false, problem: 'UNKNOWN_LABEL' });
+  expect(parseFieldDraftResponse(JSON.stringify({ field: 'labels', value: Array(101).fill('bug') }), base))
+    .toMatchObject({ ok: false, problem: 'TOO_MANY_VALUES' });
+  expect(parseFieldDraftResponse('x'.repeat(100_001), base)).toMatchObject({
+    ok: false, problem: 'RESPONSE_TOO_LARGE',
+  });
+  expect(parseFieldDraftResponse('{"field":"title","value":"Wrong"}', base)).toMatchObject({
+    ok: false, problem: 'INVALID_TYPE',
+  });
+  expect(parseFieldDraftResponse('{"field":"assignees","value":["unknown"]}', {
+    ...base, field: 'assignees', choices: { assignees: [{ id: 'u1', displayName: 'Alice' }] },
+  })).toMatchObject({ ok: false, problem: 'INVALID_TYPE' });
 });
 
 it('fences selected repository documents as reference data without allowing closing tags to escape', () => {
@@ -191,6 +229,108 @@ it('accepts a frontend draft on the first turn even when the model omits Before 
   expect(sendAndWait).toHaveBeenCalledTimes(1);
 });
 
+it('generates exactly one field in one tool-less turn and leaves sibling fields untouched', async () => {
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>().mockResolvedValue({
+    data: { content: '```json\n{"field":"title","value":"Add a focused settings control for @team"}\n```' },
+  });
+  const disconnect = vi.fn(async () => undefined);
+  let config: Parameters<OfflineDraftClient['createSession']>[0] | undefined;
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async (value) => {
+      config = value;
+      return { sendAndWait, disconnect };
+    },
+  };
+  const result = await draftWorkItemFieldWithClient(client, {
+    repoName: 'org/repo', field: 'title', prompt: 'Make it concise',
+    title: 'Old title', body: 'Unchanged body', labels: ['bug'], assignees: ['u1'],
+  });
+  expect(result).toEqual({
+    field: 'title', value: 'Add a focused settings control for @\u200bteam',
+  });
+  expect(config?.availableTools).toEqual([]);
+  expect(sendAndWait).toHaveBeenCalledTimes(1);
+  expect(sendAndWait.mock.calls[0]?.[0].prompt).not.toContain('repository-documents');
+  expect(disconnect).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['invalid', { data: { content: 'not json' } }, 'invalid_response'],
+  ['provider', { data: { content: '' } }, 'invalid_response'],
+])('classifies a field draft %s failure without retrying', async (_name, reply, category) => {
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>().mockResolvedValue(reply);
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
+  };
+  await expect(draftWorkItemFieldWithClient(client, {
+    repoName: 'org/repo', field: 'description', title: 'Title', body: 'Body', labels: [], assignees: [],
+  })).rejects.toMatchObject({ category });
+  expect(sendAndWait).toHaveBeenCalledTimes(1);
+});
+
+it('propagates field draft cancellation without starting another turn', async () => {
+  const turn = Promise.withResolvers<{ data: { content: string } }>();
+  const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(() => turn.promise);
+  const client: OfflineDraftClient = {
+    start: async () => undefined,
+    forceStop: async () => undefined,
+    getAuthStatus: async () => ({ isAuthenticated: true, authType: 'token' }),
+    listModels: async () => [],
+    createSession: async () => ({ sendAndWait, disconnect: async () => undefined }),
+  };
+  const controller = new AbortController();
+  const result = draftWorkItemFieldWithClient(client, {
+    repoName: 'org/repo', field: 'title', title: 'Old', body: 'Body', labels: [], assignees: [],
+  }, controller.signal);
+  await vi.waitFor(() => expect(sendAndWait).toHaveBeenCalledTimes(1));
+  controller.abort();
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+  expect(sendAndWait).toHaveBeenCalledTimes(1);
+});
+
+it('classifies transient field failures and releases the slot for a retry', async () => {
+  const draft = vi.fn<WorkItemFieldDrafter>()
+    .mockRejectedValueOnce(Object.assign(new Error('network failed'), { category: 'network' }))
+    .mockResolvedValueOnce({ field: 'title', value: 'Retry succeeds' });
+  const drafter = createWorkItemFieldDrafter({
+    copilotAccounts: () => ({ items: [], defaultAccountId: 'account' }),
+    readCopilotToken: async () => 'fixture',
+    draft,
+  });
+  const context = {
+    repoName: 'org/repo', field: 'title' as const, title: 'Old title',
+    body: 'Unchanged', labels: [], assignees: [],
+  };
+  await expect(drafter(requester, context)).rejects.toMatchObject({ category: 'network' });
+  await expect(drafter(requester, context)).resolves.toEqual({ field: 'title', value: 'Retry succeeds' });
+  expect(draft).toHaveBeenCalledTimes(2);
+});
+
+it('does not read a field drafting token after request cancellation', async () => {
+  const token = Promise.withResolvers<string>();
+  const accounts = vi.fn(() => ({ items: [], defaultAccountId: 'account' }));
+  const readToken = vi.fn(() => token.promise);
+  const drafter = createWorkItemFieldDrafter({
+    copilotAccounts: accounts, readCopilotToken: readToken,
+    draft: vi.fn(),
+  });
+  const controller = new AbortController();
+  controller.abort();
+  await expect(drafter(requester, {
+    repoName: 'org/repo', field: 'title', title: 'Old title', body: '', labels: [], assignees: [],
+  }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(accounts).not.toHaveBeenCalled();
+  expect(readToken).not.toHaveBeenCalled();
+});
+
 it('runs an offline tool-less Copilot session with one correction retry and disconnects cleanly', async () => {
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>()
     .mockResolvedValueOnce({ data: { content: 'Sure! Here is a title without JSON.' } })
@@ -231,6 +371,15 @@ it('runs an offline tool-less Copilot session with one correction retry and disc
   });
 
   // Throws COPILOT_REAUTH_REQUIRED when auth status is invalid
+  const prompt = buildDraftPrompt({
+    ...baseContext,
+    visualEvidenceEnabled: false,
+    input: { mode: 'generate', prompt: 'Add a dark mode switch to the UI', labels: ['frontend'] },
+  });
+  expect(prompt).not.toContain('## Before and after');
+  expect(prompt).not.toContain('BEFORE_SCREENSHOT_URL');
+  expect(prompt).not.toContain('AFTER_SCREENSHOT_URL');
+
   const unauthed: OfflineDraftClient = { ...client, getAuthStatus: async () => ({ isAuthenticated: false }) };
   await expect(draftWorkItemWithClient(unauthed, baseContext)).rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
 });

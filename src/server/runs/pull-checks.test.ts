@@ -183,3 +183,12 @@ it('records, preserves, and clears approval gates in readChecks()', async () => 
   await readChecks(ctx, ctx.store.pieces(ctx.run.id)[0]!, { number: 50, headSha: 'head-1' });
   expect(ctx.store.pieces(ctx.run.id)[0]?.blocker).toBe('effect_uncertain');
 });
+
+it('skips visual evidence validation without calling GitHub when visualEvidenceEnabled is false', async () => {
+  const { ctx, ports } = fixture();
+  ports.state.pulls[0]!.files = [{ path: 'src/web/App.svelte', previousPath: null }];
+  const issueSpy = vi.spyOn(ports.github, 'issue');
+  const pull = await ports.github.pull(50);
+  expect(await visualEvidenceProblem({ ...ctx, visualEvidenceEnabled: false }, pull!)).toBeNull();
+  expect(issueSpy).not.toHaveBeenCalled();
+});

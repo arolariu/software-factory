@@ -205,12 +205,14 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
   read('/api/connections', {}, 'connections', (m, p) => m.repositories.connections(p));
   read('/api/connections/:id/issues', { params: 'byId', querystring: 'issueQuery' }, 'issues',
     (m, p, r) => m.repositories.issues(p, r.params.id, r.query));
+  read('/api/connections/:id/issue-create-options', { params: 'byId', querystring: 'issueCreateOptionsQuery' }, 'issueCreateOptions', (m, p, r) => {
+    if (!m.repositories.issueCreateOptions) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return m.repositories.issueCreateOptions(p, r.params.id, r.query);
+  });
   read('/api/connections/:id/issues/:key', { params: 'byKey', querystring: 'issueDetailQuery' }, 'issue',
     (m, p, r) => m.repositories.issue(p, r.params.id, r.params.key, r.query));
   read('/api/connections/:id/pull-requests', { params: 'byId', querystring: 'prQuery' }, 'pullRequests',
     (m, p, r) => m.repositories.pullRequests(p, r.params.id, r.query));
-  read('/api/connections/:id/pull-requests/:key/checks', { params: 'byKey', querystring: 'checkQuery' }, 'checks',
-    (m, p, r) => m.repositories.checks(p, r.params.id, r.params.key, r.query));
   read('/api/operations/:id', { params: 'byId' }, 'operation', (m, p, r) => m.operations.read(p, r.params.id));
   read('/api/connections/:id/tasks', { params: 'byId', querystring: 'taskQuery' }, 'tasks',
     (m, p, r) => m.tasks.tasks(p, r.params.id, r.query));
@@ -305,6 +307,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (!create) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return reply.code(201).send(validated(s.issueCreated, await create(principal, request.params.id, request.body)));
   });
+  route('PATCH', '/api/connections/:id/issues/:key', { params: 'byKey', body: 'updateIssue' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const update = ports.repositories.updateIssue;
+    if (!update) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return json(reply, s.issueUpdated, await update(principal, request.params.id, request.params.key, request.body));
+  });
   route('POST', '/api/connections/:id/issues/draft', { params: 'byId', body: 'draftIssue' }, async (request, reply) => {
     const controller = new AbortController();
     const aborted = () => controller.abort();
@@ -333,6 +341,35 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       reply.raw.off('close', closed);
     }
   });
+  route('POST', '/api/connections/:id/issues/draft-field',
+    { params: 'byId', body: 'draftIssueField' }, async (request, reply) => {
+      const controller = new AbortController();
+      const aborted = () => controller.abort();
+      const closed = () => { if (!reply.raw.writableEnded) controller.abort(); };
+      request.raw.once('aborted', aborted);
+      reply.raw.once('close', closed);
+      if (request.raw.aborted || reply.raw.destroyed) controller.abort();
+      try {
+        const { principal, ports } = await command(request);
+        controller.signal.throwIfAborted();
+        const draft = ports.repositories.draftIssueField;
+        if (!draft) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        let result: ApiDto<'draftedIssueField'>;
+        try {
+          result = await draft(principal, request.params.id, request.body, controller.signal);
+        } catch (error) {
+          const category = classifyDraftFailure(error);
+          if (error instanceof ApiFailure && category === 'unknown'
+            && !(error instanceof DraftExecutionError) && !(error instanceof DraftResponseError)) throw error;
+          logDraftFailure(request.log, error);
+          throw new ApiFailure(draftProblemCodes[category]);
+        }
+        return json(reply, s.draftedIssueField, result);
+      } finally {
+        request.raw.off('aborted', aborted);
+        reply.raw.off('close', closed);
+      }
+    });
   route('POST', '/api/connections/:id/issues/:key/close', { params: 'byKey', body: 'closeIssue' }, async (request, reply) => {
     const { id: connectionId, key: workItemKey } = request.params;
     const { principal, ports } = await command(request, { kind: 'close', connectionId, workItemKey });
