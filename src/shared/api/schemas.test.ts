@@ -411,3 +411,55 @@ it('validates one-field draft requests and discriminated field results', () => {
   expect(Value.Check(s.draftedIssueField, { field: 'labels', value: 'ui' })).toBe(false);
   expect(Value.Check(s.draftedIssueField, { field: 'title', value: 'T', sibling: 'B' })).toBe(false);
 });
+
+it('validates artifact branch status and optional connection artifactBranch snapshots', () => {
+  const sha = 'a'.repeat(40);
+  const status = {
+    connectionId: 'conn-1',
+    branchName: 'software-factory-artifacts-arolariu',
+    ownerAlias: 'arolariu',
+    state: 'ready',
+    reasonCode: null,
+    rootCommitSha: sha,
+    lastFactoryCommitSha: sha,
+    observedHeadSha: sha,
+    lastVerifiedAt: '2026-12-09T00:00:00.000Z',
+  };
+  expect(Value.Check(s.artifactBranchStatus, status)).toBe(true);
+  expect(Value.Check(s.artifactBranchStatus, {
+    ...status,
+    state: 'unavailable',
+    reasonCode: 'MISSING_WRITE_PERMISSION',
+    rootCommitSha: null,
+    lastFactoryCommitSha: null,
+    observedHeadSha: null,
+    lastVerifiedAt: null,
+  })).toBe(true);
+  for (const invalid of [
+    { ...status, state: 'unknown' },
+    { ...status, reasonCode: 'NOT_A_REASON' },
+    { ...status, branchName: 'software-factory/issue-attachments' },
+    { ...status, ownerAlias: 'Bad/Alias' },
+    { ...status, rootCommitSha: 'short-sha' },
+    { ...status, lastVerifiedAt: 'not-a-date' },
+    { ...status, extra: true },
+  ]) {
+    expect(Value.Check(s.artifactBranchStatus, invalid), JSON.stringify(invalid)).toBe(false);
+  }
+
+  const connection = {
+    id: 'conn-1',
+    repoId: 'repo-1',
+    name: 'org/repo',
+    provider: 'github',
+    host: 'github.com',
+    repositoryUrl: 'https://github.com/org/repo',
+    accountLabel: 'arolariu',
+    state: 'connected',
+    access: 'checked',
+  };
+  expect(Value.Check(s.connections, { items: [connection] })).toBe(true);
+  expect(Value.Check(s.connections, { items: [{ ...connection, artifactBranch: null }] })).toBe(true);
+  expect(Value.Check(s.connections, { items: [{ ...connection, artifactBranch: status }] })).toBe(true);
+  expect(Value.Check(s.connections, { items: [{ ...connection, artifactBranch: { ...status, state: 'invalid' } }] })).toBe(false);
+});

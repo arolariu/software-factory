@@ -2,6 +2,9 @@ import Type, { type Static, type TSchema } from 'typebox';
 import {
   analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages,
 } from '../analytics.js';
+import {
+  ARTIFACT_BRANCH_PREFIX, ARTIFACT_OWNER_ALIAS_PATTERN, artifactBranchReasons, artifactBranchStates,
+} from '../artifacts.js';
 import { ATTACHMENT_MAX_COUNT } from '../attachment-limits.js';
 import { opaqueIdSegment } from './opaque-id.js';
 
@@ -236,6 +239,18 @@ const insightsRun = object({
 });
 // A repository a cross-repository read leaves out because its access is unchecked.
 const withheld = object({ id, connectionId: id, name: nonempty, provider });
+const gitSha = Type.String({ pattern: '^[0-9a-f]{40,64}$' });
+const artifactBranchStatus = object({
+  connectionId: id,
+  branchName: Type.String({ pattern: `^${ARTIFACT_BRANCH_PREFIX}${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
+  ownerAlias: Type.String({ pattern: `^${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
+  state: names(...artifactBranchStates),
+  reasonCode: nullable(names(...artifactBranchReasons)),
+  rootCommitSha: nullable(gitSha),
+  lastFactoryCommitSha: nullable(gitSha),
+  observedHeadSha: nullable(gitSha),
+  lastVerifiedAt: nullable(at),
+});
 
 export const ApiSchemas = {
   empty: object({}),
@@ -301,9 +316,11 @@ export const ApiSchemas = {
     ])),
   }),
   copilotDefault: object({ accountId: nullable(id) }),
+  artifactBranchStatus,
   connections: list(object({
     id, repoId: id, name: nonempty, provider, host: nonempty, repositoryUrl: url, accountLabel: nonempty,
     state: names('connected', 'needs_auth', 'removing'), access: names('checked', 'unchecked', 'denied'),
+    artifactBranch: Type.Optional(nullable(artifactBranchStatus)),
   })),
   accessCheck: object({ connectionId: Type.Optional(id) }),
   issues: snapshot(issueRow),
@@ -640,3 +657,4 @@ export type StartTask = ApiDto<'startTask'>;
 export type TaskInput = ApiDto<'taskInput'>;
 export type OperationView = ApiDto<'operation'>;
 export type AuthorizationIntent = ApiDto<'authorizationIntent'>;
+export type ArtifactBranchStatus = ApiDto<'artifactBranchStatus'>;

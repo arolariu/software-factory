@@ -1,5 +1,6 @@
 import Type, { type Static } from 'typebox';
 import { id, strictObject } from './api/schemas.js';
+import { assertArtifactPath } from './artifacts.js';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from './attachment-limits.js';
 
 export { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from './attachment-limits.js';
@@ -7,6 +8,7 @@ export const DEFAULT_ATTACHMENT_MAX_BYTES = ATTACHMENT_MAX_BYTES;
 export const DEFAULT_ATTACHMENT_MAX_COUNT = ATTACHMENT_MAX_COUNT;
 export const ATTACHMENT_BRANCH = 'software-factory/issue-attachments';
 export const ATTACHMENT_DIRECTORY = '.software-factory/attachments';
+export const ARTIFACT_ATTACHMENT_DIRECTORY = 'attachments';
 export const ATTACHMENT_MAX_DISPLAY_NAME = 120;
 
 export const attachmentMimeTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const;
@@ -217,10 +219,18 @@ export function sanitizeAttachmentDisplayName(value: string): string {
   return clean || 'screenshot';
 }
 
-export function createAttachmentPath(effectId: string, mimeType: AttachmentMimeType): string {
+function attachmentFilename(effectId: string, mimeType: AttachmentMimeType): string {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(effectId)) {
     throw new TypeError('Attachment effect id must be a UUID.');
   }
   if (!attachmentMimeTypes.includes(mimeType)) throw new TypeError('Unsupported attachment MIME type.');
-  return `${ATTACHMENT_DIRECTORY}/${effectId.toLowerCase()}.${extensions[mimeType]}`;
+  return `${effectId.toLowerCase()}.${extensions[mimeType]}`;
+}
+
+export function createAttachmentPath(effectId: string, mimeType: AttachmentMimeType): string {
+  return `${ATTACHMENT_DIRECTORY}/${attachmentFilename(effectId, mimeType)}`;
+}
+
+export function createArtifactAttachmentPath(effectId: string, mimeType: AttachmentMimeType): string {
+  return assertArtifactPath('attachments', `${ARTIFACT_ATTACHMENT_DIRECTORY}/${attachmentFilename(effectId, mimeType)}`);
 }
