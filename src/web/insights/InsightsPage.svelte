@@ -78,8 +78,18 @@
       const params = new URLSearchParams({ range: selectedRange });
       if (scope !== null) params.set('repoId', scope);
       summaryInFlight = ticket;
+      const request = new AbortController();
+      let timeout: ReturnType<typeof setTimeout>;
       try {
-        const summary = await readPortal<Summary>(`/api/insights?${params}`, signal);
+        const summary = await Promise.race([
+          readPortal<Summary>(`/api/insights?${params}`, AbortSignal.any([signal, request.signal])),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => {
+              request.abort();
+              reject(new Error('Insights request timed out'));
+            }, 30_000);
+          }),
+        ]);
         if (startedAuthEpoch !== authEpoch) throw new PortalReadError('AUTH_REQUIRED', 401);
         if (summaryReads.current(ticket) && selectedRange === range && scope === shell.scope && !signal.aborted) {
           if (isPoll && (filter !== null || pageElement?.contains(document.activeElement))) {
@@ -91,6 +101,7 @@
         }
         return { data: { summary, range: selectedRange, scope } };
       } finally {
+        clearTimeout(timeout!);
         if (summaryInFlight === ticket) summaryInFlight = null;
       }
     },

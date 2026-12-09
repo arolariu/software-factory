@@ -492,6 +492,76 @@ it('keeps a drill and its cursor when a background refresh fails, then handles a
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).not.toBeInTheDocument();
 });
 
+it('marks a stalled poll stale during a drill and preserves the drill', async () => {
+  let poll = () => {};
+  let expire = () => {};
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  const setTimeoutOriginal = window.setTimeout.bind(window);
+  vi.spyOn(window, 'setTimeout').mockImplementation(((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+    if (delay === 30_000) {
+      expire = callback as () => void;
+      return 1234567;
+    }
+    return setTimeoutOriginal(callback, delay, ...args);
+  }) as typeof window.setTimeout);
+  const pending = Promise.withResolvers<Response>();
+  let reads = 0;
+  let pollSignal: AbortSignal | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith('/api/insights/runs')) return Response.json({ items: [run], nextCursor: null });
+    reads += 1;
+    if (reads === 2) { pollSignal = init?.signal ?? undefined; return pending.promise; }
+    return Response.json({ ...summary, totals: { ...aggregate, runs: reads } });
+  }));
+  render();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  poll();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  expire();
+  await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
+  expect(pollSignal?.aborted).toBe(true);
+  poll();
+  await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
+  expect(reads).toBe(2);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+});
+
+it('retries automatically after a stalled poll times out while idle', async () => {
+  let poll = () => {};
+  let expire = () => {};
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
+    if (delay === 30_000) poll = callback as () => void;
+    return 12345;
+  }) as typeof window.setInterval);
+  const setTimeoutOriginal = window.setTimeout.bind(window);
+  vi.spyOn(window, 'setTimeout').mockImplementation(((callback: TimerHandler, delay?: number, ...args: unknown[]) => {
+    if (delay === 30_000) { expire = callback as () => void; return 1234567; }
+    return setTimeoutOriginal(callback, delay, ...args);
+  }) as typeof window.setTimeout);
+  const pending = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async () => ++reads === 2 ? pending.promise
+    : Response.json({ ...summary, totals: { ...aggregate, runs: reads } })));
+  render();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  poll();
+  expire();
+  await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
+  poll();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+});
+
 it.each(['manual', 'poll'] as const)('resumes polling after a hung %s request is superseded', async (kind) => {
   let poll = () => {};
   vi.spyOn(window, 'setInterval').mockImplementation(((callback: TimerHandler, delay?: number) => {
