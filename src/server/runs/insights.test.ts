@@ -1,7 +1,7 @@
 import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { Value } from 'typebox/value';
-import { ApiSchemas } from '../../shared/api/schemas.js';
+import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunStore, insightsMaterialSql, type NewRun } from '../persistence/run-store.js';
 import { summarizeInsights } from './insights.js';
@@ -385,5 +385,53 @@ it('does not execute a window scan when no connections are accessible', () => {
     statements.length = 0;
     expect(summarizeInsights(store, { ...scope, connectionIds: [] }).totals.runs).toBe(0);
     expect(statements).toEqual([]);
+  } finally { db.close(); }
+});
+
+it('rejects malformed or stale Insights cursors and handles unknown stages and non-increasing checkpoint deltas', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const run = store.createRun(runInput(1));
+    // Session with non-increasing source delta + second session with unmapped role.
+    session(run, 's1', { source: 'src-1', model: 'm1', usageSource: 'tasks_api', credits: 10 });
+    cost(run, 's1', { stage: 'planning', sourceId: 'src-1', credits: 10, coverage: 10, at: start - 10 });
+    cost(run, 's1', { stage: 'implementation', sourceId: 'src-1', credits: 5, coverage: 5, at: now });
+    db.prepare(`INSERT INTO run_sessions
+      (id,run_id,role,work_mode,model,session_id,observed_at,active,usage_source,ai_credits,premium_requests,created_at,updated_at)
+      VALUES ('s2',?,'resolver','github_managed','m2','src-2',?,0,null,null,null,?,?)`)
+      .run(run, now, now, now);
+
+    const summary = summarizeInsights(store, { requesterId: 'owner', connectionIds: ['connection'], range: '1h', now });
+    expect(summary.stages.some((s) => s.stage === 'merge_conflict_solving')).toBe(true);
+
+    let activeConnections: ApiDto<'connections'>['items'] = [{
+      id: 'connection', repoId: 'repo', name: 'org/repo', provider: 'github', host: 'github.com',
+      repositoryUrl: 'https://github.com/org/repo', accountLabel: 'owner', state: 'connected', access: 'checked',
+    }];
+    const reads = createInsightsReads({
+      store,
+      connections: () => ({ items: activeConnections }),
+      access: () => 'valid',
+      cursorKey: Buffer.from('secret-key'),
+      now: () => now,
+    });
+    const first = reads.insightsRuns({ id: 'owner' }, { range: '7d', limit: '1' });
+    expect(first.items).toHaveLength(1);
+    expect(() => reads.insightsRuns({ id: 'owner' }, { range: '7d', cursor: 'bad.cursor.extra' }))
+      .toThrow('INVALID_REQUEST');
+    expect(() => reads.insightsRuns({ id: 'owner' }, { range: '7d', cursor: 'not-valid' }))
+      .toThrow('INVALID_REQUEST');
+
+    // Changing accessible connections invalidates previously issued cursors.
+    const run2 = store.createRun(runInput(2));
+    session(run2, 's3', { source: 'src-3', model: 'm1', usageSource: 'tasks_api', credits: 2 });
+    const page1 = reads.insightsRuns({ id: 'owner' }, { range: '7d', limit: '1' });
+    expect(page1.nextCursor).not.toBeNull();
+    activeConnections = [
+      ...activeConnections,
+      { ...activeConnections[0]!, id: 'connection-2', name: 'org/repo-2' },
+    ];
+    expect(() => reads.insightsRuns({ id: 'owner' }, { range: '7d', cursor: page1.nextCursor! }))
+      .toThrow('SNAPSHOT_CHANGED');
   } finally { db.close(); }
 });

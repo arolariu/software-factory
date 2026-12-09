@@ -1371,3 +1371,72 @@ it('hydrates run session costs inside the worker signal scope and logs hydration
     await failing.close();
   }
 });
+
+it('guards issueCreateOptions and draftIssueField access, provider errors, and existing-issue edit fields', async () => {
+  const fieldDraft = vi.fn(async (_token: string, ctx: { field: 'title' | 'description' | 'labels' | 'assignees'; title: string; body: string }) => ({
+    field: ctx.field, value: ctx.field === 'labels' ? ['bug'] : `Drafted ${ctx.title}`,
+  }));
+  const world = await teamRunPortal(() => ({ mode: 'all' }), undefined, undefined, fieldDraft);
+  try {
+    const repo = world.auth.portal.modules.repositories;
+    // Non-array label response throws PROVIDER_ERROR; non-string entries are filtered out.
+    world.transport.mockImplementationOnce(async () => Response.json({ not: 'an array' }));
+    await expect(repo.issueCreateOptions!(world.principal, world.connection.id))
+      .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    world.transport.mockImplementationOnce(async () => Response.json([{ name: 123 }, { name: 'bug' }]));
+    await expect(repo.issueCreateOptions!(world.principal, world.connection.id))
+      .resolves.toEqual({ labels: ['bug'], hasMore: false });
+
+    // Unknown connection & unsupported assignees field without issueKey.
+    await expect(repo.draftIssueField!(world.principal, 'missing', { field: 'title', title: 'Hi' }))
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(repo.draftIssueField!(world.principal, world.connection.id, { field: 'assignees', title: 'Hi' }))
+      .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+
+    // Existing issueKey: closed issue -> edit.available false -> CAPABILITY_UNAVAILABLE.
+    world.transport
+      .mockImplementationOnce(async () => Response.json({
+        number: 5, title: 'Closed', state: 'closed', body: 'Old', user: { id: 42, login: 'me' },
+        created_at: '2026-11-27T01:00:00Z', updated_at: '2026-11-27T01:00:00Z', assignees: [], labels: [],
+      }))
+      .mockImplementationOnce(async () => Response.json([]));
+    await expect(repo.draftIssueField!(world.principal, world.connection.id, { field: 'description', issueKey: '5' }))
+      .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+
+    // Existing open issueKey: hydrates title/body/labels/assignees from issue detail; assignees generation unavailable.
+    const openGh = {
+      number: 6, title: 'Open title', state: 'open', body: 'Open body', user: { id: 42, login: 'me' },
+      created_at: '2026-11-27T01:00:00Z', updated_at: '2026-11-27T01:00:00Z',
+      assignees: [{ id: 42, login: 'me' }], labels: [{ name: 'bug' }],
+    };
+    const baseImpl = world.transport.getMockImplementation();
+    world.transport.mockImplementation(async (url, init) => {
+      const href = String(url);
+      if (href.includes('/issues/6/comments')) return Response.json([]);
+      if (href.includes('/issues/6')) return Response.json(openGh);
+      if (href.includes('/labels')) return Response.json([{ name: 'bug' }]);
+      if (href.includes('/assignees')) return Response.json([{ id: 42, login: 'me' }]);
+      return baseImpl ? baseImpl(url, init) : new Response('', { status: 404 });
+    });
+    await expect(repo.draftIssueField!(world.principal, world.connection.id, { field: 'description', issueKey: '6' }))
+      .resolves.toEqual({ field: 'description', value: 'Drafted Open title' });
+    await expect(repo.draftIssueField!(world.principal, world.connection.id, { field: 'assignees', issueKey: '6' }))
+      .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    if (baseImpl) world.transport.mockImplementation(baseImpl);
+
+    // Unverified and denied grant paths on issueCreateOptions and draftIssueField.
+    world.data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(world.connection.id);
+    await expect(repo.issueCreateOptions!(world.principal, world.connection.id))
+      .rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+    await expect(repo.draftIssueField!(world.principal, world.connection.id, { field: 'labels', title: 'Hi' }))
+      .rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+
+    world.data.prepare('UPDATE connection_access SET denied_at=1 WHERE connection_id=?').run(world.connection.id);
+    await expect(repo.issueCreateOptions!(world.principal, world.connection.id))
+      .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    await expect(repo.draftIssueField!(world.principal, world.connection.id, { field: 'title', title: 'Hi' }))
+      .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  } finally {
+    await world.close();
+  }
+});

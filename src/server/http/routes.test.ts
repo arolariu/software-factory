@@ -1167,3 +1167,31 @@ it('propagates aborted field-draft requests into the repository port', async () 
     await localApp.close();
   }
 });
+
+it('returns CAPABILITY_UNAVAILABLE when optional repository or insights ports are omitted', async () => {
+  const f = fixtures();
+  const { issueCreateOptions: _a, updateIssue: _b, draftIssueField: _c, ...baseRepos } = f.repositories;
+  const localApp = Fastify({ logger: false });
+  registerPortalRoutes(localApp, {
+    modules: { ...f, repositories: baseRepos, runs: undefined },
+    publicOrigin: origin,
+  });
+  try {
+    expect((await localApp.inject({ method: 'GET', url: '/api/connections/c/issue-create-options', headers })).json())
+      .toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    expect((await localApp.inject({ method: 'GET', url: '/api/insights?range=7d', headers })).json())
+      .toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    expect((await localApp.inject({ method: 'GET', url: '/api/insights/runs?range=7d', headers })).json())
+      .toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    expect((await localApp.inject({
+      method: 'PATCH', url: '/api/connections/c/issues/1', headers,
+      payload: { requestId: 'r1', expectedRevision: 'v1', changes: { title: 'New' } },
+    })).json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    expect((await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft-field', headers,
+      payload: { field: 'title', title: 'Old' },
+    })).json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  } finally {
+    await localApp.close();
+  }
+});
