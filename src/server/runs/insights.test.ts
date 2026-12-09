@@ -94,6 +94,46 @@ it('serves scoped drill intersections and binds signed pages to requester and fi
     const withheld = createInsightsReads({ store, connections: () => ({ items: [connection] }),
       access: () => 'unverified', cursorKey: new Uint8Array(32), now: () => now });
     expect(withheld.insightsRuns(owner, { range: '1h' }).items).toEqual([]);
+    db.prepare('UPDATE run_sessions SET observed_at=? WHERE run_id=?').run(now + 1, second.items[0]!.runId);
+    expect(() => reads.insightsRuns(owner, { ...query, cursor: first.nextCursor! })).toThrow('SNAPSHOT_CHANGED');
+  } finally { db.close(); }
+});
+
+it('stops the drill projection after the page and resumes at its indexed position', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    for (let i = 1; i <= 20; i++) {
+      const run = store.createRun(runInput(i));
+      session(run, `s${i}`);
+      cost(run, `s${i}`);
+    }
+    let visited = 0;
+    const positions: unknown[] = [];
+    const measured = {
+      insightsRevision: store.insightsRevision,
+      *insightsMaterials(input: Parameters<typeof store.insightsMaterials>[0]) {
+        positions.push(input.after);
+        for (const material of store.insightsMaterials(input)) { visited++; yield material; }
+      },
+    };
+    const connection = { id: 'connection', repoId: 'repo', name: 'org/repo', provider: 'github' as const,
+      host: 'github.com', repositoryUrl: 'https://github.com/org/repo', accountLabel: 'owner',
+      state: 'connected' as const, access: 'checked' as const };
+    const reads = createInsightsReads({ store: measured, connections: () => ({ items: [connection] }),
+      access: () => 'valid', cursorKey: new Uint8Array(32), now: () => now });
+    const first = reads.insightsRuns({ id: 'owner' }, { range: '1h', limit: '1' });
+    expect(visited).toBe(2);
+    visited = 0;
+    const second = reads.insightsRuns({ id: 'owner' }, { range: '1h', limit: '1', cursor: first.nextCursor! });
+    expect(visited).toBe(2);
+    expect(positions[1]).toEqual({ connectionId: 'connection', repoId: 'repo', id: first.items[0]!.runId });
+    expect(second.items[0]!.runId).not.toBe(first.items[0]!.runId);
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${insightsMaterialSql(false, true)}`).all({
+      requesterId: 'owner', connectionIds: '["connection"]', start, end: now, afterConnection: 'connection',
+      afterRepo: 'repo', afterId: first.items[0]!.runId,
+    }) as { detail: string }[];
+    expect(plan.some(({ detail }) => detail.includes('SEARCH r USING INDEX runs_insights_scope'))).toBe(true);
+    expect(plan.some(({ detail }) => detail.includes('TEMP B-TREE'))).toBe(false);
   } finally { db.close(); }
 });
 

@@ -215,6 +215,7 @@ src/server/runs/**
 !src/server/runs/usage.ts
 !src/server/runs/usage.test.ts
 !src/server/runs/insights.ts
+!src/server/runs/insights-reads.ts
 !src/server/runs/insights.test.ts
 !src/server/runs/costs.ts
 !src/server/runs/hydrate-costs.ts

@@ -8,6 +8,10 @@ import { costBuckets } from '../../shared/analytics.js';
 import { buildApp } from '../build-app.js';
 import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
 import { openDatabase } from '../persistence/open.js';
+import { migrate } from '../persistence/migrations.js';
+import { createRunStore } from '../persistence/run-store.js';
+import { seedRun } from '../runs/fake-ports.js';
+import { createRuns } from '../runs/module.js';
 import { ApiFailure } from './problems.js';
 import type { PortalModules } from './portal-modules.js';
 import { logDraftFailure, registerPortalRoutes } from './routes.js';
@@ -51,6 +55,68 @@ it('validates and authorizes Insights reads', async () => {
   expect(invalidCursor.json()).toMatchObject({ code: 'INVALID_REQUEST' });
   expect(insights).toHaveBeenCalledWith(requester, { range: '1h' });
   expect(insightsRuns).toHaveBeenCalledWith(requester, { range: '1h' });
+});
+
+it('serves real Insights pages without exposing another requester', async () => {
+  migrate(db);
+  const now = 1_000_000_000;
+  const store = createRunStore(db, () => now);
+  const add = (issueNumber: number, patch: Parameters<typeof seedRun>[2] = {}) => {
+    const run = seedRun(db, store, { requesterId: requester.id, identityId: 'owner-identity', requesterGithubId: '1',
+      parentIssueNumber: issueNumber, ...patch });
+    store.addSession({ runId: run.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'model-a',
+      reasoningEffort: null, sessionId: `session-${issueNumber}`, headSha: null, pendingTurnId: null });
+    return run;
+  };
+  const owned = [add(1), add(2), add(3)];
+  const privateRun = add(4, { requesterId: 'other', identityId: 'other-identity', requesterGithubId: '2', connectionId: 'other-conn' });
+  const connection = { id: 'conn', repoId: 'repo', name: 'org/repo', provider: 'github' as const,
+    host: 'github.com', repositoryUrl: 'https://github.com/org/repo', accountLabel: 'owner',
+    state: 'connected' as const, access: 'checked' as const };
+  const identity = {
+    repositoryContext: () => undefined,
+    readGrant: (id: string, principal: { id: string }) =>
+      id === 'conn' && principal.id === requester.id ? 'valid' as const : 'denied' as const,
+    readTokens: () => Promise.reject(new Error('unused')),
+    readCopilotToken: () => Promise.reject(new Error('unused')),
+    copilotLaunchAccount: () => undefined,
+    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({ items: [], defaultAccountId: null }),
+    connections: () => ({ items: [connection] }),
+  };
+  const runs = createRuns({ db, options: { settings: () => ({ mode: 'all' }) }, fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(7), identity, now: () => now });
+  const serverApp = await server({ ...fixtures(), runs: runs.port });
+  const get = (url: string) => serverApp.inject({ url, headers: { cookie } });
+  const summary = await get('/api/insights?range=1h');
+  expect(summary.statusCode).toBe(200);
+  expect(summary.json().totals.runs).toBe(3);
+  const empty = await get('/api/insights?range=1h&repoId=missing');
+  expect(empty.json().totals.runs).toBe(0);
+  const seen: string[] = [];
+  let cursor: string | null = null;
+  let firstCursor: string | null = null;
+  do {
+    const response = await get(`/api/insights/runs?range=1h&limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+    expect(response.statusCode).toBe(200);
+    const page: ApiDto<'insightsRuns'> = response.json();
+    expect(page.items).toHaveLength(1);
+    seen.push(page.items[0]!.runId);
+    cursor = page.nextCursor;
+    firstCursor ??= cursor;
+  } while (cursor !== null);
+  expect(seen.toSorted()).toEqual(owned.map(({ id }) => id).toSorted());
+  expect(seen).not.toContain(privateRun.id);
+  const tampered = await get(`/api/insights/runs?range=1h&limit=1&cursor=${encodeURIComponent(`${firstCursor}x`)}`);
+  expect(tampered.statusCode).toBe(400);
+  expect(tampered.json().code).toBe('INVALID_REQUEST');
+  const changedFilter = await get(`/api/insights/runs?range=7d&limit=1&cursor=${encodeURIComponent(firstCursor!)}`);
+  expect(changedFilter.statusCode).toBe(400);
+  expect(changedFilter.json().code).toBe('INVALID_REQUEST');
+  db.prepare('UPDATE run_sessions SET observed_at=? WHERE run_id=?').run(now + 1, seen[1]);
+  const stale = await get(`/api/insights/runs?range=1h&limit=1&cursor=${encodeURIComponent(firstCursor!)}`);
+  expect(stale.statusCode).toBe(409);
+  expect(stale.json().code).toBe('SNAPSHOT_CHANGED');
+  expect((await serverApp.inject('/api/insights/runs?range=1h')).statusCode).toBe(401);
 });
 const issue = {
   key: '42', title: 'Sample', url: 'https://github.com/org/repo/issues/42', state: 'open' as 'open' | 'closed',

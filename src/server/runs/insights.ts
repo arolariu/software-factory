@@ -1,7 +1,7 @@
 import { analyticsTimeWindowSpecs, costBucketFor, costBuckets, insightsStages,
   type AnalyticsTimeRange, type InsightsStage } from '../../shared/analytics.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import type { InsightsMaterial, RunStore } from '../persistence/run-store.js';
+import type { InsightsMaterial, InsightsPosition, RunStore } from '../persistence/run-store.js';
 import type { SessionRecord, SessionUsage } from './types.js';
 import { durableUsage } from './usage.js';
 
@@ -10,7 +10,7 @@ type BucketRows = ApiDto<'insights'>['costBuckets'];
 type Run = ApiDto<'insightsRuns'>['items'][number];
 type Allocation = { sessionId: string; model: string; stage: InsightsStage; credits: number | null;
   premiumRequests: number | null; unmeasured: boolean };
-export type InsightsRun = { run: Run; allocations: readonly Allocation[] };
+export type InsightsRun = { run: Run; allocations: readonly Allocation[]; position: InsightsPosition };
 type Local = { sessions: Set<string>; unmeasured: Set<string>; credits: number | null; premiumRequests: number | null };
 
 const stages: Partial<Record<SessionRecord['role'], InsightsStage>> = {
@@ -104,8 +104,8 @@ function allocations(material: InsightsMaterial, start: number, end: number): Al
 }
 
 export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, scope: {
-  requesterId: string; connectionIds: readonly string[]; repoId?: string; range: AnalyticsTimeRange; now: number;
-}, visit?: (run: InsightsRun) => void): Omit<ApiDto<'insights'>, 'range' | 'repositories' | 'unchecked'> {
+  requesterId: string; connectionIds: readonly string[]; repoId?: string; range: AnalyticsTimeRange; now: number; after?: InsightsPosition;
+}, visit?: (run: InsightsRun) => unknown): Omit<ApiDto<'insights'>, 'range' | 'repositories' | 'unchecked'> {
   const start = scope.now - analyticsTimeWindowSpecs[scope.range].windowMs;
   const totals = empty();
   const models = new Map<string, Aggregate>();
@@ -116,7 +116,7 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
     { ...costBuckets[2], runs: 0, credits: 0 }, { ...costBuckets[3], runs: 0, credits: 0 },
   ];
   for (const material of store.insightsMaterials({ requesterId: scope.requesterId, connectionIds: scope.connectionIds,
-    ...(scope.repoId !== undefined && { repoId: scope.repoId }), start, end: scope.now })) {
+    ...(scope.repoId !== undefined && { repoId: scope.repoId }), ...(scope.after && { after: scope.after }), start, end: scope.now })) {
     const rows = allocations(material, start, scope.now);
     if (rows.length === 0) continue;
     const total = local();
@@ -153,11 +153,11 @@ export function summarizeInsights(store: Pick<RunStore, 'insightsMaterials'>, sc
     }
     if (visit) {
       const run = material.run;
-      visit({ run: { runId: run.id, repoId: run.repoId, repoName: `${run.repoOwner}/${run.repoName}`,
+      if (visit({ run: { runId: run.id, repoId: run.repoId, repoName: `${run.repoOwner}/${run.repoName}`,
         workItemKey: run.workItemKey, title: run.title, issueUrl: run.issueUrl, state: run.state,
         credits: total.credits, premiumRequests: total.premiumRequests, unmeasuredSessions: total.unmeasured.size,
         models: [...modelRows.keys()].sort(), stages: [...stageRows.keys()].sort(), updatedAt: new Date(run.updatedAt).toISOString() },
-      allocations: rows });
+      allocations: rows, position: { connectionId: run.connectionId, repoId: run.repoId, id: run.id } }) === false) break;
     }
   }
   return {
