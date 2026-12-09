@@ -241,6 +241,23 @@
     }
   }
 
+  function abandonCurrentAttachmentBatch() {
+    if (!attachmentConnectionId || (receipts.length === 0 && recoveries.length === 0)) return;
+    const connId = attachmentConnectionId;
+    const batch = attachmentBatch;
+    receipts = [];
+    recoveries = [];
+    attachmentBatch = crypto.randomUUID();
+    attachmentConnectionId = '';
+    void readPortal<ApiDto<'csrf'>>('/api/auth/csrf', loader.signal)
+      .then(({ csrfToken }) => readPortal<void>(
+        `/api/connections/${encodeURIComponent(connId)}/attachments/batches/${encodeURIComponent(batch)}/abandon`,
+        loader.signal,
+        { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } },
+      ))
+      .catch(() => {});
+  }
+
   async function recoverUpload(item: Recovery, cancel = false) {
     if (item.busy || uploadsPending || aiBusy || createBusy) return;
     item.busy = true;
@@ -1101,7 +1118,7 @@
           {#if githubTargets.length > 1}
             <div class="field">
               <label for={`${uid}-repo`}>Repository</label>
-              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy || uploadsPending > 0 || recoveries.length > 0 || referencedReceipts.length > 0} onchange={(e) => { targetConnectionId = (e.currentTarget as HTMLSelectElement).value; previousFields = {}; receipts = []; attachmentBatch = crypto.randomUUID(); attachmentConnectionId = ''; }}>
+              <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || createBusy || uploadsPending > 0 || recoveries.length > 0 || referencedReceipts.length > 0} onchange={(e) => { abandonCurrentAttachmentBatch(); targetConnectionId = (e.currentTarget as HTMLSelectElement).value; previousFields = {}; receipts = []; attachmentBatch = crypto.randomUUID(); attachmentConnectionId = ''; }}>
                 {#each githubTargets as conn (conn.id)}
                   <option value={conn.id}>{conn.name}</option>
                 {/each}
@@ -1209,7 +1226,7 @@
           <button type="submit" value="custom" disabled={aiBusy || anyFieldBusy || createBusy || runStartBusy || uploadsPending > 0 || recoveries.length > 0 || !newTitle.trim() || !validLabels}>
             Create work item and start custom agentic run
           </button>
-          <button type="button" onclick={() => { creating = false; createError = ''; aiNote = ''; }}
+          <button type="button" onclick={() => { abandonCurrentAttachmentBatch(); creating = false; createError = ''; aiNote = ''; }}
             disabled={aiBusy || createBusy || runStartBusy || uploadsPending > 0}>Cancel</button>
         </div>
       </form>

@@ -9,7 +9,7 @@ import type { Requester } from '../http/portal-modules.js';
 import type { ArtifactEffectStore } from './artifact-effects.js';
 
 type Publication = {
-  store: Pick<ArtifactEffectStore, 'get'>;
+  store: Pick<ArtifactEffectStore, 'get' | 'isAttachmentBatchPublishable'>;
   requester: Requester;
   connectionId: string;
   target: { host: string; scope: string; name: string };
@@ -21,6 +21,7 @@ type Publication = {
 const invalid = (): never => { throw new ApiFailure('INVALID_REQUEST'); };
 const rawAttachmentPattern = new RegExp(`/raw/(?:[^/\\s]+/)+${ATTACHMENT_DIRECTORY}/`);
 const blobAttachmentPattern = new RegExp(`/blob/(?:[^/\\s]+/)+${ATTACHMENT_DIRECTORY}/`);
+const githubHostPattern = /^(?:https?:)?\/\/(?:github\.com|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com)(?:\/|$)/;
 const rawGithubContentPattern = new RegExp(
   `^(?:https?:)?//raw\\.(?:githubusercontent\\.com|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.ghe\\.com)/[^/\\s]+/[^/\\s]+/(?:[^/\\s]+/)+${ATTACHMENT_DIRECTORY}/`,
 );
@@ -29,7 +30,7 @@ const schemeOrProtocolRelative = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/;
 const relativeAttachmentPattern = new RegExp(`(?:^|/)${ATTACHMENT_DIRECTORY}/`);
 const markdownEscapePattern = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 const htmlAttributePrefixPattern = /^[a-z][a-z0-9_-]*=/i;
-const htmlNamedEntities: Record<string, string> = {
+const htmlNamedEntities: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
   amp: '&',
   sol: '/',
   bsol: '\\',
@@ -38,7 +39,7 @@ const htmlNamedEntities: Record<string, string> = {
   equals: '=',
   num: '#',
   period: '.',
-};
+});
 
 function decodeHtmlEntities(text: string): string {
   return text.replace(
@@ -88,16 +89,23 @@ function normalizeDestination(text: string): { path: string; hasRawQuery: boolea
   return { path: decoded.toLowerCase(), hasRawQuery };
 }
 
-const reservedDestination = (text: string): boolean => {
+function isRecognizedAttachmentHost(path: string, targetHost: string): boolean {
+  if (githubHostPattern.test(path)) return true;
+  const escaped = targetHost.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^(?:https?:)?//${escaped}(?:/|$)`).test(path);
+}
+
+const createReservedMatcher = (targetHost: string) => (text: string): boolean => {
   const { path, hasRawQuery } = normalizeDestination(text);
-  return rawAttachmentPattern.test(path) ||
-    (hasRawQuery && blobAttachmentPattern.test(path)) ||
-    rawGithubContentPattern.test(path) ||
-    artifactBranchAttachmentPattern.test(path) ||
-    (!schemeOrProtocolRelative.test(path) && relativeAttachmentPattern.test(path));
+  return (isRecognizedAttachmentHost(path, targetHost)
+    && (rawAttachmentPattern.test(path) || (hasRawQuery && blobAttachmentPattern.test(path))))
+    || rawGithubContentPattern.test(path)
+    || artifactBranchAttachmentPattern.test(path)
+    || (!schemeOrProtocolRelative.test(path) && relativeAttachmentPattern.test(path));
 };
 
-function validateBodyUrls(body: string, urls: Set<string>): void {
+function validateBodyUrls(body: string, urls: Set<string>, targetHost: string): void {
+  const reservedDestination = createReservedMatcher(targetHost);
   const containsReservedUrl = (text: string): boolean => {
     const candidates = text.match(/(?:https?:\/\/|\/\/)[^\s<>"'`]+/gi) ?? [];
     return candidates.some(reservedDestination);
@@ -158,6 +166,9 @@ export function validateIssueAttachments(input: Publication): void {
   if ((batchId === undefined) !== (receiptIds === undefined)) invalid();
   const ids = receiptIds ?? [];
   if (ids.length > ATTACHMENT_MAX_COUNT || new Set(ids).size !== ids.length) invalid();
+  if (batchId !== undefined && !store.isAttachmentBatchPublishable(requester.id, connectionId, batchId)) {
+    invalid();
+  }
 
   const urls = new Set<string>();
   for (const id of ids) {
@@ -188,5 +199,5 @@ export function validateIssueAttachments(input: Publication): void {
     urls.add(url);
   }
 
-  validateBodyUrls(body, urls);
+  validateBodyUrls(body, urls, target.host);
 }

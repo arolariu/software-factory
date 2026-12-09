@@ -40,6 +40,7 @@ export interface PortalModules {
     uploadAttachment?: (requester: Requester, connectionId: string, input: AttachmentUploadRequest) => Result<AttachmentUploadResponse>;
     recheckAttachment?: (requester: Requester, connectionId: string, attachmentId: string) => Result<AttachmentUploadResponse>;
     cancelAttachment?: (requester: Requester, connectionId: string, attachmentId: string) => Result<void>;
+    abandonAttachmentBatch?: (requester: Requester, connectionId: string, batchId: string) => Result<void>;
     previewAttachment?: (requester: Requester, connectionId: string, attachmentId: string) =>
       Result<{ bytes: Buffer; mimeType: AttachmentMimeType }>;
     getArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'> | null>;

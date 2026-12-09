@@ -843,7 +843,11 @@ it('guards attachment owner commands and validates their wire contracts', async 
   const uploadAttachment = vi.fn(() => result);
   const recheckAttachment = vi.fn(() => result);
   const cancelAttachment = vi.fn(() => undefined);
-  const app = await server({ ...f, repositories: { ...f.repositories, uploadAttachment, recheckAttachment, cancelAttachment } });
+  const abandonAttachmentBatch = vi.fn(() => undefined);
+  const app = await server({
+    ...f,
+    repositories: { ...f.repositories, uploadAttachment, recheckAttachment, cancelAttachment, abandonAttachmentBatch },
+  });
   const url = '/api/connections/c/attachments';
   expect((await app.inject({ method: 'POST', url, payload: input })).statusCode).toBe(401);
   expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).statusCode).toBe(403);
@@ -876,6 +880,9 @@ it('guards attachment owner commands and validates their wire contracts', async 
   expect((await app.inject({ method: 'POST', url: `${url}/attachment/cancel`, headers: { cookie } })).statusCode).toBe(403);
   expect((await app.inject({ method: 'POST', url: `${url}/attachment/cancel`, headers })).statusCode).toBe(204);
   expect(cancelAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'attachment');
+  expect((await app.inject({ method: 'POST', url: `${url}/batches/batch-1/abandon`, headers: { cookie } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: `${url}/batches/batch-1/abandon`, headers })).statusCode).toBe(204);
+  expect(abandonAttachmentBatch).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'batch-1');
 });
 
 it('serves authenticated receipt previews with fixed image type and restrictive headers', async () => {

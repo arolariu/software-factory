@@ -387,6 +387,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     await ports.repositories.cancelAttachment(principal, request.params.id, request.params.key);
     return reply.code(204).send();
   });
+  route('POST', '/api/connections/:id/attachments/batches/:key/abandon', { params: 'byKey', body: 'empty' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    if (!ports.repositories.abandonAttachmentBatch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    await ports.repositories.abandonAttachmentBatch(principal, request.params.id, request.params.key);
+    return reply.code(204).send();
+  });
   route('POST', '/api/connections/:id/issues', { params: 'byId', body: 'createIssue' }, async (request, reply) => {
     const { principal, ports } = await command(request);
     const create = ports.repositories.createIssue;

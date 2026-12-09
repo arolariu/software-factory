@@ -16,6 +16,7 @@ import type { ArtifactBranchRecord, ArtifactBranchStore } from './artifact-branc
 import {
   ARTIFACT_CANDIDATE_REF,
   ArtifactRequestIdReuseError,
+  AttachmentBatchEndedError,
   type ArtifactEffect,
   type ArtifactEffectStore,
   type ArtifactEvidence,
@@ -1385,6 +1386,9 @@ export function createArtifactGitHubService({
         } catch (error) {
           if (error instanceof ArtifactRequestIdReuseError) {
             throw new ApiFailure('REQUEST_ID_REUSED', undefined, undefined, error.effectId);
+          }
+          if (error instanceof AttachmentBatchEndedError) {
+            throw new ApiFailure('INVALID_REQUEST');
           }
           if (error instanceof AttachmentValidationError) {
             throw new ApiFailure(error.code);

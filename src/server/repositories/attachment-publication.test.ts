@@ -20,8 +20,10 @@ const effect = {
   commitSha: sha,
   repositoryPath: path,
 } as ArtifactEffect;
-const store: Pick<ArtifactEffectStore, 'get'> = {
+const store: Pick<ArtifactEffectStore, 'get' | 'isAttachmentBatchPublishable'> = {
   get: (id) => id === effect.id ? effect : undefined,
+  isAttachmentBatchPublishable: (userId, connectionId, batchId) =>
+    userId === 'owner-id' && connectionId === 'connection' && batchId === 'batch',
 };
 const input = {
   store,
@@ -63,6 +65,12 @@ describe('publication attachment binding', () => {
     expect(() => validateIssueAttachments({
       ...input,
       body: 'See [index](https://github.com/octo/repo/blob/main/src/attachments/index.ts), [plain](https://github.com/octo/repo/blob/main/src/attachments/index.ts?plain=1), [non-attachment](https://github.com/octo/repo/blob/main/src/index.ts?raw=true), and https://github.com/octo/repo/tree/main/src/attachments/',
+      batchId: undefined,
+      receiptIds: undefined,
+    })).not.toThrow();
+    expect(() => validateIssueAttachments({
+      ...input,
+      body: 'See [guide](https://example.com/raw/releases/attachments/guide.pdf) and [spec](https://docs.example.org/blob/v1/attachments/spec.md?raw=true).',
       batchId: undefined,
       receiptIds: undefined,
     })).not.toThrow();
@@ -124,28 +132,31 @@ describe('publication attachment binding', () => {
     ['wrong connection', { connectionId: 'other' }],
     ['wrong batch', { batchId: 'other' }],
     ['jobs namespace receipt', {
-      store: { get: () => ({ ...effect, namespace: 'jobs' as const, repositoryPath: 'jobs/run-1/plan.json' }) },
+      store: { ...store, get: () => ({ ...effect, namespace: 'jobs' as const, repositoryPath: 'jobs/run-1/plan.json' }) },
       body: `![screenshot](https://github.com/octo/repo/raw/${sha}/jobs/run-1/plan.json)`,
     }],
     ['workers namespace receipt', {
-      store: { get: () => ({ ...effect, namespace: 'workers' as const, repositoryPath: 'workers/w1.json' }) },
+      store: { ...store, get: () => ({ ...effect, namespace: 'workers' as const, repositoryPath: 'workers/w1.json' }) },
       body: `![screenshot](https://github.com/octo/repo/raw/${sha}/workers/w1.json)`,
     }],
     ['manifest namespace receipt', {
-      store: { get: () => ({ ...effect, namespace: 'manifest' as const, operation: 'init_branch' as const, repositoryPath: 'manifest.json' }) },
+      store: { ...store, get: () => ({ ...effect, namespace: 'manifest' as const, operation: 'init_branch' as const, repositoryPath: 'manifest.json' }) },
       body: `![screenshot](https://github.com/octo/repo/raw/${sha}/manifest.json)`,
     }],
     ['non-put_artifact operation', {
-      store: { get: () => ({ ...effect, operation: 'init_branch' as const }) },
+      store: { ...store, get: () => ({ ...effect, operation: 'init_branch' as const }) },
     }],
     ['unconfirmed receipt', {
-      store: { get: () => ({ ...effect, state: 'uncertain' as const }) },
+      store: { ...store, get: () => ({ ...effect, state: 'uncertain' as const }) },
+    }],
+    ['ended/published/abandoned batch', {
+      store: { ...store, isAttachmentBatchPublishable: () => false },
     }],
     ['legacy path in artifact receipt', {
-      store: { get: () => ({ ...effect, repositoryPath: `.software-factory/attachments/${artifactUuid}.png` }) },
+      store: { ...store, get: () => ({ ...effect, repositoryPath: `.software-factory/attachments/${artifactUuid}.png` }) },
     }],
     ['traversal path in artifact receipt', {
-      store: { get: () => ({ ...effect, repositoryPath: 'attachments/../jobs/secret.json' }) },
+      store: { ...store, get: () => ({ ...effect, repositoryPath: 'attachments/../jobs/secret.json' }) },
     }],
     ['wrong host', { target: { ...target, host: 'other.example.com' } }],
     ['duplicate receipt IDs', { receiptIds: [artifactUuid, artifactUuid] }],
@@ -176,8 +187,11 @@ describe('publication attachment binding', () => {
     ['HTML misleading attribute without id', { body: `<img alt='src="junk' src="${url}">`, batchId: undefined, receiptIds: undefined }],
     ['HTML unclosed quoted tag', { body: `<div><img alt='> src="${url}"></div>`, batchId: undefined, receiptIds: undefined }],
     ['spoofed /raw/<sha>/attachments/ URL without receipt', { body: input.body, batchId: undefined, receiptIds: undefined }],
-    ['spoofed foreign host /raw/<sha>/attachments/ URL without receipt', {
+    ['altered receipt host URL with active receipt', {
       body: input.body.replace('github.com', 'evil.example.com'),
+    }],
+    ['spoofed GHE /raw/<sha>/attachments/ URL without receipt', {
+      body: input.body.replace('github.com', 'acme.ghe.com'),
       batchId: undefined,
       receiptIds: undefined,
     }],
@@ -301,7 +315,7 @@ describe('publication attachment binding', () => {
     expect(() => validateIssueAttachments({
       ...input,
       receiptIds: [artifactUuid, duplicate.id],
-      store: { get: (id) => id === artifactUuid ? effect : duplicate },
+      store: { ...store, get: (id) => id === artifactUuid ? effect : duplicate },
     })).toThrowError(expect.objectContaining({ code: 'INVALID_REQUEST' }));
   });
 });

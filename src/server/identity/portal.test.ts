@@ -1110,6 +1110,101 @@ it('uploads, previews and publishes a receipt through the private repository bou
     });
     expect(created.statusCode).toBe(201);
     expect(published).toEqual({ title: 'Private issue', body });
+
+    // PR #109 Thread 10: confirmed receipts cannot be reused after publication, and uploads to an ended batch fail.
+    const reuse = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Reused receipt', body, attachmentBatchId: 'batch', attachmentReceiptIds: [receipt.id] },
+    });
+    expect(reuse.statusCode).toBe(400);
+    expect(reuse.json()).toMatchObject({ code: 'INVALID_REQUEST' });
+
+    const uploadEnded = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/attachments`, headers,
+      payload: { requestId: 'upload-after-publish', batchId: 'batch', displayName: 'screen.png',
+        mimeType: 'image/png', contentBase64: image.toString('base64') },
+    });
+    expect(uploadEnded.statusCode).toBe(400);
+    expect(uploadEnded.json()).toMatchObject({ code: 'INVALID_REQUEST' });
+
+    // Abandoning a batch prevents subsequent publication or uploads on that batch.
+    const abandonRes = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/attachments/batches/abandoned-batch/abandon`, headers,
+    });
+    expect(abandonRes.statusCode).toBe(204);
+    const uploadAbandoned = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/attachments`, headers,
+      payload: { requestId: 'upload-abandoned', batchId: 'abandoned-batch', displayName: 'screen.png',
+        mimeType: 'image/png', contentBase64: image.toString('base64') },
+    });
+    expect(uploadAbandoned.statusCode).toBe(400);
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('revalidates connection generation and authorization at issue write dispatch and preserves uncertain batch recovery', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, data, transport } = world;
+    let issuePosts = 0;
+    let failFirstIssueWith502 = false;
+    let bumpGenerationDuringRepoRead = false;
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        if (bumpGenerationDuringRepoRead) {
+          bumpGenerationDuringRepoRead = false;
+          data.prepare('UPDATE repo_connections SET generation = generation + 1 WHERE id = ?').run(connection.id);
+        }
+        return Response.json({ id: 91 });
+      }
+      if (url.pathname === '/repos/me/disposable/issues' && method === 'POST') {
+        issuePosts += 1;
+        if (failFirstIssueWith502) {
+          failFirstIssueWith502 = false;
+          return new Response('bad gateway', { status: 502 });
+        }
+        return Response.json({
+          number: 101, title: 'Recovered', html_url: 'https://github.com/me/disposable/issues/101',
+          created_at: '2026-12-03T22:00:00.000Z',
+        }, { status: 201 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // PR #109 Thread 10: uncertain publication failure (502) keeps batch in 'publishing' so retry recovers cleanly.
+    const row = data.prepare('SELECT user_id FROM repo_connections WHERE id = ?').get(connection.id) as { user_id: string };
+    data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+      VALUES (?, ?, 'batch-recover', 'active', NULL, 1, 1)`).run(row.user_id, connection.id);
+    failFirstIssueWith502 = true;
+    const uncertain = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Recovered', attachmentBatchId: 'batch-recover', attachmentReceiptIds: [] },
+    });
+    expect(uncertain.statusCode).toBe(502);
+    expect(data.prepare("SELECT state FROM attachment_batches WHERE batch_id = 'batch-recover'").get())
+      .toEqual({ state: 'publishing' });
+
+    const recovered = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Recovered', attachmentBatchId: 'batch-recover', attachmentReceiptIds: [] },
+    });
+    expect(recovered.statusCode).toBe(201);
+    expect(data.prepare("SELECT state, issue_url FROM attachment_batches WHERE batch_id = 'batch-recover'").get())
+      .toEqual({ state: 'published', issue_url: 'https://github.com/me/disposable/issues/101' });
+
+    // PR #109 Thread 3: generation bump during GET /repos/... aborts before POST /issues hits the wire.
+    const postsBeforeStale = issuePosts;
+    bumpGenerationDuringRepoRead = true;
+    const stale = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Should not post' },
+    });
+    expect(stale.statusCode).toBe(503);
+    expect(stale.json()).toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+    expect(issuePosts).toBe(postsBeforeStale);
   } finally {
     await world.close();
   }

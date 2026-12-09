@@ -19,6 +19,7 @@ export type ArtifactEffectOperation = 'init_branch' | 'put_artifact';
 export type ArtifactEffectNamespace = 'manifest' | ArtifactNamespace;
 export type ArtifactEffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed' | 'abandoned';
 export type ArtifactEvidenceKind = 'path_confirmed' | 'path_absent' | 'provider_unavailable';
+export type AttachmentBatchState = 'active' | 'publishing' | 'published' | 'abandoned';
 
 export const ARTIFACT_CANDIDATE_REF = 'candidate:artifact_write';
 
@@ -30,6 +31,25 @@ export class ArtifactRequestIdReuseError extends Error {
     this.effectId = effectId;
   }
 }
+
+export class AttachmentBatchEndedError extends Error {
+  readonly batchState: AttachmentBatchState;
+  constructor(batchState: AttachmentBatchState) {
+    super(`Attachment batch is no longer active (${batchState}).`);
+    this.name = 'AttachmentBatchEndedError';
+    this.batchState = batchState;
+  }
+}
+
+export type AttachmentBatch = {
+  userId: string;
+  connectionId: string;
+  batchId: string;
+  state: AttachmentBatchState;
+  issueUrl: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
 
 export type ArtifactEvidence = {
   kind: ArtifactEvidenceKind;
@@ -108,6 +128,12 @@ export interface ArtifactEffectStore {
     scopeId: string,
     namespace: ArtifactEffectNamespace,
   ): number;
+  getAttachmentBatch(userId: string, connectionId: string, batchId: string): AttachmentBatch | undefined;
+  isAttachmentBatchPublishable(userId: string, connectionId: string, batchId: string): boolean;
+  beginAttachmentBatchPublish(userId: string, connectionId: string, batchId: string): boolean;
+  revertAttachmentBatchPublish(userId: string, connectionId: string, batchId: string): void;
+  completeAttachmentBatchPublish(userId: string, connectionId: string, batchId: string, issueUrl: string): void;
+  abandonAttachmentBatch(userId: string, connectionId: string, batchId: string): void;
   recoverInterrupted(): number;
 }
 
@@ -350,6 +376,53 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
       SET state = 'uncertain', evidence_kind = 'provider_unavailable', evidence_observed_at = ?, updated_at = ?
       WHERE state = 'in_flight'`,
   );
+  type BatchRow = {
+    user_id: string;
+    connection_id: string;
+    batch_id: string;
+    state: AttachmentBatchState;
+    issue_url: string | null;
+    created_at: number;
+    updated_at: number;
+  };
+  const toBatch = (row: BatchRow): AttachmentBatch => ({
+    userId: row.user_id,
+    connectionId: row.connection_id,
+    batchId: row.batch_id,
+    state: row.state,
+    issueUrl: row.issue_url,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  });
+  const getBatchStmt = db.prepare<[string, string, string], BatchRow>(
+    'SELECT * FROM attachment_batches WHERE user_id = ? AND connection_id = ? AND batch_id = ?',
+  );
+  const ensureBatchStmt = db.prepare<[string, string, string, number, number]>(
+    `INSERT OR IGNORE INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+      VALUES (?, ?, ?, 'active', NULL, ?, ?)`,
+  );
+  const beginBatchPublishStmt = db.prepare<[number, string, string, string]>(
+    `UPDATE attachment_batches SET state = 'publishing', updated_at = ?
+      WHERE user_id = ? AND connection_id = ? AND batch_id = ? AND state IN ('active', 'publishing')`,
+  );
+  const revertBatchPublishStmt = db.prepare<[number, string, string, string]>(
+    `UPDATE attachment_batches SET state = 'active', updated_at = ?
+      WHERE user_id = ? AND connection_id = ? AND batch_id = ? AND state = 'publishing'`,
+  );
+  const completeBatchPublishStmt = db.prepare<[string, number, string, string, string]>(
+    `UPDATE attachment_batches SET state = 'published', issue_url = ?, updated_at = ?
+      WHERE user_id = ? AND connection_id = ? AND batch_id = ? AND state IN ('active', 'publishing')`,
+  );
+  const linkBatchReferenceStmt = db.prepare<[string, number, string, string, string]>(
+    `UPDATE artifact_effects SET reference_url = ?, updated_at = ?
+      WHERE user_id = ? AND connection_id = ? AND scope_id = ? AND namespace = 'attachments' AND state = 'confirmed'`,
+  );
+  const abandonBatchStmt = db.prepare<[string, string, string, number, number, number]>(
+    `INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+      VALUES (?, ?, ?, 'abandoned', NULL, ?, ?)
+      ON CONFLICT (user_id, connection_id, batch_id) DO UPDATE SET state = 'abandoned', updated_at = ?
+      WHERE attachment_batches.state = 'active'`,
+  );
 
   function get(id: string): ArtifactEffect | undefined {
     const row = byId.get(id);
@@ -376,13 +449,18 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
       return existing;
     }
 
+    const at = now();
     if (input.namespace === 'attachments') {
+      ensureBatchStmt.run(input.userId, input.connectionId, input.scopeId, at, at);
+      const batch = getBatchStmt.get(input.userId, input.connectionId, input.scopeId);
+      if (!batch || batch.state !== 'active') {
+        throw new AttachmentBatchEndedError(batch?.state ?? 'abandoned');
+      }
       validateAttachmentCount(occupiedAttachments.get(input.userId, input.connectionId, input.scopeId)?.count ?? 0);
     }
 
     const id = randomUUID();
     const repositoryPath = explicitPath ?? createAttachmentPath(id, input.mimeType as AttachmentMimeType);
-    const at = now();
     insert.run(
       id,
       input.userId,
@@ -543,6 +621,32 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
     },
     confirmedCount(userId, connectionId, scopeId, namespace) {
       return confirmedCountStmt.get(userId, connectionId, scopeId, namespace)?.count ?? 0;
+    },
+    getAttachmentBatch(userId, connectionId, batchId) {
+      const row = getBatchStmt.get(userId, connectionId, batchId);
+      return row && toBatch(row);
+    },
+    isAttachmentBatchPublishable(userId, connectionId, batchId) {
+      const row = getBatchStmt.get(userId, connectionId, batchId);
+      return row !== undefined && (row.state === 'active' || row.state === 'publishing');
+    },
+    beginAttachmentBatchPublish(userId, connectionId, batchId) {
+      return beginBatchPublishStmt.run(now(), userId, connectionId, batchId).changes > 0;
+    },
+    revertAttachmentBatchPublish(userId, connectionId, batchId) {
+      revertBatchPublishStmt.run(now(), userId, connectionId, batchId);
+    },
+    completeAttachmentBatchPublish(userId, connectionId, batchId, issueUrl) {
+      db.transaction(() => {
+        const at = now();
+        completeBatchPublishStmt.run(issueUrl, at, userId, connectionId, batchId);
+        linkBatchReferenceStmt.run(issueUrl, at, userId, connectionId, batchId);
+      }).immediate();
+    },
+    abandonAttachmentBatch(userId, connectionId, batchId) {
+      if (!activeConnection.get(connectionId, userId)) return;
+      const at = now();
+      abandonBatchStmt.run(userId, connectionId, batchId, at, at, at);
     },
     recoverInterrupted() {
       const at = now();

@@ -231,5 +231,9 @@ export function createArtifactAttachmentService({
     }
   }
 
-  return { upload, recheck, cancel, preview };
+  async function abandonBatch(requester: Requester, connectionId: string, batchId: string): Promise<void> {
+    effects.abandonAttachmentBatch(requester.id, connectionId, batchId);
+  }
+
+  return { upload, recheck, cancel, preview, abandonBatch };
 }

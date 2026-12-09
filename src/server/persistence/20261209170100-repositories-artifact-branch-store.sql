@@ -139,5 +139,17 @@ CREATE TABLE artifact_effects (
 CREATE INDEX artifact_effects_unsettled
   ON artifact_effects(connection_id, state) WHERE state IN ('in_flight', 'uncertain');
 
+CREATE TABLE attachment_batches (
+  user_id TEXT NOT NULL REFERENCES users(id),
+  connection_id TEXT NOT NULL REFERENCES repo_connections(id),
+  batch_id TEXT NOT NULL CHECK (length(batch_id) BETWEEN 1 AND 128),
+  state TEXT NOT NULL CHECK (state IN ('active', 'publishing', 'published', 'abandoned')),
+  issue_url TEXT CHECK (issue_url IS NULL OR length(issue_url) BETWEEN 1 AND 4096),
+  created_at INTEGER NOT NULL CHECK (created_at BETWEEN 0 AND 253402300799999),
+  updated_at INTEGER NOT NULL CHECK (updated_at BETWEEN 0 AND 253402300799999),
+  PRIMARY KEY (user_id, connection_id, batch_id),
+  CHECK ((state = 'published' AND issue_url IS NOT NULL) OR (state <> 'published' AND issue_url IS NULL))
+) STRICT;
+
 ALTER TABLE repository_sync ADD COLUMN provision_artifact_branch INTEGER NOT NULL DEFAULT 0
   CHECK (provision_artifact_branch IN (0, 1));
