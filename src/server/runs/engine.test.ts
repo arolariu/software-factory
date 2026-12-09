@@ -1608,6 +1608,61 @@ function timedOutGithubRun(world: ReturnType<typeof fixture>) {
   return { run, pull, attempt };
 }
 
+function runningGithubConflict(world: ReturnType<typeof fixture>) {
+  const { db, clock, store, ports, run: factory } = world;
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'merged\n' } });
+  const pull = ports.state.pulls[0]!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, {
+    attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+    deadlineAt: clock.now + 1,
+  });
+  const attempt = store.addConflictAttempt({
+    runId: run.id, trigger: 'automatic', guidance: null, mergerModel: run.merger.model,
+    expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+  });
+  store.updateConflictAttempt(run.id, attempt.attempt, { state: 'running' });
+  return { run, pull, deadlineAt: clock.now + 1 };
+}
+
+it('reconciles a clean pull when explicit refresh expires the conflict before opening access', async () => {
+  const world = fixture();
+  const { clock, store, engine } = world;
+  const { run, pull, deadlineAt } = runningGithubConflict(world);
+  clock.now = deadlineAt;
+
+  await engine.refreshRun(run.id);
+
+  expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', attentionCode: null });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'resolved', expectedHeadSha: pull.headSha, problemCode: null,
+  });
+  expect(store.conflictAttempts(run.id)[0]).toMatchObject({
+    outcome: 'resolved', problemCode: null, expectedHeadSha: pull.headSha,
+  });
+});
+
+it('reconciles a clean pull when the conflict expires while refresh opens access', async () => {
+  const world = fixture();
+  const { clock, store, ports, open, engine } = world;
+  const { run, pull, deadlineAt } = runningGithubConflict(world);
+  open.mockImplementationOnce(async () => {
+    clock.now = deadlineAt;
+    return ports;
+  });
+
+  await engine.refreshRun(run.id);
+
+  expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', attentionCode: null });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'resolved', expectedHeadSha: pull.headSha, problemCode: null,
+  });
+});
+
 it('reconciles a timed-out conflict from a clean pull on explicit refresh and enables merge once', async () => {
   const world = fixture();
   const { clock, store, effects, engine } = world;

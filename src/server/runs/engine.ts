@@ -519,14 +519,14 @@ export function createRunEngine(deps: {
 
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false,
     reconcileRefresh = false) {
-    if (expireConflict(due.id)) return;
+    if (expireConflict(due.id) && !reconcileRefresh) return;
     schedule(due.id, now() + cadence(due));
     try {
       const opened = await open(due, signal);
       if (!opened) return;
       if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
       if (!offer(due.id)) return;
-      if (expireConflict(due.id)) return;
+      if (expireConflict(due.id) && !reconcileRefresh) return;
       // The run as it is now: a stop may have landed while the tick awaited the provider.
       const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
       if (opened.settled || await settled(current())) await dispatch(current(), reconcileRefresh);
