@@ -644,12 +644,7 @@ fn stop_tree_kills_term_ignoring_descendant_after_leader_exit() {
     drop(control);
     wait_for_process_exit(node.0);
 
-    assert!(
-        owned
-            .stop_tree(Duration::from_secs(3))
-            .unwrap()
-            .success()
-    );
+    assert!(owned.stop_tree(Duration::from_secs(3)).unwrap().success());
     listener_closes(node_port);
     listener_closes(descendant_port);
     listener_closes(node_port);
