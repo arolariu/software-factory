@@ -61,14 +61,11 @@ function fixtures() {
     checkAccess: vi.fn(() => ({ items: [] })),
     issues: vi.fn(() => ({ freshness: 'not_synced' as const, items: null, nextCursor: null, fetchedAt: null })),
     issue: vi.fn(() => ({
-      issue, description: { format: 'text' as const, content: 'Details' }, fields: [], related: [],
+      issue, description: { format: 'text' as const, content: 'Details' },
+      edit: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' }, fields: [], related: [],
       comments: { items: [], nextCursor: null },
     })),
     pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),
-    checks: vi.fn(() => ({
-      headRevision: 'head-1', availability: { available: false as const, reasonCode: 'UNVERIFIED' },
-      passed: null, total: null, items: null,
-    })),
   };
   const tasks = {
     start: vi.fn(() => ({ taskId: 'task_fixture', state: 'queued' as const })),
@@ -149,7 +146,8 @@ it('registers authenticated browser reads and strictly validates paging', async 
   const app = await server(f);
   for (const url of [
     '/api/me', '/api/copilot/accounts', '/api/connections', '/api/connections/c/issues?state=open',
-    '/api/connections/c/pull-requests?state=active', '/api/connections/c/pull-requests/p/checks?headRevision=head-1',
+    '/api/connections/c/issues?state=closed', '/api/connections/c/issues?state=archived',
+    '/api/connections/c/pull-requests?state=active',
     '/api/connections/c/tasks?state=active', '/api/unlinked-sessions', '/api/tasks/t/activity', '/api/statistics',
     '/api/connections/c/issues/42', '/api/connections/c/task-options?copilotAccountId=explicit-one', '/api/operations/remove-one',
   ]) {
@@ -162,7 +160,17 @@ it('registers authenticated browser reads and strictly validates paging', async 
     expect(bad.statusCode).toBe(400);
     expect(bad.json().code).toBe('INVALID_REQUEST');
   }
-  expect(f.repositories.issues).toHaveBeenCalledTimes(1);
+  expect(f.repositories.issues).toHaveBeenCalledTimes(3);
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(2, requester, 'c', { state: 'closed' });
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(3, requester, 'c', { state: 'archived' });
+});
+
+it('does not expose the retired repository pull-request checks endpoint', async () => {
+  const app = await server(fixtures());
+  const response = await app.inject({
+    url: '/api/connections/c/pull-requests/p/checks?headRevision=head-1', headers: { cookie },
+  });
+  expect(response.statusCode).toBe(404);
 });
 
 it('keeps authorization purpose-specific and cookies opaque', async () => {
@@ -559,7 +567,7 @@ it('rejects request_changes without feedback with 400', async () => {
   const app = await server({ ...fixtures(), runs });
   const decide = (payload: object) => app.inject({ method: 'POST', url: '/api/runs/run%3A1/plan-decisions', headers, payload });
   const changes = { requestId: 'decision-2', revision: 1, decision: 'request_changes' };
-  for (const payload of [changes, { ...changes, feedback: '' }, { ...changes, feedback: 'x'.repeat(4_001) }]) {
+  for (const payload of [changes, { ...changes, feedback: '' }, { ...changes, feedback: '   \n\t  ' }, { ...changes, feedback: 'x'.repeat(4_001) }]) {
     const response = await decide(payload);
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({ code: 'INVALID_REQUEST' });
@@ -660,6 +668,7 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
       revision: '2026-12-03T10:00:00.000Z', taskId: null, linkedPr: null,
       launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     },
+    description: { format: 'markdown' as const, content: 'Details' },
   };
   const createIssue = vi.fn(() => created);
   const app = await server({ ...f, repositories: { ...f.repositories, createIssue } });
@@ -671,6 +680,54 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
   expect(ok.statusCode).toBe(201);
   expect(ok.json()).toEqual(created);
   expect(createIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', { title: 'Test issue', body: 'Details', labels: ['bug'] });
+});
+
+it('serves create label choices only to the authenticated owner', async () => {
+  const f = fixtures();
+  const issueCreateOptions = vi.fn(() => ({ labels: ['bug, urgent'], hasMore: true }));
+  const app = await server({ ...f, repositories: { ...f.repositories, issueCreateOptions } });
+  const url = '/api/connections/c/issue-create-options';
+  expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+  expect(issueCreateOptions).not.toHaveBeenCalled();
+  const result = await app.inject({ method: 'GET', url, headers: { cookie } });
+  expect(result.statusCode).toBe(200);
+  expect(result.json()).toEqual({ labels: ['bug, urgent'], hasMore: true });
+  expect(issueCreateOptions).toHaveBeenCalledExactlyOnceWith(requester, 'c', {});
+  expect((await app.inject({ method: 'GET', url: `${url}?page=2`, headers: { cookie } })).statusCode).toBe(200);
+  expect(issueCreateOptions).toHaveBeenLastCalledWith(requester, 'c', { page: '2' });
+  expect((await app.inject({ method: 'GET', url: `${url}?page=0`, headers: { cookie } })).statusCode).toBe(400);
+});
+
+it('serves sparse revision-checked issue updates with auth, CSRF, and exact wire validation', async () => {
+  const f = fixtures();
+  const updated = {
+    issue: {
+      ...issue, title: 'Updated issue', revision: 'head-2',
+    },
+  };
+  const updateIssue = vi.fn(() => updated);
+  const app = await server({ ...f, repositories: { ...f.repositories, updateIssue } });
+  const payload = { requestId: 'update-1', expectedRevision: 'head-1', changes: { title: 'Updated issue' } };
+  const url = '/api/connections/c/issues/42';
+
+  expect((await app.inject({ method: 'PATCH', url, payload })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'PATCH', url, headers: { cookie }, payload })).statusCode).toBe(403);
+  expect((await app.inject({
+    method: 'PATCH', url, headers, payload: { ...payload, changes: {} },
+  })).statusCode).toBe(400);
+  expect((await app.inject({
+    method: 'PATCH', url, headers, payload: { ...payload, changes: { state: 'closed' } },
+  })).statusCode).toBe(400);
+  expect(updateIssue).not.toHaveBeenCalled();
+
+  const ok = await app.inject({ method: 'PATCH', url, headers, payload });
+  expect(ok.statusCode).toBe(200);
+  expect(ok.json()).toEqual(updated);
+  expect(updateIssue).toHaveBeenCalledExactlyOnceWith(requester, 'c', '42', payload);
+  updateIssue.mockImplementationOnce(() => { throw new ApiFailure('ISSUE_CHANGED'); });
+  expect((await app.inject({ method: 'PATCH', url, headers, payload })).json()).toMatchObject({
+    status: 409, code: 'ISSUE_CHANGED',
+  });
 });
 
 it('serves draft enhancements with stable classified failures, without creating issues', async () => {
@@ -734,6 +791,36 @@ it('keeps draft unavailable when the repository port does not provide enhancemen
   });
   expect(result.statusCode).toBe(409);
   expect(result.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+});
+
+it('serves distinct cancellation-aware per-field drafting with classified failures', async () => {
+  const f = fixtures();
+  const result = { field: 'title' as const, value: 'Focused title' };
+  const draftIssueField = vi.fn(async () => result);
+  const app = await server({ ...f, repositories: { ...f.repositories, draftIssueField } });
+  const url = '/api/connections/c/issues/draft-field';
+  const input = { field: 'title', prompt: 'Make it concise', title: 'Old title', body: 'Unchanged body' };
+
+  expect((await app.inject({ method: 'POST', url, payload: input })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).statusCode).toBe(403);
+  expect((await app.inject({
+    method: 'POST', url, headers, payload: { ...input, field: 'unknown' },
+  })).statusCode).toBe(400);
+  expect(draftIssueField).not.toHaveBeenCalled();
+
+  const ok = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(ok.statusCode).toBe(200);
+  expect(ok.json()).toEqual(result);
+  expect(draftIssueField).toHaveBeenCalledExactlyOnceWith(requester, 'c', input, expect.any(AbortSignal));
+
+  draftIssueField.mockRejectedValueOnce(Object.assign(new Error('invalid output'), { category: 'invalid_response' }));
+  expect((await app.inject({ method: 'POST', url, headers, payload: input })).json()).toMatchObject({
+    code: 'DRAFT_INVALID_RESPONSE',
+  });
+  draftIssueField.mockRejectedValueOnce(new ApiFailure('NOT_FOUND'));
+  expect((await app.inject({ method: 'POST', url, headers, payload: input })).json()).toMatchObject({
+    code: 'NOT_FOUND',
+  });
 });
 
 it('logs only bounded draft failure metadata without provider or response text', () => {
@@ -915,6 +1002,7 @@ it('propagates request abort and ignores post-response close on draft requests',
       Object.defineProperty(reply.raw, 'destroyed', { value: true, configurable: true });
     }
   });
+
   registerPortalRoutes(localApp, {
     modules: { ...f, repositories: { ...f.repositories, draftIssue } },
     publicOrigin: origin,
@@ -944,6 +1032,35 @@ it('propagates request abort and ignores post-response close on draft requests',
     expect(closedAfterEnd.status).toBe(200);
     expect(await closedAfterEnd.json()).toEqual({ title: 'Drafted', body: '## Summary\nReady.', labels: [] });
     expect(capturedSignal?.aborted).toBe(false);
+  } finally {
+    await localApp.close();
+  }
+});
+
+it('propagates aborted field-draft requests into the repository port', async () => {
+  const f = fixtures();
+  let raw: import('node:http').IncomingMessage | undefined;
+  const draftIssueField = vi.fn(async (
+    _req: { id: string }, _id: string, _input: ApiDto<'draftIssueField'>, signal?: AbortSignal,
+  ) => {
+    raw!.emit('aborted');
+    expect(signal?.aborted).toBe(true);
+    throw signal!.reason;
+  });
+  const localApp = Fastify({ logger: false });
+  localApp.addHook('preHandler', async (request) => { raw = request.raw; });
+  registerPortalRoutes(localApp, {
+    modules: { ...f, repositories: { ...f.repositories, draftIssueField } },
+    publicOrigin: origin,
+  });
+  try {
+    const response = await localApp.inject({
+      method: 'POST', url: '/api/connections/c/issues/draft-field', headers,
+      payload: { field: 'title', title: 'Existing', body: 'Current body' },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'DRAFT_CANCELLED' });
+    expect(draftIssueField).toHaveBeenCalledTimes(1);
   } finally {
     await localApp.close();
   }

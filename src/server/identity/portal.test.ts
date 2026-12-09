@@ -18,7 +18,10 @@ import { createRunStore } from '../persistence/run-store.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
 import type { CatalogInspection } from './copilot-catalog.js';
-import { draftWorkItemWithClient, type OfflineDraftClient, type OfflineDraftSession, type WorkItemDrafter } from './work-item-draft.js';
+import {
+  draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
+  type WorkItemDrafter, type WorkItemFieldDrafter,
+} from './work-item-draft.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../repositories/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
@@ -436,7 +439,8 @@ const teamRunPlan: Plan = {
 
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
-async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter, inspectCopilot?: CatalogInspection) {
+async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter, inspectCopilot?: CatalogInspection,
+  fieldDraft?: WorkItemFieldDrafter) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
   const data = openDatabase(join(root, 'factory.sqlite'));
   migrate(data);
@@ -462,7 +466,7 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     });
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, inspectCopilot, undefined, { settings }, undefined, draft);
+    randomBytes(32), transport, inspectCopilot, undefined, { settings }, undefined, draft, fieldDraft);
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
@@ -842,6 +846,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
   try {
     const { server, headers, connection, data, transport } = world;
     let postedBody: Record<string, unknown> | undefined;
+    let omitProviderBody = false;
     let issuePosts = 0;
     let rateLimitNextPost = false;
     transport.mockImplementation(async (url, init) => {
@@ -856,6 +861,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
           number: 99, title: String(postedBody['title']), html_url: 'https://github.com/me/disposable/issues/99',
           created_at: '2026-12-03T22:00:00.000Z', updated_at: '2026-12-03T22:01:00.000Z',
           user: { id: 42, login: 'me' }, assignees: [{ id: 42, login: 'me' }],
+          ...(!omitProviderBody && { body: postedBody['body'] ?? null }),
         }, { status: 201 });
       }
       return new Response('', { status: 404 });
@@ -867,10 +873,26 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     });
     expect(created.statusCode).toBe(201);
     expect(created.json().issue).toMatchObject({ key: '99', state: 'open', author: { id: '42', displayName: 'me' } });
+    expect(created.json().description).toEqual({ format: 'markdown', content: postedBody?.['body'] });
     expect(String(postedBody?.['title'])).toContain('@\u200bcopilot');
     expect(String(postedBody?.['title'])).toContain('&\u200b#64;');
     expect(String(postedBody?.['body'])).toContain('&lt;!-- forged -->');
     expect(String(postedBody?.['body'])).toContain('@\u200bowner');
+
+    omitProviderBody = true;
+    const fallback = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Missing provider body', body: 'Fallback @owner body' },
+    });
+    expect(fallback.statusCode).toBe(201);
+    expect(fallback.json().description).toEqual({ format: 'markdown', content: 'Fallback @\u200bowner body' });
+
+    const withoutBody = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'No description' },
+    });
+    expect(withoutBody.statusCode).toBe(201);
+    expect(withoutBody.json().description).toEqual({ format: 'markdown', content: '' });
 
     // When visual evidence is off (default), frontend issues publish verbatim without appending Before and after.
     const frontendWhenDisabled = await server.inject({
@@ -879,7 +901,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     });
     expect(frontendWhenDisabled.statusCode).toBe(201);
     expect(postedBody?.['body']).toBe('## Summary\nAdd a switch.');
-    expect(issuePosts).toBe(2);
+    expect(issuePosts).toBe(4);
 
     // When visual evidence is enabled, frontend issues without a Before and after section append the bonus template.
     visualEvidenceEnabled = true;
@@ -891,7 +913,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     expect(String(postedBody?.['body'])).toContain('## Summary\nAdd a switch.\n\n## Before and after\n');
     expect(String(postedBody?.['body'])).toContain('BEFORE_SCREENSHOT_URL');
     expect(String(postedBody?.['body'])).toContain('AFTER_SCREENSHOT_URL');
-    expect(issuePosts).toBe(3);
+    expect(issuePosts).toBe(5);
 
     // Frontend issue with an existing (even custom/incomplete) Before and after section is published verbatim without duplication.
     const customFrontend = await server.inject({
@@ -900,7 +922,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     });
     expect(customFrontend.statusCode).toBe(201);
     expect(postedBody?.['body']).toBe('## Before and after\nOwner notes only.');
-    expect(issuePosts).toBe(4);
+    expect(issuePosts).toBe(6);
 
     // Near-limit frontend body whose neutralization expands past 65,536 with the bonus skips auto-appending.
     const expandableBody = `${'@u '.repeat(200)}${'a'.repeat(64_600)}`;
@@ -911,7 +933,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
     expect(nearLimitFrontend.statusCode).toBe(201);
     expect(String(postedBody?.['body']).length).toBeLessThanOrEqual(65_536);
     expect(String(postedBody?.['body'])).not.toContain('## Before and after');
-    expect(issuePosts).toBe(5);
+    expect(issuePosts).toBe(7);
 
     // Rate-limited GitHub response maps to 429 RATE_LIMITED with Retry-After.
     rateLimitNextPost = true;
@@ -969,6 +991,12 @@ it('verifies multi-provider connections, enforces host guards on task options an
   const draftWorkItem = vi.fn(async (_token: string, ctx: { repoName: string; recentIssues: readonly string[]; availableLabels?: readonly string[] }) => ({
     title: `Draft for ${ctx.repoName}`, body: `Issues:${ctx.recentIssues.join(',')}|Labels:${(ctx.availableLabels ?? []).join(',')}`, labels: [],
   }));
+  const draftWorkItemField = vi.fn(async (_token: string, ctx: FieldDraftContext) => {
+    if (ctx.field === 'title') return { field: 'title' as const, value: `${ctx.title} focused` };
+    if (ctx.field === 'description') return { field: 'description' as const, value: ctx.body };
+    if (ctx.field === 'labels') return { field: 'labels' as const, value: [...ctx.labels] };
+    return { field: 'assignees' as const, value: [...ctx.assignees] };
+  });
   const unavailable = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } as const;
   const describe = vi.fn((): ApiDto<'taskOptions'> => ({
     copilotAccountId: 'acc', launch: { available: true }, featureBranch: unavailable,
@@ -977,7 +1005,7 @@ it('verifies multi-provider connections, enforces host guards on task options an
   const auth = createConfiguredPortal(
     data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
     randomBytes(32), transport, undefined, { authorize: async () => undefined, launch: async () => { throw new Error('unused'); }, describe },
-    undefined, undefined, draftWorkItem,
+    undefined, undefined, draftWorkItem, draftWorkItemField,
   );
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   try {
@@ -1124,6 +1152,41 @@ it('verifies multi-provider connections, enforces host guards on task options an
     });
     expect(d5.statusCode).toBe(200);
     expect(d5.json()).toEqual({ title: 'Draft for org/ado-repo', body: 'Issues:|Labels:', labels: [] });
+
+    const docsBeforeFields = documentation.index.mock.calls.length;
+    const createField = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft-field`, headers,
+      payload: { field: 'title', prompt: 'Make it concise', title: 'Existing', body: 'Keep this body', labels: ['bug'] },
+    });
+    expect(createField.statusCode).toBe(200);
+    expect(createField.json()).toEqual({ field: 'title', value: 'Existing focused' });
+    expect(documentation.index).toHaveBeenCalledTimes(docsBeforeFields);
+
+    data.prepare('UPDATE connection_access SET access_verified_at=?, denied_at=NULL WHERE connection_id=?')
+      .run(Date.now(), ghConn.id);
+    transport.mockImplementation(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/repositories/91/issues/7')) return Response.json({
+        number: 7, state: 'open', title: 'Live title', body: 'Live body', user: null,
+        labels: [{ name: 'bug' }], assignees: [{ id: 42, login: 'me' }],
+        created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-02T00:00:00Z',
+      });
+      if (path.endsWith('/comments')) return Response.json([]);
+      if (path.endsWith('/labels')) return Response.json([{ name: 'bug' }, { name: 'frontend' }]);
+      if (path.endsWith('/assignees')) return Response.json([{ id: 42, login: 'me' }]);
+      return new Response('', { status: 404 });
+    });
+    const editField = await server.inject({
+      method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft-field`, headers,
+      payload: { field: 'title', issueKey: '7', title: 'Unsaved title', body: 'Unsaved body', labels: ['frontend'] },
+    });
+    expect(editField.statusCode).toBe(200);
+    expect(editField.json()).toEqual({ field: 'title', value: 'Unsaved title focused' });
+    expect(draftWorkItemField.mock.calls.at(-1)?.[1]).toMatchObject({
+      field: 'title', title: 'Unsaved title', body: 'Unsaved body', labels: ['frontend'],
+      choices: { labels: ['bug', 'frontend'] },
+    });
+    expect(documentation.index).toHaveBeenCalledTimes(docsBeforeFields);
   } finally {
     await server.close();
     await auth.close();
@@ -1191,6 +1254,46 @@ it('returns null cloud status when the Copilot token cannot be read, and skips o
     await auth.close();
     if (data.open) data.close();
     rmSync(root, { recursive: true });
+  }
+});
+
+it('loads bounded exact create label choices for an accessible repository', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'off' }));
+  try {
+    world.transport.mockImplementationOnce(async (url) => {
+      expect(String(url)).toContain('/repos/me/disposable/labels');
+      return Response.json([{ name: 'bug, urgent' }, { name: 'bug, urgent' }, { name: '' }, { name: 'x'.repeat(51) }]);
+    });
+    await expect(world.auth.portal.modules.repositories.issueCreateOptions!(world.principal, world.connection.id))
+      .resolves.toEqual({ labels: ['bug, urgent'], hasMore: false });
+    await expect(world.auth.portal.modules.repositories.issueCreateOptions!(world.principal, 'missing'))
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  } finally {
+    await world.close();
+  }
+});
+
+it('loads later create label pages and supplies the same authoritative page to field generation', async () => {
+  const draft = vi.fn<WorkItemFieldDrafter>(async (_token, context) => ({ field: 'labels', value: [...(context.choices?.labels ?? [])] }));
+  const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, draft);
+  try {
+    world.transport.mockImplementation(async (url) => {
+      const request = new URL(String(url));
+      expect(request.searchParams.get('per_page')).toBe('100');
+      if (request.searchParams.get('page') === '2') return Response.json([{ name: 'later' }]);
+      return Response.json(Array.from({ length: 100 }, (_, i) => ({ name: `label-${i}` })), {
+        headers: { link: '<https://api.github.com/repos/me/disposable/labels?page=2>; rel="next"' },
+      });
+    });
+    const repository = world.auth.portal.modules.repositories;
+    expect(await repository.issueCreateOptions!(world.principal, world.connection.id)).toMatchObject({ hasMore: true });
+    expect(await repository.issueCreateOptions!(world.principal, world.connection.id, { page: '2' }))
+      .toEqual({ labels: ['later'], hasMore: false });
+    expect(await repository.draftIssueField!(world.principal, world.connection.id, { field: 'labels', title: 'Example', labelPage: 2 }))
+      .toEqual({ field: 'labels', value: ['later'] });
+    expect(draft.mock.calls[0]?.[1].choices?.labels).toEqual(['later']);
+  } finally {
+    await world.close();
   }
 });
 

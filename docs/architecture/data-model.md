@@ -73,6 +73,15 @@ On Unix desktop, the data directory is created with mode `0700` and the guardian
 | `repository_rows` | Synced rows per source and view; gains a stable `item_key` (events spec) so a poll updates one row | PK `(connection_id, source, view_state, ordinal)`; UK `(connection_id, source, item_key)` proposed | 003 | built; key proposed | Updated by each sync and poll |
 | `repository_sync` | Sync operations and their receipts | `id` PK, `connection_id`, `generation`, `state` | 003 | built | 30 days after it ends (proposed) |
 
+Work item JSON payloads in `repository_rows` may include a nullable
+`closeReason` (`completed`, `not_planned` or `reopened`). The lifecycle
+`state` remains `open` or `closed`; Sync indexes each row under exactly one
+`view_state`: open, archived for closed `not_planned`, or closed for all other
+closed rows. Legacy payloads without a reason stay in Closed until a later
+Sync supplies one. This optional payload metadata and the existing text view
+index require no schema migration ([issue #85 ADR](../plans/issue-85/adr.md),
+proposed).
+
 ### `events`
 
 Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-updates-design.md) (ADR 0020).

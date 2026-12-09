@@ -5,18 +5,20 @@ export class PortalReadError extends Error {
   readonly status: number;
   readonly fields: { field: string; code: string }[];
   readonly existingId: string | undefined;
-  constructor(code: string, status: number, fields: { field: string; code: string }[] = [], existingId?: string) {
+  readonly effectFailed: boolean;
+  constructor(code: string, status: number, fields: { field: string; code: string }[] = [], existingId?: string, effectFailed = false) {
     super(code);
     this.code = code;
     this.status = status;
     this.fields = fields;
     this.existingId = existingId;
+    this.effectFailed = effectFailed;
   }
 
   // The error for a failed response, from its problem body when it has one.
   static async from(response: Response): Promise<PortalReadError> {
     const body = await response.json().catch(() => undefined) as ApiProblem | undefined;
-    return new PortalReadError(body?.code ?? '', response.status, body?.fields, body?.existingId);
+    return new PortalReadError(body?.code ?? '', response.status, body?.fields, body?.existingId, response.headers.get('X-Effect-State') === 'failed');
   }
 }
 

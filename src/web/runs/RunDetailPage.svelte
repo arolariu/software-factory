@@ -315,6 +315,12 @@
           Open issue
           <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
         </a>
+        {#if detail.pull}
+          <a class="control-link" href={detail.pull.url} target="_blank" rel="noopener noreferrer">
+            Open PR
+            <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
+          </a>
+        {/if}
         <button type="button" onclick={checkGitHubNow} disabled={busy}>Check GitHub status</button>
         {#if detail.actions.stop.available}
           <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
@@ -527,7 +533,7 @@
                   <a class="control-link" href="/settings/factory">Open Settings</a>
                 {:else if item.type === 'reconnect'}
                   <a class="control-link" href="/settings/repository">Reconnect</a>
-                {:else if item.type === 'pull_closed' && detail.actions.stop.available}
+                {:else if (item.type === 'pull_closed' || item.type === 'plan_incompatible') && detail.actions.stop.available}
                   <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
                 {/if}
               </div>

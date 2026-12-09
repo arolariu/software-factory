@@ -41,6 +41,17 @@ type SnapshotPage<Item> =
   | { freshness: 'current' | 'stale'; items: Item[]; fetchedAt: string | null; nextCursor?: string | null };
 
 export interface TruncatedSnapshot { connection: Connection; nextCursor: string }
+export interface SnapshotFailure { connection: Connection; reasonCode: string }
+export interface SyncConnectionsResult {
+  message: string;
+  outcomes: {
+    connectionId: string;
+    started: boolean;
+    state: ApiDto<'operation'>['state'] | 'pending' | 'not_started';
+    problemCode: string | null;
+  }[];
+  successful: boolean;
+}
 
 async function readPagesFrom<Item>(basePath: string, signal: AbortSignal, startCursor: string | null = null): Promise<SnapshotPage<Item>> {
   const firstUrl = startCursor ? `${basePath}&cursor=${encodeURIComponent(startCursor)}` : basePath;
@@ -67,6 +78,7 @@ export async function loadScopedSnapshots<Item>(
   unsynced: Connection[];
   syncing: Connection[];
   failed: Connection[];
+  failures: SnapshotFailure[];
   truncated: TruncatedSnapshot[];
   freshness: Freshness | null;
 }> {
@@ -77,6 +89,7 @@ export async function loadScopedSnapshots<Item>(
   const unsynced: Connection[] = [];
   const syncing: Connection[] = [];
   const failed: Connection[] = [];
+  const failures: SnapshotFailure[] = [];
   const truncated: TruncatedSnapshot[] = [];
   let latestFetched: string | null = null;
   let anyStale = false;
@@ -84,7 +97,9 @@ export async function loadScopedSnapshots<Item>(
     const result = settled[i]!;
     if (result.status !== 'fulfilled') {
       if (accessProblem(result.reason) === 'AUTH_REQUIRED') throw result.reason;
-      failed.push(targets[i]!);
+      const connection = targets[i]!;
+      failed.push(connection);
+      failures.push({ connection, reasonCode: problemCode(result.reason) || 'SNAPSHOT_READ_FAILED' });
       continue;
     }
     const { connection, snapshot } = result.value;
@@ -98,6 +113,7 @@ export async function loadScopedSnapshots<Item>(
     }
     if (snapshot.freshness === 'unavailable') {
       failed.push(connection);
+      failures.push({ connection, reasonCode: 'SNAPSHOT_UNAVAILABLE' });
       continue;
     }
     if (snapshot.freshness === 'stale') anyStale = true;
@@ -114,7 +130,7 @@ export async function loadScopedSnapshots<Item>(
       : (anyStale || failed.length > 0 ? { kind: 'stale', since: latestFetched } : { kind: 'synced', at: latestFetched })
     : failed.length > 0 ? { kind: 'unavailable' }
       : syncing.length > 0 ? { kind: 'syncing' } : null;
-  return { entries, unsynced, syncing, failed, truncated, freshness };
+  return { entries, unsynced, syncing, failed, failures, truncated, freshness };
 }
 
 export async function loadMoreSnapshotPages<Item>(
@@ -144,26 +160,40 @@ export async function loadMoreSnapshotPages<Item>(
   return { entries, truncated, reloadedIds };
 }
 
-async function waitForSyncOperation(operationId: string, signal: AbortSignal): Promise<string> {
+async function waitForSyncOperation(operationId: string, signal: AbortSignal): Promise<{
+  state: SyncConnectionsResult['outcomes'][number]['state'];
+  problemCode: string | null;
+}> {
   const deadline = Date.now() + syncMaxWaitMs;
   while (!signal.aborted && Date.now() < deadline) {
     try {
       const op = await readPortal<ApiDto<'operation'>>(`/api/operations/${encodeURIComponent(operationId)}`, signal);
-      if (op.state !== 'queued' && op.state !== 'running') return op.state;
-    } catch {
-      return 'pending';
+      if (op.state !== 'queued' && op.state !== 'running') {
+        return { state: op.state, problemCode: op.problemCode };
+      }
+    } catch (error) {
+      return { state: 'pending', problemCode: problemCode(error) || 'SYNC_STATUS_UNAVAILABLE' };
     }
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, syncPollIntervalMs);
       signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
     });
   }
-  return 'pending';
+  return { state: 'pending', problemCode: 'SYNC_STATUS_TIMEOUT' };
 }
 
-export async function syncConnections(targets: readonly Connection[], signal: AbortSignal): Promise<string> {
+export async function syncConnections(
+  targets: readonly Connection[], signal: AbortSignal, detailed: true,
+): Promise<SyncConnectionsResult>;
+export async function syncConnections(
+  targets: readonly Connection[], signal: AbortSignal, detailed?: false,
+): Promise<string>;
+export async function syncConnections(
+  targets: readonly Connection[], signal: AbortSignal, detailed = false,
+): Promise<string | SyncConnectionsResult> {
   const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
-  const operations: string[] = [];
+  const operations: { connectionId: string; operationId: string }[] = [];
+  const outcomes: SyncConnectionsResult['outcomes'] = [];
   let ok = 0;
   for (const conn of targets) {
     try {
@@ -173,15 +203,39 @@ export async function syncConnections(targets: readonly Connection[], signal: Ab
         body: '{}',
       });
       ok += 1;
-      if (res.operationId) operations.push(res.operationId);
-    } catch {
+      if (res.operationId) {
+        operations.push({ connectionId: conn.id, operationId: res.operationId });
+      } else {
+        outcomes.push({ connectionId: conn.id, started: true, state: 'pending', problemCode: 'SYNC_OPERATION_MISSING' });
+      }
+    } catch (error) {
+      const reasonCode = problemCode(error) || 'SYNC_REQUEST_FAILED';
+      outcomes.push({ connectionId: conn.id, started: false, state: 'not_started', problemCode: reasonCode });
+      console.error('Repository Sync request failed.', { connectionId: conn.id, reasonCode });
       // continue syncing remaining connections in scope
     }
   }
   if (operations.length > 0) {
-    await Promise.all(operations.map((id) => waitForSyncOperation(id, signal)));
+    const terminal = await Promise.all(operations.map(async ({ connectionId, operationId }) => ({
+      connectionId, started: true, ...await waitForSyncOperation(operationId, signal),
+    })));
+    outcomes.push(...terminal);
+    for (const outcome of terminal) {
+      if (outcome.state !== 'completed') {
+        console.error('Repository Sync did not complete.', {
+          connectionId: outcome.connectionId, state: outcome.state,
+          reasonCode: outcome.problemCode,
+        });
+      }
+    }
   }
-  return ok === targets.length
+  const message = ok === targets.length
     ? `Sync requested for ${plural(ok, 'repository', 'repositories')}.`
     : `Sync requested for ${ok} of ${targets.length} repositories.`;
+  const result = {
+    message,
+    outcomes,
+    successful: outcomes.length === targets.length && outcomes.every((outcome) => outcome.started && outcome.state === 'completed'),
+  };
+  return detailed ? result : message;
 }

@@ -1,27 +1,82 @@
 import { expect, it } from 'vitest';
+import type { PlanV2 } from '../../instructions/plan-v2.js';
+import type { VerdictV2 } from '../../instructions/verdict-v2.js';
 import { createFakePorts } from '../fake-ports.js';
 import type { PhaseContext } from '../phase.js';
-import type { Plan, PullFile, Verdict } from '../types.js';
+import type { PullFile } from '../types.js';
 import { classifyChanges, documentPaths, documentUrl, readPlan, readVerdict, reviewPath } from './documents.js';
 
 const fence = '```';
-const document = (block: unknown) => `# Specification\n\nThe approach.\n\n${fence}json\n${JSON.stringify(block)}\n${fence}\n`;
-const plan: Plan = {
+const planDoc = (block: unknown) => [
+  '# Specification',
+  '## Problem',
+  'Large imports time out.',
+  '## Goals',
+  'Stream rows incrementally.',
+  '## Non-goals',
+  'No UI changes.',
+  '## Approach',
+  `${fence}mermaid\nflowchart LR\n  A --> B\n${fence}`,
+  '## Risks',
+  'Backpressure.',
+  '## Pieces',
+  'One piece.',
+  `${fence}json\n${JSON.stringify(block)}\n${fence}`,
+].join('\n\n');
+const adrDoc = [
+  '# ADR',
+  '## Context',
+  'Imports buffer all rows.',
+  '## Decision',
+  'Stream rows one by one.',
+  '## Alternatives considered',
+  'Larger memory limit.',
+  '## Consequences',
+  'Flat memory usage.',
+].join('\n\n');
+const plan: PlanV2 = {
+  schemaVersion: 2,
+  issueNumber: 42,
   summary: 'Stream rows, then page them.',
-  pieces: [{ id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] }],
+  goal: 'Stream rows incrementally.',
+  nonGoals: ['No UI changes.'],
+  constraints: ['Keep existing API backward compatible.'],
+  risks: [{ risk: 'Backpressure stalls.', mitigation: 'Cover slow consumers in tests.' }],
+  pieces: [{
+    id: 'p1',
+    title: 'Stream rows',
+    scope: 'Yield rows one at a time.',
+    targetPaths: ['src/rows.ts', 'src/rows.test.ts'],
+    acceptanceChecks: ['Memory stays flat'],
+    verification: ['npx vitest run src/rows.test.ts'],
+    dependsOn: [],
+    visualEvidenceRequired: false,
+  }],
 };
-const verdict: Verdict = {
+const verdictFor = (headSha: string): VerdictV2 => ({
+  schemaVersion: 2,
+  pieceId: 'p1',
+  round: 1,
+  headSha,
   verdict: 'changes_requested',
-  findings: [{ severity: 'high', path: 'src/rows.ts', line: 3, summary: 'Rows are buffered.', suggestion: 'Yield each row.' }],
-};
+  criteriaChecks: [{ index: 1, status: 'fail', evidence: 'Rows are still buffered in src/rows.ts.' }],
+  findings: [{
+    severity: 'high',
+    criterionIndex: 1,
+    path: 'src/rows.ts',
+    line: 3,
+    summary: 'Rows are buffered.',
+    suggestion: 'Yield each row.',
+  }],
+});
 
 // Copilot's pull request for issue #42, whose first commit holds a plan for another issue.
 function fixture() {
   const ports = createFakePorts();
   const ctx = { run: { parentIssueNumber: 42 }, ports } as unknown as PhaseContext;
-  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'docs/plans/issue-7/plan.md': document(plan) } });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'docs/plans/issue-7/plan.md': planDoc(plan) } });
   const first = ports.state.pulls[0]!.headSha;
-  const commit = (path: string, text: string) => ports.copilot.commit(pullNumber, { [path]: text });
+  const commit = (changes: Record<string, string | null>) => ports.copilot.commit(pullNumber, changes);
   return { ports, ctx, first, commit };
 }
 
@@ -33,25 +88,59 @@ it("names an issue's plan documents", () => {
     .toBe('https://github.com/org/repo/blob/abc/docs/plans/issue-42/plan.md');
 });
 
-it('reads the plan at a commit', async () => {
+it('reads both plan.md and adr.md at a commit and fails with ADR_FILE_MISSING when adr.md is absent', async () => {
   const { ports, ctx, first, commit } = fixture();
-  const invalid = commit('docs/plans/issue-42/plan.md', document({ summary: plan.summary, pieces: [] }));
-  const valid = commit('docs/plans/issue-42/plan.md', document(plan));
-  expect(await readPlan(ctx, first)).toEqual({ ok: false, problem: 'PLAN_FILE_MISSING' });
-  expect(await readPlan(ctx, invalid)).toEqual({ ok: false, problem: 'PLAN_PIECE_COUNT' });
+  const missingAdr = commit({ 'docs/plans/issue-42/plan.md': planDoc(plan) });
+  const invalid = commit({
+    'docs/plans/issue-42/adr.md': adrDoc,
+    'docs/plans/issue-42/plan.md': planDoc({ ...plan, pieces: [] }),
+  });
+  const valid = commit({ 'docs/plans/issue-42/plan.md': planDoc(plan) });
+
+  expect(await readPlan(ctx, first)).toMatchObject({
+    ok: false,
+    problem: 'PLAN_FILE_MISSING',
+    diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: 'PLAN_FILE_MISSING' }),
+      expect.objectContaining({ code: 'ADR_FILE_MISSING' }),
+    ]),
+  });
+  expect(await readPlan(ctx, missingAdr)).toMatchObject({
+    ok: false,
+    problem: 'ADR_FILE_MISSING',
+    diagnostics: [expect.objectContaining({ code: 'ADR_FILE_MISSING', path: 'adr.md' })],
+  });
+  expect(await readPlan(ctx, invalid)).toMatchObject({
+    ok: false,
+    problem: 'PLAN_PIECE_COUNT',
+    diagnostics: [expect.objectContaining({ path: '$.pieces' })],
+  });
   expect(await readPlan(ctx, valid)).toEqual({ ok: true, plan });
-  expect(ports.calls).toEqual(['github.fileAt', 'github.fileAt', 'github.fileAt']);
+  expect(ports.calls.filter((call) => call === 'github.fileAt')).toHaveLength(8);
 });
 
-it("reads a review's verdict at a commit", async () => {
+it("reads a review's verdict at fileRef and validates provenance against round.headSha", async () => {
   const { ctx, first, commit } = fixture();
   const path = reviewPath(42, 'p1', 1);
-  const invalid = commit(path, `Looks fine.\n\n${fence}json\n${JSON.stringify({ verdict: 'approve' })}\n${fence}\n`);
-  const valid = commit(path, `Rows are still buffered.\n\n${fence}json\n${JSON.stringify(verdict)}\n${fence}\n`);
-  expect(await readVerdict(ctx, path, first)).toEqual({ ok: false, problem: 'REVIEW_FILE_MISSING' });
-  expect(await readVerdict(ctx, path, invalid)).toEqual({ ok: false, problem: 'VERDICT_SCHEMA_INVALID' });
-  expect(await readVerdict(ctx, path, valid)).toEqual({ ok: true, verdict });
-  expect(await readVerdict(ctx, reviewPath(42, 'p1', 2), valid)).toEqual({ ok: false, problem: 'REVIEW_FILE_MISSING' });
+  const expected = { pieceId: 'p1', round: 1, headSha: first, acceptanceCheckCount: 1 };
+  const invalid = commit({ [path]: `Looks fine.\n\n${fence}json\n${JSON.stringify({ verdict: 'approve' })}\n${fence}\n` });
+  const valid = commit({ [path]: `Rows are still buffered.\n\n${fence}json\n${JSON.stringify(verdictFor(first))}\n${fence}\n` });
+  // Review Focus #4: if Copilot wrote pull.headSha (after committing) instead of round.headSha (the reviewed commit),
+  // validation must fail with VERDICT_PROVENANCE_MISMATCH.
+  const wrongSha = commit({ [path]: `Rows are still buffered.\n\n${fence}json\n${JSON.stringify(verdictFor(valid))}\n${fence}\n` });
+
+  expect(await readVerdict(ctx, path, first, expected)).toMatchObject({ ok: false, problem: 'REVIEW_FILE_MISSING' });
+  expect(await readVerdict(ctx, path, invalid, expected)).toMatchObject({ ok: false, problem: 'VERDICT_SCHEMA_INVALID' });
+  expect(await readVerdict(ctx, path, valid, expected)).toEqual({ ok: true, verdict: verdictFor(first) });
+  expect(await readVerdict(ctx, path, wrongSha, expected)).toMatchObject({
+    ok: false,
+    problem: 'VERDICT_PROVENANCE_MISMATCH',
+    diagnostics: [expect.objectContaining({ code: 'VERDICT_PROVENANCE_MISMATCH', path: '$.headSha' })],
+  });
+  expect(await readVerdict(ctx, reviewPath(42, 'p1', 2), valid, { ...expected, round: 2 })).toMatchObject({
+    ok: false,
+    problem: 'REVIEW_FILE_MISSING',
+  });
 });
 
 it('sorts changed files into plan documents, reviews and the rest', () => {

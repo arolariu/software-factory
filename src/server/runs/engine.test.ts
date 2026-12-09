@@ -9,9 +9,10 @@ import { createRunCommands } from './commands.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { createRunEngine, pollMs } from './engine.js';
 import { captureCost } from './costs.js';
-import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, type FakePorts } from './fake-ports.js';
 import { reviewPath } from './github-managed/documents.js';
 import { githubConflicts } from './github-managed/conflicts.js';
+import * as ghInstructions from './github-managed/instructions.js';
 import { githubPieces } from './github-managed/pieces.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
@@ -835,8 +836,21 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
     store, effects, capabilities, access: () => 'valid', requestKey: new Uint8Array(32), now: () => clock.now,
   });
   const onePiece: Plan = {
+    schemaVersion: 2,
+    issueNumber: 42,
     summary: 'Encode the cursor.',
-    pieces: [{ id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [] }],
+    goal: 'Encode the import pagination cursor.',
+    nonGoals: ['No UI changes.'],
+    constraints: ['Keep existing API backward compatible.'],
+    risks: [{ risk: 'Invalid cursor input.', mitigation: 'Validate cursor format with tests.' }],
+    pieces: [{
+      id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.',
+      targetPaths: ['src/cursor.ts', 'src/cursor.test.ts'],
+      acceptanceChecks: ['Pages 10k rows'],
+      verification: ['npx vitest run src/cursor.test.ts'],
+      dependsOn: [],
+      visualEvidenceRequired: false,
+    }],
   };
   const fence = '```';
   const tick = async () => {
@@ -851,8 +865,15 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   const { pullNumber, taskId } = ports.copilot.openPull({
     closes: 42,
     files: {
-      'docs/plans/issue-42/plan.md': `# Plan\n\n${fence}json\n${JSON.stringify(onePiece)}\n${fence}\n`,
-      'docs/plans/issue-42/adr.md': '# ADR\n\nEncode the cursor.',
+      'docs/plans/issue-42/plan.md': [
+        '# Plan', '## Problem', 'Imports fail.', '## Goals', 'Encode cursor.', '## Non-goals', 'No UI.',
+        '## Approach', `${fence}mermaid\nflowchart LR\n  A --> B\n${fence}`, '## Risks', 'Cursor format.',
+        '## Pieces', 'One piece.', `${fence}json\n${JSON.stringify(onePiece)}\n${fence}`,
+      ].join('\n\n'),
+      'docs/plans/issue-42/adr.md': [
+        '# ADR', '## Context', 'Imports need paging.', '## Decision', 'Encode the cursor.',
+        '## Alternatives considered', 'Offset paging.', '## Consequences', 'Stable pages.',
+      ].join('\n\n'),
     },
   });
   ports.copilot.task(taskId, 'completed');
@@ -871,7 +892,7 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   const implTask = ports.copilot.newTask(pullNumber, 'in_progress');
   await tick();
   clock.now += 10_000;
-  ports.copilot.commit(pullNumber, { 'src/cursor.ts': 'export const encode = () => "c";' });
+  const reviewedHead = ports.copilot.commit(pullNumber, { 'src/cursor.ts': 'export const encode = () => "c";' });
   ports.copilot.task(implTask, 'idle');
   await tick();
   expect(store.pieces(gh.id)[0]?.state).toBe('in_review');
@@ -883,7 +904,15 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   const reviewTask = ports.copilot.newTask(pullNumber, 'in_progress');
   await tick();
   clock.now += 10_000;
-  const verdict = { verdict: 'approve', findings: [] };
+  const verdict = {
+    schemaVersion: 2,
+    pieceId: 'p1',
+    round: 1,
+    headSha: reviewedHead,
+    verdict: 'approve',
+    criteriaChecks: [{ index: 1, status: 'pass', evidence: 'Verified 10k-row paging passes.' }],
+    findings: [],
+  };
   ports.copilot.commit(pullNumber, {
     [reviewPath(42, 'p1', 1)]: `# Review\n\n${fence}json\n${JSON.stringify(verdict)}\n${fence}\n`,
   });
@@ -915,10 +944,25 @@ function remediationFixture() {
   const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: {} });
   ports.copilot.task(taskId, 'completed');
   const pull = ports.state.pulls[0]!;
+  const v2Plan: Plan = {
+    schemaVersion: 2,
+    issueNumber: 42,
+    summary: plan.summary,
+    goal: 'Encode and page import rows.',
+    nonGoals: ['No UI changes.'],
+    constraints: ['Keep existing API backward compatible.'],
+    risks: [{ risk: 'Cursor mismatch.', mitigation: 'Test round-trip cursor encoding.' }],
+    pieces: plan.pieces.map((piece) => ({
+      ...piece,
+      targetPaths: [`src/${piece.id}.ts`],
+      verification: [`npx vitest run src/${piece.id}.test.ts`],
+      visualEvidenceRequired: false,
+    })),
+  };
   store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
-  store.appendRevision(run.id, plan, { headSha: pull.headSha, outsideFiles: 0 });
+  store.appendRevision(run.id, v2Plan, { headSha: pull.headSha, outsideFiles: 0 });
   store.decideRevision(run.id, 1, 'approve', null);
-  store.createPieces(run.id, plan);
+  store.createPieces(run.id, v2Plan);
   store.transition(run.id, ['planning'], 'working');
   store.updatePiece(run.id, 'p1', { state: 'in_review', attempts: 1 });
   const reviewer = store.addSession({
@@ -1405,10 +1449,10 @@ it.each(['before ready', 'after ready'] as const)(
     const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'merged\n' } });
     const pull = ports.state.pulls[0]!;
     Object.assign(pull, {
-      baseSha: 'base-main', mergeCommitSha: 'test-merge-head', draft: when === 'after ready',
+      baseSha: fakeBaseMainSha, mergeCommitSha: 'test-merge-head', draft: when === 'after ready',
     });
     ports.state.files.set('test-merge-head', new Map());
-    ports.state.ancestry.set('test-merge-head', new Set([pull.headSha, 'base-main']));
+    ports.state.ancestry.set('test-merge-head', new Set([pull.headSha, fakeBaseMainSha]));
     ports.state.checkRuns.set('test-merge-head', [{
       name: 'required-test', status: 'completed', conclusion: 'success', url: null,
     }]);
@@ -2581,4 +2625,136 @@ it('immediately unblocks held VISUAL_EVIDENCE_INVALID runs without posting @copi
 
   visualEnabled = true;
   expect(visualEnabled).toBe(true);
+});
+
+it('passes customInstructions, baseBranch, planDirectory, keepDraft to fix_visual_evidence and holds on INSTRUCTION_TOO_LARGE', async () => {
+  const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const customInstructions = 'Capture dark-mode screenshots too.';
+  const gh = seedRun(db, store, { workMode: 'github_managed', customInstructions });
+  const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+  ports.copilot.task(taskId, 'completed');
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  pull.draft = false;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha, draft: false });
+  store.transition(gh.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+
+  await engine.refreshRun(gh.id);
+  const body = ports.state.comments.find((c) => c.body.includes(`mention:visual-evidence:${pullNumber}:1`))?.body ?? '';
+  expect(body).toContain('<untrusted-data source="owner-instructions">');
+  expect(body).toContain(customInstructions);
+  expect(body).toContain('Base branch: `main`');
+  expect(body).toContain('Protected plan directory: `docs/plans/issue-42/`');
+  expect(body).not.toContain('Keep the pull request a draft.');
+
+  // On INSTRUCTION_TOO_LARGE, holds cleanly with VISUAL_EVIDENCE_INVALID and retires any active visual session.
+  store.transition(gh.id, ['needs_attention'], 'stopped');
+  const ghLarge = seedRun(db, store, { workMode: 'github_managed', customInstructions });
+  const { pullNumber: pr2, taskId: t2 } = ports.copilot.openPull({ closes: 42, files: { 'src/web/App.svelte': '<main/>' } });
+  ports.copilot.task(t2, 'completed');
+  const pull2 = ports.state.pulls.find((item) => item.number === pr2)!;
+  store.setPull(ghLarge.id, { number: pr2, url: pull2.url, headSha: pull2.headSha });
+  store.transition(ghLarge.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  store.addSession({
+    runId: ghLarge.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull2.headSha, pendingTurnId: `mention:visual-evidence:${pr2}:1`,
+  });
+  const spy = vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({
+    ok: false, reason: 'INSTRUCTION_TOO_LARGE', bytes: 70_000, limit: 65_280,
+  });
+  clock.now += pollMs.active;
+  await engine.refreshRun(ghLarge.id);
+  spy.mockRestore();
+  expect(store.activeSession(ghLarge.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(ghLarge.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  expect(store.run(ghLarge.id)?.attentionNote).toContain('Could not request Copilot automatically');
+});
+
+it('auto-resumes adaptable PLAN_INCOMPATIBLE runs on recoverInterrupted while leaving corrupt plans held', () => {
+  const { engine, store, clock, db } = fixture();
+
+  // 1. Legacy v1 approved plan held on PLAN_INCOMPATIBLE -> auto-resumes to working and schedules now().
+  const legacyRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 96, workItemKey: '96' });
+  const legacyPlan = {
+    summary: 'Legacy v1 plan.',
+    pieces: [{ id: 'p1', title: 'Finish docs', scope: 'Update docs.', acceptanceChecks: ['Docs updated'], dependsOn: [] }],
+  };
+  store.appendRevision(legacyRun.id, legacyPlan, { headSha: 'a'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(legacyRun.id, 1, 'approve', null);
+  store.createPieces(legacyRun.id, legacyPlan);
+  store.transition(legacyRun.id, ['planning'], 'working');
+  store.transition(legacyRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy plan.',
+  });
+  store.schedule(legacyRun.id, clock.now + 999_000);
+
+  // 2. Truly corrupt approved plan held on PLAN_INCOMPATIBLE -> remains held.
+  const corruptRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 97, workItemKey: '97' });
+  store.appendRevision(corruptRun.id, legacyPlan, { headSha: 'b'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(corruptRun.id, 1, 'approve', null);
+  store.createPieces(corruptRun.id, legacyPlan);
+  db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ? AND revision = 1')
+    .run(JSON.stringify({ summary: '', pieces: [], extra: true }), corruptRun.id);
+  store.transition(corruptRun.id, ['planning'], 'working');
+  store.transition(corruptRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Corrupt plan.',
+  });
+
+  // 3. Valid v1 plan missing one of the run's pieces -> remains held.
+  const missingPieceRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 98, workItemKey: '98' });
+  store.appendRevision(missingPieceRun.id, legacyPlan, { headSha: 'c'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(missingPieceRun.id, 1, 'approve', null);
+  store.createPieces(missingPieceRun.id, {
+    summary: legacyPlan.summary,
+    pieces: [
+      ...legacyPlan.pieces,
+      { id: 'p2', title: 'Extra', scope: 'Extra.', acceptanceChecks: ['Extra ok'], dependsOn: [] },
+    ],
+  });
+  store.transition(missingPieceRun.id, ['planning'], 'working');
+  store.transition(missingPieceRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Missing piece.',
+  });
+
+  // 4. Zero-piece run and factory_managed run held on PLAN_INCOMPATIBLE -> remain held.
+  const emptyPiecesRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 99, workItemKey: '99' });
+  store.appendRevision(emptyPiecesRun.id, legacyPlan, { headSha: 'd'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(emptyPiecesRun.id, 1, 'approve', null);
+  store.transition(emptyPiecesRun.id, ['planning'], 'working');
+  store.transition(emptyPiecesRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'No pieces.',
+  });
+
+  const factoryRun = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 100, workItemKey: '100' });
+  store.appendRevision(factoryRun.id, legacyPlan);
+  store.decideRevision(factoryRun.id, 1, 'approve', null);
+  store.createPieces(factoryRun.id, legacyPlan);
+  store.transition(factoryRun.id, ['planning'], 'working');
+  store.transition(factoryRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Factory managed.',
+  });
+
+  clock.now += 10_000;
+  engine.recoverInterrupted();
+
+  expect(store.run(legacyRun.id)).toMatchObject({
+    state: 'working', attentionCode: null, attentionNote: null, nextPollAt: clock.now,
+  });
+  expect(store.activity(legacyRun.id, 10).map(({ label }) => label)).toContain('Resumed legacy plan run');
+  expect(store.run(corruptRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(store.run(missingPieceRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(store.run(emptyPiecesRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(store.run(factoryRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
 });
