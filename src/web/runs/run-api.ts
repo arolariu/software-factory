@@ -87,6 +87,6 @@ export function runAction(runId: string, input: ApiDto<'runAction'>, signal: Abo
   return post(`${runPath(runId)}/actions`, input, signal);
 }
 
-export function stopRun(runId: string, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {
-  return post(`${runPath(runId)}/stop`, { confirmed: true }, signal);
+export function stopRun(runId: string, input: ApiDto<'stopRun'>, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {
+  return post(`${runPath(runId)}/stop`, input, signal);
 }

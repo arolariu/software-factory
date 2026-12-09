@@ -19,6 +19,7 @@ const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   merger: { model: 'gpt-5', reasoningEffort: null }, state: 'working', resumeState: null,
   conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
+  stopDisposition: null, stopPullBranch: null, stopCleanupState: null, stopCleanupMessage: null,
   updatedAt: 0, ...patch,
 });
 const revision = (number: number): RevisionRecord => ({

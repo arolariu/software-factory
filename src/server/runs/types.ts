@@ -17,10 +17,12 @@ export const pieceBlockers = ['implementer_failed', 'agent_waiting', 'reviewer_f
 export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
-  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'request_copilot_review',
-  'mark_ready', 'merge_pull'] as const;
+  'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'request_copilot_review', 'mark_ready', 'merge_pull',
+  'close_pull', 'draft_pull', 'delete_branch'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
+export type StopDisposition = 'abandon' | 'draft' | 'close';
+export type StopCleanupState = 'pending' | 'succeeded' | 'failed';
 export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
 export type ChecksState = 'awaiting_approval' | 'none' | 'pending' | 'passed' | 'failed';
 export type ActivityKind = 'state' | 'effect' | 'turn_started' | 'turn_ended' | 'tool' | 'note';
@@ -46,7 +48,7 @@ export interface RunCostCheckpoint {
   updatedAt: number;
 }
 export type NewRunCostCheckpoint = Omit<RunCostCheckpoint, 'createdAt' | 'updatedAt'>;
-export interface PullRef { number: number; url: string; headSha: string; draft?: boolean }
+export interface PullRef { number: number; url: string; headSha: string; headRef?: string; draft?: boolean }
 
 // pull is a GitHub-managed run's one pull request, at the head last recorded for it; null until the planner's is found.
 export interface RunRecord {
@@ -57,8 +59,10 @@ export interface RunRecord {
   planner: ModelChoice; implementer: ModelChoice; reviewer: ModelChoice & { sameFamily: boolean }; merger: ModelChoice;
   conflictLimits: { maxAttempts: number; timeoutMs: number };
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;
-  pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null; nextPollAt: number; createdAt: number;
-  updatedAt: number;
+  pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null;
+  stopDisposition: StopDisposition | null; stopPullBranch: string | null;
+  stopCleanupState: StopCleanupState | null; stopCleanupMessage: string | null;
+  nextPollAt: number; createdAt: number; updatedAt: number;
 }
 // A revision read from the run's pull request keeps the head commit it was read at and how many files outside the plan
 // documents the pull request changed then; a factory-managed revision has neither.
@@ -192,6 +196,10 @@ export interface GitHubPort {
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
   // Leaves a pull request that isn't a draft as it is.
   markReadyForReview(pullNumber: number): Promise<void>;
+  closePull(pullNumber: number): Promise<void>;
+  draftPull(pullNumber: number): Promise<void>;
+  branchExists(branch: string): Promise<boolean>;
+  deleteBranch(branch: string): Promise<void>;
   mergePull(pullNumber: number, input: { method: MergeMethod; sha: string }): Promise<{ sha: string }>;
   // A file's text at a commit; null when the commit has no file at the path, and '' when GitHub doesn't inline its content.
   fileAt(path: string, ref: string): Promise<string | null>;

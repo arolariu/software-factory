@@ -35,7 +35,15 @@ it('upgrades existing sessions without inventing model provenance', () => {
     db.exec('DROP TABLE run_conflict_attempts');
     db.exec('DROP TABLE run_cost_checkpoints; DROP INDEX run_session_run_identity');
     db.exec('ALTER TABLE run_sessions DROP COLUMN model_source');
+<<<<<<< HEAD
+    db.exec(`ALTER TABLE runs DROP COLUMN pull_head_ref;
+      ALTER TABLE runs DROP COLUMN stop_disposition;
+      ALTER TABLE runs DROP COLUMN stop_pull_branch;
+      ALTER TABLE runs DROP COLUMN stop_cleanup_state;
+      ALTER TABLE runs DROP COLUMN stop_cleanup_message`);
+=======
     db.exec('ALTER TABLE management_settings DROP COLUMN visual_evidence_enabled');
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
     db.pragma('user_version = 20');
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(24);
@@ -272,8 +280,13 @@ it('migration 11 turns team runs on for an instance that already saved its setti
     db.exec('INSERT INTO management_settings VALUES (1,4,0)');
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(24);
+<<<<<<< HEAD
+    expect(db.prepare('SELECT version,repository_enabled,team_runs FROM management_settings').get())
+      .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all' });
+=======
     expect(db.prepare('SELECT version,repository_enabled,team_runs,visual_evidence_enabled FROM management_settings').get())
       .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all', visual_evidence_enabled: 0 });
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
   } finally {
     db.close();
   }
@@ -351,6 +364,59 @@ it('migration 14 adds skipped piece state and retry_guidance while preserving re
     expect(db.prepare("SELECT state, retry_guidance FROM run_pieces WHERE run_id='run-1' AND piece_id='p1'").get())
       .toEqual({ state: 'skipped', retry_guidance: 'Skip signing' });
     expect(db.prepare("SELECT id FROM run_sessions WHERE run_id='run-1'").all()).toEqual([{ id: 's1' }]);
+  } finally {
+    db.close();
+  }
+});
+it('migration 23 adds nullable stop disposition and cleanup columns without changing runs', () => {
+  const db = new SQLite(':memory:');
+  try {
+    db.pragma('foreign_keys = ON');
+    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
+      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
+      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip',
+      '20261204204000-runs-conflict-stage', '20261205183600-runs-pull-draft',
+      '20261205210000-runs-conflict-check-evidence', '20261205220000-runs-copilot-api-review',
+      '20261204184200-runs-custom-instructions', '20261205230000-runs-merger-model',
+      '20261206010000-runs-model-source', '20261205230210-runs-cost-checkpoints'];
+    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
+    db.exec(`
+      INSERT INTO users VALUES ('u1');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('r1','github','github.com','1','2','https://github.com/org/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+      INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+        repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+        parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+        state,next_poll_at,created_at,updated_at)
+        VALUES ('run-1','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','7',7,'Test',
+        'https://github.com/org/repo/issues/7','github_managed','gpt-5','auto','auto',0,'working',1,1,1);
+      INSERT INTO run_effects (id,run_id,kind,subject,state,connection_generation,attempts,reserved_at,updated_at)
+        VALUES ('review-effect','run-1','request_copilot_review','review:7','uncertain',1,1,1,1);
+    `);
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.prepare(`SELECT stop_disposition,stop_pull_branch,stop_cleanup_state,stop_cleanup_message
+      FROM runs WHERE id='run-1'`).get()).toEqual({
+      stop_disposition: null, stop_pull_branch: null, stop_cleanup_state: null, stop_cleanup_message: null,
+    });
+    db.exec(`UPDATE runs SET pull_head_ref='copilot/issue-7', stop_disposition='abandon',
+      stop_pull_branch='copilot/issue-7', stop_cleanup_state='pending' WHERE id='run-1'`);
+    expect(db.prepare('SELECT pull_head_ref, stop_disposition, stop_cleanup_state FROM runs WHERE id=?').get('run-1'))
+      .toEqual({ pull_head_ref: 'copilot/issue-7', stop_disposition: 'abandon', stop_cleanup_state: 'pending' });
+    expect(db.prepare("SELECT kind, state FROM run_effects WHERE id='review-effect'").get())
+      .toEqual({ kind: 'request_copilot_review', state: 'uncertain' });
+    db.exec(`INSERT INTO run_effects (id,run_id,kind,subject,state,connection_generation,attempts,reserved_at,updated_at)
+      VALUES ('effect-1','run-1','merge_pull','pull:7','uncertain',1,1,1,1)`);
+    db.pragma('user_version = 23');
+    migrate(db);
+    expect(db.prepare('SELECT stop_cleanup_state, stop_cleanup_message FROM runs WHERE id=?').get('run-1')).toEqual({
+      stop_cleanup_state: 'failed',
+      stop_cleanup_message: 'Cleanup was not performed because the disposition was not explicitly selected.',
+    });
+    expect(db.prepare("SELECT kind, state FROM run_effects WHERE id='effect-1'").get())
+      .toEqual({ kind: 'merge_pull', state: 'uncertain' });
   } finally {
     db.close();
   }

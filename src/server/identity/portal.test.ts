@@ -772,7 +772,10 @@ it('advances team runs on the worker loop', async () => {
     const { server, headers, connection, seed, store, data, transport, auth } = world;
     const stopping = seed(17);
     const gone = seed(18);
-    const stop = await server.inject({ method: 'POST', url: `/api/runs/${stopping}/stop`, headers, payload: { confirmed: true } });
+    const stop = await server.inject({
+      method: 'POST', url: `/api/runs/${stopping}/stop`, headers,
+      payload: { requestId: 'stop-1', confirmed: true, disposition: null },
+    });
     expect(stop.statusCode).toBe(202);
     expect(stop.headers.location).toBe(`/api/runs/${stopping}`);
     const stopOperation = await server.inject({ url: `/api/operations/${stop.json().operationId}`, headers });

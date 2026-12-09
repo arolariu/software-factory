@@ -441,11 +441,12 @@ const startRunBody = {
 };
 const approval = { requestId: 'decision-1', revision: 1, decision: 'approve' };
 const retry = { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' };
+const stopRunBody = { requestId: 'stop-1', confirmed: true, disposition: null } as const;
 const runCommands = [
   { method: 'POST', url: '/api/connections/c/runs', payload: startRunBody },
   { method: 'POST', url: '/api/runs/run%3A1/plan-decisions', payload: approval },
   { method: 'POST', url: '/api/runs/run%3A1/actions', payload: retry },
-  { method: 'POST', url: '/api/runs/run%3A1/stop', payload: { confirmed: true } },
+  { method: 'POST', url: '/api/runs/run%3A1/stop', payload: stopRunBody },
   { method: 'PUT', url: '/api/copilot/run-defaults', payload: noRunDefaults },
 ] as const satisfies readonly InjectOptions[];
 
@@ -530,9 +531,15 @@ it('returns 202 with Location for starts, decisions, actions and stop', async ()
   expect(runs.start).toHaveBeenCalledExactlyOnceWith(requester, 'c', startRunBody);
   expect(runs.decide).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', approval);
   expect(runs.act).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', retry);
-  expect(runs.stop).toHaveBeenCalledExactlyOnceWith(requester, 'run:1');
+  expect(runs.stop).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', stopRunBody);
   const unconfirmed = await send({ ...stop, payload: { confirmed: false } });
   expect(unconfirmed.statusCode).toBe(400);
+  const missingRequest = await send({ ...stop, payload: { confirmed: true, disposition: null } });
+  expect(missingRequest.statusCode).toBe(400);
+  const unsupportedDisposition = await send({
+    ...stop, payload: { requestId: 'stop-2', confirmed: true, disposition: 'delete' },
+  });
+  expect(unsupportedDisposition.statusCode).toBe(400);
   runs.start.mockReturnValueOnce(JSON.parse('{"runId":"run:1","state":"queued"}'));
   const unaccepted = await send(start);
   expect(unaccepted.statusCode).toBe(500);

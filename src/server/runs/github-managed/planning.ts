@@ -135,7 +135,7 @@ async function discover(ctx: PhaseContext, row: SessionRecord): Promise<{ row: S
       const sessionUrl = verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url });
       store.atomic(() => {
         store.setPull(run.id, {
-          number: pull.number, url: pull.url, headSha: pull.headSha, draft: pull.draft,
+          number: pull.number, url: pull.url, headSha: pull.headSha, headRef: pull.headRef, draft: pull.draft,
         });
         store.updateSession(row.id, { sessionId: task.id, sessionUrl });
       });

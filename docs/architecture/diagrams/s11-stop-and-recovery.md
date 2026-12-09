@@ -15,8 +15,8 @@ sequenceDiagram
   participant Upstream as Platform or runner
 
   Note over Owner,Upstream: (1) The owner stops a run
-  Owner->>Portal: Stop run, confirmed
-  Portal->>Engine: stop with a request id
+  Owner->>Portal: Choose a pull-request disposition and confirm stop
+  Portal->>Engine: stop with a request id and disposition
   critical One transaction
     Engine->>Engine: store the request, state stopping, append run.state_changed
     Engine->>Ledger: reserved effects that have not started fail with RUN_STOPPED
@@ -40,6 +40,12 @@ sequenceDiagram
   Engine->>Ledger: one last recheck of uncertain effects, the rest become abandoned
   Engine->>Engine: state stopped, append run.state_changed, commit
   Engine-->>Portal: run.state_changed, after the commit
+  opt Owner selected pull-request cleanup
+    Engine->>Ledger: reserve a separate effect for each cleanup write
+    Ledger->>Upstream: read live state, close or draft PR, optionally delete branch
+    Ledger->>Upstream: confirm each write by a live read
+    Ledger->>Engine: cleanup result or uncertain outcome; run remains stopped
+  end
 
   Note over Owner,Upstream: (2) The factory crashes during a write and restarts
   Adapter->>Ledger: effect post_comment, subject fix:1
@@ -71,6 +77,20 @@ sequenceDiagram
     Owner->>Portal: Recheck, once the evidence can exist
     Portal->>Engine: retry with the target recheck
   end
+  opt An uncertain stop-cleanup effect on a stopped run
+    Engine->>Ledger: reconcile cleanup effect without repeating the write
+    Ledger->>Upstream: read live PR or branch state
+    alt Desired state observed
+      Ledger->>Engine: confirm effect and continue cleanup
+    else Desired state not observed
+      Ledger->>Engine: abandon effect and report the failed cleanup part
+    else Read temporarily unavailable
+      Ledger->>Engine: keep cleanup pending and schedule another read
+    else Access refused
+      Ledger->>Engine: report the failed cleanup part
+    end
+    Note over Engine,Ledger: The run remains stopped throughout
+  end
   Engine->>Adapter: reconcile each non-terminal run, oldest first
   alt GitHub-managed
     Adapter->>Upstream: re-read assignees, tasks, the PR, marked comments and reviews
@@ -95,14 +115,16 @@ Every step is planned: PR #13 built reserve, claim and confirm for `main`'s task
 
 ## Notes
 
-- **Stop** never closes issues or pull requests, and works from every non-terminal state. A second Stop returns the first one's receipt. From `stopping` on, the run makes no platform call except reads and the stop's own effects (PR #22's R68).
+- **Stop** never closes issues. With a pull request, the owner selects Abandon, Mark as draft or Close only; only after the run is stopped does the factory perform the selected cleanup through separate effects. A cleanup failure leaves the run stopped. The same stop request replays its receipt. From `stopping` on, the run makes no platform call except reads and the stop's own effects.
+- **Unverified stop.** If access is lost before active sessions can be observed ending, the run stops but its pending pull-request cleanup fails without a platform write. Unresolved or previously attempted merge and ready writes also prevent cleanup unless their outcome is confirmed.
+- **Legacy cleanup intent.** Pending dispositions recorded before explicit selection was available are marked failed on upgrade, rather than treated as authorization for platform writes.
 - **Needs you closes at once.** Run-scoped items close in the stop's transaction, before the sessions end, so the owner is never offered an action that would be refused.
 - **Bounds.** A GitHub-managed run stays `stopping` while GitHub reports a live task; without a cancel API (ADR 0012's spike) the run page links the task, and GitHub's own task limit ends it. A BYOC lease that lapses (3 minutes without a heartbeat) counts as ended, because it gets no token and can't push. After 5 minutes the run page says what it still waits for.
 - **Abandoned.** An effect still unknown after the last recheck keeps an unknown outcome as `abandoned`; the stopped run lists it as "may have been posted" ([M6](m6-effect-ledger-entry.md)).
 - **Restart order.** Migrations, then in-flight effects to uncertain and rechecks, then each run's reconcile, oldest first. Owner requests stored before or during the restart apply only after their run's reconcile, in request order, under their subjects; meanwhile the API keeps storing requests and answering `202`. The [run engine spec](../../superpowers/specs/2026-11-29-run-engine-design.md#restart) lists the seven steps.
 - **Cost hydration is separate.** After worker recovery, one bounded asynchronous pass selects sessions without a measured checkpoint first, then active and inactive sessions with a measured checkpoint, and reads available Tasks API or SDK sources through run access. It never waits on readiness or changes run states; individual access or provider failures leave checkpoints intact and do not stop the remaining candidates. Repeated upserts do not duplicate costs, and missing measurements or unprovable stage boundaries remain unmeasured.
 - **Per runtime.** GitHub-managed work went on during the outage and is read back. A factory-managed local session ended with the factory process (ADR 0013's spike confirms), so its run needs attention and Retry starts a new session. BYOC sessions went on, with events kept in the runner's outbox; a lease without `hello` lapses 3 minutes after the restart and then follows ADR 0019's lapse window.
-- The comment in part (2) stands for any effect kind; its evidence differs by kind ([run engine spec](../../superpowers/specs/2026-11-29-run-engine-design.md#the-effect-ledger)).
+- The comment in part (2) illustrates ordinary effects; evidence differs by kind. Stop-cleanup effects use the separate live-state reconciliation shown above, never the ordinary retry or `needs_recovery` path ([run engine spec](../../superpowers/specs/2026-11-29-run-engine-design.md#the-effect-ledger)).
 
 ## Sources
 

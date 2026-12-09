@@ -187,7 +187,7 @@ it('asks for a review once the implement session changed files', async () => {
   await implemented();
   expect(piece()).toMatchObject({ state: 'in_review', blocker: null });
   expect(current().pull).toEqual({
-    number: 43, url: 'https://github.com/org/repo/pull/43', headSha: head(), draft: true,
+    number: 43, url: 'https://github.com/org/repo/pull/43', headSha: head(), headRef: 'copilot/pull-43', draft: true,
   });
   expect(row('implementer')).toBeUndefined();
   await tick();
@@ -1241,7 +1241,7 @@ it('stops asking once the pull request is closed or merged', async () => {
     await tick();
     const closed = { state: 'needs_attention', attentionCode: 'PULL_CLOSED' };
     expect(current()).toMatchObject(merged ? { state: 'completed' } : closed);
-    expect(store.sessions(run.id).filter(({ active }) => active)).toEqual([]);
+    expect(store.sessions(run.id).filter(({ active }) => active)).toHaveLength(merged ? 0 : 1);
     expect(ports.state.comments).toHaveLength(2);
   }
 });

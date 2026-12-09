@@ -231,8 +231,13 @@ export function createRunReads(deps: {
           return { ...view, createdAt: iso(attempt.createdAt), updatedAt: iso(attempt.updatedAt) };
         }),
         pull: run.pull === null ? null : {
-          number: run.pull.number, url: run.pull.url,
+          number: run.pull.number, url: run.pull.url, headRef: run.pull.headRef ?? null,
           ...(run.pull.draft !== undefined && { draft: run.pull.draft }),
+        },
+        stop: run.stopCleanupState === null ? null : {
+          disposition: run.stopDisposition,
+          pullBranch: run.stopPullBranch,
+          cleanup: { state: run.stopCleanupState, message: run.stopCleanupMessage },
         },
         meta: {
           connectionId: run.connectionId,

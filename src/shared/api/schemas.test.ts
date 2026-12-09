@@ -159,6 +159,12 @@ it('run schemas accept the documented shapes', () => {
   const retryPiece = { requestId: 'action-1', action: 'retry_piece', pieceId: 'api' };
   expect(Value.Check(s.runOptions, runOptions)).toBe(true);
   expect(Value.Check(s.startRun, startRun)).toBe(true);
+  const stop = { requestId: 'stop-1', confirmed: true, disposition: 'abandon' };
+  expect(Value.Check(s.stopRun, stop)).toBe(true);
+  expect(Value.Check(s.stopRun, { ...stop, disposition: null })).toBe(true);
+  expect(Value.Check(s.stopRun, { ...stop, disposition: 'delete' })).toBe(false);
+  expect(Value.Check(s.stopRun, { ...stop, requestId: '' })).toBe(false);
+  expect(Value.Check(s.stopRun, { ...stop, confirmed: false })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: 'Use small commits.\nAdd focused tests.' })).toBe(true);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: '🧪'.repeat(4_000) })).toBe(true);
   expect(Value.Check(s.startRun, { ...startRun, customInstructions: '🧪'.repeat(4_001) })).toBe(false);

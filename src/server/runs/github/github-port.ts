@@ -191,6 +191,9 @@ const reviewThreadsQuery = `query($owner: String!, $name: String!, $number: Int!
 const readyMutation = `mutation($pullRequestId: ID!) {
   markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) { pullRequest { isDraft } }
 }`;
+const draftMutation = `mutation($pullRequestId: ID!) {
+  convertPullRequestToDraft(input: { pullRequestId: $pullRequestId }) { pullRequest { isDraft } }
+}`;
 
 const refOf = ({ number, id, html_url }: { number: number; id: number; html_url: string }): IssueRef =>
   ({ number, id: String(id), url: html_url });
@@ -201,6 +204,11 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
   rest: GitHubRest; owner: string; name: string; repoId: string;
 }): GitHubPort {
   const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+
+  function branchPath(branch: string, operation: 'ref' | 'refs') {
+    if (branch === '' || branch === '.' || branch === '..') throw new ApiFailure('INVALID_REQUEST');
+    return `${base}/git/${operation}/heads/${encodeURIComponent(branch)}`;
+  }
 
   async function read<T extends TSchema>(schema: T, path: string, query: Query = {}) {
     return payload(schema, (await rest.request('GET', path, { query })).data);
@@ -479,6 +487,19 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     async markReadyForReview(pullNumber) {
       const data = await read(readiness, `${base}/pulls/${pullNumber}`);
       if (data.draft === true) await rest.graphql(readyMutation, { pullRequestId: data.node_id });
+    },
+    async closePull(pullNumber) {
+      await rest.request('PATCH', `${base}/pulls/${pullNumber}`, { body: { state: 'closed' } });
+    },
+    async draftPull(pullNumber) {
+      const data = await read(readiness, `${base}/pulls/${pullNumber}`);
+      if (data.draft !== true) await rest.graphql(draftMutation, { pullRequestId: data.node_id });
+    },
+    async branchExists(branch) {
+      return (await lookup(rest.request('GET', branchPath(branch, 'ref')))) !== null;
+    },
+    async deleteBranch(branch) {
+      await rest.request('DELETE', branchPath(branch, 'refs'));
     },
     async mergePull(pullNumber, { method, sha }) {
       const data = payload(mergeResponse, (await rest.request('PUT', `${base}/pulls/${pullNumber}/merge`, {

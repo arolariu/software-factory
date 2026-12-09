@@ -40,6 +40,7 @@ export interface FakeState {
   // never edits one.
   commentTimes: Map<string, number>;
   pulls: FakePull[];
+  branches: Set<string>;
   // File text by commit SHA, then by path: each commit holds the whole tree.
   files: Map<string, Map<string, string>>;
   checkRuns: Map<string, CheckRun[]>;
@@ -121,6 +122,7 @@ export function createFakePorts(): FakePorts {
     comments: [],
     commentTimes: new Map(),
     pulls: [],
+    branches: new Set(['main']),
     files: new Map(),
     checkRuns: new Map(),
     statuses: new Map(),
@@ -244,6 +246,12 @@ export function createFakePorts(): FakePorts {
     }),
     closingIssueNumbers: (pullNumber) => call('github.closingIssueNumbers', () => [...pullOf(pullNumber).closingIssueNumbers]),
     markReadyForReview: (pullNumber) => call('github.markReadyForReview', () => { pullOf(pullNumber).draft = false; }),
+    closePull: (pullNumber) => call('github.closePull', () => { pullOf(pullNumber).state = 'closed'; }),
+    draftPull: (pullNumber) => call('github.draftPull', () => { pullOf(pullNumber).draft = true; }),
+    branchExists: (branch) => call('github.branchExists', () => state.branches.has(branch)),
+    deleteBranch: (branch) => call('github.deleteBranch', () => {
+      if (!state.branches.delete(branch)) throw new ApiFailure('NOT_FOUND');
+    }),
     mergePull: (pullNumber, { sha }) => call('github.mergePull', () => {
       const pull = pullOf(pullNumber);
       if (pull.headSha !== sha) throw new ApiFailure('INVALID_REQUEST');
@@ -342,6 +350,7 @@ export function createFakePorts(): FakePorts {
     openPull({ closes, files }) {
       const number = Math.max(0, ...numbers()) + 1;
       const { owner, name, id, defaultBranch } = state.repository;
+      state.branches.add(`copilot/pull-${number}`);
       state.pulls.push({
         number, url: `https://github.com/${owner}/${name}/pull/${number}`, headSha: snapshot(new Map(Object.entries(files))),
         headRef: `copilot/pull-${number}`, headRepoId: id, baseRef: defaultBranch, state: 'open', merged: false, draft: true,

@@ -688,11 +688,20 @@ it('counts merged pieces as delivered PRs', () => {
 it("shows a GitHub-managed run's pull request and plan documents", () => {
   const { store, reads, create } = fixture();
   const runId = create(42, 1_000, { workMode: 'github_managed' });
-  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc', draft: true });
+  store.setPull(runId, {
+    number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'abc', headRef: 'copilot/issue-42', draft: true,
+  });
+  store.recordStop(runId, 'abandon', 'copilot/issue-42');
   store.appendRevision(runId, plan, { headSha: 'abc', outsideFiles: 2 });
   const detail = reads.detail(alice, runId);
   expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
-  expect(detail.pull).toEqual({ number: 43, url: 'https://github.com/org/repo/pull/43', draft: true });
+  expect(detail.pull).toEqual({
+    number: 43, url: 'https://github.com/org/repo/pull/43', headRef: 'copilot/issue-42', draft: true,
+  });
+  expect(detail.stop).toEqual({
+    disposition: 'abandon', pullBranch: 'copilot/issue-42',
+    cleanup: { state: 'pending', message: null },
+  });
   expect(detail.plan).toMatchObject({
     revision: 1, outsideFiles: 2,
     documents: {

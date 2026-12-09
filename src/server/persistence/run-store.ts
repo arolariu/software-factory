@@ -4,8 +4,13 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
 import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
+<<<<<<< HEAD
+  type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord, type RoundRecord, type RunRecord,
+  type RunState, type SessionRecord, type SessionRole, type StopCleanupState, type StopDisposition, type Verdict, type WorkMode,
+=======
   type ConflictAttemptRecord, type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord,
   type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole, type Verdict, type WorkMode,
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
   type NewRunCostCheckpoint, type RunCostCheckpoint,
 } from '../runs/types.js';
 
@@ -13,7 +18,8 @@ export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
 export interface Receipt { runId: string; operationId: string }
 export interface ClosedPr { number: number; url: string }
 export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attentionCode' | 'attentionNote' | 'pendingFeedback'
-  | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt' | 'customInstructions' | 'conflictLimits'> & {
+  | 'planCorrectionUsed' | 'pull' | 'stopDisposition' | 'stopPullBranch' | 'stopCleanupState' | 'stopCleanupMessage'
+  | 'nextPollAt' | 'createdAt' | 'updatedAt' | 'customInstructions' | 'conflictLimits'> & {
   customInstructions?: string | null;
 };
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
@@ -42,7 +48,10 @@ type RunRow = {
   conflict_max_attempts: number; conflict_stage_ms: number;
   state: RunState; resume_state: RunState | null; attention_code: string | null; attention_note: string | null;
   pending_feedback: string | null; plan_correction_used: number; pull_number: number | null; pull_url: string | null;
-  pull_head_sha: string | null; pull_draft: number | null; next_poll_at: number; created_at: number; updated_at: number;
+  pull_head_sha: string | null; pull_head_ref: string | null; pull_draft: number | null;
+  stop_disposition: StopDisposition | null; stop_pull_branch: string | null;
+  stop_cleanup_state: StopCleanupState | null; stop_cleanup_message: string | null;
+  next_poll_at: number; created_at: number; updated_at: number;
 };
 type RevisionRow = {
   run_id: string; revision: number; plan_json: string; head_sha: string | null; outside_files: number | null;
@@ -114,8 +123,11 @@ const toRun = (row: RunRow): RunRecord => ({
   pendingFeedback: row.pending_feedback, planCorrectionUsed: row.plan_correction_used === 1,
   pull: row.pull_number === null ? null : {
     number: row.pull_number, url: row.pull_url as string, headSha: row.pull_head_sha as string,
+    ...(row.pull_head_ref !== null && { headRef: row.pull_head_ref }),
     ...(row.pull_draft !== null && { draft: row.pull_draft === 1 }),
   },
+  stopDisposition: row.stop_disposition, stopPullBranch: row.stop_pull_branch,
+  stopCleanupState: row.stop_cleanup_state, stopCleanupMessage: row.stop_cleanup_message,
   nextPollAt: row.next_poll_at, createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const toRevision = (row: RevisionRow): RevisionRecord => ({
@@ -200,7 +212,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   // A run in needs_recovery while planning waits on a planner session, the only effect on the whole run that planning makes.
   // The engine bounds that wait, so the run keeps polling; one held on a filing write waits for Recheck. GitHub-managed runs
   // also poll while awaiting approval so githubWatch sees a merge or close of the pull request.
-  const due = db.prepare<[number, number], RunRow>(`SELECT * FROM runs WHERE ${nonterminal}
+  const due = db.prepare<[number, number, number], RunRow>(`SELECT * FROM runs WHERE (${nonterminal}
       AND (
         ((state<>'awaiting_approval' OR work_mode='github_managed')
           AND (state<>'needs_attention' OR attention_code IN
@@ -208,15 +220,19 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
           AND (state<>'needs_recovery' OR resume_state='planning')
           AND next_poll_at<=?)
         OR id IN (SELECT run_id FROM run_conflict_stages WHERE outcome='running' AND deadline_at<=?)
-      )
+      ) OR (state='stopped' AND stop_cleanup_state='pending' AND next_poll_at<=?))
     ORDER BY next_poll_at,created_at,id LIMIT 1`);
   const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
   const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,
     plan_correction_used=?,updated_at=? WHERE id=?`);
   const advance = db.prepare('UPDATE runs SET connection_generation=?,updated_at=? WHERE id=? AND connection_generation<?');
-  const writePull = db.prepare(
-    'UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,pull_draft=?,updated_at=? WHERE id=?',
-  );
+  const writePull = db.prepare('UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,pull_head_ref=?,pull_draft=?,updated_at=? WHERE id=?');
+  const writeStop = db.prepare(`UPDATE runs SET stop_disposition=?,stop_pull_branch=?,stop_cleanup_state=?,
+    stop_cleanup_message=?,updated_at=? WHERE id=?`);
+  const writeCleanup = db.prepare(`UPDATE runs SET stop_cleanup_state=?,stop_cleanup_message=?,updated_at=?
+    WHERE id=? AND state='stopped' AND stop_cleanup_state='pending'`);
+  const writeStopBranch = db.prepare(`UPDATE runs SET stop_pull_branch=?,updated_at=?
+    WHERE id=? AND state='stopped' AND stop_cleanup_state='pending' AND stop_pull_branch IS NULL`);
   const writePullDraft = db.prepare(
     `UPDATE runs SET pull_draft=?,updated_at=? WHERE id=? AND pull_number IS NOT NULL
       AND (pull_draft IS NULL OR pull_draft<>?)`,
@@ -353,6 +369,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const resumeState = !blocked.includes(to) ? null : blocked.includes(current.state) ? current.resumeState : current.state;
     writeRun.run(to, resumeState, next.attentionCode, next.attentionNote, next.pendingFeedback, Number(next.planCorrectionUsed),
       now(), current.id);
+    if (to === 'stopped' && current.stopCleanupState === 'pending') scheduleRun.run(now(), current.id);
     if (to !== current.state) addActivity(current.id, 'state', stateLabel(to));
   }
 
@@ -556,7 +573,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       }).map(toRun);
     },
     nextDue(at: number): RunRecord | undefined {
-      const row = due.get(at, at);
+      const row = due.get(at, at, at);
       return row && toRun(row);
     },
     schedule(runId: string, at: number): void { scheduleRun.run(at, runId); },
@@ -565,7 +582,16 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     resume: resume.immediate,
     advanceGeneration(runId: string, generation: number): void { advance.run(generation, now(), runId, generation); },
     setPull(runId: string, pull: PullRef): void {
-      writePull.run(pull.number, pull.url, pull.headSha, pull.draft === undefined ? null : Number(pull.draft), now(), runId);
+      writePull.run(pull.number, pull.url, pull.headSha, pull.headRef ?? null, pull.draft === undefined ? null : Number(pull.draft), now(), runId);
+    },
+    recordStop(runId: string, disposition: StopDisposition | null, pullBranch: string | null): void {
+      writeStop.run(disposition, pullBranch, disposition === null ? 'succeeded' : 'pending', null, now(), runId);
+    },
+    recordCleanup(runId: string, state: StopCleanupState, message: string | null): void {
+      writeCleanup.run(state, message, now(), runId);
+    },
+    recordStopBranch(runId: string, branch: string): void {
+      writeStopBranch.run(branch, now(), runId);
     },
     setPullDraft(runId: string, draft: boolean): void {
       const value = Number(draft);

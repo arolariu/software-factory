@@ -460,19 +460,38 @@ it('names the closed pull requests a piece replaces', async () => {
   }
 });
 
-it('confirms before stopping', async () => {
-  const { posts } = show([runDetail()]);
+it('confirms the selected disposition before stopping', async () => {
+  const { posts } = show([runDetail({ pull: { number: 44, url: 'https://github.com/org/repo/pull/44' } })]);
   const stop = button('Stop run');
   await stop.click();
-  const question = page.getByRole('group', { name: 'Stop this run? Sessions already running on GitHub finish on their own.' });
+  const question = page.getByRole('dialog', { name: 'Stop this run?' });
   await expect.element(question.getByRole('button', { name: 'Cancel' })).toHaveFocus();
   await question.getByRole('button', { name: 'Cancel' }).click();
   await expect.element(stop).toHaveFocus();
   expect(posts).toEqual([]);
   await stop.click();
+  await question.getByRole('radio', { name: /Mark as draft/ }).click();
   await question.getByRole('button', { name: 'Stop run' }).click();
   await expect.element(page.getByText('Stopping the run.')).toBeVisible();
-  expect(posts).toEqual([{ url: '/api/runs/run-1/stop', body: { confirmed: true } }]);
+  expect(posts).toEqual([{
+    url: '/api/runs/run-1/stop',
+    body: { requestId: expect.any(String), confirmed: true, disposition: 'draft' },
+  }]);
+});
+
+it('stops without a disposition dialog when there is no pull request', async () => {
+  const { posts } = show([runDetail()]);
+  await button('Stop run').click();
+  await vi.waitFor(() => expect(posts).toEqual([{
+    url: '/api/runs/run-1/stop',
+    body: { requestId: expect.any(String), confirmed: true, disposition: null },
+  }]));
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+});
+
+it('shows the recorded cleanup outcome', async () => {
+  show([runDetail({ stop: { disposition: 'abandon', pullBranch: 'branch', cleanup: { state: 'failed', message: 'Delete branch failed.' } } })]);
+  await expect.element(page.getByRole('status')).toHaveTextContent('Pull request cleanup failed. Delete branch failed.');
 });
 
 it('lists the live sessions of a stopping run and omits ended ones', async () => {
@@ -505,7 +524,7 @@ it('lists the live sessions of a stopping run and omits ended ones', async () =>
     ['Reviewer for #58 Import batching', task('review')],
     ['Implementer for Release notes', task('p3')],
   ]);
-  expect(target.textContent).not.toContain('Stop run');
+  await expect.element(page.getByRole('button', { name: 'Stop run' })).not.toBeInTheDocument();
 });
 
 it('links an agent_waiting piece to its latest implementer session', async () => {
@@ -647,6 +666,26 @@ it('stops polling when hidden or terminal', async () => {
   expect(reads()).toBe(3);
 });
 
+it('polls a stopped run until pending cleanup settles', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const setVisibility = visible();
+  const cleanup = { disposition: 'close' as const, pullBranch: null };
+  const { reads } = show([
+    runDetail({ stop: { ...cleanup, cleanup: { state: 'pending', message: null } } }, { state: 'stopped' }),
+    runDetail({ stop: { ...cleanup, cleanup: { state: 'failed', message: 'Close failed.' } } }, { state: 'stopped' }),
+  ]);
+  await expect.element(page.getByText('Pull request cleanup is pending.')).toBeVisible();
+  setVisibility('hidden');
+  vi.advanceTimersByTime(5_000);
+  expect(reads()).toBe(1);
+  setVisibility('visible');
+  vi.advanceTimersByTime(5_000);
+  await expect.element(page.getByText(/Pull request cleanup failed/)).toBeVisible();
+  expect(reads()).toBe(2);
+  vi.advanceTimersByTime(15_000);
+  expect(reads()).toBe(2);
+});
+
 it('keeps the newest state when an older read finishes late', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   visible();
@@ -656,7 +695,6 @@ it('keeps the newest state when an older read finishes late', async () => {
   vi.advanceTimersByTime(5_000);
   expect(reads()).toBe(2);
   await button('Stop run').click();
-  await page.getByRole('group').getByRole('button', { name: 'Stop run' }).click();
   await expectState('Factory-managed', 'Stopping', 'waiting');
   vi.advanceTimersByTime(5_000);
   expect(reads()).toBe(4);
@@ -794,7 +832,7 @@ it('shows a rejected plan without actions', async () => {
   }, { state: 'rejected' })]);
   await expectState('Factory-managed', 'Plan rejected', 'stopped');
   await expect.element(page.getByRole('heading', { name: 'Plan v2 (v1: changes requested)' })).toBeVisible();
-  expect(target.querySelectorAll('button')).toHaveLength(0);
+  expect(page.getByRole('button').elements()).toHaveLength(0);
 });
 
 it('reports a request that was not confirmed', async () => {

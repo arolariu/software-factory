@@ -22,6 +22,7 @@ const run: RunRecord = {
   merger: { model: 'gpt-5', reasoningEffort: null }, state: 'planning', resumeState: null,
   conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
+  stopDisposition: null, stopPullBranch: null, stopCleanupState: null, stopCleanupMessage: null,
   updatedAt: 0,
 };
 const turn = { sessionId: 'session-1', turnId: 'turn-1' };

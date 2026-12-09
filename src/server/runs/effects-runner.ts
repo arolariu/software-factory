@@ -58,6 +58,7 @@ const doneLabels: Record<EffectKind, string> = {
   assign_copilot: 'Assigned Copilot', unassign_copilot: 'Unassigned Copilot', approve_workflow_run: 'Approved a workflow run',
   request_copilot_review: 'Scheduled a Copilot code review',
   mark_ready: 'Marked the pull request ready for review', merge_pull: 'Merged the pull request',
+  close_pull: 'Closed the pull request', draft_pull: 'Marked the pull request as draft', delete_branch: 'Deleted the branch',
 };
 const actions: Record<EffectKind, string> = {
   create_session: 'create session', resume_session: 'resume session', create_issue: 'create issue',
@@ -65,6 +66,7 @@ const actions: Record<EffectKind, string> = {
   assign_copilot: 'assign Copilot', unassign_copilot: 'unassign Copilot', approve_workflow_run: 'approve workflow run',
   request_copilot_review: 'request a Copilot code review',
   mark_ready: 'mark the pull request ready for review', merge_pull: 'merge the pull request',
+  close_pull: 'close the pull request', draft_pull: 'mark the pull request as draft', delete_branch: 'delete the branch',
 };
 
 // An effect on the whole run has no piece of its own, but its subject may still name the piece it concerns.
@@ -155,6 +157,10 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       return (await github.pull(Number(first)))?.draft === false ? 'ready' : null;
     case 'merge_pull':
       return (await github.pull(Number(first)))?.merged === true ? 'merged' : null;
+    case 'close_pull':
+    case 'draft_pull':
+    case 'delete_branch':
+      return unknownRecord();
   }
 }
 
@@ -229,13 +235,16 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       }
       return 'unknown';
     }
-    store.atomic(() => {
+    const heldForStop = store.atomic(() => {
       if (ref !== null) confirmed(ctx, effect, ref);
+      else if ((effect.kind === 'merge_pull' || effect.kind === 'mark_ready') &&
+        (store.run(ctx.run.id) as RunRecord).state === 'stopping') return true;
       else if (effect.attempts >= maxUncertainAttempts) effects.abandon(effect.id, 'PROVIDER_ERROR');
       else effects.release(effect.id);
       if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
+      return false;
     });
-    return ref === null ? 'absent' : 'confirmed';
+    return ref === null ? (heldForStop ? 'unknown' : 'absent') : 'confirmed';
   }
 
   return {

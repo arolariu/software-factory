@@ -8,13 +8,14 @@
   import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
   import { decidePlan, readRun, runAction, stopRun } from './run-api.js';
+  import StopDialog from './StopDialog.svelte';
 
   type Detail = ApiDto<'runDetail'>;
   type Availability = Detail['actions']['stop'];
   type Plan = NonNullable<Detail['plan']>;
   type Piece = Detail['pieces'][number];
   type Session = Detail['sessions'][number];
-  type Confirmation = 'reject' | 'stop';
+  type Confirmation = 'reject';
 
   let { runId, lifetime, onAccessLost }: { runId: string; lifetime: AbortSignal; onAccessLost: (error: unknown) => boolean } = $props();
 
@@ -50,13 +51,15 @@
   let notice = $state('');
   let problem = $state('');
   let confirming = $state<Confirmation>();
+  let confirmingStop = $state(false);
   let requesting = $state(false);
   let feedback = $state('');
 
   onMount(() => {
     void refresh();
     const poll = setInterval(() => {
-      if (document.visibilityState !== 'visible' || terminal.has(detail?.run.state ?? '')) return;
+      if (document.visibilityState !== 'visible'
+        || (terminal.has(detail?.run.state ?? '') && detail?.stop?.cleanup.state !== 'pending')) return;
       now = Date.now();
       if (!reading) void refresh();
     }, pollMs);
@@ -148,8 +151,15 @@
     void send(() => runAction(runId, { requestId: crypto.randomUUID(), action, pieceId: piece.id }, lifetime), changed);
   }
 
-  function stop() {
-    void send(() => stopRun(runId, lifetime), 'Stopping the run.');
+  function stop(disposition: ApiDto<'stopRun'>['disposition']) {
+    void send(() => stopRun(runId, {
+      requestId: crypto.randomUUID(), confirmed: true, disposition,
+    }, lifetime), 'Stopping the run.');
+  }
+
+  function openStop() {
+    if (detail?.pull === null) stop(null);
+    else confirmingStop = true;
   }
 
   async function focus(name: string) {
@@ -266,6 +276,12 @@
     {@const run = detail.run}
     {@const actions = detail.actions}
     {@const activity = latest(detail.activity)}
+    {#if detail.stop}
+      <p role="status">
+        {detail.stop.cleanup.state === 'pending' ? 'Pull request cleanup is pending.' : detail.stop.cleanup.state === 'succeeded' ? 'Pull request cleanup completed.' : 'Pull request cleanup failed.'}
+        {detail.stop.cleanup.message ?? ''}
+      </p>
+    {/if}
     <div class="summary">
       <h2>{`#${run.workItemKey} ${run.title}`}</h2>
       <p><span>{workModeText(run.workMode)}</span> <StatusChip status={runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })} /></p>
@@ -413,6 +429,16 @@
     {/if}
     <div class="footer">
       <p>{sessionsText(detail.sessions)}</p>
+<<<<<<< HEAD
+      <div class="buttons">
+        {#if actions.retryPlanning.available}<button type="button" disabled={busy} onclick={() => act('retry_planning')}>Retry planning</button>{/if}
+        {#if actions.recheck.available}<button type="button" disabled={busy} onclick={() => act('recheck')}>Recheck</button>{/if}
+        {#if actions.stop.available}
+          <button id={`${uid}-stop`} class="danger-action" type="button" disabled={busy} onclick={openStop}>Stop run</button>
+        {/if}
+      </div>
+      <StopDialog bind:open={confirmingStop} hasPull={detail.pull !== null} onconfirm={stop} />
+=======
       {#if confirming === 'stop'}
         {@render confirmation('stop', 'Stop this run? Sessions already running on GitHub finish on their own.', 'Stop run', stop)}
       {:else}
@@ -429,6 +455,7 @@
           {/if}
         </div>
       {/if}
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
     </div>
     {#if activity.length}
       <div class="part">

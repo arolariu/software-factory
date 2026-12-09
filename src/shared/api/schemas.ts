@@ -115,6 +115,7 @@ const conflictAttempt = object({
 });
 const checkState = names('awaiting_approval', 'none', 'pending', 'passed', 'failed');
 const pullState = names('draft', 'ready', 'merged', 'closed');
+const stopDisposition = names('abandon', 'draft', 'close');
 const runUsage = object({ aiCredits: nullable(credits), premiumRequests: nullable(credits), unmeasuredSessions: count });
 // A run's pieces counted by state; a state no piece is in may be left out.
 const pieceCounts = Type.Partial(
@@ -305,6 +306,9 @@ export const ApiSchemas = {
     object({ requestId: id, kind: Type.Literal('answer'), questionId: id, text: nonempty }),
   ]),
   confirmed: object({ confirmed: Type.Literal(true) }),
+  stopRun: object({
+    requestId: id, confirmed: Type.Literal(true), disposition: nullable(stopDisposition),
+  }),
   closeIssue: object({ confirmed: Type.Literal(true), expectedRevision: Type.Optional(id) }),
   createIssue: object({
     title: Type.String({ minLength: 1, maxLength: 256 }),
@@ -387,8 +391,17 @@ export const ApiSchemas = {
   }),
   runDetail: object({
     run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
+<<<<<<< HEAD
+    pull: nullable(object({ number: count, url, headRef: Type.Optional(nullable(nonempty)), draft: Type.Optional(Type.Boolean()) })),
+    stop: Type.Optional(nullable(object({
+      disposition: nullable(stopDisposition),
+      pullBranch: nullable(nonempty),
+      cleanup: object({ state: names('pending', 'succeeded', 'failed'), message: nullable(text) }),
+    }))),
+=======
     conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: 100 })),
     pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
     meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
     planner: object({ model: modelName, reasoningEffort: nullable(nonempty) }),
     implementer: object({ model: modelName, reasoningEffort: nullable(nonempty) }),

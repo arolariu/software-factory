@@ -182,6 +182,45 @@ it('lists unsettled effects', () => {
   expect(effects.find(runId, 'post_comment', 'b')).toMatchObject({ state: 'confirmed', providerRef: 'IC_b', problemCode: null });
 });
 
+<<<<<<< HEAD
+it('lists prior merge and ready attempts that may conflict with stop cleanup', () => {
+  const { effects, runId, otherRunId, reserve } = fixture();
+  const inFlight = reserve('merge:1', 'merge_pull');
+  effects.begin(inFlight);
+  const released = reserve('ready:2', 'mark_ready');
+  effects.begin(released);
+  effects.uncertain(released, 'PROVIDER_ERROR');
+  effects.release(released);
+  const abandoned = reserve('merge:3', 'merge_pull');
+  effects.begin(abandoned);
+  effects.abandon(abandoned, 'PROVIDER_ERROR');
+  const refused = reserve('merge:4', 'merge_pull');
+  effects.begin(refused);
+  effects.fail(refused, 'ACCESS_DENIED');
+  const deferred = reserve('ready:5', 'mark_ready');
+  effects.begin(deferred);
+  effects.defer(deferred);
+  const confirmed = reserve('merge:6', 'merge_pull');
+  effects.begin(confirmed);
+  effects.confirm(confirmed, 'merged');
+  const retried = reserve('merge:8', 'merge_pull');
+  effects.begin(retried);
+  effects.uncertain(retried, 'PROVIDER_ERROR');
+  effects.release(retried);
+  effects.begin(retried);
+  effects.fail(retried, 'ACCESS_DENIED');
+  const retriedReady = reserve('ready:9', 'mark_ready');
+  effects.begin(retriedReady);
+  effects.uncertain(retriedReady, 'PROVIDER_ERROR');
+  effects.release(retriedReady);
+  effects.begin(retriedReady);
+  effects.confirm(retriedReady, 'ready');
+  const unrelated = reserve('comment:1', 'post_comment');
+  effects.begin(unrelated);
+  const foreign = reserve('merge:7', 'merge_pull', otherRunId);
+  effects.begin(foreign);
+  expect(effects.stopConflicts(runId).map(({ id }) => id)).toEqual([inFlight, released, abandoned, retried, retriedReady]);
+=======
 it('counts effects by subject prefix scoped to one run and kind', () => {
   const { effects, runId, otherRunId, reserve } = fixture();
   reserve('mention:visual-evidence:43:1');
@@ -193,4 +232,5 @@ it('counts effects by subject prefix scoped to one run and kind', () => {
   expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:43:')).toBe(2);
   expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:44:')).toBe(1);
   expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:99:')).toBe(0);
+>>>>>>> d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a
 });
