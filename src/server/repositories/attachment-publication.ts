@@ -20,21 +20,34 @@ type Publication = {
 
 const invalid = (): never => { throw new ApiFailure('INVALID_REQUEST'); };
 const rawAttachmentPattern = new RegExp(`/raw/(?:[^/\\s]+/)+${ATTACHMENT_DIRECTORY}/`);
+const blobAttachmentPattern = new RegExp(`/blob/(?:[^/\\s]+/)+${ATTACHMENT_DIRECTORY}/`);
 const rawGithubContentPattern = new RegExp(
-  `^(?:https?:)?//raw\\.githubusercontent\\.com/[^/\\s]+/[^/\\s]+/(?:[^/\\s]+/)+${ATTACHMENT_DIRECTORY}/`,
+  `^(?:https?:)?//raw\\.(?:githubusercontent\\.com|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.ghe\\.com)/[^/\\s]+/[^/\\s]+/(?:[^/\\s]+/)+${ATTACHMENT_DIRECTORY}/`,
 );
 const artifactBranchAttachmentPattern = new RegExp(`/${ARTIFACT_BRANCH_PREFIX}[^/\\s]+/${ATTACHMENT_DIRECTORY}/`);
 const schemeOrProtocolRelative = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/;
 const relativeAttachmentPattern = new RegExp(`(?:^|/)${ATTACHMENT_DIRECTORY}/`);
+const markdownEscapePattern = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 
-// Decode alternate URL spellings before recognizing the reserved path.
-function normalizeDestination(text: string): string {
-  let decoded = text.split(/[?#]/, 1)[0]!.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
+function decodePercentEscapes(text: string): string {
+  let decoded = text;
   for (let i = 0; i < 3; i++) {
     const next = decoded.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
     if (next === decoded) break;
     decoded = next;
   }
+  return decoded;
+}
+
+// Decode alternate URL spellings before recognizing the reserved path.
+function normalizeDestination(text: string): { path: string; hasRawQuery: boolean } {
+  const unescaped = text.replace(markdownEscapePattern, '$1');
+  const withoutFragment = unescaped.split('#', 1)[0]!;
+  const queryStart = withoutFragment.indexOf('?');
+  const rawPath = queryStart >= 0 ? withoutFragment.slice(0, queryStart) : withoutFragment;
+  const rawQuery = queryStart >= 0 ? withoutFragment.slice(queryStart + 1) : '';
+
+  let decoded = decodePercentEscapes(rawPath);
   decoded = decoded.replace(/\\/g, '/');
   decoded = decoded.replace(/(^\/\/|[a-z][a-z0-9+.-]*:\/\/)|\/+/gi, (_match, prefix: string | undefined) => prefix ?? '/');
   for (let i = 0; ; i++) {
@@ -43,15 +56,21 @@ function normalizeDestination(text: string): string {
     if (i === 64) invalid();
     decoded = next;
   }
-  return decoded.toLowerCase();
+
+  const hasRawQuery = rawQuery.length > 0 && rawQuery
+    .split(/[&;]/)
+    .some((param) => decodePercentEscapes(param.split('=', 1)[0]!).toLowerCase() === 'raw');
+
+  return { path: decoded.toLowerCase(), hasRawQuery };
 }
 
 const reservedDestination = (text: string): boolean => {
-  const normalized = normalizeDestination(text);
-  return rawAttachmentPattern.test(normalized) ||
-    rawGithubContentPattern.test(normalized) ||
-    artifactBranchAttachmentPattern.test(normalized) ||
-    (!schemeOrProtocolRelative.test(normalized) && relativeAttachmentPattern.test(normalized));
+  const { path, hasRawQuery } = normalizeDestination(text);
+  return rawAttachmentPattern.test(path) ||
+    (hasRawQuery && blobAttachmentPattern.test(path)) ||
+    rawGithubContentPattern.test(path) ||
+    artifactBranchAttachmentPattern.test(path) ||
+    (!schemeOrProtocolRelative.test(path) && relativeAttachmentPattern.test(path));
 };
 
 function validateBodyUrls(body: string, urls: Set<string>): void {

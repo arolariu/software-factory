@@ -62,7 +62,7 @@ describe('publication attachment binding', () => {
     })).not.toThrow();
     expect(() => validateIssueAttachments({
       ...input,
-      body: 'See [index](https://github.com/octo/repo/blob/main/src/attachments/index.ts) and https://github.com/octo/repo/tree/main/src/attachments/',
+      body: 'See [index](https://github.com/octo/repo/blob/main/src/attachments/index.ts), [plain](https://github.com/octo/repo/blob/main/src/attachments/index.ts?plain=1), [non-attachment](https://github.com/octo/repo/blob/main/src/index.ts?raw=true), and https://github.com/octo/repo/tree/main/src/attachments/',
       batchId: undefined,
       receiptIds: undefined,
     })).not.toThrow();
@@ -171,6 +171,51 @@ describe('publication attachment binding', () => {
     }],
     ['spoofed raw.githubusercontent.com attachments/ URL without receipt', {
       body: `![x](https://raw.githubusercontent.com/octo/repo/${sha}/attachments/${artifactUuid}.png)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['spoofed raw.<tenant>.ghe.com attachments/ URL without receipt', {
+      body: `![x](https://raw.octo.ghe.com/octo/repo/${sha}/attachments/${artifactUuid}.png)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['spoofed /blob/<sha>/attachments/ URL with ?raw=true', {
+      body: `![x](https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png?raw=true)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['spoofed /blob/<sha>/attachments/ URL with ?raw=1', {
+      body: `![x](https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png?raw=1)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['spoofed /blob/<sha>/attachments/ URL with bare ?raw', {
+      body: `![x](https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png?raw)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['spoofed /blob/<sha>/attachments/ URL with &raw parameter', {
+      body: `![x](https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png?foo=1&raw)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['spoofed /blob/<sha>/attachments/ URL with percent-encoded ?%72aw=true', {
+      body: `![x](https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png?%72aw=true)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['spoofed /blob/<sha>/attachments/ URL with ?raw=true and fragment', {
+      body: `![x](https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png?raw=true#preview)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['spoofed /blob/<sha>/attachments/ HTML img with ?raw=true', {
+      body: `<img src="https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png?raw=true">`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['spoofed /blob/<sha>/attachments/ HTML img with &amp;raw=true', {
+      body: `<img src="https://github.com/octo/repo/blob/${sha}/attachments/${artifactUuid}.png?foo=1&amp;raw=true">`,
       batchId: undefined,
       receiptIds: undefined,
     }],
