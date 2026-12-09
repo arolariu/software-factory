@@ -73,7 +73,6 @@ case "$target" in
     node_arch=x64
     platform=linux
     extension=AppImage
-    guardian=factory-desktop-guardian
     koffi_abi=linux_x64
     ;;
   x86_64-pc-windows-msvc)
@@ -82,8 +81,7 @@ case "$target" in
     node_platform=win32
     node_arch=x64
     platform=windows
-    extension=msi
-    guardian=factory-desktop-guardian.exe
+    extension=exe
     koffi_abi=win32_x64
     ;;
   aarch64-apple-darwin)
@@ -93,7 +91,6 @@ case "$target" in
     node_arch=arm64
     platform=macos
     extension=dmg
-    guardian=factory-desktop-guardian
     koffi_abi=darwin_arm64
     ;;
   *) fail "Unsupported desktop target $target" ;;
@@ -113,10 +110,12 @@ npm_version=12.2.3
 rust_toolchain=1.95.0
 revision=$(git -C "$repo" rev-parse --verify HEAD)
 stage="$repo/src-tauri/target/desktop-resources"
+cache_dir="$repo/src-tauri/target/desktop-cache"
+mkdir -p -- "$cache_dir"
 scratch=$(mktemp -d "$repo/.factory-desktop-package.XXXXXX")
 touch "$scratch/npm-user.npmrc"
 export NPM_CONFIG_USERCONFIG="$scratch/npm-user.npmrc"
-export NPM_CONFIG_CACHE="$scratch/npm-cache"
+export NPM_CONFIG_CACHE="$cache_dir/npm-cache"
 cleanup() {
   local status=$?
   trap - EXIT
@@ -129,21 +128,26 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-download="$scratch/$archive"
-curl --fail --location --retry 3 --show-error --silent \
-  "https://nodejs.org/dist/v$node_version/$archive" \
-  --output "$download"
-actual_sha=$(
+sha256_file() {
   node -e '
     const { createHash } = require("node:crypto");
     const { readFileSync } = require("node:fs");
     process.stdout.write(
       createHash("sha256").update(readFileSync(process.argv[1])).digest("hex"),
     );
-  ' "$download"
-)
-[[ $actual_sha == "$archive_sha256" ]] ||
-  fail "Node archive $archive does not match its pinned SHA-256"
+  ' "$1"
+}
+
+download="$cache_dir/$archive"
+if [[ ! -f $download || $(sha256_file "$download") != "$archive_sha256" ]]; then
+  temp_download="$scratch/$archive"
+  curl --fail --location --retry 3 --show-error --silent \
+    "https://nodejs.org/dist/v$node_version/$archive" \
+    --output "$temp_download"
+  [[ $(sha256_file "$temp_download") == "$archive_sha256" ]] ||
+    fail "Node archive $archive does not match its pinned SHA-256"
+  mv -f -- "$temp_download" "$download"
+fi
 
 extract="$scratch/node"
 mkdir -- "$extract"
@@ -163,35 +167,41 @@ packaged_node="$node_home/$node_executable"
   == "v$node_version:$node_platform:$node_arch" ]] ||
   fail 'The downloaded Node runtime does not match the target'
 
-bundled_npm=
-for candidate in \
-  "$node_home/node_modules/npm/bin/npm-cli.js" \
-  "$node_home/lib/node_modules/npm/bin/npm-cli.js"
-do
-  [[ -f $candidate ]] && { bundled_npm=$candidate; break; }
-done
-[[ -n $bundled_npm ]] || fail 'The downloaded Node archive does not contain npm'
-"$packaged_node" "$bundled_npm" install \
-  --prefix "$scratch/tools" \
-  --no-package-lock \
-  --ignore-scripts \
-  --no-audit \
-  --no-fund \
-  "npm@$npm_version"
-npm_cli="$scratch/tools/node_modules/npm/bin/npm-cli.js"
-[[ $("$packaged_node" "$npm_cli" --version) == "$npm_version" ]] ||
-  fail "Could not resolve npm $npm_version"
+npm_tools_dir="$cache_dir/npm-$npm_version"
+npm_cli="$npm_tools_dir/node_modules/npm/bin/npm-cli.js"
+if [[ ! -f $npm_cli || $("$packaged_node" "$npm_cli" --version 2>/dev/null || true) != "$npm_version" ]]; then
+  bundled_npm=
+  for candidate in \
+    "$node_home/node_modules/npm/bin/npm-cli.js" \
+    "$node_home/lib/node_modules/npm/bin/npm-cli.js"
+  do
+    [[ -f $candidate ]] && { bundled_npm=$candidate; break; }
+  done
+  [[ -n $bundled_npm ]] || fail 'The downloaded Node archive does not contain npm'
+  rm -rf -- "$npm_tools_dir"
+  "$packaged_node" "$bundled_npm" install \
+    --prefix "$npm_tools_dir" \
+    --no-package-lock \
+    --ignore-scripts \
+    --no-audit \
+    --no-fund \
+    "npm@$npm_version"
+  [[ $("$packaged_node" "$npm_cli" --version) == "$npm_version" ]] ||
+    fail "Could not resolve npm $npm_version"
+fi
 
 export PATH="$(dirname -- "$packaged_node"):$PATH"
 (
   cd "$repo"
-  "$packaged_node" "$npm_cli" ci \
-    --include=dev \
-    --include=optional \
-    --ignore-scripts \
-    --strict-peer-deps \
-    --no-audit \
-    --no-fund
+  if [[ $mode != dev || ! -f "$repo/node_modules/@tauri-apps/cli/tauri.js" ]]; then
+    "$packaged_node" "$npm_cli" ci \
+      --include=dev \
+      --include=optional \
+      --ignore-scripts \
+      --strict-peer-deps \
+      --no-audit \
+      --no-fund
+  fi
   "$packaged_node" "$npm_cli" run build
 )
 
@@ -250,22 +260,13 @@ rustc_binary=$(rustup which --toolchain "$rust_toolchain" rustc)
 cargo_binary=$(rustup which --toolchain "$rust_toolchain" cargo)
 export RUSTC=$rustc_binary
 export CARGO=$cargo_binary
-"$cargo_binary" build \
-  --locked \
-  --manifest-path "$repo/src-tauri/Cargo.toml" \
-  --release \
-  --target "$target" \
-  --bin factory-desktop-guardian
 
 node_dir=$(dirname -- "$node_executable")
 mkdir -p -- "$stage/$node_dir"
 cp -- "$packaged_node" "$stage/$node_executable"
-cp -- \
-  "$repo/src-tauri/target/$target/release/$guardian" \
-  "$stage/$guardian"
 mkdir -p -- "$stage/licenses/node"
 cp -- "$node_home/LICENSE" "$stage/licenses/node/LICENSE"
-chmod +x "$stage/$node_executable" "$stage/$guardian" 2>/dev/null || true
+chmod +x "$stage/$node_executable" 2>/dev/null || true
 printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
   "$target" "$revision" "$node_version" > "$stage/runtime.json"
 
@@ -277,7 +278,7 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
   fail "The staged product is missing $copilot_package"
 [[ -f $stage/node_modules/$koffi_package/$koffi_abi/koffi.node ]] ||
   fail "The staged product is missing $koffi_package"
-[[ -f $stage/$node_executable && -f $stage/$guardian ]] ||
+[[ -f $stage/$node_executable ]] ||
   fail 'The staged native runtime is incomplete'
 
 tauri_args=(
@@ -292,22 +293,12 @@ if [[ $mode == stage ]]; then
   exit 0
 fi
 if [[ $mode == dev ]]; then
-  exec "$packaged_node" \
-    "$repo/node_modules/@tauri-apps/cli/tauri.js" dev \
-    "${tauri_args[@]}"
-fi
-
-if [[ $bundle == msi ]]; then
-  generated_template="$scratch/msi-per-user.wxs"
-  generated_resources="$scratch/msi-resources.wxs"
-  generated_config="$scratch/tauri.windows.generated.json"
-  "$packaged_node" "$repo/scripts/prepare-msi-resources.mjs" \
-    "$repo/src-tauri/app/windows/msi-per-user.wxs" \
-    "$stage" \
-    "$generated_template" \
-    "$generated_resources" \
-    "$generated_config"
-  tauri_args+=(--config "$generated_config")
+  (
+    cd "$repo"
+    "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" dev \
+      "${tauri_args[@]}"
+  )
+  exit 0
 fi
 
 if [[ $target == x86_64-unknown-linux-gnu ]]; then

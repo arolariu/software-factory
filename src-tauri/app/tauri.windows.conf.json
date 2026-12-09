@@ -1,10 +1,9 @@
 {
   "bundle": {
-    "targets": ["msi"],
+    "targets": ["nsis"],
     "windows": {
-      "wix": {
-        "upgradeCode": "d170233e-c048-5c19-9bc4-8fe8196b1eb9",
-        "template": "./windows/msi-per-user.wxs"
+      "nsis": {
+        "installMode": "currentUser"
       }
     }
   }

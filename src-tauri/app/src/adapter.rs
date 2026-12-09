@@ -85,6 +85,7 @@ impl DesktopAdapter {
         stage_dir: &Path,
         data_dir: &Path,
         github_client_id: Option<&str>,
+        on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<WindowBinding> {
         create_data_directory(data_dir)?;
         let mut slot = self
@@ -97,8 +98,12 @@ impl DesktopAdapter {
                 "Software Factory is already running.",
             ));
         }
-        let sidecar =
-            factory_desktop_supervisor::Sidecar::start(stage_dir, data_dir, github_client_id)?;
+        let sidecar = factory_desktop_supervisor::Sidecar::start_with_exit_handler(
+            stage_dir,
+            data_dir,
+            github_client_id,
+            on_exit,
+        )?;
         let proxy = tauri::async_runtime::block_on(NativeProxy::start(
             sidecar.port(),
             sidecar.channel_token(),
@@ -122,14 +127,6 @@ impl DesktopAdapter {
             tauri::async_runtime::block_on(session.proxy.stop());
             let _ = session.sidecar.stop();
         }
-    }
-
-    pub fn sidecar_exited(&self) -> bool {
-        let Ok(slot) = self.session.lock() else {
-            return true;
-        };
-        slot.as_ref()
-            .is_some_and(|session| session.sidecar.guardian_closed())
     }
 }
 

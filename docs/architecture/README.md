@@ -133,7 +133,7 @@ Planned module names are proposals; the [data model](data-model.md) gives each t
 | Mode | Shape | Notes |
 |---|---|---|
 | Hosted | A non-root, read-only-root image on Podman or Rancher Desktop, behind trusted HTTPS ingress to port 3000, with a `/data` volume | The factory-managed runtime and local MCP servers run inside this container |
-| Desktop | Linux x64 AppImage, Windows x64 per-user MSI, or Apple Silicon DMG; a Rust guardian supervises Node on 127.0.0.1 with a channel token; the OS secure store holds the vault key | Tauri window, native proxy and target-native package CI are built |
+| Desktop | Linux x64 AppImage, Windows x64 per-user NSIS installer, or Apple Silicon DMG; the Rust supervisor launches Node directly on 127.0.0.1 with a channel token; the OS secure store holds the vault key | Tauri window, native proxy and target-native package CI are built |
 | Local | `npm start` on 127.0.0.1:3000 | Development only (ADR 0005, point 9) |
 
 Runner topologies (ADR 0008):

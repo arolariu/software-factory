@@ -37,7 +37,7 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf
-      - run: npm ci
+      - run: npm ci --ignore-scripts --strict-peer-deps
       - run: npm exec -- playwright install --with-deps chromium
       - run: npm run check
       - run: npm test -- --run

@@ -23,7 +23,7 @@ Every table the factory has or plans, by owner module, with its key columns, sou
 | `workspaces/<run-id>/` | Factory-managed clones (ADR 0013, proposed) | `runtimes.factory-managed` | No |
 | Local MCP server directories | One per server process (ADR 0017 rule 10, proposed); the path is ADR 0023's | `mcp-gateway` | No |
 
-On Unix desktop, the data directory is created with mode `0700` and the guardian sets umask `077` before starting Node, so databases, WAL files and publication locks are owner-only. The lock files are process coordination records and are not data backups.
+On Unix desktop, the data directory is created with mode `0700` and the supervisor sets umask `077` in the child before exec'ing Node, so databases, WAL files and publication locks are owner-only. The lock files are process coordination records and are not data backups.
 
 ## Tables by owner module
 

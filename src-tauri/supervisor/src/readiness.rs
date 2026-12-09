@@ -11,7 +11,7 @@ pub(crate) fn read_ready(output: impl Read) -> io::Result<u16> {
             "The GitHub App does not match the Factory owner. Restore the original app or rebind the owner.",
         ),
         b"error vault\n" => Some(
-            "The credential vault could not be opened. Check the Windows account and vault key.",
+            "The credential vault could not be opened. Check the operating system secure store and vault key.",
         ),
         b"error assets\n" => {
             Some("Packaged portal files are missing or invalid. Reinstall the desktop runtime.")

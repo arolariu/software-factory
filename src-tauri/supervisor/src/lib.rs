@@ -1,4 +1,6 @@
 use std::{
+    env,
+    ffi::OsStr,
     fmt::Write as _,
     io::{self, Read, Write},
     mem,
@@ -18,12 +20,8 @@ use zeroize::Zeroizing;
 use platform::{InstanceLock, OwnedChild, RuntimePaths};
 use readiness::read_ready;
 
-#[doc(hidden)]
-pub mod guardian;
 mod platform;
 mod readiness;
-#[cfg(unix)]
-mod unix_process;
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
@@ -32,22 +30,14 @@ fn startup_error(stage: &'static str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("Desktop {stage} failed: {error}"))
 }
 
-#[cfg(target_os = "linux")]
-fn install_subreaper() -> io::Result<()> {
-    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 pub struct Sidecar {
     child: OwnedChild,
     control: Option<std::process::ChildStdin>,
     lock: Option<InstanceLock>,
     token: Zeroizing<[u8; 32]>,
     port: u16,
-    guardian_closed: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
 }
 
 impl Sidecar {
@@ -57,8 +47,25 @@ impl Sidecar {
         data_dir: &Path,
         github_client_id: Option<&str>,
     ) -> io::Result<Self> {
-        #[cfg(target_os = "linux")]
-        install_subreaper().map_err(|error| startup_error("process ownership", error))?;
+        Self::start_internal(stage, data_dir, github_client_id, None)
+    }
+
+    /// Starts the bundled runtime and invokes `on_exit` immediately if the sidecar terminates unexpectedly.
+    pub fn start_with_exit_handler(
+        stage: &Path,
+        data_dir: &Path,
+        github_client_id: Option<&str>,
+        on_exit: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_internal(stage, data_dir, github_client_id, Some(Box::new(on_exit)))
+    }
+
+    fn start_internal(
+        stage: &Path,
+        data_dir: &Path,
+        github_client_id: Option<&str>,
+        on_exit: Option<Box<dyn FnOnce() + Send>>,
+    ) -> io::Result<Self> {
         let data_dir = std::fs::canonicalize(data_dir)
             .map_err(|error| startup_error("data directory", error))?;
         let lock = InstanceLock::acquire(&data_dir)
@@ -70,57 +77,67 @@ impl Sidecar {
         let mut token = Zeroizing::new([0_u8; 32]);
         getrandom::fill(token.as_mut_slice())
             .map_err(|_| io::Error::other("Could not generate the desktop channel token."))?;
-        let mut command = Command::new(runtime.guardian());
+
+        let mut command = Command::new(runtime.node());
+        command.env_clear();
+        for (name, value) in env::vars_os() {
+            if environment_is_allowed(&name) {
+                command.env(name, value);
+            }
+        }
         command
-            .arg(runtime.node())
-            .arg(runtime.stage())
-            .arg("--")
             .arg(runtime.sidecar())
             .arg(&data_dir)
             .current_dir(runtime.stage())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .env_remove("NODE_OPTIONS")
-            .env_remove("NODE_PATH")
-            .env_remove("NODE_TLS_REJECT_UNAUTHORIZED");
+            .stderr(Stdio::null());
         if let Some(client_id) = github_client_id {
             command.arg(client_id);
         }
-        #[cfg(target_os = "linux")]
-        let mut child = OwnedChild::spawn_with_reaper(&mut command)
-            .map_err(|error| startup_error("guardian launch", error))?;
-        #[cfg(not(target_os = "linux"))]
+
         let mut child = OwnedChild::spawn(&mut command)
-            .map_err(|error| startup_error("guardian launch", error))?;
+            .map_err(|error| startup_error("sidecar launch", error))?;
         let control = child.take_stdin();
         let output = child.take_stdout();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let exited = Arc::new(AtomicBool::new(false));
         let mut started = Self {
             child,
             control,
             lock: Some(lock),
             token,
             port: 0,
-            guardian_closed: Arc::new(AtomicBool::new(false)),
+            stopping,
+            exited,
         };
         let input = started
             .control
             .as_mut()
             .ok_or_else(|| io::Error::other("Desktop control pipe is unavailable."))?;
-        let mut output =
+        let output =
             output.ok_or_else(|| io::Error::other("Desktop readiness pipe is unavailable."))?;
+
         let mut frame = Zeroizing::new([0_u8; 64]);
         frame[..32].copy_from_slice(started.token.as_slice());
         frame[32..].copy_from_slice(key.as_slice());
         input
             .write_all(frame.as_slice())
+            .and_then(|_| input.flush())
             .map_err(|error| startup_error("startup frame", error))?;
         drop(frame);
         drop(key);
-        started.port = started
-            .wait_for_readiness(&mut output)
+
+        let (port, remaining_output) = started
+            .wait_for_readiness(output, START_TIMEOUT)
             .map_err(|error| startup_error("readiness", error))?;
-        started.guardian_closed = watch_guardian_output(output);
+        started.port = port;
+        watch_sidecar_output(
+            remaining_output,
+            Arc::clone(&started.stopping),
+            Arc::clone(&started.exited),
+            on_exit,
+        );
         Ok(started)
     }
 
@@ -137,67 +154,120 @@ impl Sidecar {
         token
     }
 
-    pub fn guardian_closed(&self) -> bool {
-        self.guardian_closed.load(Ordering::Acquire)
+    pub fn sidecar_exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
     }
 
     pub fn stop(&mut self) -> io::Result<ExitStatus> {
+        self.stopping.store(true, Ordering::Release);
         self.control.take();
         let status = self.child.stop_tree(STOP_TIMEOUT)?;
-        if !status.success() {
-            return Err(io::Error::other(
-                "The desktop guardian did not complete child-tree cleanup.",
-            ));
-        }
         self.lock.take();
         Ok(status)
     }
 
-    fn wait_for_readiness(&mut self, output: &mut ChildStdout) -> io::Result<u16> {
-        thread::scope(|scope| {
-            let (send, receive) = mpsc::sync_channel(1);
-            let reader = scope.spawn(move || {
-                let _ = send.send(read_ready(output));
-            });
-            match receive.recv_timeout(START_TIMEOUT) {
-                Ok(result) => {
-                    reader.join().map_err(|_| {
-                        io::Error::other("Desktop readiness reader could not finish.")
-                    })?;
-                    result
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.control.take();
-                    self.child.force_stop_tree()?;
-                    reader.join().map_err(|_| {
-                        io::Error::other("Desktop readiness reader could not finish.")
-                    })?;
-                    Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "Desktop readiness was not received.",
-                    ))
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    reader.join().map_err(|_| {
-                        io::Error::other("Desktop readiness reader could not finish.")
-                    })?;
-                    Err(io::Error::other(
-                        "Desktop readiness pipe closed unexpectedly.",
-                    ))
-                }
+    fn wait_for_readiness(
+        &mut self,
+        mut output: ChildStdout,
+        timeout: Duration,
+    ) -> io::Result<(u16, ChildStdout)> {
+        let (send, receive) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("factory-desktop-ready".into())
+            .spawn(move || {
+                let result = read_ready(&mut output);
+                let _ = send.send((result, output));
+            })?;
+        match receive.recv_timeout(timeout) {
+            Ok((Ok(port), output)) => Ok((port, output)),
+            Ok((Err(error), _)) => {
+                self.stopping.store(true, Ordering::Release);
+                self.control.take();
+                let _ = self.child.force_stop_tree();
+                Err(error)
             }
-        })
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.stopping.store(true, Ordering::Release);
+                self.control.take();
+                let _ = self.child.force_stop_tree();
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Desktop readiness was not received.",
+                ))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                self.stopping.store(true, Ordering::Release);
+                self.control.take();
+                let _ = self.child.force_stop_tree();
+                Err(io::Error::other(
+                    "Desktop readiness pipe closed unexpectedly.",
+                ))
+            }
+        }
     }
 }
 
-fn watch_guardian_output(mut output: impl Read + Send + 'static) -> Arc<AtomicBool> {
-    let closed = Arc::new(AtomicBool::new(false));
-    let closed_in_thread = Arc::clone(&closed);
-    thread::spawn(move || {
-        let _ = io::copy(&mut output, &mut io::sink());
-        closed_in_thread.store(true, Ordering::Release);
-    });
-    closed
+fn watch_sidecar_output(
+    mut output: impl Read + Send + 'static,
+    stopping: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
+    on_exit: Option<Box<dyn FnOnce() + Send>>,
+) {
+    let _ = thread::Builder::new()
+        .name("factory-desktop-watch".into())
+        .spawn(move || {
+            let _ = io::copy(&mut output, &mut io::sink());
+            exited.store(true, Ordering::Release);
+            if !stopping.load(Ordering::Acquire)
+                && let Some(callback) = on_exit
+            {
+                callback();
+            }
+        });
+}
+
+pub(crate) fn environment_is_allowed(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_uppercase();
+    matches!(
+        name.as_str(),
+        "PATH"
+            | "PATHEXT"
+            | "SYSTEMROOT"
+            | "COMSPEC"
+            | "WINDIR"
+            | "TEMP"
+            | "TMP"
+            | "TMPDIR"
+            | "HOME"
+            | "USERPROFILE"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "PROGRAMDATA"
+            | "XDG_CACHE_HOME"
+            | "XDG_CONFIG_HOME"
+            | "XDG_DATA_HOME"
+            | "XDG_RUNTIME_DIR"
+            | "XDG_STATE_HOME"
+            | "DBUS_SESSION_BUS_ADDRESS"
+            | "GNOME_KEYRING_CONTROL"
+            | "SSH_AUTH_SOCK"
+            | "DISPLAY"
+            | "WAYLAND_DISPLAY"
+            | "XAUTHORITY"
+            | "LANG"
+            | "LC_ALL"
+            | "LC_CTYPE"
+            | "TZ"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "NO_PROXY"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "NODE_EXTRA_CA_CERTS"
+            | "FACTORY_REPOSITORY_AUTO_SYNC"
+            | "FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS"
+    )
 }
 
 impl Drop for Sidecar {

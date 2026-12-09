@@ -23,7 +23,6 @@ sha2 = "=0.11.3"
 rfd = { version = "=0.16.1", default-features = false }
 tauri = { version = "=2.12.6", default-features = false, features = ["wry"] }
 tauri-build = "=2.7.5"
-tauri-plugin-dialog = "=2.8.0"
 tauri-plugin-opener = "=2.5.5"
 tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 url = "=2.5.9"

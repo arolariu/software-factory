@@ -23,9 +23,9 @@ flowchart LR
 ```
 
 - Tauri starts the supervisor, creates one WebView and owns shutdown.
-- The supervisor owns the single-instance lock, guardian and a private Unix process session; Linux's guardian and outer supervisor adopt orphaned descendants.
-- The guardian passes the vault key and channel token through inherited pipes.
-- The native proxy is the only component that attaches the channel token.
+- The supervisor owns the single-instance lock and directly supervises the bundled Node child (Windows Job Object; Unix process group with `umask(0o077)` and Linux `PR_SET_PDEATHSIG`).
+- The supervisor passes the vault key and channel token through inherited anonymous pipes.
+- The native proxy is the only component that attaches the channel token, binding a stable default loopback port (with ephemeral fallback) so WebView storage persists across restarts.
 - A channel-authenticated first-run browser receives the bounded setup claim needed to start owner sign-in.
 - The WebView receives no native command permissions, secrets or test hooks.
 
@@ -34,7 +34,7 @@ flowchart LR
 | Host | Target | Package |
 | --- | --- | --- |
 | Linux x64 | `x86_64-unknown-linux-gnu` | AppImage |
-| Windows x64 | `x86_64-pc-windows-msvc` | per-user MSI |
+| Windows x64 | `x86_64-pc-windows-msvc` | per-user NSIS |
 | Apple Silicon | `aarch64-apple-darwin` | DMG |
 
 Each package contains the exact pinned Node runtime, the shared `dist`, production dependencies and the target's native SQLite and Koffi modules.

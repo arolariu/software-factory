@@ -54,15 +54,12 @@ export async function withCopilotRuntime<R extends Runtime, Result>(token: strin
     catch { console.warn('Copilot runtime cleanup could not be confirmed.'); }
   };
   try {
-    const { PATH, SystemRoot, TEMP, TMP, FACTORY_DESKTOP_PROCESS_SCOPE } = process.env;
+    const { PATH, SystemRoot, TEMP, TMP } = process.env;
     signal?.throwIfAborted();
     const created = create({
       gitHubToken: token, useLoggedInUser: false, mode: 'empty',
       workingDirectory: directory.path, baseDirectory: directory.path,
-      env: {
-        PATH, SystemRoot, TEMP, TMP,
-        ...(FACTORY_DESKTOP_PROCESS_SCOPE && { FACTORY_DESKTOP_PROCESS_SCOPE }),
-      }, logLevel: 'none',
+      env: { PATH, SystemRoot, TEMP, TMP }, logLevel: 'none',
     }).then((runtime) => {
       if (abandoned) void stop(runtime);
       else client = runtime;

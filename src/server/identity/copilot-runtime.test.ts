@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createSdk, raceWithAbort, withCopilotRuntime, type Runtime, type RuntimeFactory } from './copilot-runtime.js';
+import { createSdk, raceWithAbort, withCopilotRuntime, type Runtime } from './copilot-runtime.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -14,7 +14,6 @@ vi.mock('node:fs', async (importOriginal) => {
 afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
-  vi.unstubAllEnvs();
 });
 
 function runtime(): Runtime {
@@ -30,18 +29,6 @@ it('does not construct a runtime when already cancelled', async () => {
   await expect(withCopilotRuntime('fixture', create, async () => {}, 85_000, 20_000, AbortSignal.abort()))
     .rejects.toMatchObject({ name: 'AbortError' });
   expect(create).not.toHaveBeenCalled();
-});
-
-it('preserves the desktop process scope in the Copilot runtime environment', async () => {
-  vi.stubEnv('FACTORY_DESKTOP_PROCESS_SCOPE', '31415');
-  const client = runtime();
-  const create = vi.fn(async (_options: Parameters<RuntimeFactory<Runtime>>[0]) => client);
-
-  await withCopilotRuntime('fixture', create, async () => 'done');
-
-  expect(create.mock.calls[0]?.[0].env).toMatchObject({
-    FACTORY_DESKTOP_PROCESS_SCOPE: '31415',
-  });
 });
 
 it('stops a runtime constructed after cancellation and never starts it', async () => {

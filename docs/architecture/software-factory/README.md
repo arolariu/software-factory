@@ -62,7 +62,7 @@ The HTTP routes themselves are listed in the [internal API design](../../superpo
 
 - **The desktop edition:**
   - the Tauri window and native proxy;
-  - a native guardian for Linux, Windows, or macOS;
+  - a native supervisor for Linux, Windows, or macOS;
   - the Node sidecar on loopback;
   - a vault key in Secret Service, DPAPI, or Keychain.
 - **Local development:** `npm start` and the developer trials.

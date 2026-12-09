@@ -65,7 +65,7 @@ An external browser callback or device polling result can make proof ready, but 
 
 ## Desktop packaging
 
-Tauri supervises the exact target Node executable with the compiled `dist` and production dependencies as resources. The package formats are Linux x64 AppImage, Windows x64 per-user MSI and Apple Silicon DMG. Run one instance per user data directory. Bind Fastify to an ephemeral port on `127.0.0.1` only, report readiness over the private parent/child channel, and trust only the supervised window's local session. Treat loopback as reachable by other local processes and ordinary web pages: constrain hosts/origins and IPC, expose no general shell API, and open provider pages in the OS browser. This is not a sandbox against arbitrary code already running with the same user's privileges. Drain or terminate the owned child on exit and prove channel rejection, clean stop, restart and forced cleanup.
+Tauri supervises the exact target Node executable with the compiled `dist` and production dependencies as resources. The package formats are Linux x64 AppImage, Windows x64 per-user NSIS installer and Apple Silicon DMG. Run one instance per user data directory. Bind Fastify to an ephemeral port on `127.0.0.1` only, report readiness over the private parent/child channel, and trust only the supervised window's local session. Treat loopback as reachable by other local processes and ordinary web pages: constrain hosts/origins and IPC, expose no general shell API, and open provider pages in the OS browser. This is not a sandbox against arbitrary code already running with the same user's privileges. Drain or terminate the owned child on exit and prove channel rejection, clean stop, restart and forced cleanup.
 
 Native CI builds each package on its matching host and exercises the real staged sidecar. The packages produced by this first wrapper are unsigned development artifacts. Signing, notarization, upgrade policy and public release promotion are separate work.
 
@@ -73,7 +73,7 @@ References: [Tauri sidecars](https://v2.tauri.app/develop/sidecar/), [Windows in
 
 ## Acceptance for the wrapper
 
-1. The AppImage, per-user MSI and DMG contain the exact target runtime and load the real Svelte/Fastify product without system Node or a container engine. Clean stop, repeat launch and forced exit leave no orphaned desktop process.
+1. The AppImage, per-user NSIS installer and DMG contain the exact target runtime and load the real Svelte/Fastify product without system Node or a container engine. Clean stop, repeat launch and forced exit leave no orphaned desktop process.
 2. On hosted Factory, a remote visitor cannot claim the instance; a fresh operator can pair and sign in. Replay, expiry, concurrent claims, wrong-session flow access, denied policy and failed stale edits leave the owner and credential state intact.
 3. With an approved staging repository, both consumption modes verify interactive authorization, read-only browsing, rotation/reconnect and sign-out. No secret appears in compiled assets, runtime logs, or response DTOs. If a provider or tenant is unverified, ship it disabled rather than assuming compatibility.
 4. Strict project checks and both 95% TypeScript/Svelte coverage gates pass; Bash is used for repository automation. Existing Linux image, native SQLite, restart and paired backup/restore behavior remain supported. Public signing and release promotion remain deferred.

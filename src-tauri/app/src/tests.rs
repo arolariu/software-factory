@@ -73,11 +73,10 @@ fn declares_exact_cross_platform_bundle_targets() {
         windows,
         serde_json::json!({
             "bundle": {
-                "targets": ["msi"],
+                "targets": ["nsis"],
                 "windows": {
-                    "wix": {
-                        "upgradeCode": "d170233e-c048-5c19-9bc4-8fe8196b1eb9",
-                        "template": "./windows/msi-per-user.wxs"
+                    "nsis": {
+                        "installMode": "currentUser"
                     }
                 }
             }
@@ -90,18 +89,11 @@ fn declares_exact_cross_platform_bundle_targets() {
                 "targets": ["dmg"],
                 "macOS": {
                     "hardenedRuntime": true,
-                    "minimumSystemVersion": "11"
+                    "minimumSystemVersion": "13.5"
                 }
             }
         })
     );
-}
-
-#[test]
-fn msi_template_renders_component_registry_keys() {
-    let template = include_str!("../windows/msi-per-user.wxs");
-    assert!(!template.contains(r#"Software\{{manufacturer}}\{{product_name}}"#));
-    assert!(!template.contains(r#"{{product_name}}\\Components"#));
 }
 
 fn url(value: &str) -> Url {
@@ -196,7 +188,7 @@ fn startup_errors_select_actionable_sanitized_messages() {
         (
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Desktop guardian launch failed: execute access was denied",
+                "Desktop sidecar launch failed: execute access was denied",
             ),
             "The Software Factory installation is incomplete. Repair or reinstall the application, then try again.",
         ),

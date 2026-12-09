@@ -29,7 +29,7 @@ const expectedTargets: DesktopTarget[] = [
     nodeExecutable: 'node.exe',
     sqlitePrebuild: 'win32-x64.node',
     copilotPackage: '@github/copilot-sdk-win32-x64',
-    bundle: 'msi',
+    bundle: 'nsis',
   },
   {
     target: 'aarch64-apple-darwin',

@@ -15,7 +15,7 @@ flowchart TB
   end
 
   subgraph desktopMode["Desktop mode: Linux x64, Windows x64, macOS arm64"]
-    dSupervisor["Guardian and supervisor<br/>[Rust]<br/>Vault key in OS secure store"]
+    dSupervisor["Desktop supervisor<br/>[Rust]<br/>Vault key in OS secure store"]
     dServer["Factory server sidecar<br/>[Node 24 on 127.0.0.1]<br/>Run engine, factory MCP gateway,<br/>factory-managed sessions"]
     dGateway["Gateway<br/>[Rust factory-gateway]"]
     dMcp["Local MCP processes<br/>[Process sandbox, own secrets only]"]

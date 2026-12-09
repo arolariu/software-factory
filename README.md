@@ -254,7 +254,7 @@ Desktop is the same Node/Fastify/Svelte Factory application inside a thin Tauri 
 | Host | Target | Package | Vault key |
 |---|---|---|---|
 | Linux x64 | `x86_64-unknown-linux-gnu` | AppImage | Login Secret Service |
-| Windows x64 | `x86_64-pc-windows-msvc` | Per-user MSI | DPAPI |
+| Windows x64 | `x86_64-pc-windows-msvc` | Per-user NSIS | DPAPI |
 | Apple Silicon | `aarch64-apple-darwin` | DMG | User Keychain |
 
 Run the application from a native development host:
@@ -277,7 +277,7 @@ npm run desktop:package -- <target> /path/to/new-output
 
 The packager fetches the exact-pinned Node archive, builds the shared `dist`, installs production dependencies, keeps only the target's native modules, and writes the package plus a SHA-256 file. It accepts the current worktree, so local wrapper changes can be built and exercised without first creating a commit.
 
-The native supervisor owns one guardian and one Node child per data directory. It passes the vault key and per-launch channel token through anonymous pipes. On Unix, the guardian owns a private process session; Linux's guardian and outer supervisor also adopt scoped orphan descendants so Copilot child commands cannot survive by changing process group or session. The non-secret scope marker also keeps unrelated browser processes outside cleanup. The Node sidecar binds an ephemeral IPv4 loopback port; the Tauri window reaches it through a native proxy, while ordinary browsers and direct sidecar requests are rejected. Startup dialogs distinguish another instance, data access, secure-store access, owner configuration and incomplete installation without exposing local paths. On first launch, only the channel-authenticated WebView receives a bounded setup claim, so the owner can complete GitHub sign-in without a terminal pairing code; the regular host flow still requires `setup-code`.
+The native supervisor owns one bundled Node child per data directory and passes the vault key and per-launch channel token through anonymous pipes. On Windows, a Job Object terminates the process tree automatically on exit; on Unix, the child starts in its own process group with `umask(0o077)` (and Linux `PR_SET_PDEATHSIG`), and stops cleanly on stdin EOF or process-group termination. The Node sidecar binds an ephemeral IPv4 loopback port; the Tauri window reaches it through a native proxy on a stable default loopback port (falling back to an ephemeral port if occupied), while ordinary browsers and direct sidecar requests are rejected. Startup dialogs distinguish another instance, data access, secure-store access, owner configuration and incomplete installation without exposing local paths. On first launch, only the channel-authenticated WebView receives a bounded setup claim, so the owner can complete GitHub sign-in without a terminal pairing code; the regular host flow still requires `setup-code`.
 
 Exercise the staged product and real packaged Node/SQLite path with:
 

@@ -3,7 +3,7 @@
     "targets": ["dmg"],
     "macOS": {
       "hardenedRuntime": true,
-      "minimumSystemVersion": "11"
+      "minimumSystemVersion": "13.5"
     }
   }
 }

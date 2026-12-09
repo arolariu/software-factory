@@ -1,22 +1,23 @@
 use std::{
     env, fs,
-    io::{self, BufRead, BufReader, Cursor, Read, Write},
+    io::{self, BufRead, BufReader, Cursor, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
-#[cfg(unix)]
-use std::sync::atomic::{AtomicI32, Ordering};
-
 use super::{
-    Sidecar,
-    guardian::{GuardianOptions, environment_is_allowed, run},
+    Sidecar, environment_is_allowed,
     platform::{InstanceLock, OwnedChild, RuntimePaths},
     readiness::read_ready,
-    watch_guardian_output,
+    watch_sidecar_output,
 };
 
 #[cfg(any(unix, windows))]
@@ -72,6 +73,16 @@ fn reads_only_exact_allowlisted_readiness() {
 }
 
 #[test]
+fn rejects_oversized_readiness() {
+    let mut frame = vec![b'x'; 33];
+    frame.push(b'\n');
+    let error = read_ready(frame.as_slice()).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "Invalid desktop readiness frame.");
+}
+
+#[test]
 fn node_environment_does_not_inherit_unrelated_credentials() {
     for allowed in [
         "PATH",
@@ -99,23 +110,40 @@ fn node_environment_does_not_inherit_unrelated_credentials() {
 }
 
 #[test]
-fn observes_guardian_output_close() {
-    let closed = watch_guardian_output(Cursor::new(Vec::<u8>::new()));
+fn notifies_on_unexpected_sidecar_exit_and_suppresses_when_stopping() {
+    let stopping = Arc::new(AtomicBool::new(false));
+    let exited = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::sync_channel(1);
+    watch_sidecar_output(
+        Cursor::new(Vec::<u8>::new()),
+        Arc::clone(&stopping),
+        Arc::clone(&exited),
+        Some(Box::new(move || {
+            let _ = tx.send(());
+        })),
+    );
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("unexpected exit callback was not invoked");
+    assert!(exited.load(Ordering::Acquire));
+
+    let stopping = Arc::new(AtomicBool::new(true));
+    let exited = Arc::new(AtomicBool::new(false));
+    let notified = Arc::new(AtomicBool::new(false));
+    let notified_flag = Arc::clone(&notified);
+    watch_sidecar_output(
+        Cursor::new(Vec::<u8>::new()),
+        Arc::clone(&stopping),
+        Arc::clone(&exited),
+        Some(Box::new(move || {
+            notified_flag.store(true, Ordering::Release);
+        })),
+    );
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !closed.load(std::sync::atomic::Ordering::Acquire) {
-        assert!(Instant::now() < deadline, "guardian EOF was not observed");
+    while !exited.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "sidecar EOF was not observed");
         thread::sleep(Duration::from_millis(10));
     }
-}
-
-#[test]
-fn rejects_oversized_readiness() {
-    let mut frame = vec![b'x'; 33];
-    frame.push(b'\n');
-    let error = read_ready(frame.as_slice()).unwrap_err();
-
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(error.to_string(), "Invalid desktop readiness frame.");
+    assert!(!notified.load(Ordering::Acquire));
 }
 
 #[test]
@@ -187,96 +215,41 @@ fn rejects_linked_runtime_file() {
     assert_eq!(fs::read(outside_node).unwrap(), b"outside");
 }
 
-#[cfg(any(unix, windows))]
 #[test]
-fn rejects_linked_guardian_executable() {
-    let stage = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let sidecar = stage
-        .path()
-        .join("dist")
-        .join("server")
-        .join("management")
-        .join("desktop-sidecar.js");
-    fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
-    fs::write(sidecar, b"sidecar").unwrap();
+fn owned_child_terminates_descendants_on_force_stop() {
+    let mut command = test_fixture("tests::parent_with_descendant_fixture");
+    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+    let ports = read_line_marker(&mut output, "ready ");
+    let mut ports = ports.split_whitespace();
+    let parent_port = ports.next().unwrap().parse::<u16>().unwrap();
+    let descendant_port = ports.next().unwrap().parse::<u16>().unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, parent_port)).unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, descendant_port)).unwrap();
 
-    #[cfg(windows)]
-    let (node, guardian) = (
-        stage.path().join("node.exe"),
-        stage.path().join("factory-desktop-guardian.exe"),
-    );
-    #[cfg(unix)]
-    let (node, guardian) = {
-        fs::create_dir(stage.path().join("bin")).unwrap();
-        (
-            stage.path().join("bin").join("node"),
-            stage.path().join("factory-desktop-guardian"),
-        )
-    };
-    fs::write(node, b"node").unwrap();
-    let outside_guardian = outside.path().join("guardian");
-    fs::write(&outside_guardian, b"outside").unwrap();
-    symlink_file(&outside_guardian, &guardian).unwrap();
-
-    let error = RuntimePaths::resolve(stage.path()).unwrap_err();
-
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(fs::read(outside_guardian).unwrap(), b"outside");
+    owned.force_stop_tree().unwrap();
+    listener_closes(parent_port);
+    listener_closes(descendant_port);
 }
 
+#[cfg(unix)]
 #[test]
-fn requires_the_platform_guardian_executable() {
-    let stage = tempfile::tempdir().unwrap();
-    let sidecar = stage
-        .path()
-        .join("dist")
-        .join("server")
-        .join("management")
-        .join("desktop-sidecar.js");
-    fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
-    fs::write(sidecar, b"sidecar").unwrap();
+fn unix_child_restricts_file_mode_to_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
 
-    #[cfg(windows)]
-    fs::write(stage.path().join("node.exe"), b"node").unwrap();
-    #[cfg(unix)]
-    {
-        fs::create_dir(stage.path().join("bin")).unwrap();
-        fs::write(stage.path().join("bin").join("node"), b"node").unwrap();
-    }
+    let root = tempfile::tempdir().unwrap();
+    let mut command = test_fixture("tests::umask_fixture");
+    command.env("FACTORY_TEST_UMASK_ROOT", root.path());
+    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+    read_line_marker(&mut output, "written ");
+    owned.stop_tree(Duration::from_secs(5)).unwrap();
 
-    assert_eq!(
-        RuntimePaths::resolve(stage.path()).unwrap_err().kind(),
-        io::ErrorKind::NotFound
-    );
-}
-
-#[test]
-fn stop_preserves_instance_claim_after_cleanup_failure() {
-    let data = tempfile::tempdir().unwrap();
-    let lock = InstanceLock::acquire(data.path()).unwrap();
-    let mut fixture = test_fixture("tests::cleanup_failure_fixture");
-    fixture.env("FACTORY_TEST_CLEANUP_FAILURE", "1");
-    let child = OwnedChild::spawn(&mut fixture).unwrap();
-    let mut sidecar = Sidecar {
-        child,
-        control: None,
-        lock: Some(lock),
-        token: zeroize::Zeroizing::new([0; 32]),
-        port: 0,
-        guardian_closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    };
-
-    assert_eq!(sidecar.stop().unwrap_err().kind(), io::ErrorKind::Other);
-    assert_eq!(
-        InstanceLock::acquire(data.path()).unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-    drop(sidecar);
-    assert_eq!(
-        InstanceLock::acquire(data.path()).unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
+    let mode = fs::metadata(root.path().join("private-file"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0);
 }
 
 fn stage() -> PathBuf {
@@ -320,6 +293,7 @@ fn test_fixture(name: &str) -> Command {
     let mut command = Command::new(env::current_exe().unwrap());
     command
         .args(["--ignored", "--exact", name, "--nocapture"])
+        .env("FACTORY_TEST_FIXTURE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -336,89 +310,6 @@ fn read_line_marker(output: &mut impl BufRead, marker: &str) -> String {
 
 fn read_marker(child: &mut Child, marker: &str) -> String {
     read_line_marker(&mut BufReader::new(child.stdout.take().unwrap()), marker)
-}
-
-#[cfg(unix)]
-fn write_process_identity(root: &Path, name: &str) {
-    let pid = libc::pid_t::try_from(std::process::id()).unwrap();
-    let group = unsafe { libc::getpgrp() };
-    let session = unsafe { libc::getsid(0) };
-    fs::write(root.join(name), format!("{pid} {group} {session}")).unwrap();
-}
-
-#[cfg(unix)]
-fn process_identity(root: &Path, name: &str) -> (libc::pid_t, libc::pid_t) {
-    let value = fs::read_to_string(root.join(name)).unwrap();
-    let mut value = value.split_whitespace();
-    (
-        value.next().unwrap().parse().unwrap(),
-        value.next().unwrap().parse().unwrap(),
-    )
-}
-
-#[cfg(unix)]
-fn process_session(root: &Path, name: &str) -> libc::pid_t {
-    fs::read_to_string(root.join(name))
-        .unwrap()
-        .split_whitespace()
-        .nth(2)
-        .unwrap()
-        .parse()
-        .unwrap()
-}
-
-#[cfg(unix)]
-static TERM_MARKER_FD: AtomicI32 = AtomicI32::new(-1);
-
-#[cfg(unix)]
-extern "C" fn record_sigterm(_: libc::c_int) {
-    let descriptor = TERM_MARKER_FD.load(Ordering::Relaxed);
-    if descriptor >= 0 {
-        let marker = b"T";
-        let _ = unsafe { libc::write(descriptor, marker.as_ptr().cast(), marker.len()) };
-    }
-}
-
-#[cfg(unix)]
-fn signal_process(process: libc::pid_t, signal: libc::c_int) {
-    assert_eq!(unsafe { libc::kill(process, signal) }, 0);
-}
-
-#[cfg(unix)]
-fn process_exists(process: libc::pid_t) -> bool {
-    let result = unsafe { libc::kill(process, 0) };
-    if result == 0 {
-        return true;
-    }
-    let error = io::Error::last_os_error().raw_os_error().unwrap();
-    assert!(matches!(error, libc::ESRCH | libc::EPERM));
-    error == libc::EPERM
-}
-
-#[cfg(unix)]
-fn wait_for_process_exit(process: libc::pid_t) {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while process_exists(process) {
-        assert!(Instant::now() < deadline, "process {process} did not exit");
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
-fn guardian_fixture(root: &Path) -> Command {
-    let mut fixture = test_fixture("tests::guardian_process_fixture");
-    fixture
-        .env("FACTORY_TEST_GUARDIAN_ROOT", root)
-        .stdin(Stdio::piped());
-    fixture
-}
-
-fn tree_ports(root: &Path) -> (u16, u16) {
-    let values = fs::read_to_string(root.join("tree-ports")).unwrap();
-    let mut values = values.split_whitespace();
-    (
-        values.next().unwrap().parse().unwrap(),
-        values.next().unwrap().parse().unwrap(),
-    )
 }
 
 #[test]
@@ -482,302 +373,6 @@ fn forced_supervisor_exit_kills_descendants() {
 }
 
 #[test]
-fn guardian_ownership_precedes_private_frame() {
-    let root = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let lock = InstanceLock::acquire(data.path()).unwrap();
-    let mut command = guardian_fixture(root.path());
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
-    let mut output = BufReader::new(owned.take_stdout().unwrap());
-
-    read_line_marker(&mut output, "guardian ");
-    assert!(!root.path().join("node-started").exists());
-    let mut control = owned.take_stdin().unwrap();
-    control.write_all(&[7; 64]).unwrap();
-    control.flush().unwrap();
-    read_line_marker(&mut output, "ready ");
-    let (node_port, descendant_port) = tree_ports(root.path());
-    TcpStream::connect((Ipv4Addr::LOCALHOST, node_port)).unwrap();
-    TcpStream::connect((Ipv4Addr::LOCALHOST, descendant_port)).unwrap();
-
-    drop(control);
-    assert!(owned.stop_tree(Duration::from_secs(10)).unwrap().success());
-    listener_closes(node_port);
-    listener_closes(descendant_port);
-    drop(lock);
-    assert!(InstanceLock::acquire(data.path()).is_ok());
-}
-
-#[cfg(unix)]
-#[test]
-fn guardian_and_node_share_owned_process_group() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let root = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let lock = InstanceLock::acquire(data.path()).unwrap();
-    let mut command = guardian_fixture(root.path());
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
-    let mut output = BufReader::new(owned.take_stdout().unwrap());
-
-    read_line_marker(&mut output, "guardian ");
-    let mut control = owned.take_stdin().unwrap();
-    control.write_all(&[7; 64]).unwrap();
-    control.flush().unwrap();
-    read_line_marker(&mut output, "ready ");
-    let (node_port, descendant_port) = tree_ports(root.path());
-    let guardian = process_identity(root.path(), "guardian-process");
-    let node = process_identity(root.path(), "node-process");
-    assert_eq!(
-        fs::metadata(root.path().join("node-private"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o077,
-        0
-    );
-
-    drop(control);
-    assert!(owned.stop_tree(Duration::from_secs(10)).unwrap().success());
-    listener_closes(node_port);
-    listener_closes(descendant_port);
-    drop(lock);
-    assert!(InstanceLock::acquire(data.path()).is_ok());
-
-    assert_eq!(guardian.0, guardian.1);
-    assert_ne!(guardian.0, node.0);
-    assert_eq!(guardian.1, node.1);
-}
-
-#[test]
-fn guardian_exits_when_node_exits_while_control_remains_open() {
-    let root = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let lock = InstanceLock::acquire(data.path()).unwrap();
-    let mut command = guardian_fixture(root.path());
-    command.env("FACTORY_TEST_NODE_EXITS_AFTER_READY", "1");
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
-    let mut output = BufReader::new(owned.take_stdout().unwrap());
-
-    read_line_marker(&mut output, "guardian ");
-    let mut control = owned.take_stdin().unwrap();
-    control.write_all(&[8; 64]).unwrap();
-    control.flush().unwrap();
-    read_line_marker(&mut output, "ready ");
-    let (node_port, descendant_port) = tree_ports(root.path());
-    let node_exit_deadline = Instant::now() + Duration::from_secs(2);
-    while !root.path().join("node-exiting").exists() {
-        assert!(
-            Instant::now() < node_exit_deadline,
-            "Node fixture did not begin exiting"
-        );
-        thread::sleep(Duration::from_millis(25));
-    }
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !owned.has_exited().unwrap() {
-        assert!(Instant::now() < deadline, "guardian survived Node exit");
-        thread::sleep(Duration::from_millis(25));
-    }
-
-    listener_closes(node_port);
-    listener_closes(descendant_port);
-    drop(control);
-    drop(lock);
-}
-
-#[cfg(unix)]
-#[test]
-fn guardian_kills_descendants_after_clean_node_exit() {
-    assert_guardian_kills_descendant_after_clean_node_exit(false);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn guardian_kills_reparented_descendants_from_separate_sessions() {
-    assert_guardian_kills_descendant_after_clean_node_exit(true);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn outer_reaper_kills_adopted_descendants_from_separate_sessions() {
-    let root = tempfile::tempdir().unwrap();
-    super::install_subreaper().unwrap();
-    let mut command = test_fixture("tests::reaper_parent_fixture");
-    command.env("FACTORY_TEST_GUARDIAN_ROOT", root.path());
-    let mut owned = OwnedChild::spawn_with_reaper(&mut command).unwrap();
-    let mut output = BufReader::new(owned.take_stdout().unwrap());
-
-    let ports = read_line_marker(&mut output, "ready ");
-    let mut ports = ports.split_whitespace();
-    let owned_port = ports.next().unwrap().parse::<u16>().unwrap();
-    let external_port = ports.next().unwrap().parse::<u16>().unwrap();
-    TcpStream::connect((Ipv4Addr::LOCALHOST, owned_port)).unwrap();
-    TcpStream::connect((Ipv4Addr::LOCALHOST, external_port)).unwrap();
-
-    assert!(
-        owned
-            .stop_tree(Duration::from_millis(100))
-            .unwrap()
-            .success()
-    );
-    listener_closes(owned_port);
-    let external = SocketAddrV4::new(Ipv4Addr::LOCALHOST, external_port).into();
-    assert!(
-        TcpStream::connect_timeout(&external, Duration::from_millis(250)).is_ok(),
-        "desktop cleanup killed an unrelated external process"
-    );
-    signal_process(
-        process_identity(root.path(), "descendant-process").0,
-        libc::SIGKILL,
-    );
-    listener_closes(external_port);
-}
-
-#[cfg(unix)]
-fn assert_guardian_kills_descendant_after_clean_node_exit(separate_session: bool) {
-    use std::os::unix::process::CommandExt;
-
-    let root = tempfile::tempdir().unwrap();
-    let mut command = guardian_fixture(root.path());
-    command.env("FACTORY_TEST_DESCENDANT_IGNORES_TERM", "1");
-    if separate_session {
-        command.env("FACTORY_TEST_DESCENDANT_OWN_SESSION", "1");
-    } else {
-        command.env("FACTORY_TEST_DESCENDANT_OWN_GROUP", "1");
-    }
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-    }
-    let mut guardian = command.spawn().unwrap();
-    let mut output = BufReader::new(guardian.stdout.take().unwrap());
-
-    read_line_marker(&mut output, "guardian ");
-    let mut control = guardian.stdin.take().unwrap();
-    control.write_all(&[8; 64]).unwrap();
-    control.flush().unwrap();
-    read_line_marker(&mut output, "ready ");
-    let (node_port, descendant_port) = tree_ports(root.path());
-    let guardian_identity = process_identity(root.path(), "guardian-process");
-    let node = process_identity(root.path(), "node-process");
-    let descendant = process_identity(root.path(), "descendant-process");
-    assert_eq!(guardian_identity.0, guardian_identity.1);
-    assert_eq!(guardian_identity.1, node.1);
-    assert_ne!(guardian_identity.1, descendant.1);
-    assert_eq!(
-        process_session(root.path(), "guardian-process"),
-        process_session(root.path(), "node-process")
-    );
-    if separate_session {
-        assert_ne!(
-            process_session(root.path(), "guardian-process"),
-            process_session(root.path(), "descendant-process")
-        );
-    } else {
-        assert_eq!(
-            process_session(root.path(), "guardian-process"),
-            process_session(root.path(), "descendant-process")
-        );
-    }
-
-    drop(control);
-    assert!(guardian.wait().unwrap().success());
-    listener_closes(node_port);
-    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, descendant_port).into();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut survived = TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok();
-    while survived && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(25));
-        survived = TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok();
-    }
-    if survived {
-        signal_process(descendant.0, libc::SIGKILL);
-        listener_closes(descendant_port);
-    }
-
-    assert!(
-        !survived,
-        "guardian exit left a Node descendant listener alive"
-    );
-    listener_closes(descendant_port);
-}
-
-#[cfg(unix)]
-#[test]
-fn stop_tree_kills_term_ignoring_descendant_after_leader_exit() {
-    let root = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let lock = InstanceLock::acquire(data.path()).unwrap();
-    let mut command = guardian_fixture(root.path());
-    command.env("FACTORY_TEST_DESCENDANT_IGNORES_TERM", "1");
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
-    let mut output = BufReader::new(owned.take_stdout().unwrap());
-
-    read_line_marker(&mut output, "guardian ");
-    let mut control = owned.take_stdin().unwrap();
-    control.write_all(&[8; 64]).unwrap();
-    control.flush().unwrap();
-    read_line_marker(&mut output, "ready ");
-    let (node_port, descendant_port) = tree_ports(root.path());
-    let guardian = process_identity(root.path(), "guardian-process");
-    let node = process_identity(root.path(), "node-process");
-    let descendant = process_identity(root.path(), "descendant-process");
-    assert_eq!(guardian.0, guardian.1);
-    assert_eq!(guardian.1, node.1);
-    assert_eq!(guardian.1, descendant.1);
-
-    signal_process(node.0, libc::SIGTERM);
-    drop(control);
-    wait_for_process_exit(node.0);
-
-    assert!(owned.stop_tree(Duration::from_secs(3)).unwrap().success());
-    listener_closes(node_port);
-    listener_closes(descendant_port);
-    listener_closes(node_port);
-    listener_closes(descendant_port);
-    assert_eq!(
-        fs::metadata(root.path().join("descendant-term"))
-            .unwrap()
-            .len(),
-        0
-    );
-    drop(lock);
-    assert!(InstanceLock::acquire(data.path()).is_ok());
-}
-
-#[test]
-fn forced_supervisor_exit_kills_guardian_descendants() {
-    let root = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let mut fixture = test_fixture("tests::guardian_crash_fixture");
-    fixture
-        .env("FACTORY_TEST_GUARDIAN_ROOT", root.path())
-        .env("FACTORY_TEST_CRASH_ROOT", data.path())
-        .env("FACTORY_TEST_NODE_IGNORE_CONTROL", "1");
-    let mut fixture = fixture
-        .spawn()
-        .expect("could not start guardian supervisor fixture");
-    let ports = read_marker(&mut fixture, "ready ");
-    let mut ports = ports.split_whitespace();
-    let node_port = ports.next().unwrap().parse::<u16>().unwrap();
-    let descendant_port = ports.next().unwrap().parse::<u16>().unwrap();
-    TcpStream::connect((Ipv4Addr::LOCALHOST, node_port)).unwrap();
-    TcpStream::connect((Ipv4Addr::LOCALHOST, descendant_port)).unwrap();
-
-    fixture.kill().unwrap();
-    fixture.wait().unwrap();
-
-    listener_closes(node_port);
-    listener_closes(descendant_port);
-    InstanceLock::acquire(data.path()).unwrap();
-}
-
-#[test]
 #[ignore = "subprocess fixture for the forced supervisor exit test"]
 fn crash_fixture() {
     let Some(data) = env::var_os("FACTORY_TEST_CRASH_ROOT") else {
@@ -790,209 +385,46 @@ fn crash_fixture() {
 }
 
 #[test]
-#[ignore = "subprocess fixture for the forced supervisor exit test"]
-fn descendant_listener_fixture() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    println!("listening {}", listener.local_addr().unwrap().port());
+#[ignore = "subprocess fixture for process-tree cleanup tests"]
+fn parent_with_descendant_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
+        return;
+    }
+    let parent_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut descendant = test_fixture("tests::descendant_listener_fixture")
+        .spawn()
+        .expect("could not start descendant fixture");
+    let descendant_port = read_marker(&mut descendant, "listening ")
+        .parse::<u16>()
+        .unwrap();
+    println!(
+        "ready {} {descendant_port}",
+        parent_listener.local_addr().unwrap().port()
+    );
     io::stdout().flush().unwrap();
     thread::sleep(Duration::from_secs(30));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-#[ignore = "subprocess fixture for the outer subreaper cleanup test"]
-fn reaper_parent_fixture() {
-    use std::os::unix::process::CommandExt;
-
-    let Some(root) = env::var_os("FACTORY_TEST_GUARDIAN_ROOT") else {
+#[ignore = "subprocess fixture for process-tree cleanup tests"]
+fn descendant_listener_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
         return;
-    };
-    let root = PathBuf::from(root);
-    let mut owned = test_fixture("tests::term_ignoring_descendant_fixture");
-    owned.env("FACTORY_TEST_GUARDIAN_ROOT", &root).env(
-        "FACTORY_DESKTOP_PROCESS_SCOPE",
-        unsafe { libc::getsid(0) }.to_string(),
-    );
-    unsafe {
-        owned.pre_exec(|| {
-            if libc::setsid() == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
     }
-    let mut owned = owned.spawn().unwrap();
-    let owned_port = read_marker(&mut owned, "listening ");
-
-    let mut external = test_fixture("tests::term_ignoring_descendant_fixture");
-    external.env("FACTORY_TEST_GUARDIAN_ROOT", &root);
-    unsafe {
-        external.pre_exec(|| {
-            if libc::setsid() == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-    }
-    let mut external = external.spawn().unwrap();
-    let external_port = read_marker(&mut external, "listening ");
-    println!("ready {owned_port} {external_port}");
-    io::stdout().flush().unwrap();
-}
-
-#[test]
-#[ignore = "exec'd guardian fixture for the non-packaged lifecycle tests"]
-fn guardian_process_fixture() {
-    let Some(root) = env::var_os("FACTORY_TEST_GUARDIAN_ROOT") else {
-        return;
-    };
-    let root = PathBuf::from(root);
-    #[cfg(unix)]
-    write_process_identity(&root, "guardian-process");
-    println!("guardian owned");
-    io::stdout().flush().unwrap();
-    run(GuardianOptions {
-        node: env::current_exe().unwrap(),
-        stage: root,
-        node_args: vec![
-            "--ignored".into(),
-            "--exact".into(),
-            "tests::guardian_node_fixture".into(),
-            "--nocapture".into(),
-        ],
-    })
-    .unwrap();
-}
-
-#[test]
-#[ignore = "subprocess Node fixture for the non-packaged guardian lifecycle tests"]
-fn guardian_node_fixture() {
-    let Some(root) = env::var_os("FACTORY_TEST_GUARDIAN_ROOT") else {
-        return;
-    };
-    let root = PathBuf::from(root);
-    let mut frame = [0; 64];
-    io::stdin().read_exact(&mut frame).unwrap();
-    #[cfg(unix)]
-    write_process_identity(&root, "node-process");
-    fs::write(root.join("node-started"), b"started").unwrap();
-    #[cfg(unix)]
-    fs::write(root.join("node-private"), b"private").unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let mut descendant_command = if env::var_os("FACTORY_TEST_DESCENDANT_IGNORES_TERM").is_some() {
-        test_fixture("tests::term_ignoring_descendant_fixture")
-    } else {
-        test_fixture("tests::descendant_listener_fixture")
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-
-        descendant_command.env("FACTORY_TEST_GUARDIAN_ROOT", &root);
-        if env::var_os("FACTORY_TEST_DESCENDANT_OWN_SESSION").is_some() {
-            unsafe {
-                descendant_command.pre_exec(|| {
-                    if libc::setsid() == -1 {
-                        Err(io::Error::last_os_error())
-                    } else {
-                        Ok(())
-                    }
-                });
-            }
-        } else if env::var_os("FACTORY_TEST_DESCENDANT_OWN_GROUP").is_some() {
-            descendant_command.process_group(0);
-        }
-    }
-    let mut descendant = descendant_command
-        .spawn()
-        .expect("could not start real descendant listener fixture");
-    let descendant_port = read_marker(&mut descendant, "listening ")
-        .parse::<u16>()
-        .unwrap();
-    let node_port = listener.local_addr().unwrap().port();
-    fs::write(
-        root.join("tree-ports"),
-        format!("{node_port} {descendant_port}"),
-    )
-    .unwrap();
-    println!("ready {node_port}");
+    println!("listening {}", listener.local_addr().unwrap().port());
     io::stdout().flush().unwrap();
-    if env::var_os("FACTORY_TEST_NODE_EXITS_AFTER_READY").is_some() {
-        fs::write(root.join("node-exiting"), b"exiting").unwrap();
-        return;
-    }
-    if env::var_os("FACTORY_TEST_NODE_IGNORE_CONTROL").is_none() {
-        let mut byte = [0];
-        while io::stdin().read(&mut byte).unwrap() != 0 {}
-    } else {
-        thread::sleep(Duration::from_secs(30));
-    }
+    thread::sleep(Duration::from_secs(30));
 }
 
 #[cfg(unix)]
 #[test]
-#[ignore = "subprocess fixture for the process-group cleanup test"]
-fn term_ignoring_descendant_fixture() {
-    use std::os::fd::AsRawFd;
-
-    #[cfg(target_os = "linux")]
-    assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) }, 0);
-    let Some(root) = env::var_os("FACTORY_TEST_GUARDIAN_ROOT") else {
+#[ignore = "subprocess fixture for Unix umask verification"]
+fn umask_fixture() {
+    let Some(root) = env::var_os("FACTORY_TEST_UMASK_ROOT") else {
         return;
     };
-    let root = PathBuf::from(root);
-    let marker = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(root.join("descendant-term"))
-        .unwrap();
-    TERM_MARKER_FD.store(marker.as_raw_fd(), Ordering::Relaxed);
-    let previous = unsafe {
-        libc::signal(
-            libc::SIGTERM,
-            record_sigterm as *const () as libc::sighandler_t,
-        )
-    };
-    assert_ne!(previous, libc::SIG_ERR);
-    write_process_identity(&root, "descendant-process");
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    println!("listening {}", listener.local_addr().unwrap().port());
+    fs::write(Path::new(&root).join("private-file"), b"private").unwrap();
+    println!("written ok");
     io::stdout().flush().unwrap();
-    thread::sleep(Duration::from_secs(30));
-}
-
-#[test]
-#[ignore = "subprocess fixture that owns the full guardian and Node tree"]
-fn guardian_crash_fixture() {
-    let Some(root) = env::var_os("FACTORY_TEST_GUARDIAN_ROOT") else {
-        return;
-    };
-    let Some(data) = env::var_os("FACTORY_TEST_CRASH_ROOT") else {
-        return;
-    };
-    let root = PathBuf::from(root);
-    let _lock = InstanceLock::acquire(Path::new(&data)).unwrap();
-    let mut command = guardian_fixture(&root);
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
-    let mut output = BufReader::new(owned.take_stdout().unwrap());
-    read_line_marker(&mut output, "guardian ");
-    let mut control = owned.take_stdin().unwrap();
-    control.write_all(&[9; 64]).unwrap();
-    control.flush().unwrap();
-    read_line_marker(&mut output, "ready ");
-    let (node_port, descendant_port) = tree_ports(&root);
-    println!("ready {node_port} {descendant_port}");
-    io::stdout().flush().unwrap();
-    thread::sleep(Duration::from_secs(30));
-}
-
-#[test]
-#[ignore = "subprocess fixture for the cleanup-failure lock test"]
-fn cleanup_failure_fixture() {
-    if env::var_os("FACTORY_TEST_CLEANUP_FAILURE").is_some() {
-        std::process::exit(1);
-    }
 }

@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 const PROOF_COOKIE: &str = "factory_desktop_proxy";
 const CHANNEL_HEADER: &str = "x-factory-desktop-channel";
 const DESKTOP_ORIGIN: &str = "https://factory.localhost";
+const DEFAULT_PROXY_PORT: u16 = 47_821;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 type BoxError = Box<dyn StdError + Send + Sync>;
@@ -47,12 +48,22 @@ pub struct NativeProxy {
 
 impl NativeProxy {
     pub async fn start(upstream_port: u16, channel: Zeroizing<String>) -> io::Result<Self> {
+        Self::start_with_preferred_port(upstream_port, channel, Some(DEFAULT_PROXY_PORT)).await
+    }
+
+    pub async fn start_with_preferred_port(
+        upstream_port: u16,
+        channel: Zeroizing<String>,
+        preferred_port: Option<u16>,
+    ) -> io::Result<Self> {
         let proof = Arc::new(Zeroizing::new(random_hex()?));
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let listener = bind_loopback_listener(preferred_port).await?;
         let address = listener.local_addr()?;
         let proxy_authority = address.to_string();
         let upstream_authority = format!("127.0.0.1:{upstream_port}");
-        let client = Client::builder(TokioExecutor::new()).build_http();
+        let mut connector = HttpConnector::new();
+        connector.set_nodelay(true);
+        let client = Client::builder(TokioExecutor::new()).build(connector);
         let state = ProxyState {
             proxy_authority,
             upstream_authority,
@@ -110,6 +121,21 @@ fn random_hex() -> io::Result<String> {
     Ok(std::mem::take(&mut value))
 }
 
+async fn bind_loopback_listener(preferred_port: Option<u16>) -> io::Result<TcpListener> {
+    if let Some(port) = preferred_port.filter(|port| *port != 0) {
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => return Ok(listener),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    TcpListener::bind(("127.0.0.1", 0)).await
+}
+
 async fn run_listener(
     listener: TcpListener,
     state: ProxyState,
@@ -119,6 +145,7 @@ async fn run_listener(
         tokio::select! {
             result = listener.accept() => {
                 let Ok((stream, _)) = result else { continue };
+                let _ = stream.set_nodelay(true);
                 spawn_connection(stream, state.clone(), shutdown.clone());
             }
             _ = shutdown.changed() => break,
@@ -411,6 +438,38 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn binds_preferred_port_for_stable_origin_and_falls_back_when_occupied() {
+        let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let preferred_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let mut primary = NativeProxy::start_with_preferred_port(
+            1,
+            Zeroizing::new("ab".repeat(32)),
+            Some(preferred_port),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            primary.origin(),
+            format!("http://127.0.0.1:{preferred_port}")
+        );
+
+        let mut fallback = NativeProxy::start_with_preferred_port(
+            1,
+            Zeroizing::new("cd".repeat(32)),
+            Some(preferred_port),
+        )
+        .await
+        .unwrap();
+        assert_ne!(fallback.origin(), primary.origin());
+        assert!(fallback.origin().starts_with("http://127.0.0.1:"));
+
+        fallback.stop().await;
+        primary.stop().await;
     }
 
     #[tokio::test]

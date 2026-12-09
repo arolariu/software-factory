@@ -60,7 +60,7 @@ impl StartupIssue {
                 return Self::Vault;
             }
             if text.contains("Desktop runtime paths")
-                || text.contains("Desktop guardian launch")
+                || text.contains("Desktop sidecar launch")
                 || text.contains("Packaged portal files")
                 || text.contains("Invalid desktop readiness")
             {
@@ -170,9 +170,7 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
 
     let setup_failure = Arc::new(Mutex::new(None));
     let setup_failure_for_hook = Arc::clone(&setup_failure);
-    let builder = tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .manage(Arc::clone(&adapter));
+    let builder = tauri::Builder::default().manage(adapter);
 
     let app = builder
         .setup(move |app| {
@@ -193,21 +191,15 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
         .build(tauri::generate_context!())
         .map_err(|_| StartupFailure::Builder)?;
     let exit_code = app.run_return(move |app, event| {
-        let sidecar_exited =
-            matches!(&event, RunEvent::MainEventsCleared) && adapter.sidecar_exited();
-        if sidecar_exited {
-            app.exit(RUNTIME_EXIT_CODE);
-        }
-        let stop = sidecar_exited
-            || match event {
-                RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
-                RunEvent::WindowEvent {
-                    label,
-                    event: tauri::WindowEvent::CloseRequested { .. },
-                    ..
-                } => label == "main",
-                _ => false,
-            };
+        let stop = match event {
+            RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
+            RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { .. },
+                ..
+            } => label == "main",
+            _ => false,
+        };
         if stop {
             app.state::<Arc<adapter::DesktopAdapter>>().stop();
         }
@@ -234,10 +226,14 @@ fn start_shell<R: tauri::Runtime>(
     let stage_dir = app.path().resource_dir()?.join("runtime");
     let data_dir = app.path().app_data_dir()?;
     let github_client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
+    let exit_handle = app.handle().clone();
     let binding = app.state::<Arc<adapter::DesktopAdapter>>().start(
         &stage_dir,
         &data_dir,
         github_client_id.as_deref(),
+        move || {
+            exit_handle.exit(RUNTIME_EXIT_CODE);
+        },
     )?;
     let origin = binding.origin.clone();
     let navigation_origin = origin.clone();
@@ -245,6 +241,8 @@ fn start_shell<R: tauri::Runtime>(
     let window_builder =
         WebviewWindowBuilder::new(app, "main", WebviewUrl::External("about:blank".parse()?))
             .title("Software Factory")
+            .inner_size(1280.0, 840.0)
+            .min_inner_size(960.0, 640.0)
             .visible(false)
             .on_navigation(move |url| {
                 if url.as_str() == "about:blank" || navigation_origin.allows_navigation(url) {

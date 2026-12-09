@@ -54,11 +54,6 @@ impl OwnedChild {
         self.child.stdout.take()
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_exited(&mut self) -> io::Result<bool> {
-        Ok(self.child.try_wait()?.is_some())
-    }
-
     pub(crate) fn stop_tree(&mut self, timeout: Duration) -> io::Result<ExitStatus> {
         if self.finished {
             return self.child.wait();
@@ -151,7 +146,7 @@ fn wait_for_empty_job(job: &OwnedHandle, deadline: Instant) -> io::Result<()> {
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "The desktop guardian job did not become empty.",
+                "The desktop sidecar job did not become empty.",
             ));
         }
         thread::sleep(POLL_INTERVAL);
