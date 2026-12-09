@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { neutralizeGitHubText } from '../runs/instructions.js';
+import type { ArtifactEffect, ArtifactEffectStore } from './artifact-effects.js';
 import type { AttachmentEffect, AttachmentEffectStore } from './attachment-effects.js';
-import { validateIssueAttachments } from './attachment-publication.js';
+import { validateArtifactIssueAttachments, validateIssueAttachments } from './attachment-publication.js';
 
 const sha = 'a'.repeat(40);
 const target = { host: 'github.example.com', scope: 'owner', name: 'private-repo' };
@@ -144,6 +145,153 @@ describe('publication attachment binding', () => {
     const duplicate = { ...effect, id: 'two' };
     expect(() => validateIssueAttachments({
       ...input, receiptIds: ['one', 'two'], store: { get: (id) => id === 'one' ? effect : duplicate },
+    })).toThrowError(expect.objectContaining({ code: 'INVALID_REQUEST' }));
+  });
+});
+
+describe('artifact publication attachment binding', () => {
+  const artifactUuid = '11111111-1111-4111-8111-111111111111';
+  const artifactTarget = { host: 'github.com', scope: 'octo', name: 'repo' };
+  const artifactPath = `attachments/${artifactUuid}.png`;
+  const artifactUrl = `https://${artifactTarget.host}/${artifactTarget.scope}/${artifactTarget.name}/raw/${sha}/${artifactPath}`;
+  const artifactEffect = {
+    id: artifactUuid,
+    userId: 'owner-id',
+    connectionId: 'connection',
+    scopeId: 'batch',
+    namespace: 'attachments',
+    operation: 'put_artifact',
+    state: 'confirmed',
+    host: artifactTarget.host,
+    commitSha: sha,
+    repositoryPath: artifactPath,
+  } as ArtifactEffect;
+  const artifactStore: Pick<ArtifactEffectStore, 'get'> = {
+    get: (id) => id === artifactEffect.id ? artifactEffect : undefined,
+  };
+  const artifactInput = {
+    store: artifactStore,
+    requester: { id: 'owner-id' },
+    connectionId: 'connection',
+    target: artifactTarget,
+    batchId: 'batch',
+    receiptIds: [artifactUuid],
+    body: `![screenshot](${artifactUrl})`,
+  };
+
+  it('accepts canonical Markdown URLs under attachments/ matching confirmed attachments receipts', () => {
+    expect(() => validateArtifactIssueAttachments({
+      ...artifactInput,
+      body: neutralizeGitHubText(`Hello @owner\n\n![screenshot](${artifactUrl})`),
+    })).not.toThrow();
+    expect(() => validateArtifactIssueAttachments({
+      ...artifactInput,
+      body: `![screen \\[1\\]](${artifactUrl})`,
+    })).not.toThrow();
+    expect(() => validateArtifactIssueAttachments({
+      ...artifactInput,
+      body: `[![screenshot](${artifactUrl})](https://example.com/details)`,
+    })).not.toThrow();
+    expect(() => validateArtifactIssueAttachments({
+      ...artifactInput,
+      body: 'No attachment',
+      batchId: undefined,
+      receiptIds: undefined,
+    })).not.toThrow();
+    expect(() => validateArtifactIssueAttachments({
+      ...artifactInput,
+      body: '![other](https://example.com/image.png) and ![unrelated](https://example.com/my-attachments/pic.png)',
+      batchId: undefined,
+      receiptIds: undefined,
+    })).not.toThrow();
+    expect(() => validateArtifactIssueAttachments({
+      ...artifactInput,
+      body: 'Use attachments/example.png or `./attachments/` in prose.',
+      batchId: undefined,
+      receiptIds: undefined,
+    })).not.toThrow();
+    expect(() => validateArtifactIssueAttachments({
+      ...artifactInput,
+      body: '<div><a href="https://example.com">Docs</a><p>attachments/example.png</p></div>',
+      batchId: undefined,
+      receiptIds: undefined,
+    })).not.toThrow();
+    expect(() => validateArtifactIssueAttachments({
+      ...artifactInput,
+      body: `${artifactInput.body}\n\n\`\`\`markdown\n![screenshot](${artifactUrl})\n<img src="${artifactUrl}">\n\`\`\``,
+    })).not.toThrow();
+  });
+
+  it.each([
+    ['missing receipt', { receiptIds: ['missing'] }],
+    ['wrong owner', { requester: { id: 'someone-else' } }],
+    ['wrong connection', { connectionId: 'other' }],
+    ['wrong batch', { batchId: 'other' }],
+    ['jobs namespace receipt', {
+      store: { get: () => ({ ...artifactEffect, namespace: 'jobs' as const, repositoryPath: 'jobs/run-1/plan.json' }) },
+      body: `![screenshot](https://github.com/octo/repo/raw/${sha}/jobs/run-1/plan.json)`,
+    }],
+    ['workers namespace receipt', {
+      store: { get: () => ({ ...artifactEffect, namespace: 'workers' as const, repositoryPath: 'workers/w1.json' }) },
+      body: `![screenshot](https://github.com/octo/repo/raw/${sha}/workers/w1.json)`,
+    }],
+    ['manifest namespace receipt', {
+      store: { get: () => ({ ...artifactEffect, namespace: 'manifest' as const, operation: 'init_branch' as const, repositoryPath: 'manifest.json' }) },
+      body: `![screenshot](https://github.com/octo/repo/raw/${sha}/manifest.json)`,
+    }],
+    ['non-put_artifact operation', {
+      store: { get: () => ({ ...artifactEffect, operation: 'init_branch' as const }) },
+    }],
+    ['unconfirmed receipt', {
+      store: { get: () => ({ ...artifactEffect, state: 'uncertain' as const }) },
+    }],
+    ['legacy path in artifact receipt', {
+      store: { get: () => ({ ...artifactEffect, repositoryPath: `.software-factory/attachments/${artifactUuid}.png` }) },
+    }],
+    ['traversal path in artifact receipt', {
+      store: { get: () => ({ ...artifactEffect, repositoryPath: 'attachments/../jobs/secret.json' }) },
+    }],
+    ['wrong host', { target: { ...artifactTarget, host: 'other.example.com' } }],
+    ['altered commit SHA', { body: artifactInput.body.replace(sha, 'b'.repeat(40)) }],
+    ['altered filename', { body: artifactInput.body.replace(`${artifactUuid}.png`, '22222222-2222-4222-8222-222222222222.png') }],
+    ['HTML img referencing attachments/', { body: `<img src="${artifactUrl}">` }],
+    ['HTML img without receipt', { body: `<img src="${artifactUrl}">`, batchId: undefined, receiptIds: undefined }],
+    ['HTML relative img referencing attachments/', { body: `<img src="attachments/${artifactUuid}.png">`, batchId: undefined, receiptIds: undefined }],
+    ['HTML parent-relative img referencing attachments/', { body: `<img src="../attachments/${artifactUuid}.png">`, batchId: undefined, receiptIds: undefined }],
+    ['HTML srcset referencing attachments/', { body: `<img srcset="https://example.com/a 1x, ${artifactUrl} 2x">`, batchId: undefined, receiptIds: undefined }],
+    ['spoofed /raw/<sha>/attachments/ URL without receipt', { body: artifactInput.body, batchId: undefined, receiptIds: undefined }],
+    ['spoofed foreign host /raw/<sha>/attachments/ URL without receipt', {
+      body: artifactInput.body.replace('github.com', 'evil.example.com'),
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['percent-encoded attachments/ URL without receipt', {
+      body: artifactInput.body.replace('/attachments/', '/%61ttachments/'),
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['dot-segment traversal to attachments/ without receipt', {
+      body: artifactInput.body.replace('/attachments/', '/other/../attachments/'),
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['raw link instead of image', { body: `[screenshot](${artifactUrl})` }],
+    ['reference image instead of canonical inline', { body: `![screenshot][ref]\n\n[ref]: ${artifactUrl}` }],
+    ['duplicate receipt IDs', { receiptIds: [artifactUuid, artifactUuid] }],
+    ['missing batchId with receiptIds', { batchId: undefined }],
+    ['missing receiptIds with batchId', { receiptIds: undefined }],
+    ['too many receipt IDs', { receiptIds: Array.from({ length: 11 }, (_, i) => String(i)) }],
+  ])('rejects %s', (_name, patch) => {
+    expect(() => validateArtifactIssueAttachments({ ...artifactInput, ...patch }))
+      .toThrowError(expect.objectContaining({ code: 'INVALID_REQUEST' }));
+  });
+
+  it('rejects distinct artifact receipts resolving to the same URL', () => {
+    const duplicate = { ...artifactEffect, id: '22222222-2222-4222-8222-222222222222' };
+    expect(() => validateArtifactIssueAttachments({
+      ...artifactInput,
+      receiptIds: [artifactUuid, duplicate.id],
+      store: { get: (id) => id === artifactUuid ? artifactEffect : duplicate },
     })).toThrowError(expect.objectContaining({ code: 'INVALID_REQUEST' }));
   });
 });
