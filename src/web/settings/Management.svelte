@@ -82,7 +82,12 @@
   }
 
   function canRecheckArtifactBranch(branch: ArtifactBranchStatus | null | undefined): boolean {
-    return !!branch && (branch.state === 'ready' || branch.state === 'needs_recovery' || branch.state === 'drifted');
+    return !!branch && (
+      branch.state === 'ready'
+      || branch.state === 'provisioning'
+      || branch.state === 'needs_recovery'
+      || branch.state === 'drifted'
+    );
   }
 
   function canAcknowledgeArtifactBranchDrift(branch: ArtifactBranchStatus | null | undefined): boolean {
@@ -91,10 +96,34 @@
 
   function runArtifactBranchAction(connectionId: string, action: 'initialize' | 'recheck' | 'acknowledge-drift') {
     void perform(async () => {
-      await mutate(`/api/connections/${encodeURIComponent(connectionId)}/artifacts/branch/${action}`, 'POST');
-      connections = (await read<ApiDto<'connections'>>('/api/connections')).items;
+      try {
+        await mutate(`/api/connections/${encodeURIComponent(connectionId)}/artifacts/branch/${action}`, 'POST');
+      } finally {
+        try {
+          connections = (await read<ApiDto<'connections'>>('/api/connections')).items;
+        } catch {
+          // Keep the original action error surfaced by perform().
+        }
+      }
     });
   }
+
+  $effect(() => {
+    const hasTransient = connections.some((c) =>
+      c.provider === 'github' && (c.artifactBranch?.state === 'pending' || c.artifactBranch?.state === 'provisioning'));
+    if (!hasTransient || busy) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled || lifetime.signal.aborted) return;
+      void read<ApiDto<'connections'>>('/api/connections')
+        .then((next) => { if (!cancelled && !lifetime.signal.aborted) connections = next.items; })
+        .catch(() => {});
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  });
   let flow = $state<Flow>();
   let flowState = $state<FlowStatus['state']>('pending');
   let copiedCode = $state(false);
@@ -396,13 +425,13 @@
                 {#if canInitializeArtifactBranch(branch) || canAcknowledgeArtifactBranchDrift(branch) || canRecheckArtifactBranch(branch)}
                   <div class="controls">
                     {#if canInitializeArtifactBranch(branch)}
-                      <button type="button" disabled={busy} onclick={() => runArtifactBranchAction(connection.id, 'initialize')}>Initialize</button>
+                      <button type="button" disabled={busy} aria-label={`Initialize artifact branch for ${connection.name}`} onclick={() => runArtifactBranchAction(connection.id, 'initialize')}>Initialize</button>
                     {/if}
                     {#if canAcknowledgeArtifactBranchDrift(branch)}
-                      <button type="button" disabled={busy} onclick={() => runArtifactBranchAction(connection.id, 'acknowledge-drift')}>Acknowledge drift</button>
+                      <button type="button" disabled={busy} aria-label={`Acknowledge drift for ${connection.name}`} onclick={() => runArtifactBranchAction(connection.id, 'acknowledge-drift')}>Acknowledge drift</button>
                     {/if}
                     {#if canRecheckArtifactBranch(branch)}
-                      <button type="button" disabled={busy} onclick={() => runArtifactBranchAction(connection.id, 'recheck')}>Recheck</button>
+                      <button type="button" disabled={busy} aria-label={`Recheck artifact branch for ${connection.name}`} onclick={() => runArtifactBranchAction(connection.id, 'recheck')}>Recheck</button>
                     {/if}
                   </div>
                 {/if}

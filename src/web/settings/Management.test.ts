@@ -898,8 +898,13 @@ it('displays artifact branch status and contextual initialize/recheck/acknowledg
   const provRow = rowFor('prov-repo');
   expect(provRow.textContent).toContain('Provisioning');
   expect(buttonLabels(provRow)).not.toContain('Initialize');
-  expect(buttonLabels(provRow)).not.toContain('Recheck');
+  expect(buttonLabels(provRow)).toContain('Recheck');
   expect(buttonLabels(provRow)).not.toContain('Acknowledge drift');
+
+  // Accessible labels identify the target repository while keeping visible button text
+  expect(page.getByRole('button', { name: 'Initialize artifact branch for empty-repo' }).element().textContent?.trim()).toBe('Initialize');
+  expect(page.getByRole('button', { name: 'Acknowledge drift for ext-drift-repo' }).element().textContent?.trim()).toBe('Acknowledge drift');
+  expect(page.getByRole('button', { name: 'Recheck artifact branch for prov-repo' }).element().textContent?.trim()).toBe('Recheck');
 
   // Non-GitHub (azure_devops) does not render GitHub artifact branch controls
   const adoRow = rowFor('ado-repo');
@@ -926,4 +931,65 @@ it('displays artifact branch status and contextual initialize/recheck/acknowledg
     expect(actions).toContain('recheck:c-foreign');
     expect(rowFor('foreign-drift-repo').textContent).toContain('Ready');
   });
+});
+
+it('reloads artifact branch state even when an action fails and auto-refreshes transient provisioning rows', async () => {
+  type ConnectionItem = ApiDto<'connections'>['items'][number];
+  const makeConn = (
+    id: string,
+    name: string,
+    state: 'provisioning' | 'ready' | 'drifted',
+    reasonCode: 'EXTERNAL_COMMITS_DETECTED' | 'FOREIGN_BRANCH_CONTENT' | null = null,
+  ): ConnectionItem => ({
+    id, repoId: `repo-${id}`, name, provider: 'github', host: 'github.com',
+    repositoryUrl: `https://github.com/arolariu/${name}`, accountLabel: 'arolariu',
+    state: 'connected', access: 'checked',
+    artifactBranch: {
+      connectionId: id, branchName: 'software-factory-artifacts-arolariu', ownerAlias: 'arolariu',
+      state, reasonCode,
+      rootCommitSha: state === 'ready' ? 'a'.repeat(40) : null,
+      lastFactoryCommitSha: state === 'ready' || reasonCode === 'EXTERNAL_COMMITS_DETECTED' ? 'a'.repeat(40) : null,
+      observedHeadSha: state === 'provisioning' ? null : 'b'.repeat(40),
+      lastVerifiedAt: state === 'provisioning' ? null : '2026-12-09T10:00:00.000Z',
+    },
+  });
+
+  let connectionsReads = 0;
+  let driftedReason: 'EXTERNAL_COMMITS_DETECTED' | 'FOREIGN_BRANCH_CONTENT' = 'EXTERNAL_COMMITS_DETECTED';
+  let provSettled = false;
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path === '/api/connections') {
+      connectionsReads += 1;
+      if (connectionsReads >= 3) provSettled = true;
+      return json({
+        items: [
+          makeConn('c-drift', 'drift-repo', 'drifted', driftedReason),
+          makeConn('c-prov', 'prov-repo', provSettled ? 'ready' : 'provisioning', null),
+        ],
+      });
+    }
+    if (path === '/api/connections/c-drift/artifacts/branch/acknowledge-drift' && init?.method === 'POST') {
+      // Server persisted FOREIGN_BRANCH_CONTENT and then rejected with 409.
+      driftedReason = 'FOREIGN_BRANCH_CONTENT';
+      return Response.json({ code: 'ARTIFACT_BRANCH_DRIFTED' }, { status: 409 });
+    }
+    return base(url, init);
+  });
+
+  const root = mountSetup();
+  const rowFor = (name: string) => [...root.querySelectorAll('li')].find((li) => li.querySelector('strong')?.textContent === name)!;
+  await vi.waitFor(() => expect(rowFor('drift-repo')).toBeDefined());
+
+  // Failed Acknowledge drift still refreshes connections in finally and hides Acknowledge drift for FOREIGN_BRANCH_CONTENT.
+  await page.getByRole('button', { name: 'Acknowledge drift for drift-repo' }).click();
+  await vi.waitFor(() => {
+    expect(rowFor('drift-repo').textContent).toMatch(/inspect|rename|remove/i);
+    expect(page.getByRole('button', { name: 'Acknowledge drift for drift-repo' }).query()).toBeNull();
+  });
+
+  // Transient provisioning row auto-refreshes until it settles to Ready.
+  await vi.waitFor(() => expect(rowFor('prov-repo').textContent).toContain('Ready'), { timeout: 5000 });
 });
