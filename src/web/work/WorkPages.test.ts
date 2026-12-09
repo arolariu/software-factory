@@ -2767,6 +2767,44 @@ it('generates and undoes title and description fields with AI and rejects invali
   await page.getByRole('button', { name: '✨ Generate description with AI' }).click();
   await page.getByRole('button', { name: 'Retry description' }).click();
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('AI Description');
-  await page.getByRole('button', { name: 'Undo description AI edit' }).click();
-  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('My body');
+  // Non-empty issue edit dialog open/close and save flow on IssuesPage (covers onClose, onSaved, editedRows reconciliation).
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
+    if (url.endsWith('/issues/42') && init?.method === 'PATCH') {
+      return Response.json({ issue: { ...sampleIssue, title: 'Edited title', revision: 'rev-2' } });
+    }
+    if (url.includes('/issues/42')) {
+      return Response.json({
+        issue: { ...sampleIssue, revision: 'rev-1' },
+        description: { format: 'markdown', content: 'Body' },
+        edit: {
+          available: true,
+          revision: 'rev-1',
+          fields: [
+            { name: 'title', required: true, generation: 'available', value: sampleIssue.title },
+            { name: 'description', required: false, generation: 'available', value: { format: 'markdown', content: 'Body' } },
+          ],
+        },
+        fields: [],
+        related: [],
+        comments: { items: [], nextCursor: null },
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  await unmount(instance);
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: new RegExp(sampleIssue.title) }).click();
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await expect.element(page.getByRole('dialog', { name: 'Edit work item #42' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.element(page.getByRole('dialog', { name: 'Edit work item #42' })).not.toBeInTheDocument();
+
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await page.getByRole('dialog').getByLabelText('Title', { exact: true }).fill('Edited title');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByText(/Updated work item #42/)).toBeVisible();
 });

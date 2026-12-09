@@ -439,5 +439,45 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
     ];
     expect(() => reads.insightsRuns({ id: 'owner' }, { range: '7d', cursor: page1.nextCursor! }))
       .toThrow('SNAPSHOT_CHANGED');
+
+    // Mid-scan revision drift throws SNAPSHOT_CHANGED (line 91 of insights-reads.ts).
+    let revCount = 0;
+    const driftingReads = createInsightsReads({
+      store: {
+        insightsMaterials: store.insightsMaterials.bind(store),
+        insightsRevision: () => String(++revCount),
+      },
+      connections: () => ({ items: activeConnections }),
+      access: () => 'valid',
+      cursorKey: Buffer.from('secret-key'),
+      now: () => now,
+    });
+    expect(() => driftingReads.insightsRuns({ id: 'owner' }, { range: '7d' })).toThrow('SNAPSHOT_CHANGED');
+
+    // Direct synthetic material exercises all defensive fallback branches in summarizeInsights (insights.ts).
+    const baseRun = store.run(run)!;
+    const baseSession = store.sessions(run)[0]!;
+    const synthetic = summarizeInsights({
+      insightsMaterials: () => [
+        // 1. Material with zero sessions in window -> rows.length === 0 continue
+        { run: baseRun, sessions: [{ ...baseSession, observedAt: start - 50_000, updatedAt: start - 50_000 }], costs: [] },
+        // 2. Multi-source session + unknown checkpoint stage + null source + unmapped role + null known remainder
+        {
+          run: baseRun,
+          sessions: [
+            { ...baseSession, id: 'syn-null-src', sessionId: null, observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 3, premiumRequests: null } },
+            { ...baseSession, id: 'syn-multi', sessionId: 'src-a', observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 8, premiumRequests: 2 } },
+            { ...baseSession, id: 'syn-unmapped', role: 'unknown_role' as unknown as typeof baseSession.role, sessionId: null, observedAt: now, usageSource: null, usage: null },
+          ],
+          costs: [
+            { id: 1, runId: run, stage: 'weird_stage' as unknown as 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-a', aiCredits: null, premiumRequests: 1, sourceAiCredits: 8, sourcePremiumRequests: 2, observationMarker: now, createdAt: now },
+            { id: 2, runId: run, stage: 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-b', aiCredits: 2, premiumRequests: null, sourceAiCredits: 2, sourcePremiumRequests: null, observationMarker: now, createdAt: now },
+          ],
+        },
+      ],
+    }, { requesterId: 'owner', connectionIds: ['connection'], range: '1h', now });
+    expect(synthetic.totals.runs).toBe(1);
+    expect(synthetic.models.some((m) => m.model === 'Unknown')).toBe(true);
+    expect(synthetic.stages.some((s) => s.stage === 'unknown')).toBe(true);
   } finally { db.close(); }
 });
