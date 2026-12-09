@@ -10,35 +10,25 @@
   import PageHeader from '../shell/PageHeader.svelte';
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import { scopeContextLabel } from '../work/scope-sync.js';
+  import InsightsAnalytics from './InsightsAnalytics.svelte';
+  import {
+    formatCredits,
+    formatValue,
+    stageNames,
+    type InsightsFilter,
+    type InsightsRun,
+    type InsightsSummary,
+  } from './insights-view.js';
 
-  type Summary = ApiDto<'insights'>;
-  type Run = ApiDto<'insightsRuns'>['items'][number];
-  type Filter = { model?: string; stage?: string; bucket?: CostBucketId };
-  type Snapshot = { summary: Summary; range: TimeRange; scope: string | null };
+  type Snapshot = { summary: InsightsSummary; range: TimeRange; scope: string | null };
 
   const shell = useShell();
   const uid = $props.id();
-  const stageNames: Record<string, string> = {
-    planning: 'Planning', implementation: 'Implementation', review: 'Review',
-    merge_conflict_solving: 'Merge-conflict solving', unknown: 'Unknown',
-  };
-  // Truncate rather than round up so partial costs remain valid lower bounds.
-  const format = (n: number) => new Intl.NumberFormat('en-US', {
-    maximumSignificantDigits: 12, roundingMode: 'floor',
-    notation: n > 0 && (n < 0.000001 || n >= 1e15) ? 'scientific' : 'standard',
-  }).format(n);
-  const value = (n: number | null) => {
-    if (n === null) return 'Not measured';
-    const formatted = format(n);
-    return `${Number(formatted.replaceAll(',', '')) === n ? '' : '≈ '}${formatted}`;
-  };
-  const credits = (n: number | null, unmeasured: number) => n === null ? 'Not measured'
-    : unmeasured > 0 ? `≥ ${format(n)}` : value(n);
 
   let range = $state<TimeRange>('7d');
-  let filter = $state<Filter | null>(null);
+  let filter = $state<InsightsFilter | null>(null);
   let drillScope = $state<{ range: TimeRange; scope: string | null } | null>(null);
-  let items = $state<Run[]>([]);
+  let items = $state<InsightsRun[]>([]);
   let nextCursor = $state<string | null>(null);
   let drillLoading = $state(false);
   let drillError = $state('');
@@ -82,7 +72,7 @@
       let timeout: ReturnType<typeof setTimeout>;
       try {
         const summary = await Promise.race([
-          readPortal<Summary>(`/api/insights?${params}`, AbortSignal.any([signal, request.signal])),
+          readPortal<InsightsSummary>(`/api/insights?${params}`, AbortSignal.any([signal, request.signal])),
           new Promise<never>((_, reject) => {
             timeout = setTimeout(() => {
               request.abort();
@@ -127,7 +117,7 @@
     return () => clearInterval(timer);
   });
 
-  async function loadRuns(selected: Filter, cursor: string | null = null) {
+  async function loadRuns(selected: InsightsFilter, cursor: string | null = null) {
     const ticket = drillReads.next();
     const selectedRange = range;
     const scope = shell.scope;
@@ -170,7 +160,7 @@
     }
   }
 
-  function selectFilter(next: Filter) {
+  function selectFilter(next: InsightsFilter) {
     filter = next;
     drillScope = { range, scope: shell.scope };
     items = [];
@@ -180,7 +170,7 @@
     void loadRuns(next);
   }
 
-  function changeDimension(dimension: keyof Filter, event: Event) {
+  function changeDimension(dimension: keyof InsightsFilter, event: Event) {
     const selected = (event.currentTarget as HTMLSelectElement).value;
     const next = { ...filter };
     if (selected === '') delete next[dimension];
@@ -192,6 +182,26 @@
   function onRangeChange(event: Event) {
     range = (event.currentTarget as HTMLSelectElement).value as TimeRange;
     void loader.load();
+  }
+
+  function stageLabel(stage: string): string {
+    return stageNames[stage] ?? stage;
+  }
+
+  function removeDimension(dimension: keyof InsightsFilter): void {
+    const next = { ...filter };
+    delete next[dimension];
+    selectFilter(next);
+  }
+
+  function keyboardScroll(node: HTMLElement) {
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      node.scrollLeft += (event.key === 'ArrowRight' ? 1 : -1) * Math.max(48, node.clientWidth / 4);
+      event.preventDefault();
+    };
+    node.addEventListener('keydown', onKeydown);
+    return { destroy: () => node.removeEventListener('keydown', onKeydown) };
   }
 </script>
 
@@ -226,95 +236,63 @@
     {#if loader.errorText && !deferredRefresh}
       <div class="notice" role="status">{`Showing stale insights. ${loader.errorText} `}<button type="button" onclick={() => void loader.load()}>Retry</button></div>
     {/if}
-    <section class="sheet section" aria-labelledby={`${uid}-summary`}>
-      <h2 id={`${uid}-summary`}>Run costs</h2>
-      {#if summary.totals.runs === 0}<p>No runs recorded in this period.</p>{/if}
-      <p>{`${summary.totals.runs} runs · ${summary.totals.measuredRuns} measured · ${credits(summary.totals.credits, summary.totals.unmeasuredSessions)} credits`}</p>
-      <p>{`${summary.totals.unmeasuredRuns} runs and ${summary.totals.unmeasuredSessions} sessions have unmeasured costs. Partly measured totals are lower bounds.`}</p>
-      <p class="muted">A run can appear in multiple models or stages; their run counts need not add up.</p>
-    </section>
-
-    {#snippet metrics(row: Summary['totals'])}
-      <td>{row.runs}</td><td>{row.measuredRuns}</td><td>{row.sessions}</td>
-      <td>{credits(row.credits, row.unmeasuredSessions)}</td><td>{value(row.averageCreditsPerRun)}</td>
-      <td>{value(row.premiumRequests)}</td><td>{row.unmeasuredRuns}</td>
-    {/snippet}
-    {#snippet headings()}
-      <th scope="col">Runs</th><th scope="col">Measured runs</th><th scope="col">Sessions</th>
-      <th scope="col">Credits</th><th scope="col">Average credits per measured run</th>
-      <th scope="col">Premium requests</th><th scope="col">Unmeasured runs</th>
-    {/snippet}
-
-    <section class="sheet section" aria-labelledby={`${uid}-models`}>
-      <h2 id={`${uid}-models`}>Models</h2>
-      <p class="muted">Totals for all stages and cost buckets. Selecting a row starts a new drill.</p>
-      {#if summary.models.length === 0}<p>No model sessions recorded in this period.</p>
-      {:else}
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-wrap" tabindex="0" role="region" aria-label="Models table"><table><thead><tr><th scope="col">Model</th>{@render headings()}</tr></thead><tbody>
-          {#each summary.models as row (row.model)}
-            <tr><th scope="row"><button type="button" aria-label={`Drill into model ${row.model}`} onclick={() => selectFilter({ model: row.model })}>{row.model}</button></th>{@render metrics(row)}</tr>
-          {/each}
-        </tbody></table></div>
-      {/if}
-    </section>
-    <section class="sheet section" aria-labelledby={`${uid}-stages`}>
-      <h2 id={`${uid}-stages`}>Stages</h2>
-      <p class="muted">Totals for all models and cost buckets. Selecting a row starts a new drill.</p>
-      {#if summary.stages.length === 0}<p>No stage sessions recorded in this period.</p>
-      {:else}
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-wrap" tabindex="0" role="region" aria-label="Stages table"><table><thead><tr><th scope="col">Stage</th>{@render headings()}</tr></thead><tbody>
-          {#each summary.stages as row (row.stage)}
-            <tr><th scope="row"><button type="button" aria-label={`Drill into stage ${stageNames[row.stage]}`} onclick={() => selectFilter({ stage: row.stage })}>{stageNames[row.stage]}</button></th>{@render metrics(row)}</tr>
-          {/each}
-        </tbody></table></div>
-      {/if}
-    </section>
-    <section class="sheet section" aria-labelledby={`${uid}-matrix`}>
-      <h2 id={`${uid}-matrix`}>Models by stage</h2>
-      <p class="muted">Totals for all cost buckets. Selecting a row starts a new drill.</p>
-      {#if summary.modelStages.length === 0}<p>No model and stage sessions recorded in this period.</p>
-      {:else}
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-wrap" tabindex="0" role="region" aria-label="Models by stage table"><table><thead><tr><th scope="col">Model and stage</th>{@render headings()}</tr></thead><tbody>
-          {#each summary.modelStages as row (`${row.model}:${row.stage}`)}
-            <tr><th scope="row"><button type="button" aria-label={`Drill into ${row.model}, ${stageNames[row.stage]}`} onclick={() => selectFilter({ model: row.model, stage: row.stage })}>{`${row.model} · ${stageNames[row.stage]}`}</button></th>{@render metrics(row)}</tr>
-          {/each}
-        </tbody></table></div>
-      {/if}
-    </section>
-    <section class="sheet section" aria-labelledby={`${uid}-buckets`}>
-      <h2 id={`${uid}-buckets`}>Credits per run</h2>
-      <p class="muted">Totals for all models and stages. Selecting a row starts a new drill. Unmeasured runs are excluded; partly measured runs use their known lower bound.</p>
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="table-wrap" tabindex="0" role="region" aria-label="Credits per run table"><table><thead><tr><th scope="col">Cost bucket</th><th scope="col">Runs</th><th scope="col">Credits</th></tr></thead><tbody>
-        {#each summary.costBuckets as bucket (bucket.id)}
-          <tr><th scope="row"><button type="button" aria-label={`Drill into ${bucket.label}`} onclick={() => selectFilter({ bucket: bucket.id })}>{bucket.label}</button></th><td>{bucket.runs}</td><td>{value(bucket.credits)}</td></tr>
-        {/each}
-      </tbody></table></div>
-    </section>
+    <InsightsAnalytics {summary} {filter} onSelect={selectFilter} />
     {#if activeDrill && filter}
       {@const selected = filter}
-      <section class="sheet section" aria-labelledby={`${uid}-runs`}>
-        <h2 id={`${uid}-runs`}>Matching runs</h2>
-        <p>{`Filters: ${filter.model ?? 'All models'} · ${filter.stage ? stageNames[filter.stage] : 'All stages'} · ${summary.costBuckets.find((bucket) => bucket.id === filter?.bucket)?.label ?? 'All costs'}`}</p>
-        <div class="filters">
-          <div class="filter">
+      {@const selectedBucket = summary.costBuckets.find((bucket) => bucket.id === filter?.bucket)?.label ?? null}
+      {#snippet metrics(row: InsightsSummary['totals'])}
+        <td>{row.runs}</td><td>{row.measuredRuns}</td><td>{row.sessions}</td>
+        <td>{formatCredits(row.credits, row.unmeasuredSessions)}</td><td>{formatValue(row.averageCreditsPerRun)}</td>
+        <td>{formatValue(row.premiumRequests)}</td><td>{row.unmeasuredRuns}</td>
+      {/snippet}
+      {#snippet headings()}
+        <th scope="col">Runs</th><th scope="col">Measured runs</th><th scope="col">Sessions</th>
+        <th scope="col">Credits</th><th scope="col">Average credits per measured run</th>
+        <th scope="col">Premium requests</th><th scope="col">Unmeasured runs</th>
+      {/snippet}
+      <section class="sheet run-inspector" aria-labelledby={`${uid}-runs`} aria-busy={drillLoading}>
+        <header class="inspector-head">
+          <div class="inspector-title">
+            <h2 id={`${uid}-runs`}>Matching runs</h2>
+            <p class="muted">
+              {`Filters: ${filter.model ?? 'All models'} · ${filter.stage ? stageLabel(filter.stage) : 'All stages'} · ${selectedBucket ?? 'All costs'}`}
+            </p>
+          </div>
+          <div class="inspector-actions">
+            <div class="active-filters" role="group" aria-label="Active run filters">
+              {#if filter.model}
+                <button type="button" class="filter-chip" aria-label={`Remove model filter ${filter.model}`}
+                  onclick={() => removeDimension('model')}><span>Model: {filter.model}</span><span aria-hidden="true">Remove</span></button>
+              {/if}
+              {#if filter.stage}
+                <button type="button" class="filter-chip" aria-label={`Remove stage filter ${stageLabel(filter.stage)}`}
+                  onclick={() => removeDimension('stage')}><span>Stage: {stageLabel(filter.stage)}</span><span aria-hidden="true">Remove</span></button>
+              {/if}
+              {#if filter.bucket && selectedBucket}
+                <button type="button" class="filter-chip" aria-label={`Remove cost filter ${selectedBucket}`}
+                  onclick={() => removeDimension('bucket')}><span>Cost: {selectedBucket}</span><span aria-hidden="true">Remove</span></button>
+              {/if}
+            </div>
+            <button type="button" class="quiet-action" bind:this={clearButton} onclick={() => selectFilter({})}>Clear filters</button>
+          </div>
+        </header>
+
+        <div class="filter-rail">
+          <div class="filter-field">
             <label for={`${uid}-model-filter`}>Filter model</label>
             <select id={`${uid}-model-filter`} value={filter.model ?? ''} onchange={(event) => changeDimension('model', event)}>
               <option value="">All models</option>
               {#each summary.models as row (row.model)}<option>{row.model}</option>{/each}
             </select>
           </div>
-          <div class="filter">
+          <div class="filter-field">
             <label for={`${uid}-stage-filter`}>Filter stage</label>
             <select id={`${uid}-stage-filter`} value={filter.stage ?? ''} onchange={(event) => changeDimension('stage', event)}>
               <option value="">All stages</option>
-              {#each summary.stages as row (row.stage)}<option value={row.stage}>{stageNames[row.stage]}</option>{/each}
+              {#each summary.stages as row (row.stage)}<option value={row.stage}>{stageLabel(row.stage)}</option>{/each}
             </select>
           </div>
-          <div class="filter">
+          <div class="filter-field">
             <label for={`${uid}-bucket-filter`}>Filter cost bucket</label>
             <select id={`${uid}-bucket-filter`} value={filter.bucket ?? ''} onchange={(event) => changeDimension('bucket', event)}>
               <option value="">All costs</option>
@@ -322,59 +300,112 @@
             </select>
           </div>
         </div>
-        <button type="button" bind:this={clearButton} onclick={() => selectFilter({})}>Clear filters</button>
+
         {#if filter.model || filter.stage}
           {#if filter.bucket}
-            <p class="muted">The model-by-stage breakdown is unavailable with a cost bucket filter. Clear the cost bucket to see it.</p>
+            <p class="breakdown-note muted">The model-by-stage breakdown is unavailable with a cost bucket filter. Clear the cost bucket to see it.</p>
           {:else}
             {@const breakdown = summary.modelStages.filter((row) =>
               (selected.model === undefined || row.model === selected.model) &&
               (selected.stage === undefined || row.stage === selected.stage))}
-            <h3>Selected model and stage breakdown</h3>
-            {#if breakdown.length === 0}<p>No matching model and stage sessions.</p>
+            <section class="breakdown" aria-labelledby={`${uid}-breakdown`}>
+              <div class="subsection-head">
+                <h3 id={`${uid}-breakdown`}>Selected model and stage breakdown</h3>
+                <span class="muted">{`${breakdown.length} ${breakdown.length === 1 ? 'combination' : 'combinations'}`}</span>
+              </div>
+            {#if breakdown.length === 0}<p class="empty-copy">No matching model and stage sessions.</p>
             {:else}
               <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-              <div class="table-wrap" tabindex="0" role="region" aria-label="Selected model and stage breakdown table"><table><thead><tr><th scope="col">Model and stage</th>{@render headings()}</tr></thead><tbody>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Selected model and stage breakdown table"
+                use:keyboardScroll><table><thead><tr><th scope="col">Model and stage</th>{@render headings()}</tr></thead><tbody>
                 {#each breakdown as row (`${row.model}:${row.stage}`)}
-                  <tr><th scope="row"><button type="button" aria-label={`Show runs for ${row.model}, ${stageNames[row.stage]}`} onclick={() => selectFilter({ model: row.model, stage: row.stage })}>{`${row.model} · ${stageNames[row.stage]}`}</button></th>{@render metrics(row)}</tr>
+                  <tr><th scope="row"><button type="button" class="table-action" aria-label={`Show runs for ${row.model}, ${stageLabel(row.stage)}`} onclick={() => selectFilter({ model: row.model, stage: row.stage })}>{`${row.model} · ${stageLabel(row.stage)}`}</button></th>{@render metrics(row)}</tr>
                 {/each}
               </tbody></table></div>
             {/if}
+            </section>
           {/if}
         {/if}
-        {#if drillLoading}<p role="status">Loading runs…</p>{/if}
-        {#if drillError}<p role="alert">{drillError}</p>
-          {#if stale}<button type="button" bind:this={staleRefresh} onclick={() => void loader.load()}>Refresh insights</button>
-          {:else}<button type="button" onclick={() => { clearButton?.focus(); void loadRuns(filter!, hasPage ? nextCursor : null); }}>Retry runs</button>{/if}
-        {/if}
-        {#if hasPage && items.length === 0}<p>No matching runs.</p>{/if}
-        {#if items.length > 0}
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <div class="table-wrap" tabindex="0" role="region" aria-label="Matching runs table"><table><thead><tr><th scope="col">Run</th><th scope="col">Repository</th><th scope="col">State</th><th scope="col">Credits</th><th scope="col">Unmeasured sessions</th></tr></thead><tbody>
-            {#each items as run (run.runId)}
-              <tr><th scope="row"><a href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title || run.workItemKey}</a></th><td>{run.repoName}</td><td>{run.state}</td><td>{credits(run.credits, run.unmeasuredSessions)}</td><td>{run.unmeasuredSessions}</td></tr>
-            {/each}
-          </tbody></table></div>
-        {/if}
-        {#if hasPage}
-          <button type="button" bind:this={loadMoreButton} aria-disabled={drillLoading || nextCursor === null} onclick={() => { if (!drillLoading && nextCursor) void loadRuns(filter!, nextCursor); }}>Load more runs</button>
-          {#if nextCursor === null}<span class="muted">No more runs.</span>{/if}
-        {/if}
+
+        <div class="run-results">
+          <div class="subsection-head">
+            <h3>Run evidence</h3>
+            {#if drillLoading}<span class="muted" role="status">Loading runs…</span>{/if}
+          </div>
+          {#if drillError}
+            <div class="drill-error" role="alert">
+              <p>{drillError}</p>
+              {#if stale}<button type="button" bind:this={staleRefresh} onclick={() => void loader.load()}>Refresh insights</button>
+              {:else}<button type="button" onclick={() => { clearButton?.focus(); void loadRuns(filter!, hasPage ? nextCursor : null); }}>Retry runs</button>{/if}
+            </div>
+          {/if}
+          {#if hasPage && items.length === 0}<p class="empty-copy">No matching runs.</p>{/if}
+          {#if items.length > 0}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <div class="table-wrap runs-table" tabindex="0" role="region" aria-label="Matching runs table"
+              use:keyboardScroll><table><thead><tr><th scope="col">Run</th><th scope="col">Repository</th><th scope="col">State</th><th scope="col">Credits</th><th scope="col">Unmeasured sessions</th></tr></thead><tbody>
+              {#each items as run (run.runId)}
+                <tr><th scope="row"><a href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title || run.workItemKey}</a></th><td>{run.repoName}</td><td><span class="run-state">{run.state}</span></td><td>{formatCredits(run.credits, run.unmeasuredSessions)}</td><td>{run.unmeasuredSessions}</td></tr>
+              {/each}
+            </tbody></table></div>
+          {/if}
+          {#if hasPage}
+            <footer class="run-footer">
+              <button type="button" bind:this={loadMoreButton} aria-disabled={drillLoading || nextCursor === null}
+                onclick={() => { if (!drillLoading && nextCursor) void loadRuns(filter!, nextCursor); }}>Load more runs</button>
+              {#if nextCursor === null}<span class="muted">No more runs.</span>{/if}
+            </footer>
+          {/if}
+        </div>
       </section>
     {/if}
   {/if}
 </div>
 
 <style>
-  .insights-page { display: grid; gap: var(--space-4); }
+  .insights-page { container-type: inline-size; display: grid; gap: var(--space-4); min-inline-size: 0; }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .section { min-inline-size: 0; padding: var(--space-4); }
-  h2 { margin: 0 0 var(--space-3); font-size: var(--text-section); }
-  h3 { font-size: var(--text-section); }
-  .filters { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-block: var(--space-3); }
-  .filter { display: grid; gap: var(--space-2); }
-  .table-wrap { overflow-x: auto; }
+  .run-inspector { min-inline-size: 0; overflow: hidden; }
+  .inspector-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-5); padding: var(--space-4); border-block-end: 1px solid var(--line); }
+  .inspector-title { min-inline-size: 0; }
+  h2, h3 { margin: 0; font-size: var(--text-section); line-height: 1.35; }
+  .inspector-title p { margin: var(--space-1) 0 0; overflow-wrap: anywhere; font-size: var(--text-label); }
+  .inspector-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); min-inline-size: 0; }
+  .active-filters { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); min-inline-size: 0; }
+  .filter-chip { display: inline-flex; align-items: center; gap: var(--space-2); min-block-size: var(--target); max-inline-size: 100%; padding: 0 var(--space-2); border-color: color-mix(in srgb, var(--action) 48%, var(--line)); border-radius: 99px; background: var(--selection); color: var(--action-hover); font-size: var(--text-label); text-align: start; }
+  .filter-chip span:first-child { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .filter-chip span:last-child { flex: none; font-weight: 450; text-decoration: underline; text-underline-offset: .16em; }
+  .filter-rail { display: grid; gap: var(--space-3); padding: var(--space-4); border-block-end: 1px solid var(--line); background: var(--quiet); }
+  .filter-field { display: grid; min-inline-size: 0; gap: var(--space-1); }
+  .filter-field label { color: var(--muted); font-size: var(--text-label); font-weight: 650; }
+  .filter-field select { inline-size: 100%; min-inline-size: 0; }
+  .breakdown, .run-results { min-inline-size: 0; }
+  .breakdown, .run-results { border-block-end: 1px solid var(--line); }
+  .breakdown-note { margin: 0; padding: var(--space-4); border-block-end: 1px solid var(--line); background: var(--surface); }
+  .subsection-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--surface); }
+  .subsection-head span { font-size: var(--text-label); }
+  .table-wrap { inline-size: 100%; overflow-x: auto; }
   table { inline-size: 100%; border-collapse: collapse; text-align: left; }
-  th, td { padding: 6px var(--space-3); border-block-start: 1px solid var(--line); white-space: nowrap; }
+  .table-wrap table { min-inline-size: 720px; }
+  th, td { padding: var(--space-2) var(--space-3); border-block-start: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
   thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-size: var(--text-label); }
+  .table-action { min-block-size: var(--target); padding: 0; border: 0; background: transparent; color: var(--link); text-align: start; text-decoration: underline; text-underline-offset: .18em; }
+  .table-action:hover { color: var(--action-hover); text-decoration-thickness: 2px; }
+  .run-results { border-block-end: 0; }
+  .run-results > .subsection-head { border-block-start: 1px solid var(--line); }
+  .drill-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin: 0; padding: var(--space-3) var(--space-4); border-block: 1px solid color-mix(in srgb, var(--red-ink) 35%, transparent); background: var(--red-fill); color: var(--red-ink); }
+  .drill-error p { margin: 0; }
+  .empty-copy { margin: 0; padding: var(--space-5) var(--space-4); color: var(--muted); }
+  .runs-table table { min-inline-size: 660px; }
+  .run-state { display: inline-flex; padding: 1px var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
+  .run-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-start: 1px solid var(--line); }
+  .run-footer button[aria-disabled='true'] { color: var(--muted); background: var(--quiet); cursor: not-allowed; }
+  @container (min-width: 680px) {
+    .filter-rail { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @container (max-width: 520px) {
+    .inspector-head, .inspector-actions { align-items: stretch; }
+    .inspector-actions, .active-filters { inline-size: 100%; justify-content: flex-start; }
+    .filter-chip { flex: 1 1 calc(50% - var(--space-2)); }
+  }
 </style>

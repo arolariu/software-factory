@@ -51,6 +51,16 @@
     onSelect(next);
   }
 
+  function keyboardScroll(node: HTMLElement) {
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      node.scrollLeft += (event.key === 'ArrowRight' ? 1 : -1) * Math.max(48, node.clientWidth / 4);
+      event.preventDefault();
+    };
+    node.addEventListener('keydown', onKeydown);
+    return { destroy: () => node.removeEventListener('keydown', onKeydown) };
+  }
+
   function matrixCell(model: string, stage: string) {
     return summary.modelStages.find((row) => row.model === model && row.stage === stage);
   }
@@ -137,10 +147,22 @@
         <p class="empty">{emptyContributionText()}</p>
       {:else if showTable}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-wrap" tabindex="0" role="region" aria-label={`${lensLabel} contribution table`}>
+        <div class="table-wrap" tabindex="0" role="region" aria-label={`${lensLabel} contribution table`}
+          use:keyboardScroll>
           <table data-numeric>
             <thead>
-              <tr><th scope="col">{lens === 'buckets' ? 'Cost band' : lens.slice(0, -1)}</th><th scope="col">Runs</th><th scope="col">Credits</th><th scope="col">Unmeasured sessions</th></tr>
+              <tr>
+                <th scope="col">{lens === 'buckets' ? 'Cost band' : lens.slice(0, -1)}</th>
+                <th scope="col">Runs</th>
+                {#if lens !== 'buckets'}<th scope="col">Measured runs</th><th scope="col">Sessions</th>{/if}
+                <th scope="col">Credits</th>
+                {#if lens !== 'buckets'}
+                  <th scope="col">Average credits per measured run</th>
+                  <th scope="col">Premium requests</th>
+                  <th scope="col">Unmeasured runs</th>
+                {/if}
+                <th scope="col">Unmeasured sessions</th>
+              </tr>
             </thead>
             <tbody>
               {#each contributions as row (row.id)}
@@ -148,10 +170,17 @@
                   <th scope="row">
                     <button type="button" class="row-action" class:selected={isSelected(row.filter)}
                       aria-label={row.ariaLabel} aria-pressed={isSelected(row.filter)}
+                      title={row.label}
                       onclick={() => select(row.filter)}>{row.label}</button>
                   </th>
                   <td>{row.runs}</td>
+                  {#if lens !== 'buckets'}<td>{row.measuredRuns}</td><td>{row.sessions}</td>{/if}
                   <td>{formatCredits(row.credits, row.unmeasuredSessions)}</td>
+                  {#if lens !== 'buckets'}
+                    <td>{formatValue(row.averageCreditsPerRun)}</td>
+                    <td>{formatValue(row.premiumRequests)}</td>
+                    <td>{row.unmeasuredRuns}</td>
+                  {/if}
                   <td>{row.unmeasuredSessions}</td>
                 </tr>
               {/each}
@@ -180,7 +209,7 @@
                 ></span>
               </span>
               <span class="contribution-value" data-numeric>
-                {formatCredits(row.credits, row.unmeasuredSessions)}
+                <span>{formatCredits(row.credits, row.unmeasuredSessions)}</span>
                 <small>{`${row.runs} ${row.runs === 1 ? 'run' : 'runs'}`}</small>
               </span>
             </button>
@@ -295,7 +324,8 @@
         <p class="empty compact-empty">No model and stage sessions recorded in this period.</p>
       {:else}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-wrap matrix-wrap" tabindex="0" role="region" aria-label="Models by stage chart">
+        <div class="table-wrap matrix-wrap" tabindex="0" role="region" aria-label="Models by stage table"
+          use:keyboardScroll>
           <table class="matrix" data-numeric>
             <thead>
               <tr><th scope="col">Model</th>{#each matrixStages as stage (stage)}<th scope="col">{stageNames[stage] ?? stage}</th>{/each}</tr>
@@ -416,6 +446,7 @@
   .cost-label { color: var(--ink); font-size: var(--text-label); line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
   .cost-column small { color: var(--muted); font-size: var(--text-label); }
 
+  .table-wrap { inline-size: 100%; overflow-x: auto; }
   .matrix-wrap { overflow: auto; }
   table { inline-size: 100%; border-collapse: collapse; text-align: left; }
   .table-wrap table { min-inline-size: 580px; }

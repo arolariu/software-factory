@@ -45,6 +45,55 @@ const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, cr
 function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
 function params(url: string) { return new URL(url, location.origin).searchParams; }
 
+it('opens a chart-driven inspector with exact combined filters and stable focus', async () => {
+  const fetchMock = vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [run], nextCursor: null }) : Response.json(summary));
+  vi.stubGlobal('fetch', fetchMock);
+  render();
+
+  await expect.element(page.getByRole('region', { name: 'Insights overview' })).toBeVisible();
+  const model = page.getByRole('button', { name: 'Drill into model model-a' });
+  (model.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  expect(document.activeElement).toBe(model.element());
+  expect(fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/insights/runs'))).toHaveLength(1);
+  await expect.element(page.getByRole('button', { name: 'Remove model filter model-a' })).toBeVisible();
+
+  await page.getByLabelText('Filter stage').selectOptions('review');
+  await page.getByLabelText('Filter cost bucket').selectOptions('100-300');
+  await vi.waitFor(() => {
+    const latest = params(fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/insights/runs')).at(-1)![0]);
+    expect([latest.get('model'), latest.get('stage'), latest.get('bucket')])
+      .toEqual(['model-a', 'review', '100-300']);
+  });
+  await expect.element(page.getByRole('button', { name: 'Remove model filter model-a' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Remove stage filter Review' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Remove cost filter 100 to <300 credits' })).toBeVisible();
+  await expect.element(page.getByText('The model-by-stage breakdown is unavailable with a cost bucket filter. Clear the cost bucket to see it.')).toBeVisible();
+});
+
+it('keeps long analytics labels and exact tables inside a 320px workspace', async () => {
+  const longModel = 'claude-sonnet-5-5-with-an-intentionally-long-provider-label';
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [run], nextCursor: null })
+    : Response.json({ ...summary, models: [{ ...summary.models[1], model: longModel }] })));
+  target.style.width = '320px';
+  render();
+  await expect.element(page.getByRole('region', { name: 'Insights overview' })).toBeVisible();
+  const root = target.firstElementChild as HTMLElement;
+  expect(root.scrollWidth).toBeLessThanOrEqual(root.clientWidth);
+
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  const table = page.getByRole('region', { name: 'Models contribution table' }).element() as HTMLElement;
+  expect(table.scrollWidth).toBeGreaterThan(table.clientWidth);
+  table.focus();
+  expect(document.activeElement).toBe(table);
+  await userEvent.keyboard('{ArrowRight}');
+  await vi.waitFor(() => expect(table.scrollLeft).toBeGreaterThan(0));
+  await expect.element(page.getByRole('button', { name: `Drill into model ${longModel}` })).toHaveAttribute('title', longModel);
+});
+
 it('shows typed tables, coverage, keyboard drills, combined filters and paginated runs', async () => {
   const fetchMock = vi.fn(async (url: string) => {
     if (url.startsWith('/api/insights/runs')) {
@@ -308,11 +357,12 @@ it('preserves exact cost values, small nonzero values and bucket boundaries', as
       costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket, credits: bucket.id === '0-100' ? 99.999 : 0 })) })));
   render();
   await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.499 credits')).toBeVisible();
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
   expect(row.textContent).toContain('≥ 5.499');
   expect(row.textContent).toContain('0.00001');
   expect(row.textContent).toContain('0.001');
-  expect(page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')?.textContent).toContain('99.999');
+  expect(page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().textContent).toContain('99.999');
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   expect(page.getByRole('link', { name: 'Fix pagination' }).element().closest('tr')?.textContent).toContain('≥ 0.000001');
@@ -326,11 +376,12 @@ it('truncates floating-point artifacts without overstating lower bounds or cross
   })));
   render();
   await expect.element(page.getByText('2 runs · 1 measured · ≥ 0.3 credits')).toBeVisible();
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
   expect(row.textContent).toContain('1E-25');
   expect(row.textContent).not.toContain('0.30000000000000004');
-  const bucket = page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')!;
-  expect(bucket.querySelectorAll('td')[1]?.textContent).toBe('≈ 99.999999999');
+  const bucket = page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element();
+  expect(bucket.textContent).toContain('≈ 99.999999999');
 });
 
 it('exposes every scrolling table as a named keyboard-focusable region', async () => {
@@ -338,9 +389,10 @@ it('exposes every scrolling table as a named keyboard-focusable region', async (
   vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
     ? Response.json({ items: [run], nextCursor: null }) : Response.json(summary)));
   render();
-  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
-  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
-  for (const name of ['Models table', 'Stages table', 'Models by stage table', 'Credits per run table', 'Selected model and stage breakdown table', 'Matching runs table']) {
+  await expect.element(page.getByRole('region', { name: 'Insights overview' })).toBeVisible();
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+
+  const verifyRegion = async (name: string) => {
     const region = page.getByRole('region', { name, exact: true }).element() as HTMLElement;
     expect(region.getAttribute('tabindex')).toBe('0');
     expect(region.scrollWidth).toBeGreaterThan(region.clientWidth);
@@ -348,7 +400,18 @@ it('exposes every scrolling table as a named keyboard-focusable region', async (
     expect(document.activeElement).toBe(region);
     await userEvent.keyboard('{ArrowRight}');
     await vi.waitFor(() => expect(region.scrollLeft).toBeGreaterThan(0));
-  }
+  };
+  await verifyRegion('Models contribution table');
+  await page.getByRole('button', { name: 'Stages', exact: true }).click();
+  await verifyRegion('Stages contribution table');
+  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  await verifyRegion('Cost bands contribution table');
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  await verifyRegion('Models by stage table');
+  await verifyRegion('Selected model and stage breakdown table');
+  await verifyRegion('Matching runs table');
 });
 
 it('moves keyboard focus to a stable control when retrying a failed page', async () => {

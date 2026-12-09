@@ -15,7 +15,12 @@ export interface ContributionRow {
   label: string;
   aggregate: ContributionAggregate;
   runs: number;
+  measuredRuns: number | null;
+  sessions: number | null;
   credits: number | null;
+  averageCreditsPerRun: number | null;
+  premiumRequests: number | null;
+  unmeasuredRuns: number | null;
   unmeasuredSessions: number;
   ratio: number;
   filter: InsightsFilter;
@@ -71,7 +76,12 @@ export function contributionRows(
       label: aggregate.model,
       aggregate,
       runs: aggregate.runs,
+      measuredRuns: aggregate.measuredRuns,
+      sessions: aggregate.sessions,
       credits: aggregate.credits,
+      averageCreditsPerRun: aggregate.averageCreditsPerRun,
+      premiumRequests: aggregate.premiumRequests,
+      unmeasuredRuns: aggregate.unmeasuredRuns,
       unmeasuredSessions: aggregate.unmeasuredSessions,
       ratio: boundedRatio(aggregate.credits, total),
       filter: { model: aggregate.model },
@@ -86,7 +96,12 @@ export function contributionRows(
         label,
         aggregate,
         runs: aggregate.runs,
+        measuredRuns: aggregate.measuredRuns,
+        sessions: aggregate.sessions,
         credits: aggregate.credits,
+        averageCreditsPerRun: aggregate.averageCreditsPerRun,
+        premiumRequests: aggregate.premiumRequests,
+        unmeasuredRuns: aggregate.unmeasuredRuns,
         unmeasuredSessions: aggregate.unmeasuredSessions,
         ratio: boundedRatio(aggregate.credits, total),
         filter: { stage: aggregate.stage },
@@ -99,7 +114,12 @@ export function contributionRows(
     label: aggregate.label,
     aggregate,
     runs: aggregate.runs,
+    measuredRuns: null,
+    sessions: null,
     credits: aggregate.credits,
+    averageCreditsPerRun: null,
+    premiumRequests: null,
+    unmeasuredRuns: null,
     unmeasuredSessions: 0,
     ratio: boundedRatio(aggregate.credits, total),
     filter: { bucket: aggregate.id },
