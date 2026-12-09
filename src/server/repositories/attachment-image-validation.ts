@@ -456,6 +456,52 @@ function validGif(bytes: Uint8Array): boolean {
   return false;
 }
 
+function uint24Le(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] ?? 0) + (bytes[offset + 1] ?? 0) * 0x100 + (bytes[offset + 2] ?? 0) * 0x10000;
+}
+
+function validWebpAnmfFrame(
+  bytes: Uint8Array,
+  dataStart: number,
+  length: number,
+  canvasWidth: number,
+  canvasHeight: number,
+): number | undefined {
+  if (length < 24) return undefined;
+  const frameX = uint24Le(bytes, dataStart) * 2;
+  const frameY = uint24Le(bytes, dataStart + 3) * 2;
+  const frameWidth = uint24Le(bytes, dataStart + 6) + 1;
+  const frameHeight = uint24Le(bytes, dataStart + 9) + 1;
+  if (frameX + frameWidth > canvasWidth || frameY + frameHeight > canvasHeight) return undefined;
+  if (((bytes[dataStart + 15] ?? 0) & 0xfc) !== 0) return undefined;
+  let offset = dataStart + 16;
+  const frameEnd = dataStart + length;
+  let sawAlpha = false;
+  let imageChunks = 0;
+  while (offset + 8 <= frameEnd) {
+    const subType = String.fromCharCode(bytes[offset] ?? 0, bytes[offset + 1] ?? 0,
+      bytes[offset + 2] ?? 0, bytes[offset + 3] ?? 0);
+    const subLen = uint32Le(bytes, offset + 4);
+    const subStart = offset + 8;
+    const subEnd = subStart + subLen;
+    const subPadded = subEnd + (subLen & 1);
+    if (subLen === 0 || subEnd > frameEnd || subPadded > frameEnd) return undefined;
+    if ((subLen & 1) && bytes[subEnd] !== 0) return undefined;
+    if (subType === 'ALPH') {
+      if (sawAlpha || imageChunks !== 0) return undefined;
+      sawAlpha = true;
+    } else if (subType === 'VP8 ' || subType === 'VP8L') {
+      imageChunks += 1;
+      if (imageChunks > 1) return undefined;
+      if (subType === 'VP8 ' && bytes[subStart] === 0xff) return undefined;
+    } else {
+      return undefined;
+    }
+    offset = subPadded;
+  }
+  return offset === frameEnd && imageChunks === 1 ? frameWidth * frameHeight : undefined;
+}
+
 function validWebp(bytes: Uint8Array): boolean {
   const riffLength = 8 + uint32Le(bytes, 4);
   if (bytes.length < 20 || riffLength !== bytes.length || riffLength % 2 !== 0) return false;
@@ -464,6 +510,12 @@ function validWebp(bytes: Uint8Array): boolean {
   let sawExtended = false;
   let sawAlpha = false;
   let alphaRequired = false;
+  let animationRequired = false;
+  let sawAnim = false;
+  let frameCount = 0;
+  let totalAnimationPixels = 0;
+  let canvasWidth = 0;
+  let canvasHeight = 0;
   while (offset + 8 <= bytes.length) {
     const type = String.fromCharCode(bytes[offset] ?? 0, bytes[offset + 1] ?? 0,
       bytes[offset + 2] ?? 0, bytes[offset + 3] ?? 0);
@@ -475,22 +527,37 @@ function validWebp(bytes: Uint8Array): boolean {
       end > bytes.length || paddedEnd > bytes.length || length === 0) return false;
     if (length & 1 && bytes[end] !== 0) return false;
     if (type === 'VP8X') {
-      if (offset !== 12 || sawExtended || length !== 10 || ((bytes[dataStart] ?? 0) & 0xc3) !== 0) return false;
+      if (offset !== 12 || sawExtended || length !== 10 || ((bytes[dataStart] ?? 0) & 0xc1) !== 0) return false;
       sawExtended = true;
       alphaRequired = ((bytes[dataStart] ?? 0) & 0x10) !== 0;
+      animationRequired = ((bytes[dataStart] ?? 0) & 0x02) !== 0;
+      canvasWidth = uint24Le(bytes, dataStart + 4) + 1;
+      canvasHeight = uint24Le(bytes, dataStart + 7) + 1;
+      if (canvasWidth * canvasHeight > 64 * 1024 * 1024) return false;
     } else if (type === 'VP8 ' || type === 'VP8L') {
+      if (animationRequired) return false;
       imageChunks += 1;
       if (imageChunks > 1) return false;
       if (type === 'VP8 ' && bytes[dataStart] === 0xff) return false;
     } else if (type === 'ALPH') {
-      if (!sawExtended || !alphaRequired || sawAlpha || imageChunks !== 0) return false;
+      if (animationRequired || !sawExtended || !alphaRequired || sawAlpha || imageChunks !== 0) return false;
       sawAlpha = true;
-    } else if (type === 'ANIM' || type === 'ANMF') {
-      return false;
+    } else if (type === 'ANIM') {
+      if (!animationRequired || sawAnim || frameCount > 0 || length !== 6) return false;
+      sawAnim = true;
+    } else if (type === 'ANMF') {
+      if (!animationRequired || !sawAnim) return false;
+      const framePixels = validWebpAnmfFrame(bytes, dataStart, length, canvasWidth, canvasHeight);
+      if (framePixels === undefined) return false;
+      frameCount += 1;
+      totalAnimationPixels += framePixels;
+      if (frameCount > 1000 || totalAnimationPixels > 64 * 1024 * 1024) return false;
     }
     offset = paddedEnd;
   }
-  return offset === bytes.length && imageChunks === 1 && (!alphaRequired || sawAlpha);
+  if (offset !== bytes.length) return false;
+  if (animationRequired) return sawAnim && frameCount > 0;
+  return imageChunks === 1 && (!alphaRequired || sawAlpha);
 }
 
 function detectDecodedAttachmentMimeType(bytes: Uint8Array): AttachmentMimeType | undefined {
@@ -523,7 +590,7 @@ export async function validateAttachmentImage(
   if (!detected) throw new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
   if (detected !== declaredMimeType) throw new AttachmentValidationError('ATTACHMENT_TYPE_MISMATCH');
   try {
-    await sharp(Buffer.from(bytes), { failOn: 'error', limitInputPixels: 64 * 1024 * 1024 })
+    await sharp(Buffer.from(bytes), { animated: true, failOn: 'error', limitInputPixels: 64 * 1024 * 1024 })
       .raw()
       .toBuffer({ resolveWithObject: true });
   } catch {

@@ -102,8 +102,7 @@ export function detectAttachmentMimeTypePreflight(bytes: Uint8Array): Attachment
       if (length > bytes.length - offset - 12) return undefined;
       const end = offset + 12 + length;
       if (has(bytes, offset + 4, [0x49, 0x44, 0x41, 0x54])) {
-        if (length === 0) return undefined;
-        sawImageData = true;
+        if (length > 0) sawImageData = true;
       }
       if (has(bytes, offset + 4, [0x49, 0x45, 0x4e, 0x44])) {
         return sawImageData && length === 0 && end === bytes.length ? 'image/png' : undefined;

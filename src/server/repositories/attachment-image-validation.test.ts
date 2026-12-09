@@ -158,6 +158,38 @@ it('validates WebP RIFF chunks and rejects unsafe WebP variants', async () => {
   expect(extended.subarray(12, 16).toString()).toBe('VP8X');
   await expect(validateAttachmentImage(lossless, 'image/webp')).resolves.toMatchObject({ mimeType: 'image/webp' });
   await expect(validateAttachmentImage(extended, 'image/webp')).resolves.toMatchObject({ mimeType: 'image/webp' });
+
+  const rawFrames = Buffer.from([
+    // Frame 1 (2x2 RGBA: red)
+    255, 0, 0, 255, 255, 0, 0, 255,
+    255, 0, 0, 255, 255, 0, 0, 255,
+    // Frame 2 (2x2 RGBA: blue)
+    0, 0, 255, 255, 0, 0, 255, 255,
+    0, 0, 255, 255, 0, 0, 255, 255,
+  ]);
+  const animated = await sharp(rawFrames, { raw: { width: 2, height: 4, channels: 4, pages: 2, pageHeight: 2 } })
+    .webp({ lossless: true, delay: [100, 100] })
+    .toBuffer();
+  expect(animated.subarray(12, 16).toString()).toBe('VP8X');
+  expect(animated.includes(Buffer.from('ANIM'))).toBe(true);
+  expect(animated.includes(Buffer.from('ANMF'))).toBe(true);
+  await expect(validateAttachmentImage(animated, 'image/webp')).resolves.toMatchObject({ mimeType: 'image/webp' });
+
+  // Reject malformed animated WebP (corrupted frame dimensions exceeding canvas).
+  const badAnmf = Uint8Array.from(animated);
+  const anmfOffset = Buffer.from(badAnmf).indexOf('ANMF');
+  expect(anmfOffset).toBeGreaterThan(0);
+  badAnmf[anmfOffset + 8 + 6] = 10; // frame width exceeds 2px canvas
+  await expect(validateAttachmentImage(badAnmf, 'image/webp')).rejects.toThrowError(
+    new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE'),
+  );
+
+  // Reject ANIM chunk when VP8X animation flag is unset.
+  const animWithoutFlag = Uint8Array.from(animated);
+  animWithoutFlag[20] = (animWithoutFlag[20] ?? 0) & ~0x02;
+  await expect(validateAttachmentImage(animWithoutFlag, 'image/webp')).rejects.toThrowError(
+    new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE'),
+  );
 });
 
 it('rejects declared MIME mismatches, unsupported types, truncation and spoofed signatures', async () => {
@@ -226,11 +258,11 @@ it('sanitizes display metadata without letting it select a path or extension', (
 describe('TypeBox contracts', () => {
   const request = {
     requestId: 'request-1', batchId: 'batch-1', displayName: 'screen.png', mimeType: 'image/png',
-    contentBase64: '',
+    contentBase64: Buffer.from(copy('image/png')).toString('base64'),
   };
 
   it('binds limits and rejects extra or out-of-contract request fields', () => {
-    expect(Value.Check(AttachmentUploadRequest, { ...request, contentBase64: Buffer.from(copy('image/png')).toString('base64') })).toBe(true);
+    expect(Value.Check(AttachmentUploadRequest, request)).toBe(true);
     expect(Value.Check(AttachmentUploadRequest, { ...request, contentBase64: '%%%' })).toBe(false);
     expect(Value.Check(AttachmentUploadRequest, { ...request, extra: true })).toBe(false);
     expect(Value.Check(AttachmentUploadRequest, { ...request, batchId: '' })).toBe(false);

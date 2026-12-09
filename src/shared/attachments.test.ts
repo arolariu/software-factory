@@ -105,14 +105,34 @@ it('sanitizes display metadata without letting it select a path or extension', (
 describe('TypeBox contracts', () => {
   const request = {
     requestId: 'request-1', batchId: 'batch-1', displayName: 'screen.png', mimeType: 'image/png',
-    contentBase64: png().toString(),
+    contentBase64: Buffer.from(png()).toString('base64'),
   };
 
   it('binds limits and rejects extra or out-of-contract request fields', () => {
-    expect(Value.Check(AttachmentUploadRequest, { ...request, contentBase64: Buffer.from(png()).toString('base64') })).toBe(true);
+    expect(Value.Check(AttachmentUploadRequest, request)).toBe(true);
+    expect(Value.Check(AttachmentUploadRequest, { ...request, contentBase64: '%%%' })).toBe(false);
     expect(Value.Check(AttachmentUploadRequest, { ...request, extra: true })).toBe(false);
     expect(Value.Check(AttachmentUploadRequest, { ...request, batchId: '' })).toBe(false);
     expect(Value.Check(AttachmentUploadRequest, { ...request, mimeType: 'image/svg+xml' })).toBe(false);
+  });
+
+  it('accepts a PNG containing a zero-length IDAT chunk alongside nonempty image data', () => {
+    const base = png();
+    const withEmptyIdat = new Uint8Array(base.length + 12);
+    withEmptyIdat.set(base.subarray(0, 33), 0);
+    withEmptyIdat.set([0, 0, 0, 0, 73, 68, 65, 84, 0x35, 0xaf, 0x06, 0x1e], 33);
+    withEmptyIdat.set(base.subarray(33), 45);
+    expect(preflightAttachmentImage(withEmptyIdat, 'image/png')).toEqual({
+      mimeType: 'image/png',
+      sizeBytes: withEmptyIdat.byteLength,
+    });
+    const onlyEmptyIdat = new Uint8Array(33 + 12 + 12);
+    onlyEmptyIdat.set(base.subarray(0, 33), 0);
+    onlyEmptyIdat.set([0, 0, 0, 0, 73, 68, 65, 84, 0x35, 0xaf, 0x06, 0x1e], 33);
+    onlyEmptyIdat.set(base.subarray(base.length - 12), 45);
+    expect(() => preflightAttachmentImage(onlyEmptyIdat, 'image/png')).toThrow(
+      new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE'),
+    );
   });
 
   it('prechecks a maximum-size encoded request without overflowing the regex stack', () => {
