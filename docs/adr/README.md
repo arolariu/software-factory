@@ -47,7 +47,7 @@ The [issue #76 decision](../plans/issue-76/adr.md) proposes guided conflict re-l
 
 The [issue #98 decision](../plans/issue-98/adr.md) proposes a runs-owned Insights projection and summary and drill reads over durable costs.
 
-The [issue #91 decision](../plans/issue-91/adr.md) proposes repository-backed screenshot attachments, receipt-bound publication and authenticated preview, and amends ADR 0018's owner-command effect key. Its private-repository rendering proof remains required before merge.
+The [issue #91 decision](../plans/issue-91/adr.md) proposes an owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) rooted at `manifest.json` with `attachments/` (active) and reserved `jobs/` and `workers/` namespaces, compare-and-swap Git Data API writes, `artifact_branches`/`artifact_effects` persistence (amending ADR 0018's effect key), receipt-bound work-item screenshot publication and authenticated same-origin preview. Its live private-repository rendering and zero-CI-trigger smoke proof remains required before merge.
 
 ## Reserved numbers
 

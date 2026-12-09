@@ -61,8 +61,8 @@ flowchart TB
   server -->|"Device flow, user-to-server tokens"| github
   github -->|"Issue, PR, review and documentation text (untrusted)"| server
   server -.->|"Neutralized text and marker, as the owner"| github
-  server -->|"Owner grant; read receipt's pinned image"| github
-  github -->|"Repository image bytes (untrusted)"| server
+  server -->|"Owner grant; CAS Git Data API writes<br/>(non-secret artifacts, orphan branch)"| github
+  github -->|"Artifact branch manifest & image bytes (untrusted)"| server
   ado -->|"Work-item and PR text (untrusted)"| server
   server -.->|"Neutralized writes, Entra access token"| ado
   server -.->|"Device flow, refresh token"| entra
@@ -120,7 +120,8 @@ flowchart TB
 
 - Zone numbers match ADR 0023 rule 3 and the [threat model](../threat-model.md)'s zone table, which lists what each zone may and may never reach. Colour shows trust, not build status; the dashes show what is planned.
 - The factory MCP gateway is a module of the server, so it sits in zone 2; runner tool calls reach it through the gateway and the server. Zone 2 also holds `factory.sqlite`, the task workspaces and, on the desktop, the supervisor that unwraps the vault key. The gateway's loopback hop needs the token the server hands it at launch (ADR 0023 rule 15).
-- What never crosses an edge here: a token or message text into an event or the browser; MCP secrets onto the runner link, the runner or a container; a git credential or an Azure DevOps token into a container (ADR 0023 rule 10); a refresh token out of the factory ([ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)'s custody table).
+- What never crosses an edge here: a token or message text into an event or the browser; secrets, tokens, prompts or raw transcripts onto a repository's orphan artifact branch (`software-factory-artifacts-<owner-alias>`); MCP secrets onto the runner link, the runner or a container; a git credential or an Azure DevOps token into a container (ADR 0023 rule 10); a refresh token out of the factory ([ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)'s custody table).
+- Artifact branch boundary (zone 2 to zone 9): `ArtifactStore` writes only validated non-secret payloads (`manifest.json`, `attachments/<uuid>.<ext>`, and reserved `jobs/`/`workers/` namespaces) via compare-and-swap Git Data API commits (`force: false`) on an orphan branch (`parents: []`, zero `.github/workflows/`). Remote reads (`manifest.json` capped at 64 KiB and schema-checked; receipt-bound image previews verified by git-blob SHA, SHA-256 and image re-validation) are untrusted data, and external commits pause writes as `drifted` until explicit owner recovery ([issue #91 decision](../../plans/issue-91/adr.md)).
 - What the picture can't show: the process sandbox that keeps zone 6, and later zone 4, from the data directory, the vault, its key and the loopback listeners (ADR 0023 rules 12 to 14); the permission handler that keeps zone 4 inside its tree ([ADR 0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md)); the network guard on calls to remote servers and plugin sources; the neutralizer on every write to a platform.
 - Accepted risks visible here: the Copilot token in zone 8 and its open egress, drawn only to the Copilot service (AR1, AR2); GitHub's Copilot cloud agent reading the issue by itself inside zone 9 (AR8). The threat model lists all nine.
 - GitHub-managed runs appear only as the server's reads and neutralized writes on GitHub: the assignment, `@copilot` comments, review requests and held workflow runs ([ADR 0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md)).
