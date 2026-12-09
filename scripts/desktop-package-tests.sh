@@ -47,8 +47,6 @@ grep -Fq \
   "FACTORY_DESKTOP_SMOKE_READY_FILE: resolve(profile, 'ready')" \
   tests/desktop/wdio.conf.ts ||
   fail 'installed-app E2E does not publish controlled portal readiness'
-grep -Fq -- '    -A \' scripts/desktop-smoke-macos.sh ||
-  fail 'macOS native smoke does not grant its isolated test binary Keychain access'
 grep -Fq "'-A'," tests/desktop/wdio.conf.ts ||
   fail 'macOS installed-app E2E does not grant Keychain access'
 ! grep -Fq -- '-k "$keychain"' scripts/desktop-smoke-macos.sh ||
@@ -826,9 +824,6 @@ grep -Fq 'chmod -R u+w "$install/Software Factory.app"' \
   fail 'macOS E2E does not make the extracted application writable'
 grep -Fq 'security create-keychain' .github/workflows/desktop-ci.yml ||
   fail 'macOS installed-app E2E does not provision an unlocked Keychain'
-grep -Fq 'seed_key_store_entry "$selected_profile"' \
-  scripts/desktop-smoke-macos.sh ||
-  fail 'macOS installed smoke does not preseed its ephemeral vault key'
 grep -Fq 'FACTORY_DESKTOP_E2E_KEYCHAIN' tests/desktop/wdio.conf.ts ||
   fail 'macOS installed-app E2E does not use the prepared Keychain'
 grep -Fq "FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS: '1'" \
