@@ -5,6 +5,7 @@ import {
   contributionRows,
   formatCredits,
   formatValue,
+  measurementBreakdown,
   measurementRatio,
   type InsightsSummary,
 } from './insights-view.js';
@@ -50,6 +51,7 @@ it('formats lower-bound credits without rounding up or overstating precision', (
   expect(formatValue(1e-25)).toBe('1E-25');
   expect(formatValue(null)).toBe('Not measured');
   expect(formatCredits(5.499, 1)).toBe('≥ 5.499');
+  expect(formatCredits(5.499, null)).toBe('≥ 5.499');
   expect(formatCredits(null, 0)).toBe('Not measured');
 });
 
@@ -62,6 +64,12 @@ it('bounds chart geometry for absent, invalid, empty, and overflowing values', (
   expect(measurementRatio(1, 2)).toBe(0.5);
   expect(measurementRatio(0, 0)).toBe(0);
   expect(measurementRatio(12, 10)).toBe(1);
+});
+
+it('separates fully measured, partly measured, and not measured runs', () => {
+  expect(measurementBreakdown(4, 3, 2)).toEqual({ fullyMeasured: 2, partlyMeasured: 1, notMeasured: 1 });
+  expect(measurementBreakdown(2, 1, 1)).toEqual({ fullyMeasured: 1, partlyMeasured: 0, notMeasured: 1 });
+  expect(measurementBreakdown(0, 0, 0)).toEqual({ fullyMeasured: 0, partlyMeasured: 0, notMeasured: 0 });
 });
 
 it('projects every contribution lens without dropping unmeasured rows', () => {
@@ -91,4 +99,5 @@ it('projects every contribution lens without dropping unmeasured rows', () => {
   );
   expect(buckets[0]?.aggregate).toBe(summary.costBuckets[0]);
   expect(buckets[0]?.unmeasuredSessions).toBe(0);
+  expect(buckets[1]?.unmeasuredSessions).toBeNull();
 });

@@ -4,6 +4,7 @@
     contributionRows,
     formatCredits,
     formatValue,
+    measurementBreakdown,
     measurementRatio,
     stageNames,
     type ContributionLens,
@@ -30,6 +31,16 @@
   const lensLabel = $derived(lensOptions.find(({ id }) => id === lens)?.label ?? 'Models');
   const contributions = $derived(contributionRows(summary, lens));
   const measuredPercent = $derived(measurementRatio(summary.totals.measuredRuns, summary.totals.runs));
+  const coverage = $derived(measurementBreakdown(
+    summary.totals.runs,
+    summary.totals.measuredRuns,
+    summary.totals.unmeasuredRuns,
+  ));
+  const coverageLabel = $derived(
+    `${coverage.fullyMeasured} fully measured ${coverage.fullyMeasured === 1 ? 'run' : 'runs'}, ` +
+    `${coverage.partlyMeasured} partly measured ${coverage.partlyMeasured === 1 ? 'run' : 'runs'}, ` +
+    `${coverage.notMeasured} not measured ${coverage.notMeasured === 1 ? 'run' : 'runs'}`,
+  );
   const totalStageSessions = $derived(summary.stages.reduce((total, stage) => total + stage.sessions, 0));
   const maxBucketRuns = $derived(Math.max(1, ...summary.costBuckets.map(({ runs }) => runs)));
   const matrixModels = $derived([...new Set(summary.modelStages.map(({ model }) => model))]);
@@ -87,7 +98,7 @@
       <div>
         <dt>Runs</dt>
         <dd>{summary.totals.runs}</dd>
-        <span>{summary.totals.unmeasuredRuns > 0 ? `${summary.totals.unmeasuredRuns} partly measured` : 'All measured'}</span>
+        <span>{summary.totals.unmeasuredRuns > 0 ? `${summary.totals.unmeasuredRuns} with unmeasured usage` : 'All measured'}</span>
       </div>
       <div>
         <dt>Measured runs</dt>
@@ -177,11 +188,11 @@
                   {#if lens !== 'buckets'}<td>{row.measuredRuns}</td><td>{row.sessions}</td>{/if}
                   <td>{formatCredits(row.credits, row.unmeasuredSessions)}</td>
                   {#if lens !== 'buckets'}
-                    <td>{formatValue(row.averageCreditsPerRun)}</td>
+                    <td>{formatCredits(row.averageCreditsPerRun, row.unmeasuredSessions)}</td>
                     <td>{formatValue(row.premiumRequests)}</td>
                     <td>{row.unmeasuredRuns}</td>
                   {/if}
-                  <td>{row.unmeasuredSessions}</td>
+                  <td>{row.unmeasuredSessions ?? 'Not reported'}</td>
                 </tr>
               {/each}
             </tbody>
@@ -204,7 +215,7 @@
               <span class="contribution-track" aria-hidden="true">
                 <span
                   class="contribution-fill"
-                  class:partial={row.unmeasuredSessions > 0}
+                  class:partial={row.unmeasuredSessions === null || row.unmeasuredSessions > 0}
                   style:width={`${row.ratio * 100}%`}
                 ></span>
               </span>
@@ -235,14 +246,16 @@
           <div
             class="coverage-bar"
             role="img"
-            aria-label={`${summary.totals.measuredRuns} of ${summary.totals.runs} runs measured; ${summary.totals.unmeasuredRuns} partly measured`}
+            aria-label={coverageLabel}
           >
-            <span class="coverage-measured" style:width={`${measuredPercent * 100}%`}></span>
-            <span class="coverage-unmeasured" style:width={`${(1 - measuredPercent) * 100}%`}></span>
+            <span class="coverage-measured" style:width={`${measurementRatio(coverage.fullyMeasured, summary.totals.runs) * 100}%`}></span>
+            <span class="coverage-partial" style:width={`${measurementRatio(coverage.partlyMeasured, summary.totals.runs) * 100}%`}></span>
+            <span class="coverage-unmeasured" style:width={`${measurementRatio(coverage.notMeasured, summary.totals.runs) * 100}%`}></span>
           </div>
           <dl class="coverage-legend">
-            <div><dt>Measured runs</dt><dd>{summary.totals.measuredRuns}</dd></div>
-            <div><dt>Partly measured</dt><dd>{summary.totals.unmeasuredRuns}</dd></div>
+            <div><dt>Fully measured</dt><dd>{coverage.fullyMeasured}</dd></div>
+            <div><dt>Partly measured</dt><dd>{coverage.partlyMeasured}</dd></div>
+            <div><dt>Not measured</dt><dd>{coverage.notMeasured}</dd></div>
           </dl>
         </div>
       </section>
@@ -298,7 +311,7 @@
             class:selected={isSelected(filterValue)}
             aria-label={`Drill into ${bucket.label}`}
             aria-pressed={isSelected(filterValue)}
-            title={`${bucket.label}: ${bucket.runs} runs, ${formatValue(bucket.credits)} credits`}
+            title={`${bucket.label}: ${bucket.runs} runs, ${formatCredits(bucket.credits, bucket.credits > 0 ? null : 0)} credits`}
             onclick={() => select(filterValue)}
           >
             <span class="cost-value" data-numeric>{bucket.runs}</span>
@@ -306,7 +319,7 @@
               <span style:height={`${boundedRatio(bucket.runs, maxBucketRuns) * 100}%`}></span>
             </span>
             <span class="cost-label">{bucket.label}</span>
-            <small data-numeric>{formatValue(bucket.credits)}</small>
+            <small data-numeric>{formatCredits(bucket.credits, bucket.credits > 0 ? null : 0)}</small>
           </button>
         {/each}
       </div>
@@ -423,8 +436,9 @@
   .coverage-body { padding: var(--space-4); }
   .coverage-bar { display: flex; block-size: 20px; overflow: hidden; background: var(--quiet); }
   .coverage-measured { background: var(--chart-1); }
-  .coverage-unmeasured { background: repeating-linear-gradient(135deg, var(--line), var(--line) 5px, var(--quiet) 5px, var(--quiet) 8px); }
-  .coverage-legend { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); margin: var(--space-3) 0 0; }
+  .coverage-partial { background: repeating-linear-gradient(135deg, var(--chart-3), var(--chart-3) 5px, color-mix(in srgb, var(--chart-3) 55%, var(--surface)) 5px, color-mix(in srgb, var(--chart-3) 55%, var(--surface)) 8px); }
+  .coverage-unmeasured { background: var(--line); }
+  .coverage-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); margin: var(--space-3) 0 0; }
   .coverage-legend div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
   .coverage-legend dt { color: var(--muted); font-size: var(--text-label); }
   .coverage-legend dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }

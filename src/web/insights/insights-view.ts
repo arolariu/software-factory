@@ -21,10 +21,16 @@ export interface ContributionRow {
   averageCreditsPerRun: number | null;
   premiumRequests: number | null;
   unmeasuredRuns: number | null;
-  unmeasuredSessions: number;
+  unmeasuredSessions: number | null;
   ratio: number;
   filter: InsightsFilter;
   ariaLabel: string;
+}
+
+export interface MeasurementBreakdown {
+  fullyMeasured: number;
+  partlyMeasured: number;
+  notMeasured: number;
 }
 
 export const stageNames: Record<string, string> = {
@@ -49,9 +55,9 @@ export function formatValue(n: number | null): string {
   return `${Number(formatted.replaceAll(',', '')) === n ? '' : '≈ '}${formatted}`;
 }
 
-export function formatCredits(n: number | null, unmeasured: number): string {
+export function formatCredits(n: number | null, unmeasured: number | null): string {
   if (n === null) return 'Not measured';
-  return unmeasured > 0 ? `≥ ${formatNumber(n)}` : formatValue(n);
+  return unmeasured === null || unmeasured > 0 ? `≥ ${formatNumber(n)}` : formatValue(n);
 }
 
 export function boundedRatio(value: number | null, total: number): number {
@@ -63,6 +69,25 @@ export function boundedRatio(value: number | null, total: number): number {
 
 export function measurementRatio(measured: number, total: number): number {
   return boundedRatio(measured, total);
+}
+
+export function measurementBreakdown(
+  totalRuns: number,
+  measuredRuns: number,
+  unmeasuredRuns: number,
+): MeasurementBreakdown {
+  const validCount = (value: number, maximum: number) =>
+    Math.min(maximum, Math.max(0, Number.isFinite(value) ? Math.floor(value) : 0));
+  const total = validCount(totalRuns, Number.MAX_SAFE_INTEGER);
+  const measured = validCount(measuredRuns, total);
+  const unmeasured = validCount(unmeasuredRuns, total);
+  const notMeasured = total - measured;
+  const partlyMeasured = Math.min(measured, Math.max(0, unmeasured - notMeasured));
+  return {
+    fullyMeasured: measured - partlyMeasured,
+    partlyMeasured,
+    notMeasured,
+  };
 }
 
 export function contributionRows(
@@ -120,7 +145,7 @@ export function contributionRows(
     averageCreditsPerRun: null,
     premiumRequests: null,
     unmeasuredRuns: null,
-    unmeasuredSessions: 0,
+    unmeasuredSessions: aggregate.credits > 0 ? null : 0,
     ratio: boundedRatio(aggregate.credits, total),
     filter: { bucket: aggregate.id },
     ariaLabel: `Drill into ${aggregate.label}`,

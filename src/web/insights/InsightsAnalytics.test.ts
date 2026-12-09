@@ -83,6 +83,9 @@ it('renders a ruled overview and named chart evidence for every analytics dimens
   await expect.element(page.getByRole('group', { name: 'Models contribution chart' })).toBeVisible();
   await expect.element(page.getByRole('group', { name: 'Stage mix chart' })).toBeVisible();
   await expect.element(page.getByRole('group', { name: 'Credits per run distribution' })).toBeVisible();
+  await expect.element(page.getByRole('img', {
+    name: '1 fully measured run, 0 partly measured runs, 1 not measured run',
+  })).toBeVisible();
 });
 
 it('drills with the keyboard and exposes exact contribution tables for every lens', async () => {
@@ -105,6 +108,9 @@ it('drills with the keyboard and exposes exact contribution tables for every len
   const costTable = page.getByRole('region', { name: 'Cost bands contribution table' });
   await expect.element(costTable).toBeVisible();
   await expect.element(costTable.getByRole('button', { name: 'Drill into 0 to <100 credits' })).toBeVisible();
+  const costRow = costTable.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')!;
+  expect(costRow.textContent).toContain('≥ 5.5');
+  expect(costRow.textContent).toContain('Not reported');
 
   await page.getByRole('button', { name: 'Chart', exact: true }).click();
   await expect.element(page.getByRole('group', { name: 'Cost bands contribution chart' })).toBeVisible();
@@ -132,4 +138,7 @@ it('keeps wholly unmeasured usage explicit and chart-safe', async () => {
   expect(target.textContent).not.toContain('NaN');
   expect(target.textContent).not.toContain('Infinity');
   expect(target.textContent).not.toContain('No measured contributions to chart');
+  await expect.element(page.getByRole('img', {
+    name: '0 fully measured runs, 0 partly measured runs, 2 not measured runs',
+  })).toBeVisible();
 });

@@ -71,6 +71,16 @@ it('opens a chart-driven inspector with exact combined filters and stable focus'
   await expect.element(page.getByRole('button', { name: 'Remove stage filter Review' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Remove cost filter 100 to <300 credits' })).toBeVisible();
   await expect.element(page.getByText('The model-by-stage breakdown is unavailable with a cost bucket filter. Clear the cost bucket to see it.')).toBeVisible();
+
+  const modelChip = page.getByRole('button', { name: 'Remove model filter model-a' });
+  (modelChip.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await vi.waitFor(() => expect(document.activeElement).toBe(page.getByLabelText('Filter model').element()));
+  await vi.waitFor(() => {
+    const latest = params(fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/insights/runs')).at(-1)![0]);
+    expect([latest.get('model'), latest.get('stage'), latest.get('bucket')])
+      .toEqual([null, 'review', '100-300']);
+  });
 });
 
 it('keeps long analytics labels and exact tables inside a 320px workspace', async () => {
@@ -235,6 +245,8 @@ it('discards late summary and drill responses and handles changed snapshots', as
   expect(target.textContent).not.toContain('Stale run');
   expect(target.textContent).not.toContain('Fix pagination');
   await page.getByRole('button', { name: 'Refresh insights' }).click();
+  await vi.waitFor(() => expect(document.activeElement)
+    .toBe(page.getByLabelText('Date range').element()));
   await page.getByLabelText('Date range').selectOptions('30d');
   await page.getByLabelText('Date range').selectOptions('1y');
   await expect.element(page.getByRole('heading', { name: 'Models' })).toBeVisible();
@@ -243,7 +255,7 @@ it('discards late summary and drill responses and handles changed snapshots', as
   expect(target.textContent).not.toContain('Stale run');
 });
 
-it('clears a drill opened while a summary refresh was in flight', async () => {
+it('keeps a drill opened while a summary refresh was in flight', async () => {
   const pending = Promise.withResolvers<Response>();
   let summaryReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -256,7 +268,10 @@ it('clears a drill opened while a summary refresh was in flight', async () => {
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   pending.resolve(Response.json(summary));
-  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Remove model filter model-a' })).toBeVisible();
+  expect(document.activeElement).toBe(page.getByRole('button', { name: 'Drill into model model-a' }).element());
 });
 
 it('keeps the signed-out state when an older summary succeeds after a drill 401', async () => {
@@ -360,9 +375,9 @@ it('preserves exact cost values, small nonzero values and bucket boundaries', as
   await page.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
   expect(row.textContent).toContain('≥ 5.499');
-  expect(row.textContent).toContain('0.00001');
+  expect(row.textContent).toContain('≥ 0.00001');
   expect(row.textContent).toContain('0.001');
-  expect(page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().textContent).toContain('99.999');
+  expect(page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().textContent).toContain('≥ 99.999');
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   expect(page.getByRole('link', { name: 'Fix pagination' }).element().closest('tr')?.textContent).toContain('≥ 0.000001');
@@ -378,10 +393,10 @@ it('truncates floating-point artifacts without overstating lower bounds or cross
   await expect.element(page.getByText('2 runs · 1 measured · ≥ 0.3 credits')).toBeVisible();
   await page.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
-  expect(row.textContent).toContain('1E-25');
+  expect(row.textContent).toContain('≥ 1E-25');
   expect(row.textContent).not.toContain('0.30000000000000004');
   const bucket = page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element();
-  expect(bucket.textContent).toContain('≈ 99.999999999');
+  expect(bucket.textContent).toContain('≥ 99.999999999');
 });
 
 it('exposes every scrolling table as a named keyboard-focusable region', async () => {

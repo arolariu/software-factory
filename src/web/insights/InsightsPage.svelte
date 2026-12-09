@@ -37,10 +37,15 @@
   let staleRefresh = $state<HTMLButtonElement>();
   let loadMoreButton = $state<HTMLButtonElement>();
   let clearButton = $state<HTMLButtonElement>();
+  let rangeControl = $state<HTMLSelectElement>();
+  let modelFilter = $state<HTMLSelectElement>();
+  let stageFilter = $state<HTMLSelectElement>();
+  let bucketFilter = $state<HTMLSelectElement>();
   let pageElement = $state<HTMLDivElement>();
   let deferredRefresh = $state(false);
   let startingPoll = false;
   let summaryInFlight: number | null = null;
+  let drillRevision = 0;
   const drillReads = requestVersion();
   const summaryReads = requestVersion();
   let authEpoch = 0;
@@ -61,6 +66,7 @@
     async (signal) => {
       const ticket = summaryReads.next();
       const startedAuthEpoch = authEpoch;
+      const startedDrillRevision = drillRevision;
       const selectedRange = range;
       const scope = shell.scope;
       const isPoll = startingPoll;
@@ -87,7 +93,7 @@
             throw new Error('Refresh deferred while interacting');
           }
           deferredRefresh = false;
-          if (!isPoll) resetDrill();
+          if (!isPoll && drillRevision === startedDrillRevision) resetDrill();
         }
         return { data: { summary, range: selectedRange, scope } };
       } finally {
@@ -161,6 +167,7 @@
   }
 
   function selectFilter(next: InsightsFilter) {
+    drillRevision += 1;
     filter = next;
     drillScope = { range, scope: shell.scope };
     items = [];
@@ -188,10 +195,22 @@
     return stageNames[stage] ?? stage;
   }
 
-  function removeDimension(dimension: keyof InsightsFilter): void {
+  async function removeDimension(dimension: keyof InsightsFilter): Promise<void> {
     const next = { ...filter };
     delete next[dimension];
     selectFilter(next);
+    await tick();
+    const target = dimension === 'model' ? modelFilter : dimension === 'stage' ? stageFilter : bucketFilter;
+    target?.focus();
+  }
+
+  async function refreshSnapshot(): Promise<void> {
+    const moveFocus = document.activeElement === staleRefresh;
+    void loader.load();
+    if (moveFocus) {
+      await tick();
+      rangeControl?.focus();
+    }
   }
 
   function keyboardScroll(node: HTMLElement) {
@@ -209,7 +228,7 @@
   <PageHeader title="Insights" {context}>
     {#snippet controls()}
       <label class="sr-only" for={`${uid}-range`}>Date range</label>
-      <select id={`${uid}-range`} value={range} onchange={onRangeChange}>
+      <select id={`${uid}-range`} bind:this={rangeControl} value={range} onchange={onRangeChange}>
         {#each timeRanges as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
       </select>
     {/snippet}
@@ -242,7 +261,7 @@
       {@const selectedBucket = summary.costBuckets.find((bucket) => bucket.id === filter?.bucket)?.label ?? null}
       {#snippet metrics(row: InsightsSummary['totals'])}
         <td>{row.runs}</td><td>{row.measuredRuns}</td><td>{row.sessions}</td>
-        <td>{formatCredits(row.credits, row.unmeasuredSessions)}</td><td>{formatValue(row.averageCreditsPerRun)}</td>
+        <td>{formatCredits(row.credits, row.unmeasuredSessions)}</td><td>{formatCredits(row.averageCreditsPerRun, row.unmeasuredSessions)}</td>
         <td>{formatValue(row.premiumRequests)}</td><td>{row.unmeasuredRuns}</td>
       {/snippet}
       {#snippet headings()}
@@ -262,15 +281,15 @@
             <div class="active-filters" role="group" aria-label="Active run filters">
               {#if filter.model}
                 <button type="button" class="filter-chip" aria-label={`Remove model filter ${filter.model}`}
-                  onclick={() => removeDimension('model')}><span>Model: {filter.model}</span><span aria-hidden="true">Remove</span></button>
+                  onclick={() => void removeDimension('model')}><span>Model: {filter.model}</span><span aria-hidden="true">Remove</span></button>
               {/if}
               {#if filter.stage}
                 <button type="button" class="filter-chip" aria-label={`Remove stage filter ${stageLabel(filter.stage)}`}
-                  onclick={() => removeDimension('stage')}><span>Stage: {stageLabel(filter.stage)}</span><span aria-hidden="true">Remove</span></button>
+                  onclick={() => void removeDimension('stage')}><span>Stage: {stageLabel(filter.stage)}</span><span aria-hidden="true">Remove</span></button>
               {/if}
               {#if filter.bucket && selectedBucket}
                 <button type="button" class="filter-chip" aria-label={`Remove cost filter ${selectedBucket}`}
-                  onclick={() => removeDimension('bucket')}><span>Cost: {selectedBucket}</span><span aria-hidden="true">Remove</span></button>
+                  onclick={() => void removeDimension('bucket')}><span>Cost: {selectedBucket}</span><span aria-hidden="true">Remove</span></button>
               {/if}
             </div>
             <button type="button" class="quiet-action" bind:this={clearButton} onclick={() => selectFilter({})}>Clear filters</button>
@@ -280,21 +299,21 @@
         <div class="filter-rail">
           <div class="filter-field">
             <label for={`${uid}-model-filter`}>Filter model</label>
-            <select id={`${uid}-model-filter`} value={filter.model ?? ''} onchange={(event) => changeDimension('model', event)}>
+            <select id={`${uid}-model-filter`} bind:this={modelFilter} value={filter.model ?? ''} onchange={(event) => changeDimension('model', event)}>
               <option value="">All models</option>
               {#each summary.models as row (row.model)}<option>{row.model}</option>{/each}
             </select>
           </div>
           <div class="filter-field">
             <label for={`${uid}-stage-filter`}>Filter stage</label>
-            <select id={`${uid}-stage-filter`} value={filter.stage ?? ''} onchange={(event) => changeDimension('stage', event)}>
+            <select id={`${uid}-stage-filter`} bind:this={stageFilter} value={filter.stage ?? ''} onchange={(event) => changeDimension('stage', event)}>
               <option value="">All stages</option>
               {#each summary.stages as row (row.stage)}<option value={row.stage}>{stageLabel(row.stage)}</option>{/each}
             </select>
           </div>
           <div class="filter-field">
             <label for={`${uid}-bucket-filter`}>Filter cost bucket</label>
-            <select id={`${uid}-bucket-filter`} value={filter.bucket ?? ''} onchange={(event) => changeDimension('bucket', event)}>
+            <select id={`${uid}-bucket-filter`} bind:this={bucketFilter} value={filter.bucket ?? ''} onchange={(event) => changeDimension('bucket', event)}>
               <option value="">All costs</option>
               {#each summary.costBuckets as bucket (bucket.id)}<option value={bucket.id}>{bucket.label}</option>{/each}
             </select>
@@ -335,7 +354,7 @@
           {#if drillError}
             <div class="drill-error" role="alert">
               <p>{drillError}</p>
-              {#if stale}<button type="button" bind:this={staleRefresh} onclick={() => void loader.load()}>Refresh insights</button>
+              {#if stale}<button type="button" bind:this={staleRefresh} onclick={() => void refreshSnapshot()}>Refresh insights</button>
               {:else}<button type="button" onclick={() => { clearButton?.focus(); void loadRuns(filter!, hasPage ? nextCursor : null); }}>Retry runs</button>{/if}
             </div>
           {/if}
