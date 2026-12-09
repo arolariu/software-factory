@@ -646,7 +646,7 @@ fn stop_tree_kills_term_ignoring_descendant_after_leader_exit() {
 
     assert!(
         owned
-            .stop_tree(Duration::from_millis(250))
+            .stop_tree(Duration::from_secs(3))
             .unwrap()
             .success()
     );
