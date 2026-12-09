@@ -1,14 +1,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import type { ApiDto } from '../../shared/api/schemas.js';
+  import { readCopilotCatalog } from '../portal-read.js';
   import { lineDiff } from '../settings/line-diff.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { icons } from '../shell/icons.js';
   import { pageTitles } from '../shell/routes.js';
   import StatusChip from '../status/StatusChip.svelte';
   import {
-    availableTimezones, averageCredits, createInitialJobs, createJobFromTemplate, defaultMcpCatalog, defaultModels,
-    defaultRepoCatalog, defaultSkillsCatalog, describeCron, formatDuration, jobAttention, loadJobsState, nextScheduledRuns,
-    outputPolicyLabels, passRate, pendingDraftCount, runtimeLabels, saveJobsState, schedulePresets, starterTemplates,
+    availableTimezones, averageCredits, createJobFromTemplate, describeCron, FACTORY_WIDE_REPO, formatDuration,
+    jobAttention, loadJobsState, nextScheduledRuns, outputPolicyLabels, passRate, pendingDraftCount, runtimeLabels,
+    saveJobsState, schedulePresets, starterTemplates,
     type JobContract, type JobExecution, type JobRuntime, type JobTemplate, type OutputPolicy, type ReasoningEffort,
     type ScheduledJob,
   } from './jobs-model.js';
@@ -48,20 +50,21 @@
   let newDescription = $state('');
   let newCron = $state('30 7 * * 1-5');
   let newTimezone = $state('UTC');
-  let newRepo = $state(defaultRepoCatalog[1]!);
+  let newRepo = $state(FACTORY_WIDE_REPO);
   let newBranch = $state('main');
-  let newModel = $state(defaultModels[0]!);
+  let newModel = $state('');
   let newEffort = $state<ReasoningEffort>('medium');
   let newRuntime = $state<JobRuntime>('byoc');
   let newPolicy = $state<OutputPolicy>('draft_issues');
   let newInstructions = $state('# Scheduled Copilot Job\n\n1. Inspect the target repository state.\n2. Summarize findings with file paths and evidence.\n3. Stage outputs according to the configured policy without pushing directly.');
   let createError = $state('');
 
-  // Live catalog enrichment when signed in (falls back gracefully to defaults)
-  let repoCatalog = $state<string[]>([...defaultRepoCatalog]);
-  let modelCatalog = $state<string[]>([...defaultModels]);
-  let skillCatalog = $state<string[]>([...defaultSkillsCatalog]);
-  let mcpCatalog = $state<string[]>([...defaultMcpCatalog]);
+  // Live catalogs loaded strictly from the factory's own APIs (no mock defaults)
+  let repoCatalog = $state<string[]>([FACTORY_WIDE_REPO]);
+  let modelCatalog = $state<string[]>([]);
+  let skillCatalog = $state<string[]>([]);
+  let mcpCatalog = $state<string[]>([]);
+  let catalogsLoaded = $state(false);
 
   const activeCount = $derived(jobs.filter((job) => job.status === 'active').length);
   const pausedCount = $derived(jobs.filter((job) => job.status === 'paused').length);
@@ -244,65 +247,32 @@
     statusNotice = `Saved ${selectedJob.name} instructions as v${nextNum}.`;
   }
 
+  const modelOptions = $derived.by(() => {
+    const set = new Set(modelCatalog);
+    if (draftContract?.model) set.add(draftContract.model);
+    return [...set];
+  });
+  const repoOptions = $derived.by(() => {
+    const set = new Set(repoCatalog);
+    if (draftContract?.targetRepo) set.add(draftContract.targetRepo);
+    return [...set];
+  });
+  const skillOptions = $derived.by(() => {
+    const set = new Set(skillCatalog);
+    for (const s of draftContract?.skills ?? []) set.add(s);
+    return [...set];
+  });
+  const mcpOptions = $derived.by(() => {
+    const set = new Set(mcpCatalog);
+    for (const m of draftContract?.mcpServers ?? []) set.add(m);
+    return [...set];
+  });
+
   function togglePause() {
     if (!selectedJob) return;
     const nextStatus = selectedJob.status === 'active' ? 'paused' : 'active';
     updateJob(selectedJob.id, (job) => ({ ...job, status: nextStatus }));
     statusNotice = nextStatus === 'paused' ? `Paused ${selectedJob.name}.` : `Resumed ${selectedJob.name}.`;
-  }
-
-  function runNow() {
-    if (!selectedJob || !currentVersion) return;
-    const nextRunNumber = (selectedJob.executions.at(-1)?.number ?? 0) + 1;
-    const startedAt = new Date().toISOString();
-    const jobId = selectedJob.id;
-    const jobName = selectedJob.name;
-    const versionNum = currentVersion.version;
-    const policy = selectedJob.outputPolicy;
-    const targetRepo = selectedJob.targetRepo;
-    const runningEntry: JobExecution = {
-      number: nextRunNumber,
-      startedAt,
-      durationSec: 1,
-      credits: null,
-      version: versionNum,
-      outcome: 'running',
-      summary: `Running on ${runtimeLabels[selectedJob.runtime]} with ${selectedJob.model}…`,
-    };
-    updateJob(jobId, (job) => ({ ...job, executions: [...job.executions, runningEntry] }));
-    selectedRunNumber = nextRunNumber;
-    statusNotice = `Started manual execution #${nextRunNumber} for ${jobName}.`;
-
-    setTimeout(() => {
-      const staged = policy !== 'report_only';
-      const completed: JobExecution = {
-        number: nextRunNumber,
-        startedAt,
-        durationSec: 46,
-        credits: 1.1,
-        version: versionNum,
-        outcome: staged ? 'needs_decision' : 'succeeded',
-        summary: staged
-          ? `Staged 1 ${policy === 'draft_pr' ? 'draft pull request' : 'draft work item'} awaiting your publish approval.`
-          : 'Completed manual run cleanly with summary report recorded.',
-        ...(staged
-          ? {
-            drafts: [{
-              id: `draft-${jobId}-${nextRunNumber}`,
-              kind: policy === 'draft_pr' ? 'pr' : 'issue',
-              title: `${jobName}: manual execution #${nextRunNumber} findings`,
-              summary: `Produced by v${versionNum} instructions on ${targetRepo}. Review and publish to send to the platform.`,
-              repository: targetRepo,
-              status: 'pending',
-            }],
-          }
-          : {}),
-      };
-      updateJob(jobId, (job) => ({
-        ...job,
-        executions: job.executions.map((run) => (run.number === nextRunNumber ? completed : run)),
-      }));
-    }, 900);
   }
 
   function resolveDraft(runNumber: number, draftId: string, resolution: 'published' | 'discarded') {
@@ -335,13 +305,15 @@
   }
 
   function cloneTemplate(template: JobTemplate) {
-    const created = createJobFromTemplate(template, jobs.map((j) => j.name), repoCatalog[1] ?? defaultRepoCatalog[1]!);
+    const defaultRepo = repoCatalog[1] ?? FACTORY_WIDE_REPO;
+    const defaultModel = modelCatalog[0] ?? '';
+    const created = createJobFromTemplate(template, jobs.map((j) => j.name), defaultRepo, defaultModel);
     persist([created, ...jobs]);
     railMode = 'jobs';
     creating = false;
     selectedJobId = created.id;
     studioTab = 'instructions';
-    statusNotice = `Created ${created.name} from ${template.name}. Customize its contract or click Run now.`;
+    statusNotice = `Created ${created.name} from ${template.name}. Customize its schedule, model, and instructions below.`;
   }
 
   function openNewJobForm() {
@@ -350,6 +322,8 @@
     createError = '';
     newName = '';
     newDescription = '';
+    if (!newModel && modelCatalog[0]) newModel = modelCatalog[0];
+    if (newRepo === FACTORY_WIDE_REPO && repoCatalog[1]) newRepo = repoCatalog[1];
     statusNotice = '';
   }
 
@@ -380,8 +354,8 @@
       model: newModel,
       reasoningEffort: newEffort,
       runtime: newRuntime,
-      skills: newRuntime === 'byoc' ? [skillCatalog[0] ?? 'ci-triage'] : [],
-      mcpServers: newRuntime === 'byoc' ? [mcpCatalog[0] ?? 'github-mcp'] : [],
+      skills: [],
+      mcpServers: [],
       outputPolicy: newPolicy,
       versions: [{
         version: 1,
@@ -396,15 +370,6 @@
     selectedJobId = created.id;
     studioTab = 'instructions';
     statusNotice = `Created scheduled job ${created.name} (v1).`;
-  }
-
-  function restoreSampleJobs() {
-    const initial = createInitialJobs();
-    persist(initial);
-    selectedJobId = initial[0]?.id ?? null;
-    railMode = 'jobs';
-    creating = false;
-    statusNotice = 'Restored starter jobs.';
   }
 
   function runTileTone(outcome: JobExecution['outcome']): 'ready' | 'failed' | 'decision' | 'working' {
@@ -442,32 +407,47 @@
   onMount(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    fetch('/api/connections', { signal })
-      .then(async (res) => {
-        if (!res.ok) return;
-        const body = await res.json() as { items?: Array<{ name?: string }> };
-        const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
-        if (names.length > 0 && !signal.aborted) {
-          repoCatalog = ['Factory-wide (all repositories)', ...new Set([...names, ...defaultRepoCatalog.slice(1)])];
-        }
-      })
-      .catch(() => {});
-    fetch('/api/settings/skills', { signal })
-      .then(async (res) => {
-        if (!res.ok) return;
-        const body = await res.json() as { items?: Array<{ name?: string }> };
-        const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
-        if (names.length > 0 && !signal.aborted) skillCatalog = [...new Set([...names, ...defaultSkillsCatalog])];
-      })
-      .catch(() => {});
-    fetch('/api/settings/mcp-servers', { signal })
-      .then(async (res) => {
-        if (!res.ok) return;
-        const body = await res.json() as { items?: Array<{ name?: string }> };
-        const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
-        if (names.length > 0 && !signal.aborted) mcpCatalog = [...new Set([...names, ...defaultMcpCatalog])];
-      })
-      .catch(() => {});
+    void Promise.allSettled([
+      fetch('/api/connections', { signal })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const body = await res.json() as { items?: Array<{ name?: string }> };
+          const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
+          if (!signal.aborted) {
+            repoCatalog = [FACTORY_WIDE_REPO, ...new Set(names)];
+          }
+        }),
+      fetch('/api/settings/skills', { signal })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const body = await res.json() as { items?: Array<{ name?: string }> };
+          const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
+          if (!signal.aborted) skillCatalog = [...new Set(names)];
+        }),
+      fetch('/api/settings/mcp-servers', { signal })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const body = await res.json() as { items?: Array<{ name?: string }> };
+          const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
+          if (!signal.aborted) mcpCatalog = [...new Set(names)];
+        }),
+      fetch('/api/copilot/accounts', { signal })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const accounts = await res.json() as Partial<ApiDto<'copilotAccounts'>>;
+          const items = Array.isArray(accounts.items) ? accounts.items : [];
+          const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
+          if (!account || account.state === 'needs_auth' || signal.aborted) return;
+          const catalog = await readCopilotCatalog(account.id, signal);
+          if (!signal.aborted && Array.isArray(catalog.models)) {
+            const ids = catalog.models.filter((m) => m.policy !== 'disabled').map((m) => m.id);
+            modelCatalog = [...new Set(ids)];
+            if (!newModel && modelCatalog[0]) newModel = modelCatalog[0];
+          }
+        }),
+    ]).finally(() => {
+      if (!signal.aborted) catalogsLoaded = true;
+    });
     return () => controller.abort();
   });
 </script>
@@ -477,7 +457,9 @@
 <div class="jobs-page">
   <PageHeader
     title={pageTitles.jobs}
-    context={`${activeCount} active · ${pausedCount} paused${decisionCount > 0 ? ` · ${decisionCount} awaiting publish` : ''} · Sample preview`}
+    context={jobs.length === 0
+      ? 'Factory-wide scheduled Copilot sessions'
+      : `${activeCount} active · ${pausedCount} paused${decisionCount > 0 ? ` · ${decisionCount} awaiting publish` : ''}`}
   >
     {#snippet actions()}
       <button type="button" class="primary" data-primary-action onclick={openNewJobForm}>
@@ -545,7 +527,6 @@
             <div class="empty-actions">
               <button type="button" class="primary" onclick={() => { railMode = 'templates'; }}>Browse starter templates</button>
               <button type="button" onclick={openNewJobForm}>Create blank job</button>
-              <button type="button" class="quiet-action" onclick={restoreSampleJobs}>Load sample jobs</button>
             </div>
           </div>
         {:else if filteredJobs.length === 0}
@@ -575,7 +556,7 @@
                   </div>
                   <div class="row-meta">
                     <span>{describeCron(job.cron).text}</span>
-                    <span>{runtimeLabels[job.runtime]} · {job.model}</span>
+                    <span>{runtimeLabels[job.runtime]}{job.model ? ` · ${job.model}` : ''}</span>
                   </div>
                   <div class="row-meta">
                     <span><span class="mono">v{job.versions.at(-1)?.version ?? 1}</span> · {outputPolicyLabels[job.outputPolicy]}</span>
@@ -595,7 +576,7 @@
 
         <div class="register-foot" data-numeric>
           <span>{activeCount} active · {pausedCount} paused</span>
-          <span>{totalMeasuredCredits} credits measured</span>
+          <span>{totalMeasuredCredits > 0 ? `${totalMeasuredCredits} credits measured` : 'No measured runs'}</span>
         </div>
       {:else}
         <div class="template-intro">
@@ -619,7 +600,7 @@
                 <p class="template-desc muted">{template.description}</p>
                 <div class="row-meta">
                   <span>{describeCron(template.cron).text}</span>
-                  <span>{runtimeLabels[template.runtime]} · {template.model}</span>
+                  <span>{runtimeLabels[template.runtime]}</span>
                 </div>
               </button>
             </li>
@@ -650,18 +631,14 @@
           </div>
           <div class="meta-cell">
             <span class="meta-label">Model &amp; effort</span>
-            <strong>{selectedTemplate.model}</strong>
+            <strong>{modelCatalog[0] ?? 'Selected on job'}</strong>
             <span class="muted">Reasoning: {selectedTemplate.reasoningEffort}</span>
           </div>
           <div class="meta-cell">
             <span class="meta-label">Runtime &amp; loadout</span>
             <strong>{runtimeLabels[selectedTemplate.runtime]}</strong>
             <span class="muted">
-              {#if selectedTemplate.runtime === 'byoc'}
-                {selectedTemplate.skills.length} skill · {selectedTemplate.mcpServers.length} MCP
-              {:else}
-                No skills or MCP (BYOC only)
-              {/if}
+              {selectedTemplate.runtime === 'byoc' ? 'Attach factory skills & MCP on job' : 'No skills or MCP (BYOC only)'}
             </span>
           </div>
           <div class="meta-cell">
@@ -731,13 +708,20 @@
               <div class="field">
                 <label for={`${uid}-new-model`}>Model &amp; reasoning effort</label>
                 <div class="field-pair">
-                  <select id={`${uid}-new-model`} bind:value={newModel}>
-                    {#each modelCatalog as model (model)}<option value={model}>{model}</option>{/each}
+                  <select id={`${uid}-new-model`} bind:value={newModel} disabled={modelCatalog.length === 0}>
+                    {#if modelCatalog.length === 0}
+                      <option value="">{catalogsLoaded ? 'No Copilot models loaded' : 'Loading models…'}</option>
+                    {:else}
+                      {#each modelCatalog as model (model)}<option value={model}>{model}</option>{/each}
+                    {/if}
                   </select>
                   <select aria-label="New job reasoning effort" bind:value={newEffort}>
                     {#each efforts as effort (effort)}<option value={effort}>{effort}</option>{/each}
                   </select>
                 </div>
+                {#if catalogsLoaded && modelCatalog.length === 0}
+                  <p class="field-hint">Link a Copilot account in <a href="/settings/copilot">Settings</a> to choose a model.</p>
+                {/if}
               </div>
               <div class="field">
                 <span class="field-label">Runtime</span>
@@ -793,7 +777,7 @@
             <p class="muted">{selectedJob.description}</p>
           </div>
           <div class="head-actions">
-            <button type="button" onclick={runNow}>Run now</button>
+            <button type="button" disabled title="Scheduled job execution backend is not connected yet">Run now</button>
             <button type="button" onclick={togglePause}>{selectedJob.status === 'active' ? 'Pause' : 'Resume'}</button>
             {#if confirmingDelete}
               <button type="button" class="confirm-delete" onclick={deleteSelectedJob}>Confirm delete</button>
@@ -874,7 +858,7 @@
             {/if}
           {:else}
             <div class="run-summary-bar">
-              <span>No executions recorded yet. Click <strong>Run now</strong> to test these instructions immediately, or wait for the next scheduled fire.</span>
+              <span>No executions recorded yet. Recent runs, credits, and staged outputs will appear here once the job scheduler backend runs this job.</span>
             </div>
           {/if}
         </div>
@@ -922,9 +906,17 @@
                   <label for={`${uid}-model`}>Model &amp; reasoning effort</label>
                   <span class="muted">Copilot model</span>
                 </div>
-                <select id={`${uid}-model`} bind:value={draftContract.model}>
-                  {#each modelCatalog as model (model)}<option value={model}>{model}</option>{/each}
+                <select id={`${uid}-model`} bind:value={draftContract.model} disabled={modelOptions.length === 0}>
+                  {#if modelOptions.length === 0}
+                    <option value="">{catalogsLoaded ? 'No Copilot models loaded' : 'Loading models…'}</option>
+                  {:else}
+                    {#if !draftContract.model}<option value="">Select a model…</option>{/if}
+                    {#each modelOptions as model (model)}<option value={model}>{model}</option>{/each}
+                  {/if}
                 </select>
+                {#if catalogsLoaded && modelOptions.length === 0}
+                  <p class="field-hint">Link a Copilot account in <a href="/settings/copilot">Settings</a> to load models.</p>
+                {/if}
                 <div class="segmented" role="group" aria-label="Reasoning effort">
                   {#each efforts as effort (effort)}
                     <button
@@ -957,37 +949,45 @@
                 {#if draftContract.runtime === 'byoc'}
                   <div class="loadout-group">
                     <span class="muted sub-label">Skills</span>
-                    <div class="chip-grid">
-                      {#each skillCatalog as skill (skill)}
-                        {@const attached = draftContract.skills.includes(skill)}
-                        <button
-                          type="button"
-                          class="toggle-chip mono"
-                          class:on={attached}
-                          aria-pressed={attached}
-                          onclick={() => toggleLoadoutItem('skills', skill)}
-                        >
-                          {skill}
-                        </button>
-                      {/each}
-                    </div>
+                    {#if skillOptions.length > 0}
+                      <div class="chip-grid">
+                        {#each skillOptions as skill (skill)}
+                          {@const attached = draftContract.skills.includes(skill)}
+                          <button
+                            type="button"
+                            class="toggle-chip mono"
+                            class:on={attached}
+                            aria-pressed={attached}
+                            onclick={() => toggleLoadoutItem('skills', skill)}
+                          >
+                            {skill}
+                          </button>
+                        {/each}
+                      </div>
+                    {:else}
+                      <p class="field-hint">No skills in this factory yet. Add skills in <a href="/settings/skills">Skills</a>.</p>
+                    {/if}
                   </div>
                   <div class="loadout-group">
                     <span class="muted sub-label">MCP servers</span>
-                    <div class="chip-grid">
-                      {#each mcpCatalog as server (server)}
-                        {@const attached = draftContract.mcpServers.includes(server)}
-                        <button
-                          type="button"
-                          class="toggle-chip mono"
-                          class:on={attached}
-                          aria-pressed={attached}
-                          onclick={() => toggleLoadoutItem('mcpServers', server)}
-                        >
-                          {server}
-                        </button>
-                      {/each}
-                    </div>
+                    {#if mcpOptions.length > 0}
+                      <div class="chip-grid">
+                        {#each mcpOptions as server (server)}
+                          {@const attached = draftContract.mcpServers.includes(server)}
+                          <button
+                            type="button"
+                            class="toggle-chip mono"
+                            class:on={attached}
+                            aria-pressed={attached}
+                            onclick={() => toggleLoadoutItem('mcpServers', server)}
+                          >
+                            {server}
+                          </button>
+                        {/each}
+                      </div>
+                    {:else}
+                      <p class="field-hint">No MCP servers configured yet. Add servers in <a href="/settings/mcp-servers">MCP servers</a>.</p>
+                    {/if}
                   </div>
                 {:else}
                   <p class="field-hint">Skills and MCP tools attach to BYOC Runner sessions only. Switch runtime to BYOC to attach loadouts.</p>
@@ -1001,7 +1001,7 @@
                 </div>
                 <div class="field-pair">
                   <select id={`${uid}-repo`} bind:value={draftContract.targetRepo}>
-                    {#each repoCatalog as repo (repo)}<option value={repo}>{repo}</option>{/each}
+                    {#each repoOptions as repo (repo)}<option value={repo}>{repo}</option>{/each}
                   </select>
                   <input aria-label="Target branch" class="mono-input" type="text" bind:value={draftContract.targetBranch} />
                 </div>
@@ -1765,6 +1765,9 @@
     .health-bars { grid-template-columns: repeat(5, minmax(0, 1fr)); }
     .run-tile { flex-direction: row; justify-content: space-between; padding: var(--space-1) var(--space-2); min-height: var(--control); }
     .field-pair { grid-template-columns: minmax(0, 1fr) 96px; }
+    .studio-tabs { gap: 2px; padding-inline: var(--space-2); }
+    .studio-tab { padding: var(--space-2) var(--space-1); }
+    .expand-btn { padding: 0 var(--space-1); }
   }
   @media (max-width: 960px) {
     .dual-body, .create-body { grid-template-columns: minmax(0, 1fr); }

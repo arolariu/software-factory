@@ -62,11 +62,8 @@ export interface JobTemplate {
   description: string;
   cron: string;
   timezone: string;
-  model: string;
   reasoningEffort: ReasoningEffort;
   runtime: JobRuntime;
-  skills: string[];
-  mcpServers: string[];
   outputPolicy: OutputPolicy;
   instructions: string;
 }
@@ -93,33 +90,7 @@ export const availableTimezones: readonly string[] = [
   'America/Los_Angeles',
 ];
 
-export const defaultModels: readonly string[] = [
-  'claude-sonnet-4.6',
-  'claude-haiku-4.5',
-  'claude-opus-4.6',
-  'gpt-5.4',
-];
-
-export const defaultSkillsCatalog: readonly string[] = [
-  'ci-triage',
-  'dependency-audit',
-  'adr-review',
-  'release-notes',
-  'branch-hygiene',
-];
-
-export const defaultMcpCatalog: readonly string[] = [
-  'github-mcp',
-  'azure-devops-mcp',
-  'playwright-mcp',
-];
-
-export const defaultRepoCatalog: readonly string[] = [
-  'Factory-wide (all repositories)',
-  'arolariu/software-factory',
-  'arolariu/payments-api',
-  'arolariu/design-tokens',
-];
+export const FACTORY_WIDE_REPO = 'Factory-wide (all repositories)';
 
 export const runtimeLabels: Record<JobRuntime, string> = {
   byoc: 'BYOC Runner',
@@ -138,27 +109,24 @@ export const starterTemplates: readonly JobTemplate[] = [
     id: 'tpl-ci-triage',
     name: 'Nightly CI Failure Triage',
     slug: 'nightly-ci-triage',
-    description: 'Cluster failed main-branch workflows from the past 24 hours, skip known flakes, and stage deduplicated draft issues.',
+    description: 'Cluster failed default-branch workflows from the past 24 hours, skip known flakes, and stage deduplicated draft issues.',
     cron: '30 7 * * 1-5',
     timezone: 'UTC',
-    model: 'claude-sonnet-4.6',
     reasoningEffort: 'medium',
     runtime: 'byoc',
-    skills: ['ci-triage'],
-    mcpServers: ['github-mcp'],
     outputPolicy: 'draft_issues',
     instructions: `# Nightly CI Failure Triage
 
-1. Inspect failed GitHub Actions workflows on the target branch over the last 24 hours.
-2. Cluster failures by test suite and error signature; skip flaky tests already linked to an open \`flaky-ci\` issue.
+1. Inspect failed CI workflows on the target branch over the last 24 hours.
+2. Cluster failures by test suite and error signature; skip flaky tests already linked to an open issue.
 3. For each new failure cluster, stage one **Draft work item** containing:
-   - Exact reproduction command (\`npm test -- <file>\`)
+   - Exact reproduction command
    - First failing commit SHA and short diff summary
-   - Suggested owner module from \`AGENTS.md\`
+   - Affected files and owner module
 
 ## Guardrails
-- Never push branches, open PRs, or post comments on GitHub directly.
-- If runner credentials or GitHub rate limits fail, stop cleanly and record partial coverage.`,
+- Never push branches, open PRs, or post comments directly.
+- If runner credentials or platform rate limits fail, stop cleanly and record partial coverage.`,
   },
   {
     id: 'tpl-dep-audit',
@@ -167,17 +135,14 @@ export const starterTemplates: readonly JobTemplate[] = [
     description: 'Check lockfiles and pinned toolchains for advisories; prepare a single scoped draft PR only when tests stay green.',
     cron: '0 9 * * 1',
     timezone: 'UTC',
-    model: 'gpt-5.4',
     reasoningEffort: 'high',
     runtime: 'byoc',
-    skills: ['dependency-audit'],
-    mcpServers: ['github-mcp'],
     outputPolicy: 'draft_pr',
     instructions: `# Weekly Dependency & CVE Audit
 
-1. Audit \`package-lock.json\` and \`Cargo.lock\` for high or critical advisories.
-2. Preserve exact pinned version rules from ADR 0024; never introduce semver ranges.
-3. Run \`npm run check\` and targeted tests for any touched package.
+1. Audit repository lockfiles for high or critical security advisories.
+2. Keep dependency versions exact and consistent with repository policy.
+3. Run type-checking and targeted tests for any touched package.
 4. Stage a single **Draft PR** only when checks pass; otherwise write a findings report.`,
   },
   {
@@ -187,259 +152,62 @@ export const starterTemplates: readonly JobTemplate[] = [
     description: 'Summarize open pull requests waiting on review, held CI checks, and 7-day credit burn across connected repositories.',
     cron: '0 8 * * *',
     timezone: 'UTC',
-    model: 'claude-haiku-4.5',
     reasoningEffort: 'low',
     runtime: 'factory_managed',
-    skills: [],
-    mcpServers: [],
     outputPolicy: 'report_only',
     instructions: `# Daily PR & Review Digest
 
 1. List open pull requests across connected repositories sorted by age and review wait time.
-2. Flag PRs with failing checks, merge conflicts, or unanswered Copilot review questions.
-3. Include a 3-line summary of yesterday's credit usage and stalled work.
+2. Flag PRs with failing checks, merge conflicts, or unanswered review questions.
+3. Include a concise summary of recent credit usage and stalled work.
 4. Produce a report only — take no write actions on any platform.`,
   },
   {
     id: 'tpl-docs-drift',
     name: 'Docs & ADR Drift Check',
     slug: 'docs-drift-check',
-    description: 'Compare merged PRs from the last 7 days against GLOSSARY.md, AGENTS.md, and architecture diagrams to catch stale docs.',
+    description: 'Compare recently merged PRs against repository documentation and architecture notes to catch stale docs.',
     cron: '0 14 * * 3',
     timezone: 'UTC',
-    model: 'claude-sonnet-4.6',
     reasoningEffort: 'medium',
     runtime: 'byoc',
-    skills: ['adr-review'],
-    mcpServers: ['github-mcp'],
     outputPolicy: 'draft_issues',
     instructions: `# Docs & ADR Drift Check
 
-1. Inspect commits merged to \`main\` in the last 7 days.
-2. Flag new modules, routes, or terminology missing from \`GLOSSARY.md\` or \`docs/architecture/README.md\`.
+1. Inspect commits merged to the target branch in the last 7 days.
+2. Flag new modules, routes, or terminology missing from repository docs or ADRs.
 3. Stage draft work items grouped by document with exact file paths and line references.`,
   },
   {
     id: 'tpl-branch-hygiene',
     name: 'Stale Branch & Issue Hygiene',
     slug: 'stale-branch-sweep',
-    description: 'Identify merged branches older than 30 days and draft-ready issues that have been idle for two sprints.',
+    description: 'Identify merged branches older than 30 days and open issues that have been idle across multiple sprints.',
     cron: '0 16 * * 5',
     timezone: 'UTC',
-    model: 'claude-sonnet-4.6',
     reasoningEffort: 'low',
     runtime: 'byoc',
-    skills: ['branch-hygiene'],
-    mcpServers: ['github-mcp'],
     outputPolicy: 'report_only',
     instructions: `# Stale Branch & Issue Hygiene
 
-1. List branches merged into \`main\` more than 30 days ago with no open pull request.
-2. List open issues with no activity in the last 28 days and summarize whether they are superseded.
+1. List branches merged into the target branch more than 30 days ago with no open pull request.
+2. List open issues with no recent activity and summarize whether they are superseded.
 3. Produce a cleanup checklist report only; never delete branches or close issues automatically.`,
   },
 ];
 
-export const JOBS_STORAGE_KEY = 'factory.jobs.prototype.v1';
-
-export function createInitialJobs(): ScheduledJob[] {
-  return [
-    {
-      id: 'job-ci-triage',
-      name: 'nightly-ci-triage',
-      description: 'Inspect nightly main CI failures and stage deduplicated draft issues.',
-      status: 'active',
-      cron: '30 7 * * 1-5',
-      timezone: 'UTC',
-      targetRepo: 'arolariu/software-factory',
-      targetBranch: 'main',
-      model: 'claude-sonnet-4.6',
-      reasoningEffort: 'medium',
-      runtime: 'byoc',
-      skills: ['ci-triage'],
-      mcpServers: ['github-mcp'],
-      outputPolicy: 'draft_issues',
-      versions: [
-        {
-          version: 1,
-          savedAt: '2026-11-24T11:22:00Z',
-          note: 'Created from Nightly CI Failure Triage template',
-          body: `# Nightly CI Failure Triage\n\n1. Inspect failed GitHub Actions workflows on \`arolariu/software-factory\` (\`main\`) over the last 24h.\n2. Group failures by test file and skip flaky tests.\n3. Produce a summary report.`,
-        },
-        {
-          version: 2,
-          savedAt: '2026-11-29T18:05:00Z',
-          note: 'Switched output policy to staged Draft work items',
-          body: `# Nightly CI Failure Triage\n\n1. Inspect failed GitHub Actions workflows on \`arolariu/software-factory\` (\`main\`) over the last 24h.\n2. Cluster failures by test file and error signature; skip flaky tests.\n3. For each new failure cluster, stage a **Draft work item** with exact repro command.`,
-        },
-        {
-          version: 3,
-          savedAt: '2026-12-03T09:40:00Z',
-          note: 'Added first failing commit SHA and guardrails',
-          body: `# Nightly CI Failure Triage\n\n1. Inspect failed GitHub Actions workflows on \`arolariu/software-factory\` (\`main\`) over the last 24h.\n2. Cluster failures by test suite and error signature; skip any test marked flaky.\n3. For each new failure cluster, stage a **Draft work item** with:\n   - Exact repro command (\`npm test -- <file>\`)\n   - First failing commit SHA and diff summary\n\n## Guardrails\n- Never push branches, open PRs, or post comments directly.`,
-        },
-        {
-          version: 4,
-          savedAt: '2026-12-08T14:12:00Z',
-          note: 'Tightened flake dedup and required AGENTS.md owner module',
-          body: `# Nightly CI Failure Triage\n\n1. Inspect failed GitHub Actions workflows on \`arolariu/software-factory\` (\`main\`) over the last 24h.\n2. Cluster failures by test suite and error signature; skip flaky tests linked to an open \`flaky-ci\` issue.\n3. For each new failure cluster, stage a **Draft work item** with:\n   - Exact repro command (\`npm test -- <file>\`)\n   - First failing commit SHA and diff summary\n   - Suggested owner module from \`AGENTS.md\`\n\n## Guardrails\n- Never push branches, open PRs, or post comments directly.\n- Record partial coverage if runner or API limits fail.`,
-        },
-      ],
-      executions: [
-        { number: 5, startedAt: '2026-11-26T07:30:00Z', durationSec: 74, credits: 1.1, version: 1, outcome: 'succeeded', summary: 'All 12 main workflows green. No drafts staged.' },
-        { number: 6, startedAt: '2026-11-27T07:30:00Z', durationSec: 91, credits: 1.4, version: 1, outcome: 'succeeded', summary: '1 known flake skipped (#41). No new issues.' },
-        { number: 7, startedAt: '2026-11-28T07:30:00Z', durationSec: 86, credits: 1.3, version: 2, outcome: 'succeeded', summary: 'Staged 1 draft issue (published by owner).' },
-        { number: 8, startedAt: '2026-12-01T07:30:00Z', durationSec: 19, credits: 0, version: 2, outcome: 'failed', summary: 'BYOC runner win-dev-01 was offline at scheduled fire.', errorDetail: 'Runner heartbeat missed for 14m; no session started and 0 credits billed.' },
-        { number: 9, startedAt: '2026-12-02T07:30:00Z', durationSec: 98, credits: 1.5, version: 2, outcome: 'succeeded', summary: 'All workflows green after runner reconnect.' },
-        { number: 10, startedAt: '2026-12-03T07:30:00Z', durationSec: 81, credits: 1.2, version: 3, outcome: 'succeeded', summary: 'All 14 workflows green. No drafts staged.' },
-        { number: 11, startedAt: '2026-12-04T07:30:00Z', durationSec: 118, credits: 1.9, version: 3, outcome: 'succeeded', summary: 'Staged 1 draft issue for SQLite busy-timeout test (published).' },
-        { number: 12, startedAt: '2026-12-05T07:30:00Z', durationSec: 79, credits: 1.2, version: 3, outcome: 'succeeded', summary: 'All workflows green.' },
-        { number: 13, startedAt: '2026-12-08T07:30:00Z', durationSec: 92, credits: 1.4, version: 4, outcome: 'succeeded', summary: '2 flakes deduplicated against #58; no new root causes.' },
-        {
-          number: 14,
-          startedAt: '2026-12-09T07:30:00Z',
-          durationSec: 108,
-          credits: 1.6,
-          version: 4,
-          outcome: 'needs_decision',
-          summary: 'Staged 2 draft work items from Playwright timeout clusters on main.',
-          drafts: [
-            {
-              id: 'draft-14-a',
-              kind: 'issue',
-              title: 'Playwright AppShell.e2e times out waiting for scope picker after 30s',
-              summary: 'Failed in 3 of last 5 main builds after commit 9a1f20c. Repro: npx playwright test src/web/AppShell.e2e.test.ts. Owner module: src/web/shell.',
-              repository: 'arolariu/software-factory',
-              status: 'pending',
-            },
-            {
-              id: 'draft-14-b',
-              kind: 'issue',
-              title: 'BYOC heartbeat mock leaks timer across vitest worker reuse',
-              summary: 'Observed twice on Windows runner after commit 4e8b11d. Repro: npx vitest run src/server/runs/scheduler.test.ts. Owner module: src/server/runs.',
-              repository: 'arolariu/software-factory',
-              status: 'pending',
-            },
-          ],
-        },
-      ],
-    },
-    {
-      id: 'job-pr-digest',
-      name: 'daily-pr-digest',
-      description: 'Cross-repository digest of open PRs waiting on review, held CI, and daily credit burn.',
-      status: 'active',
-      cron: '0 8 * * *',
-      timezone: 'UTC',
-      targetRepo: 'Factory-wide (all repositories)',
-      targetBranch: 'main',
-      model: 'claude-haiku-4.5',
-      reasoningEffort: 'low',
-      runtime: 'factory_managed',
-      skills: [],
-      mcpServers: [],
-      outputPolicy: 'report_only',
-      versions: [
-        { version: 1, savedAt: '2026-11-20T08:15:00Z', note: 'Initial digest prompt', body: starterTemplates[2]!.instructions },
-        { version: 2, savedAt: '2026-12-01T10:00:00Z', note: 'Added credit burn summary line', body: `${starterTemplates[2]!.instructions}\n5. Highlight any single run over 5 credits.` },
-        { version: 3, savedAt: '2026-12-06T09:12:00Z', note: 'Grouped PRs by repository', body: `${starterTemplates[2]!.instructions}\n5. Group pull requests by repository and highlight runs over 5 credits.` },
-      ],
-      executions: [
-        { number: 12, startedAt: '2026-12-04T08:00:00Z', durationSec: 38, credits: 0.4, version: 2, outcome: 'succeeded', summary: '3 open PRs summarized across 3 repos; 0 held checks.' },
-        { number: 13, startedAt: '2026-12-05T08:00:00Z', durationSec: 41, credits: 0.4, version: 2, outcome: 'succeeded', summary: '4 open PRs summarized; 1 waiting on reviewer.' },
-        { number: 14, startedAt: '2026-12-06T08:00:00Z', durationSec: 36, credits: 0.3, version: 3, outcome: 'succeeded', summary: '2 open PRs summarized; 14.2 credits spent in last 7d.' },
-        { number: 15, startedAt: '2026-12-07T08:00:00Z', durationSec: 39, credits: 0.4, version: 3, outcome: 'succeeded', summary: '2 open PRs summarized; all checks passing.' },
-        { number: 16, startedAt: '2026-12-08T08:00:00Z', durationSec: 44, credits: 0.5, version: 3, outcome: 'succeeded', summary: '5 open PRs summarized; 1 conflict flagged.' },
-        { number: 17, startedAt: '2026-12-09T08:00:00Z', durationSec: 42, credits: null, version: 3, outcome: 'running', summary: 'Reading open pull requests across 3 connected repositories…' },
-      ],
-    },
-    {
-      id: 'job-dep-audit',
-      name: 'weekly-dep-audit',
-      description: 'Weekly lockfile CVE scan with pinned-version compliance checks.',
-      status: 'active',
-      cron: '0 9 * * 1',
-      timezone: 'UTC',
-      targetRepo: 'arolariu/software-factory',
-      targetBranch: 'main',
-      model: 'gpt-5.4',
-      reasoningEffort: 'high',
-      runtime: 'byoc',
-      skills: ['dependency-audit'],
-      mcpServers: ['github-mcp'],
-      outputPolicy: 'draft_pr',
-      versions: [
-        { version: 1, savedAt: '2026-11-18T11:00:00Z', note: 'Created from Weekly Dependency Audit template', body: starterTemplates[1]!.instructions },
-        { version: 2, savedAt: '2026-12-02T15:30:00Z', note: 'Added Cargo.lock verification', body: `${starterTemplates[1]!.instructions}\n5. Verify \`cargo test --locked\` in \`src-byoc\` before staging any PR.` },
-      ],
-      executions: [
-        { number: 1, startedAt: '2026-11-18T09:00:00Z', durationSec: 164, credits: 2.9, version: 1, outcome: 'succeeded', summary: '0 high/critical CVEs found.' },
-        { number: 2, startedAt: '2026-11-25T09:00:00Z', durationSec: 182, credits: 3.3, version: 1, outcome: 'succeeded', summary: '1 moderate advisory noted in report; no PR required.' },
-        { number: 3, startedAt: '2026-12-02T09:00:00Z', durationSec: 171, credits: 3.1, version: 2, outcome: 'succeeded', summary: 'All npm and Cargo pins verified clean.' },
-        { number: 4, startedAt: '2026-12-09T09:00:00Z', durationSec: 168, credits: 3.0, version: 2, outcome: 'succeeded', summary: 'Clean audit across 412 npm and 84 Cargo crates.' },
-      ],
-    },
-    {
-      id: 'job-docs-drift',
-      name: 'docs-drift-check',
-      description: 'Verify GLOSSARY.md and architecture docs stay aligned after main merges.',
-      status: 'active',
-      cron: '0 14 * * 3',
-      timezone: 'UTC',
-      targetRepo: 'arolariu/software-factory',
-      targetBranch: 'main',
-      model: 'claude-sonnet-4.6',
-      reasoningEffort: 'medium',
-      runtime: 'byoc',
-      skills: ['adr-review'],
-      mcpServers: ['github-mcp'],
-      outputPolicy: 'draft_issues',
-      versions: [
-        { version: 1, savedAt: '2026-11-21T14:00:00Z', note: 'Initial docs drift check', body: starterTemplates[3]!.instructions },
-        { version: 2, savedAt: '2026-12-01T16:20:00Z', note: 'Include Mermaid diagram checks', body: `${starterTemplates[3]!.instructions}\n4. Verify Mermaid diagrams under \`docs/architecture/diagrams/\` match current module names.` },
-      ],
-      executions: [
-        { number: 1, startedAt: '2026-11-19T14:00:00Z', durationSec: 88, credits: 1.3, version: 1, outcome: 'succeeded', summary: 'No drift detected across 9 merged PRs.' },
-        { number: 2, startedAt: '2026-11-26T14:00:00Z', durationSec: 94, credits: 1.4, version: 1, outcome: 'succeeded', summary: '1 glossary addition drafted and published.' },
-        { number: 3, startedAt: '2026-12-03T14:00:00Z', durationSec: 11, credits: 0, version: 2, outcome: 'failed', summary: 'BYOC runner win-dev-01 was offline.', errorDetail: 'Could not open iroh channel to paired runner win-dev-01. Reconnect runner or switch runtime.' },
-      ],
-    },
-    {
-      id: 'job-stale-branches',
-      name: 'stale-branch-sweep',
-      description: 'Weekly checklist of merged branches older than 30 days.',
-      status: 'paused',
-      cron: '0 16 * * 5',
-      timezone: 'UTC',
-      targetRepo: 'arolariu/payments-api',
-      targetBranch: 'main',
-      model: 'claude-sonnet-4.6',
-      reasoningEffort: 'low',
-      runtime: 'byoc',
-      skills: ['branch-hygiene'],
-      mcpServers: ['github-mcp'],
-      outputPolicy: 'report_only',
-      versions: [
-        { version: 1, savedAt: '2026-11-15T10:10:00Z', note: 'Created from Stale Branch Hygiene template', body: starterTemplates[4]!.instructions },
-      ],
-      executions: [
-        { number: 1, startedAt: '2026-11-21T16:00:00Z', durationSec: 34, credits: 0.4, version: 1, outcome: 'succeeded', summary: 'Found 6 merged branches older than 30 days.' },
-        { number: 2, startedAt: '2026-11-28T16:00:00Z', durationSec: 31, credits: 0.4, version: 1, outcome: 'succeeded', summary: 'Found 2 remaining stale branches.' },
-      ],
-    },
-  ];
-}
+export const JOBS_STORAGE_KEY = 'factory.jobs.v1';
 
 export function loadJobsState(): ScheduledJob[] {
   try {
     const raw = localStorage.getItem(JOBS_STORAGE_KEY);
-    if (!raw) return createInitialJobs();
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (Array.isArray(parsed)) return parsed as ScheduledJob[];
   } catch {
-    // Fall back to seeded state when storage is unavailable.
+    // Return empty state when storage is unavailable or corrupted.
   }
-  return createInitialJobs();
+  return [];
 }
 
 export function saveJobsState(jobs: readonly ScheduledJob[]): void {
@@ -599,7 +367,8 @@ export function formatDuration(seconds: number): string {
 export function createJobFromTemplate(
   template: JobTemplate,
   existingNames: readonly string[],
-  defaultRepo = 'arolariu/software-factory',
+  defaultRepo = FACTORY_WIDE_REPO,
+  defaultModel = '',
 ): ScheduledJob {
   const taken = new Set(existingNames.map((n) => n.toLowerCase()));
   let slug = template.slug;
@@ -616,13 +385,13 @@ export function createJobFromTemplate(
     status: 'active',
     cron: template.cron,
     timezone: template.timezone,
-    targetRepo: template.runtime === 'factory_managed' ? 'Factory-wide (all repositories)' : defaultRepo,
+    targetRepo: template.runtime === 'factory_managed' ? FACTORY_WIDE_REPO : defaultRepo,
     targetBranch: 'main',
-    model: template.model,
+    model: defaultModel,
     reasoningEffort: template.reasoningEffort,
     runtime: template.runtime,
-    skills: [...template.skills],
-    mcpServers: [...template.mcpServers],
+    skills: [],
+    mcpServers: [],
     outputPolicy: template.outputPolicy,
     versions: [{
       version: 1,

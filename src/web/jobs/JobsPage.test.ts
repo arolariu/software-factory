@@ -2,11 +2,94 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import JobsPage from './JobsPage.svelte';
-import { JOBS_STORAGE_KEY } from './jobs-model.js';
+import { FACTORY_WIDE_REPO, JOBS_STORAGE_KEY, type ScheduledJob } from './jobs-model.js';
 import '../portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
+
+function seedStoredJobs(): ScheduledJob[] {
+  return [
+    {
+      id: 'job-ci',
+      name: 'ci-triage',
+      description: 'Inspect CI failures and stage draft issues.',
+      status: 'active',
+      cron: '30 7 * * 1-5',
+      timezone: 'UTC',
+      targetRepo: 'org/repo-a',
+      targetBranch: 'main',
+      model: 'claude-sonnet-4.6',
+      reasoningEffort: 'medium',
+      runtime: 'byoc',
+      skills: ['ci-triage'],
+      mcpServers: ['github-mcp'],
+      outputPolicy: 'draft_issues',
+      versions: [
+        { version: 1, savedAt: '2026-12-01T07:00:00Z', note: 'Initial', body: '# Triage\n\nCheck workflows.' },
+        { version: 2, savedAt: '2026-12-08T07:00:00Z', note: 'Added repro', body: '# Triage\n\nCheck workflows.\nInclude repro command.' },
+      ],
+      executions: [
+        { number: 1, startedAt: '2026-12-08T07:30:00Z', durationSec: 18, credits: 0, version: 1, outcome: 'failed', summary: 'Runner offline.', errorDetail: 'Runner heartbeat missed.' },
+        {
+          number: 2,
+          startedAt: '2026-12-09T07:30:00Z',
+          durationSec: 94,
+          credits: 1.5,
+          version: 2,
+          outcome: 'needs_decision',
+          summary: 'Staged 2 draft work items.',
+          drafts: [
+            { id: 'd1', kind: 'issue', title: 'Timeout in e2e suite', summary: 'Fails on main.', repository: 'org/repo-a', status: 'pending' },
+            { id: 'd2', kind: 'issue', title: 'Timer leak in worker', summary: 'Observed twice.', repository: 'org/repo-a', status: 'pending' },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'job-digest',
+      name: 'pr-digest',
+      description: 'Daily open PR digest.',
+      status: 'paused',
+      cron: '0 8 * * *',
+      timezone: 'UTC',
+      targetRepo: FACTORY_WIDE_REPO,
+      targetBranch: 'main',
+      model: 'claude-haiku-4.5',
+      reasoningEffort: 'low',
+      runtime: 'factory_managed',
+      skills: [],
+      mcpServers: [],
+      outputPolicy: 'report_only',
+      versions: [{ version: 1, savedAt: '2026-12-05T08:00:00Z', note: 'Initial', body: '# Digest' }],
+      executions: [],
+    },
+  ];
+}
+
+function stubLiveApis() {
+  vi.stubGlobal('fetch', vi.fn((url: string | URL) => {
+    const href = String(url);
+    if (href.includes('/api/connections')) return Promise.resolve(new Response(JSON.stringify({ items: [{ name: 'org/repo-a' }] }), { status: 200 }));
+    if (href.includes('/api/settings/skills')) return Promise.resolve(new Response(JSON.stringify({ items: [{ name: 'ci-triage' }, { name: 'dep-audit' }] }), { status: 200 }));
+    if (href.includes('/api/settings/mcp-servers')) return Promise.resolve(new Response(JSON.stringify({ items: [{ name: 'github-mcp' }, { name: 'playwright-mcp' }] }), { status: 200 }));
+    if (href.includes('/api/copilot/accounts') && !href.includes('/catalog')) {
+      return Promise.resolve(new Response(JSON.stringify({ defaultAccountId: 'acc-1', items: [{ id: 'acc-1', state: 'connected' }] }), { status: 200 }));
+    }
+    if (href.includes('/api/auth/csrf')) return Promise.resolve(new Response(JSON.stringify({ csrfToken: 'tok' }), { status: 200 }));
+    if (href.includes('/catalog')) {
+      return Promise.resolve(new Response(JSON.stringify({
+        models: [
+          { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', policy: 'enabled', reasoning: ['low', 'medium', 'high'], defaultReasoning: 'medium' },
+          { id: 'claude-haiku-4.5', name: 'Claude Haiku 4.5', policy: 'enabled', reasoning: ['low'], defaultReasoning: 'low' },
+        ],
+        quota: null,
+        credits: null,
+      }), { status: 200 }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200 }));
+  }));
+}
 
 beforeEach(async () => {
   localStorage.removeItem(JOBS_STORAGE_KEY);
@@ -24,27 +107,33 @@ afterEach(async () => {
   localStorage.removeItem(JOBS_STORAGE_KEY);
 });
 
-it('renders the master-detail Jobs workbench, switches runs, saves a contract and instruction version, and resolves staged drafts', async () => {
-  vi.stubGlobal('fetch', vi.fn((url: string | URL) => {
-    const href = String(url);
-    if (href.includes('/api/connections')) return Promise.resolve(new Response(JSON.stringify({ items: [{ name: 'arolariu/live-repo' }] }), { status: 200 }));
-    if (href.includes('/api/settings/skills')) return Promise.resolve(new Response(JSON.stringify({ items: [{ name: 'live-skill' }] }), { status: 200 }));
-    if (href.includes('/api/settings/mcp-servers')) return Promise.resolve(new Response(JSON.stringify({ items: [{ name: 'live-mcp' }] }), { status: 200 }));
-    return Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200 }));
-  }));
-
+it('starts empty with no mock jobs and guides the owner to templates or a new blank job', async () => {
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'Jobs', level: 1 })).toBeVisible();
-  await expect.element(page.getByRole('heading', { name: 'nightly-ci-triage', level: 2 })).toBeVisible();
+  await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
+  await expect.element(page.getByText('Select a scheduled job or start from a template')).toBeVisible();
 
-  // Clicking an earlier failed run block updates the selected run evidence bar and Output tab.
-  await page.getByRole('button', { name: /Execution #8/ }).click();
-  await expect.element(page.getByText(/win-dev-01 was offline/i)).toBeVisible();
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('button', { name: /Weekly Dependency & CVE Audit/ }).click();
+  await page.getByRole('button', { name: 'Use this template' }).click();
+  await expect.element(page.getByRole('heading', { name: 'weekly-dep-audit', level: 2 })).toBeVisible();
+  await expect.element(page.getByText(/No executions recorded yet/i)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Run now' })).toBeDisabled();
+});
+
+it('inspects stored executions, resolves staged drafts, and versions and diffs instructions', async () => {
+  stubLiveApis();
+  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(seedStoredJobs()));
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
+
+  await page.getByRole('button', { name: /Execution #1/ }).click();
+  await expect.element(page.getByText(/Runner offline/i)).toBeVisible();
   await page.getByRole('button', { name: 'Inspect output' }).click();
   await expect.element(page.getByText(/Runner heartbeat missed/i)).toBeVisible();
 
-  // Clicking back to run #14 lets the owner publish one draft and discard the second.
-  await page.getByRole('button', { name: /Execution #14/ }).click();
+  await page.getByRole('button', { name: /Execution #2/ }).click();
   await page.getByRole('button', { name: 'Review 2 drafts' }).click();
   await page.getByRole('button', { name: 'Publish to GitHub' }).first().click();
   await expect.element(page.getByText('Draft published to target repository.')).toBeVisible();
@@ -52,78 +141,65 @@ it('renders the master-detail Jobs workbench, switches runs, saves a contract an
   await expect.element(page.getByText('Draft discarded.')).toBeVisible();
   await page.getByRole('button', { name: 'Dismiss' }).click();
 
-  // Historical version preview, discard, save as v5, and diff version comparison.
-  await page.getByRole('tab', { name: /Instructions \(v4\)/ }).click();
+  await page.getByRole('tab', { name: /Instructions \(v2\)/ }).click();
+  await page.getByRole('button', { name: 'v1', exact: true }).click();
+  await expect.element(page.getByText(/Viewing historical version v1/i)).toBeVisible();
   await page.getByRole('button', { name: 'v2', exact: true }).click();
-  await expect.element(page.getByText(/Viewing historical version v2/i)).toBeVisible();
-  await page.getByRole('button', { name: 'v4', exact: true }).click();
   const editor = page.getByLabelText('Session instructions in Markdown');
-  await editor.fill('# Temporary edit');
+  await editor.fill('# Temp');
   await page.getByRole('button', { name: 'Discard' }).click();
-  await editor.fill('# Updated CI Triage\n\nCheck main workflows and stage drafts.');
+  await editor.fill('# Updated CI Triage\n\nCheck main workflows.');
   await page.getByLabelText('Version change note').fill('Trimmed prompt');
-  await page.getByRole('button', { name: 'Save as v5' }).click();
-  await expect.element(page.getByText('Saved nightly-ci-triage instructions as v5.')).toBeVisible();
+  await page.getByRole('button', { name: 'Save as v3' }).click();
+  await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
 
-  await page.getByRole('tab', { name: /Diff v4 → v5/ }).click();
+  await page.getByRole('tab', { name: /Diff v2 → v3/ }).click();
   await expect.element(page.getByRole('region', { name: 'Instruction line diff' })).toBeVisible();
   await page.getByLabelText('Compare against:').selectOptions('1');
-  await expect.element(page.getByRole('tab', { name: /Diff v1 → v5/ })).toBeVisible();
+  await expect.element(page.getByRole('tab', { name: /Diff v1 → v3/ })).toBeVisible();
 });
 
-it('edits live contract controls, toggles BYOC loadouts, runs now, pauses/resumes, expands studio, and filters jobs', async () => {
-  app = mount(JobsPage, { target });
-  await expect.element(page.getByRole('heading', { name: 'nightly-ci-triage', level: 2 })).toBeVisible();
+it('edits live contract controls from real catalogs, filters jobs, creates a blank job, and deletes with two-step confirmation', async () => {
+  stubLiveApis();
+  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(seedStoredJobs()));
 
-  // Schedule presets, invalid cron guard, effort, BYOC loadout toggle, revert, then save.
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'dep-audit', exact: true })).toBeVisible();
+
   await page.getByRole('button', { name: 'Daily 08:00' }).click();
   await page.getByRole('button', { name: 'High' }).click();
-  await page.getByRole('button', { name: 'dependency-audit', exact: true }).click();
+  await page.getByRole('button', { name: 'dep-audit', exact: true }).click();
   await page.getByRole('button', { name: 'playwright-mcp', exact: true }).click();
   await page.getByRole('button', { name: 'Draft PR', exact: true }).click();
   await page.getByRole('button', { name: 'Revert' }).click();
   await expect.element(page.getByText('Reverted unsaved contract changes.')).toBeVisible();
 
-  // Switch runtime to Factory (clears skills/MCP on save) and save contract.
   await page.getByRole('button', { name: 'Factory', exact: true }).click();
   await expect.element(page.getByText(/Skills and MCP tools attach to BYOC Runner sessions only/i)).toBeVisible();
   await page.getByRole('button', { name: 'Save contract' }).click();
-  await expect.element(page.getByText('Saved execution contract for nightly-ci-triage.')).toBeVisible();
+  await expect.element(page.getByText('Saved execution contract for ci-triage.')).toBeVisible();
 
-  // Expand studio and exit via Escape.
   await page.getByRole('button', { name: 'Expand' }).click();
   await expect.element(page.getByRole('button', { name: 'Show contract' })).toBeVisible();
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   await expect.element(page.getByRole('button', { name: 'Expand' })).toBeVisible();
 
-  // Pause & resume + Run now.
   await page.getByRole('button', { name: 'Pause' }).click();
-  await expect.element(page.getByText('Paused nightly-ci-triage.')).toBeVisible();
+  await expect.element(page.getByText('Paused ci-triage.')).toBeVisible();
   await page.getByRole('button', { name: 'Resume' }).click();
-  await expect.element(page.getByText('Resumed nightly-ci-triage.')).toBeVisible();
-  await page.getByRole('button', { name: 'Run now' }).click();
-  await expect.element(page.getByText(/Started manual execution #15/i)).toBeVisible();
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await expect.element(page.getByText('Resumed ci-triage.')).toBeVisible();
 
-  // Filter jobs by status and search, then clear empty filter state.
+  // Filter jobs and clear empty filter state
   await page.getByLabelText('Status filter').selectOptions('paused');
-  await page.getByLabelText('Status filter').selectOptions('failed');
   await page.getByLabelText('Status filter').selectOptions('active');
-  await page.getByLabelText('Status filter').selectOptions('decision');
-  await page.getByLabelText('Filter jobs').fill('nonexistent-xyz');
+  await page.getByLabelText('Filter jobs').fill('no-such-job');
   await expect.element(page.getByText('No jobs match this filter')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
-  await expect.element(page.getByRole('button', { name: /daily-pr-digest/ })).toBeVisible();
-  await page.getByRole('button', { name: /daily-pr-digest/ }).click();
-  await expect.element(page.getByRole('heading', { name: 'daily-pr-digest', level: 2 })).toBeVisible();
-});
 
-it('creates a new blank job with validation and clones starter templates', async () => {
-  app = mount(JobsPage, { target });
-
-  // Inline creation validation (duplicate name, bad cron, then valid submit).
+  // Create a new blank job with validation
   await page.getByRole('button', { name: 'New job' }).click();
-  await page.getByLabelText('Job name').fill('nightly-ci-triage');
+  await page.getByLabelText('Job name').fill('ci-triage');
   await page.getByRole('button', { name: 'Create job' }).click();
   await expect.element(page.getByText(/already exists/i)).toBeVisible();
 
@@ -137,24 +213,8 @@ it('creates a new blank job with validation and clones starter templates', async
   await page.getByRole('button', { name: 'Report only' }).click();
   await page.getByRole('button', { name: 'Create job' }).click();
   await expect.element(page.getByRole('heading', { name: 'security-sweep', level: 2 })).toBeVisible();
-  await expect.element(page.getByText(/No executions recorded yet/i)).toBeVisible();
-  await page.getByRole('button', { name: 'Run now' }).click();
-  await new Promise((resolve) => setTimeout(resolve, 1000));
 
-  // Switch to Starter Templates and clone a template into My Jobs.
-  await page.getByRole('tab', { name: /Starter Templates/ }).click();
-  await page.getByRole('button', { name: /Weekly Dependency & CVE Audit/ }).click();
-  await page.getByRole('button', { name: 'Use this template' }).click();
-  await expect.element(page.getByRole('heading', { name: 'weekly-dep-audit-2', level: 2 })).toBeVisible();
-});
-
-it('requires two-step delete confirmation and shows the onboarding empty state when all jobs are removed', async () => {
-  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify([]));
-  app = mount(JobsPage, { target });
-  await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
-  await page.getByRole('button', { name: 'Load sample jobs' }).click();
-  await expect.element(page.getByRole('heading', { name: 'nightly-ci-triage', level: 2 })).toBeVisible();
-
+  // Two-step delete confirmation
   await page.getByRole('button', { name: 'Delete' }).click();
   await expect.element(page.getByRole('button', { name: 'Confirm delete' })).toBeVisible();
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
@@ -162,5 +222,5 @@ it('requires two-step delete confirmation and shows the onboarding empty state w
 
   await page.getByRole('button', { name: 'Delete' }).click();
   await page.getByRole('button', { name: 'Confirm delete' }).click();
-  await expect.element(page.getByText('Deleted job nightly-ci-triage.')).toBeVisible();
+  await expect.element(page.getByText('Deleted job security-sweep.')).toBeVisible();
 });
