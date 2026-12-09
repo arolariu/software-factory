@@ -5,7 +5,10 @@ import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { Receipt, RequestKind, RunStore } from '../persistence/run-store.js';
 import type { RunCapabilities } from './capabilities.js';
-import { isTerminal, pieceActions, runActions, type Availability } from './states.js';
+import {
+  isTerminal, isVisualEvidenceSession, pieceActions, runActions, visualEvidencePrefix, visualEvidenceSubjectPrefix,
+  type Availability,
+} from './states.js';
 import { runStates, type PieceRecord, type RunRecord } from './types.js';
 
 const nonterminal = runStates.filter((state) => !isTerminal(state));
@@ -114,6 +117,20 @@ export function createRunCommands(deps: {
       `Conflict resolution retry ${attempt.attempt} requested${trimmed ? ' with owner guidance' : ''}`);
   }
 
+  function retryVisualEvidence(run: RunRecord): void {
+    const pull = run.pull!;
+    const unresolved = effects.unsettled(run.id).some(({ subject, state }) =>
+      subject.startsWith(visualEvidencePrefix) && (state === 'in_flight' || state === 'uncertain'));
+    if (unresolved) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const prefix = visualEvidenceSubjectPrefix(pull.number);
+    const nextAttempt = effects.countByPrefix(run.id, 'post_comment', prefix) + 1;
+    store.addSession({
+      runId: run.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+      reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `${prefix}${nextAttempt}`,
+    });
+    store.addActivity(run.id, 'note', `Requested Copilot visual-evidence retry ${nextAttempt}`);
+  }
+
   function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], guidance?: string): void {
     const trimmed = guidance?.trim();
     const retryGuidance = trimmed ? trimmed : null;
@@ -176,7 +193,8 @@ export function createRunCommands(deps: {
         const actions = runActions({ run, revisions, pieces: store.pieces(runId) });
         const decision = { approve: actions.approve, request_changes: actions.requestChanges, reject: actions.reject }[input.decision];
         if (!decision.available) throw new ApiFailure('PLAN_DECISION_CLOSED');
-        const feedback = input.decision === 'request_changes' ? input.feedback : null;
+        const feedback = input.decision === 'request_changes' ? input.feedback.trim() : null;
+        if (feedback === '') throw new ApiFailure('INVALID_REQUEST');
         store.decideRevision(runId, latest.revision, input.decision, feedback);
         if (input.decision === 'request_changes') {
           store.transition(runId, ['awaiting_approval'], 'planning', { pendingFeedback: feedback });
@@ -191,13 +209,20 @@ export function createRunCommands(deps: {
       return command(requester, runId, 'action', input, (run) => {
         const pieces = store.pieces(runId);
         if (!('pieceId' in input)) {
+          const resolver = store.activeSession(runId, 'resolver', null);
           const actions = runActions({
             run, revisions: store.revisions(runId), pieces,
-            resolverActive: store.activeSession(runId, 'resolver', null) !== undefined,
+            resolverActive: resolver !== undefined,
+            visualFixActive: resolver !== undefined && isVisualEvidenceSession(resolver),
           });
           if (input.action === 'retry_conflicts') {
             ensure(actions.retryConflicts);
             retryConflicts(run, 'guidance' in input ? input.guidance : undefined);
+            return;
+          }
+          if (input.action === 'retry_visual_evidence') {
+            ensure(actions.retryVisualEvidence);
+            retryVisualEvidence(run);
             return;
           }
           if (input.action === 'recheck') {

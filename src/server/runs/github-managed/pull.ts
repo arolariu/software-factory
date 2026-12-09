@@ -24,7 +24,10 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
   if (pull?.merged === true && run.state !== 'stopping' && !isTerminal(run.state)) {
     const problem = await visualEvidenceProblem(ctx, pull);
     if (problem !== null) {
-      holdVisualEvidence(ctx, problem);
+      store.atomic(() => {
+        for (const row of store.sessions(run.id).filter(({ active }) => active)) retire(ctx, row);
+        holdVisualEvidence(ctx, problem);
+      });
       return { status: 'settled', merged: true };
     }
   }

@@ -3,7 +3,7 @@ import { record } from '../provider-http.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
   createProviderClient, disabled, encoded, id, invalid, list, maxPages, numeric, optionalText, person, pullOrigin, text,
-  unloadedChecks, type RecordValue,
+  type RecordValue,
 } from './client.js';
 import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
 import type { IssueChanges, IssueEdit } from './provider.js';
@@ -57,9 +57,10 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
     const category = await stateCategory(text(fields['System.WorkItemType']), text(fields['System.State']));
     const key = id(data['id']);
     const assigned = person(fields['System.AssignedTo']);
+    const closeReason = category === 'Completed' ? 'completed' : category === 'Removed' ? 'not_planned' : undefined;
     return {
       key, title: text(fields['System.Title']), url: `https://dev.azure.com/${encoded(target.scope)}/${encoded(target.project ?? '')}/_workitems/edit/${key}`,
-      state: category === 'Completed' || category === 'Removed' ? 'closed' : 'open',
+      state: category === 'Completed' || category === 'Removed' ? 'closed' : 'open', ...(closeReason && { closeReason }),
       author: person(fields['System.CreatedBy']), createdAt: text(fields['System.CreatedDate']),
       assignees: assigned ? [assigned] : [], revision: id(data['rev']), taskId: null, linkedPr: null, launch: disabled,
     };
@@ -94,13 +95,12 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
     if (state !== 'active' && state !== 'completed' && state !== 'abandoned') throw invalid();
     const author = person(data['createdBy']);
     const key = id(data['pullRequestId']);
-    const source = data['lastMergeSourceCommit'] && record(data['lastMergeSourceCommit'])['commitId'];
     return {
       key, title: text(data['title']), url: `${site}/pullrequest/${key}`,
       sourceBranch: text(data['sourceRefName']), targetBranch: text(data['targetRefName']),
       state: state === 'active' ? 'active' : state === 'completed' ? 'merged' : 'closed',
       draft: data['isDraft'] === true, author, origin: pullOrigin(author, connection.subject),
-      checks: unloadedChecks(source), session: null,
+      session: null,
     };
   }
 
@@ -193,13 +193,6 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       const current = record((await client.get(`${projectPath}/wit/workitems/${key}?${version}`)).data);
       const row = await issueRow(current);
       return row.state === 'open' && matches(changes, current) ? row : null;
-    },
-    async checks(key, revision) {
-      numeric(key);
-      const item = record((await client.get(`${git}/pullrequests/${key}?${version}`)).data);
-      const head = text(record(item['lastMergeSourceCommit'])['commitId']);
-      if (head !== revision) throw new ApiFailure('PR_REVISION_CHANGED');
-      return { headRevision: head, availability: disabled, passed: null, total: null, items: null };
     },
   };
 }

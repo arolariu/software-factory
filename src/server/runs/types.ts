@@ -25,10 +25,45 @@ export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' |
 export type ChecksState = 'awaiting_approval' | 'none' | 'pending' | 'passed' | 'failed';
 export type ActivityKind = 'state' | 'effect' | 'turn_started' | 'turn_ended' | 'tool' | 'note';
 
-export interface PlanPiece { id: string; title: string; scope: string; acceptanceChecks: string[]; dependsOn: string[] }
-export interface Plan { summary: string; pieces: PlanPiece[] }
-export interface Finding { severity: 'high' | 'medium' | 'low'; path: string; line?: number; summary: string; suggestion: string }
-export interface Verdict { verdict: 'approve' | 'changes_requested'; findings: Finding[] }
+export interface PlanRisk { risk: string; mitigation: string }
+export interface PlanPiece {
+  id: string;
+  title: string;
+  scope: string;
+  targetPaths?: string[];
+  acceptanceChecks: string[];
+  verification?: string[];
+  dependsOn: string[];
+  visualEvidenceRequired?: boolean;
+}
+export interface Plan {
+  schemaVersion?: 2;
+  issueNumber?: number;
+  summary: string;
+  goal?: string;
+  nonGoals?: string[];
+  constraints?: string[];
+  risks?: PlanRisk[];
+  pieces: PlanPiece[];
+}
+export interface CriterionCheck { index: number; status: 'pass' | 'fail'; evidence: string }
+export interface Finding {
+  severity: 'high' | 'medium' | 'low';
+  criterionIndex?: number;
+  path: string;
+  line?: number;
+  summary: string;
+  suggestion: string;
+}
+export interface Verdict {
+  schemaVersion?: 2;
+  pieceId?: string;
+  round?: number;
+  headSha?: string;
+  verdict: 'approve' | 'changes_requested';
+  criteriaChecks?: CriterionCheck[];
+  findings: Finding[];
+}
 export interface ModelChoice { model: string; reasoningEffort: string | null }
 export interface SessionUsage { aiCredits: number | null; premiumRequests: number | null }
 export type RunCostStage = 'planning' | 'implementation' | 'review' | 'merge_conflict_solving';

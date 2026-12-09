@@ -67,6 +67,7 @@ src/server/persistence/**
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/20261206085000-runs-conflict-attempts.sql
 !src/server/persistence/20261207090000-repositories-issue-updates.sql
+!src/server/persistence/20261207110000-management-visual-evidence.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -185,6 +186,16 @@ src/server/identity/**
 !src/server/identity/portal.ts
 !src/server/identity/portal.test.ts
 !src/server/identity/portal-hydration.test.ts
+!src/server/instructions/
+src/server/instructions/**
+!src/server/instructions/primitives.ts
+!src/server/instructions/primitives.test.ts
+!src/server/instructions/blueprint.ts
+!src/server/instructions/blueprint.test.ts
+!src/server/instructions/plan-v2.ts
+!src/server/instructions/plan-v2.test.ts
+!src/server/instructions/verdict-v2.ts
+!src/server/instructions/verdict-v2.test.ts
 !src/server/persistence/migrations.ts
 !src/server/persistence/migrations.test.ts
 !src/server/persistence/open.ts
@@ -257,6 +268,8 @@ src/server/runs/github-managed/**
 !src/server/runs/github-managed/conflicts.test.ts
 !src/server/runs/github-managed/documents.ts
 !src/server/runs/github-managed/documents.test.ts
+!src/server/runs/github-managed/instructions.ts
+!src/server/runs/github-managed/instructions.test.ts
 !src/server/runs/github-managed/pull.ts
 !src/server/runs/github-managed/pull.test.ts
 !src/server/runs/github-managed/mentions.ts

@@ -32,7 +32,11 @@
   const liveStates = new Map(Object.entries({ queued: 'Queued', in_progress: 'In progress' }));
   // What an accepted command changed. A run command applies its change as the server accepts it.
   const decided = { approve: 'Plan approved.', request_changes: 'Changes requested.', reject: 'Plan rejected.' } as const;
-  const acted = { retry_planning: 'Retrying planning.', recheck: 'Rechecking.' } as const;
+  const acted = {
+    retry_planning: 'Retrying planning.',
+    recheck: 'Rechecking.',
+    retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
+  } as const;
   const uid = $props.id();
   const view = new AbortController();
   const reads = requestVersion();
@@ -112,7 +116,7 @@
     void send(() => decidePlan(runId, input, lifetime), decided.request_changes);
   }
 
-  function act(action: 'retry_planning' | 'recheck') {
+  function act(action: 'retry_planning' | 'recheck' | 'retry_visual_evidence') {
     void send(() => runAction(runId, { requestId: crypto.randomUUID(), action }, lifetime), acted[action]);
   }
 
@@ -414,6 +418,9 @@
       {:else}
         <div class="buttons">
           {#if actions.retryPlanning.available}<button type="button" disabled={busy} onclick={() => act('retry_planning')}>Retry planning</button>{/if}
+          {#if actions.retryVisualEvidence?.available}
+            <button type="button" class="primary" disabled={busy} onclick={() => act('retry_visual_evidence')}>Retry with Copilot</button>
+          {/if}
           {#if actions.recheck.available && !(run.state === 'needs_attention' && detail.attention?.code.startsWith('CONFLICT_'))}
             <button type="button" disabled={busy} onclick={() => act('recheck')}>Recheck</button>
           {/if}

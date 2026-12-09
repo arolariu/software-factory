@@ -4,7 +4,8 @@ import { page } from 'vitest/browser';
 import PiecesBar from './PiecesBar.svelte';
 import {
   conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
-  runProgressRank, scopeOverview, stageLabel, timeRangeLabel, type ControlRoomRun, type RunsOverview, type TimeRange,
+  resolvePullRequestRun, runProgressRank, scopeOverview, stageLabel, timeRangeLabel,
+  type ControlRoomRun, type RunsOverview, type TimeRange,
 } from './control-room-client.js';
 
 let target: HTMLDivElement;
@@ -78,6 +79,55 @@ it('formats credits, stages, pull status chips, pending families, and progress r
   expect(runProgressRank(makeRun({ state: 'awaiting_approval', pieces: [] }))).toBe(150);
   expect(runProgressRank(makeRun({ state: 'planning', pieces: [] }))).toBe(50);
   expect(runProgressRank(makeRun({ state: 'needs_auth', pieces: [] }))).toBe(100);
+});
+
+it('resolves pull requests to the newest same-connection run by URL, number, and state', () => {
+  const pull = { key: '84', url: 'https://github.com/org/catalog-api/pull/84/' };
+  const older = makeRun({
+    runId: 'run-old',
+    state: 'completed',
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-02T10:00:00.000Z',
+  });
+  const newerUrl = makeRun({
+    runId: 'run-new-url',
+    createdAt: '2026-12-03T10:00:00.000Z',
+    updatedAt: '2026-12-03T11:00:00.000Z',
+  });
+  const newestByNumber = makeRun({
+    runId: 'run-new-number',
+    pull: { number: 84, url: 'https://github.com/org/catalog-api/pull/84/files', status: 'draft' },
+    createdAt: '2026-12-04T10:00:00.000Z',
+  });
+  const otherConnection = makeRun({
+    runId: 'run-other-connection',
+    connectionId: 'c2',
+    createdAt: '2026-12-05T10:00:00.000Z',
+  });
+
+  expect(resolvePullRequestRun('c1', pull, [older, newerUrl, newestByNumber, otherConnection])?.runId).toBe('run-new-number');
+  expect(resolvePullRequestRun('c1', pull, [older])?.runId).toBe('run-old');
+  expect(resolvePullRequestRun('c1', { ...pull, url: 'https://github.com/org/catalog-api/pull/85' }, [older, newestByNumber])?.runId)
+    .toBe('run-new-number');
+  expect(resolvePullRequestRun('c1', pull, [{ ...newerUrl, pull: null }, newestByNumber])?.runId).toBe('run-new-number');
+  expect(resolvePullRequestRun('c1', { key: '999', url: 'https://github.com/org/catalog-api/pull/999' }, [older])).toBeNull();
+});
+
+it('breaks equal pull-request run timestamps deterministically', () => {
+  const pull = { key: '84', url: 'https://github.com/org/catalog-api/pull/84' };
+  const sameDates = makeRun({ createdAt: '2026-12-03T10:00:00.000Z', updatedAt: '2026-12-04T10:00:00.000Z' });
+  const lexicalWinner = { ...sameDates, runId: 'run-z' };
+  const updatedWinner = { ...sameDates, runId: 'run-a', updatedAt: '2026-12-05T10:00:00.000Z' };
+
+  expect(resolvePullRequestRun('c1', pull, [
+    sameDates,
+    lexicalWinner,
+    updatedWinner,
+  ])?.runId).toBe('run-a');
+  expect(resolvePullRequestRun('c1', pull, [
+    { ...sameDates, runId: 'run-a' },
+    lexicalWinner,
+  ])?.runId).toBe('run-z');
 });
 
 it('builds pending queues sorted decisions-first and computes scoped overview totals', async () => {

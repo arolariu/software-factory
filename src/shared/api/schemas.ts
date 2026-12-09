@@ -49,7 +49,9 @@ const person = object({ id, displayName: text });
 // The nonterminal run an issue belongs to, as its parent issue or as one of its pieces' sub-issues.
 const issueRun = object({ runId: id, relation: names('parent', 'piece') });
 const issueRow = object({
-  key: id, title: text, url, state: names('open', 'closed'), author: nullable(person), createdAt: at,
+  key: id, title: text, url, state: names('open', 'closed'),
+  closeReason: Type.Optional(nullable(names('completed', 'not_planned', 'reopened'))),
+  author: nullable(person), createdAt: at,
   assignees: Type.Array(person), revision: nullable(id), taskId: nullable(id),
   linkedPr: nullable(object({ key: id, url })), launch: availability, run: Type.Optional(nullable(issueRun)),
 });
@@ -122,7 +124,7 @@ const pendingItem = object({
   kind: names('decision', 'action'),
   type: names(
     'plan_approval', 'merge_ready', 'question', 'checks_approval', 'deployment_approval',
-    'retry_planning', 'retry_piece', 'retry_review', 'recheck', 'reconnect', 'runs_disabled', 'pull_closed',
+    'retry_planning', 'retry_piece', 'retry_review', 'recheck', 'reconnect', 'runs_disabled', 'pull_closed', 'plan_incompatible',
   ),
   label: nonempty,
   detail: text,
@@ -201,11 +203,10 @@ export const ApiSchemas = {
   byKey: object({ id, key: id }),
   providerPath: object({ provider: names('github', 'azure-devops') }),
   paging: object(pagination),
-  issueQuery: object({ state: names('open', 'closed'), ...pagination }),
+  issueQuery: object({ state: names('open', 'closed', 'archived'), ...pagination }),
   issueDetailQuery: object({ commentCursor: Type.Optional(cursor), limit }),
   issueCreateOptionsQuery: object({ page: Type.Optional(Type.String({ pattern: '^[1-9][0-9]{0,5}$' })) }),
   prQuery: object({ state: names('active', 'closed'), ...pagination }),
-  checkQuery: object({ headRevision: id, ...pagination }),
   taskQuery: object({ state: Type.Literal('active'), ...pagination }),
   optionsQuery: object({ copilotAccountId: Type.Optional(id), includeModels: Type.Optional(Type.Literal('1')) }),
   callbackQuery: Type.Union([
@@ -268,16 +269,11 @@ export const ApiSchemas = {
   pullRequests: snapshot(object({
     key: id, title: text, url, sourceBranch: nonempty, targetBranch: nonempty, state: names('active', 'merged', 'closed'),
     draft: Type.Boolean(), author: nullable(person), origin: names('mine', 'other', 'factory', 'unknown'),
-    checks: nullable(checkSummary),
     session: nullable(Type.Union([
       object({ kind: Type.Literal('github_cloud'), url }),
       object({ kind: Type.Literal('ado_worktree'), id }),
     ])),
   })),
-  checks: Type.Union([
-    object({ headRevision: id, ...checkCounts.available, items: page(checkRow) }),
-    object({ headRevision: id, ...checkCounts.unavailable, items: Type.Null() }),
-  ]),
   operation: object({
     id, kind: names('sync_connection', 'remove_connection', 'task_input', 'archive_task', 'plan_decision', 'run_action', 'stop_run'),
     state: names('queued', 'running', 'completed', 'partial', 'failed', 'needs_recovery'),
@@ -395,7 +391,7 @@ export const ApiSchemas = {
     }),
     object({ field: Type.Literal('assignees'), value: Type.Array(id, { maxItems: 100 }) }),
   ]),
-  issueCreated: object({ issue: issueRow }),
+  issueCreated: object({ issue: issueRow, description: bodyText }),
   issueUpdated: object({ issue: issueRow }),
   taskAccepted: object({ taskId: id, state: Type.Literal('queued') }),
   operationAccepted: object({ operationId: id }),
@@ -505,7 +501,8 @@ export const ApiSchemas = {
     }))),
     costTotals: Type.Optional(runUsage),
     actions: object({ approve: availability, requestChanges: availability, reject: availability,
-      retryPlanning: availability, retryConflicts: Type.Optional(availability), recheck: availability,
+      retryPlanning: availability, retryConflicts: Type.Optional(availability),
+      retryVisualEvidence: Type.Optional(availability), recheck: availability,
       merge: Type.Optional(availability), stop: availability }),
     activity: Type.Array(object({ at, kind: id, label: text, pieceId: nullable(id) })),
     observedAt: nullable(at),
@@ -513,11 +510,11 @@ export const ApiSchemas = {
   planDecision: Type.Union([
     object({ requestId: id, revision: revisionNumber, decision: Type.Literal('approve') }),
     object({ requestId: id, revision: revisionNumber, decision: Type.Literal('request_changes'),
-      feedback: Type.String({ minLength: 1, maxLength: 4000 }) }),
+      feedback: Type.String({ minLength: 1, maxLength: 4000, pattern: '\\S' }) }),
     object({ requestId: id, revision: revisionNumber, decision: Type.Literal('reject') }),
   ]),
   runAction: Type.Union([
-    object({ requestId: id, action: names('retry_planning', 'recheck') }),
+    object({ requestId: id, action: names('retry_planning', 'recheck', 'retry_visual_evidence') }),
     object({
       requestId: id, action: Type.Literal('retry_conflicts'),
       guidance: Type.Optional(Type.String({ minLength: 1, maxLength: 4000 })),

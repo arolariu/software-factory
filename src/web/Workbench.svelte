@@ -344,7 +344,7 @@
       <div class:issue-columns={kind === 'issues'} class="register-head" aria-hidden="true">
         <span>Ref.</span><span>{kind === 'issues' ? 'Issue' : 'Pull request'}</span>
         {#if kind === 'issues'}<span>Author</span><span>Opened</span><span>Assigned to</span>
-        {:else}<span>Branch</span><span>Details</span><span>Checks</span>{/if}
+        {:else}<span>Branch</span><span>Details</span>{/if}
       </div>
       <ul class="records compact-list" aria-label="Repository records" use:listKeys>
         {#each snapshot.items as row (row.key)}
@@ -359,7 +359,6 @@
                   {#if row.draft}<span class="chip">Draft</span>{/if}
                   {#if row.state === 'merged'}<span class="chip">Merged</span>{:else if row.state === 'closed'}<span class="chip">Closed without merge</span>{/if}
                 </div>
-                <span class="meta" data-numeric>{row.checks?.total == null ? 'Checks unavailable' : row.checks.total === 0 ? 'No checks' : `${row.checks.passed}/${row.checks.total} passed`}</span>
               {:else}
                 {@const block = runBlock(row)}
                 <button class="title" data-row-primary type="button" aria-expanded={expanded === row.key} onclick={() => void openIssue(repo, row.key)}>
@@ -445,7 +444,7 @@
   svg { width: 16px; height: 16px; flex: none; }
   .records { list-style: none; padding: 0; margin: 0; }
   .records li { border-top: 1px solid var(--line); }
-  .row, .register-head { display: grid; align-items: center; grid-template-columns: 3.2rem minmax(0, 2fr) minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, .9fr); gap: .4rem .8rem; padding: 5px var(--space-4); overflow-wrap: anywhere; }
+  .row, .register-head { display: grid; align-items: center; grid-template-columns: 3.2rem minmax(0, 2fr) minmax(0, 1.15fr) minmax(0, 1fr); gap: .4rem .8rem; padding: 5px var(--space-4); overflow-wrap: anywhere; }
   .issue-columns { grid-template-columns: 3.2rem minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, .9fr) minmax(0, 1fr); }
   .register-head { background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
   .record-ref { color: var(--muted); font: var(--text-label)/1.4 var(--mono); }

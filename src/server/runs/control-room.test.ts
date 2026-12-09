@@ -307,6 +307,18 @@ it('derives every pending item variant cleanly and sorts decisions before action
   store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_CLOSED' });
   expect(runPendingItems(store.run(r2)!, [], [], []).map((i) => [i.kind, i.type])).toEqual([['action', 'pull_closed']]);
 
+  store.transition(r2, ['needs_attention'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy plan cannot continue.',
+  });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toMatchObject([{
+    id: 'plan-incompatible', kind: 'action', type: 'plan_incompatible',
+    label: 'Incompatible plan schema', detail: 'Legacy plan cannot continue.', actionLabel: 'Stop run',
+  }]);
+  store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: null });
+  expect(runPendingItems(store.run(r2)!, [], [], [])).toMatchObject([{
+    type: 'plan_incompatible', detail: 'Stop this run and start a new run to replan.', actionLabel: 'Stop run',
+  }]);
+
   store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
   expect(runPendingItems(store.run(r2)!, [], [], [])).toEqual([
     expect.objectContaining({ type: 'recheck', pieceId: null, actionLabel: 'Recheck' }),
@@ -447,6 +459,23 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
   expect(runPendingItems(store.run(rAtt)!, [], [], [])).toMatchObject([
     { type: 'reconnect', detail: 'Repository or Copilot access expired' },
   ]);
+
+  store.transition(rAtt, ['needs_auth'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Frontend work must include a "## Before and after" section.',
+  });
+  expect(runPendingItems(store.run(rAtt)!, [], [], [])).toMatchObject([
+    {
+      id: 'visual-evidence', kind: 'action', type: 'recheck', label: 'Visual evidence needed',
+      detail: 'Frontend work must include a "## Before and after" section.', actionLabel: 'Recheck', externalUrl: null,
+    },
+  ]);
+  store.transition(rAtt, ['needs_attention'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: null,
+  });
+  expect(runPendingItems(store.run(rAtt)!, [], [], [])).toMatchObject([
+    { id: 'visual-evidence', detail: 'Add before and after screenshots to the pull request, then recheck.' },
+  ]);
+  store.transition(rAtt, ['needs_attention'], 'needs_auth', { attentionCode: 'REAUTH_REQUIRED', attentionNote: null });
 
   // buildControlRoomRun computes open review round, null checkCounts, and attention on needs_attention/needs_auth/needs_recovery.
   const builtPieces = buildControlRoomRun({

@@ -211,6 +211,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       )
     ORDER BY next_poll_at,created_at,id LIMIT 1`);
   const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
+  const incompatibleRuns = db.prepare<[], RunRow>(
+    `SELECT * FROM runs WHERE state='needs_attention' AND attention_code='PLAN_INCOMPATIBLE' ORDER BY created_at,id`,
+  );
   const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,
     plan_correction_used=?,updated_at=? WHERE id=?`);
   const advance = db.prepare('UPDATE runs SET connection_generation=?,updated_at=? WHERE id=? AND connection_generation<?');
@@ -559,6 +562,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const row = due.get(at, at);
       return row && toRun(row);
     },
+    incompatiblePlanRuns(): RunRecord[] { return incompatibleRuns.all().map(toRun); },
     schedule(runId: string, at: number): void { scheduleRun.run(at, runId); },
     transition: transition.immediate,
     block: block.immediate,

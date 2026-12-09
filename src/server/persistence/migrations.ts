@@ -32,7 +32,8 @@ const migrations: readonly Migration[] = [
   { version: 21, sql: readMigration('./20261206010000-runs-model-source.sql') },
   { version: 22, sql: readMigration('./20261205230210-runs-cost-checkpoints.sql') },
   { version: 23, sql: readMigration('./20261206085000-runs-conflict-attempts.sql') },
-  { version: 24, sql: readMigration('./20261207090000-repositories-issue-updates.sql') },
+  { version: 24, sql: readMigration('./20261207110000-management-visual-evidence.sql') },
+  { version: 25, sql: readMigration('./20261207090000-repositories-issue-updates.sql') },
 ];
 
 const requiredTables = [

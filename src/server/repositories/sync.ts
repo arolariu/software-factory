@@ -2,12 +2,11 @@ import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { ApiSchemas, type ApiDto, type OperationView } from '../../shared/api/schemas.js';
-import { sha256Hex } from '../digest.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createCursorCodec } from './cursors.js';
 import { createIssueUpdates, issueUpdateFingerprint } from './issue-updates.js';
-import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
+import { classifyIssueView, type IssueRow, type PullRequestRow, type RepositoryAccess, type RepositoryProvider } from './provider.js';
 import type { IssueChanges, IssueEdit } from './provider.js';
 
 interface Access {
@@ -226,7 +225,11 @@ export function createRepositoryService({
     const last = rows.length > limit ? rows[limit - 1] : undefined;
     return {
       freshness: meta.failed ? 'stale' : 'current',
-      items: rows.slice(0, limit).map((row) => JSON.parse(row.payload) as Row),
+      items: rows.slice(0, limit).map((row) => {
+        const payload = JSON.parse(row.payload) as Record<string, unknown>;
+        if (kind === 'pull_requests') delete payload['checks'];
+        return payload as Row;
+      }),
       fetchedAt: new Date(meta.fetched_at).toISOString(),
       nextCursor: last ? cursor(scope, meta.revision, last.ordinal) : null,
     };
@@ -241,8 +244,13 @@ export function createRepositoryService({
     const factoryKeys = kind === 'pull_requests' ? new Set(db.prepare<[string, string], { key: string }>(
       `SELECT draft_pr_key AS key FROM tasks WHERE requester_id=? AND connection_id=? AND draft_pr_key IS NOT NULL`,
     ).all(requester.id, connection.id).map(({ key }) => key)) : new Set<string>();
-    rows.forEach((row, index) => insert.run(connection.id, kind, row.state === 'merged' ? 'closed' : row.state, index,
-      JSON.stringify(factoryKeys.has(row.key) ? { ...row, origin: 'factory' } : row)));
+    rows.forEach((row, index) => {
+      const viewState = kind === 'work_items'
+        ? classifyIssueView(row as IssueRow)
+        : row.state === 'merged' ? 'closed' : row.state;
+      insert.run(connection.id, kind, viewState, index,
+        JSON.stringify(factoryKeys.has(row.key) ? { ...row, origin: 'factory' } : row));
+    });
   }
 
   function failSource(original: RepositoryAccess, kind: Source): SourceResults[number] {
@@ -356,24 +364,6 @@ export function createRepositoryService({
         const detail = await client.issue(key, limit, after || null);
         const next = detail.comments.nextCursor;
         return { ...detail, comments: { ...detail.comments, nextCursor: next === null ? null : cursor(scope, 'comments', next) } };
-      });
-    },
-    async checks(requester: Requester, id: string, key: string, query: ApiDto<'checkQuery'>) {
-      return live(requester, id, async (client, found) => {
-        const result = await client.checks(key, query.headRevision);
-        if (result.headRevision !== query.headRevision) throw new ApiFailure('PR_REVISION_CHANGED');
-        if (!result.items) {
-          if (query.cursor !== undefined) throw new ApiFailure('SNAPSHOT_CHANGED');
-          return result;
-        }
-        const scope = JSON.stringify([requester.id, id, found.generation, key, 'checks']);
-        const revision = sha256Hex(JSON.stringify(result));
-        const from = position<number>(query.cursor, scope, revision, 0);
-        const to = from + pageLimit(query);
-        return { ...result, items: {
-          items: result.items.items.slice(from, to),
-          nextCursor: to < result.items.items.length ? cursor(scope, revision, to) : null,
-        } } as ApiDto<'checks'>;
       });
     },
     async updateIssue(requester: Requester, id: string, key: string, input: ApiDto<'updateIssue'>):

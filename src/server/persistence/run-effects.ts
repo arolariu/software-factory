@@ -34,6 +34,9 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
     WHERE id=? AND state IN ('in_flight','uncertain')`);
   const unsettled = db.prepare<[string], EffectRow>(`SELECT * FROM run_effects
     WHERE run_id=? AND state IN ('in_flight','uncertain','failed') ORDER BY reserved_at,rowid`);
+  const byPrefixCount = db.prepare<[string, EffectKind, string, string], { total: number }>(
+    'SELECT COUNT(*) AS total FROM run_effects WHERE run_id=? AND kind=? AND substr(subject,1,length(?))=?',
+  );
   const interrupted = db.prepare("UPDATE run_effects SET state='uncertain',updated_at=? WHERE state='in_flight'");
 
   function find(runId: string, kind: EffectKind, subject: string): EffectRecord | undefined {
@@ -61,6 +64,9 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
     // Concludes an effect whose outcome stayed unknown too long, as if it had failed; only a release acts on it again.
     abandon(id: string, problemCode: string): void { markAbandoned.run(problemCode, now(), id); },
     find,
+    countByPrefix(runId: string, kind: EffectKind, prefix: string): number {
+      return byPrefixCount.get(runId, kind, prefix, prefix)?.total ?? 0;
+    },
     unsettled(runId: string): EffectRecord[] { return unsettled.all(runId).map(toEffect); },
     recoverInterrupted(): number { return interrupted.run(now()).changes; },
   };

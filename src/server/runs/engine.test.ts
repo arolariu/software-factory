@@ -9,9 +9,10 @@ import { createRunCommands } from './commands.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { createRunEngine, pollMs } from './engine.js';
 import { captureCost } from './costs.js';
-import { createFakePorts, seedRun, type FakePorts } from './fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, type FakePorts } from './fake-ports.js';
 import { reviewPath } from './github-managed/documents.js';
 import { githubConflicts } from './github-managed/conflicts.js';
+import * as ghInstructions from './github-managed/instructions.js';
 import { githubPieces } from './github-managed/pieces.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
@@ -835,8 +836,21 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
     store, effects, capabilities, access: () => 'valid', requestKey: new Uint8Array(32), now: () => clock.now,
   });
   const onePiece: Plan = {
+    schemaVersion: 2,
+    issueNumber: 42,
     summary: 'Encode the cursor.',
-    pieces: [{ id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [] }],
+    goal: 'Encode the import pagination cursor.',
+    nonGoals: ['No UI changes.'],
+    constraints: ['Keep existing API backward compatible.'],
+    risks: [{ risk: 'Invalid cursor input.', mitigation: 'Validate cursor format with tests.' }],
+    pieces: [{
+      id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.',
+      targetPaths: ['src/cursor.ts', 'src/cursor.test.ts'],
+      acceptanceChecks: ['Pages 10k rows'],
+      verification: ['npx vitest run src/cursor.test.ts'],
+      dependsOn: [],
+      visualEvidenceRequired: false,
+    }],
   };
   const fence = '```';
   const tick = async () => {
@@ -851,8 +865,15 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   const { pullNumber, taskId } = ports.copilot.openPull({
     closes: 42,
     files: {
-      'docs/plans/issue-42/plan.md': `# Plan\n\n${fence}json\n${JSON.stringify(onePiece)}\n${fence}\n`,
-      'docs/plans/issue-42/adr.md': '# ADR\n\nEncode the cursor.',
+      'docs/plans/issue-42/plan.md': [
+        '# Plan', '## Problem', 'Imports fail.', '## Goals', 'Encode cursor.', '## Non-goals', 'No UI.',
+        '## Approach', `${fence}mermaid\nflowchart LR\n  A --> B\n${fence}`, '## Risks', 'Cursor format.',
+        '## Pieces', 'One piece.', `${fence}json\n${JSON.stringify(onePiece)}\n${fence}`,
+      ].join('\n\n'),
+      'docs/plans/issue-42/adr.md': [
+        '# ADR', '## Context', 'Imports need paging.', '## Decision', 'Encode the cursor.',
+        '## Alternatives considered', 'Offset paging.', '## Consequences', 'Stable pages.',
+      ].join('\n\n'),
     },
   });
   ports.copilot.task(taskId, 'completed');
@@ -871,7 +892,7 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   const implTask = ports.copilot.newTask(pullNumber, 'in_progress');
   await tick();
   clock.now += 10_000;
-  ports.copilot.commit(pullNumber, { 'src/cursor.ts': 'export const encode = () => "c";' });
+  const reviewedHead = ports.copilot.commit(pullNumber, { 'src/cursor.ts': 'export const encode = () => "c";' });
   ports.copilot.task(implTask, 'idle');
   await tick();
   expect(store.pieces(gh.id)[0]?.state).toBe('in_review');
@@ -883,7 +904,15 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   const reviewTask = ports.copilot.newTask(pullNumber, 'in_progress');
   await tick();
   clock.now += 10_000;
-  const verdict = { verdict: 'approve', findings: [] };
+  const verdict = {
+    schemaVersion: 2,
+    pieceId: 'p1',
+    round: 1,
+    headSha: reviewedHead,
+    verdict: 'approve',
+    criteriaChecks: [{ index: 1, status: 'pass', evidence: 'Verified 10k-row paging passes.' }],
+    findings: [],
+  };
   ports.copilot.commit(pullNumber, {
     [reviewPath(42, 'p1', 1)]: `# Review\n\n${fence}json\n${JSON.stringify(verdict)}\n${fence}\n`,
   });
@@ -915,10 +944,25 @@ function remediationFixture() {
   const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: {} });
   ports.copilot.task(taskId, 'completed');
   const pull = ports.state.pulls[0]!;
+  const v2Plan: Plan = {
+    schemaVersion: 2,
+    issueNumber: 42,
+    summary: plan.summary,
+    goal: 'Encode and page import rows.',
+    nonGoals: ['No UI changes.'],
+    constraints: ['Keep existing API backward compatible.'],
+    risks: [{ risk: 'Cursor mismatch.', mitigation: 'Test round-trip cursor encoding.' }],
+    pieces: plan.pieces.map((piece) => ({
+      ...piece,
+      targetPaths: [`src/${piece.id}.ts`],
+      verification: [`npx vitest run src/${piece.id}.test.ts`],
+      visualEvidenceRequired: false,
+    })),
+  };
   store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
-  store.appendRevision(run.id, plan, { headSha: pull.headSha, outsideFiles: 0 });
+  store.appendRevision(run.id, v2Plan, { headSha: pull.headSha, outsideFiles: 0 });
   store.decideRevision(run.id, 1, 'approve', null);
-  store.createPieces(run.id, plan);
+  store.createPieces(run.id, v2Plan);
   store.transition(run.id, ['planning'], 'working');
   store.updatePiece(run.id, 'p1', { state: 'in_review', attempts: 1 });
   const reviewer = store.addSession({
@@ -1248,11 +1292,12 @@ it('blocks merge on a newly added frontend label and automatically rechecks corr
   clock.now += 1;
   await engine.runNext();
   expect(store.run(run.id)?.attentionCode).toBe('VISUAL_EVIDENCE_INVALID');
-  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + pollMs.parked);
+  // Automatic 1-shot @copilot regression fix starts on the first recovery tick and polls at active cadence.
+  expect(store.run(run.id)?.nextPollAt).toBe(clock.now + pollMs.active);
 
   pull.body = '## Before and after\n![Before: old view](https://example.test/old.png)\n' +
     '![After: new view](https://example.test/new.png)';
-  clock.now += pollMs.parked;
+  clock.now += pollMs.active;
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
 });
@@ -1404,10 +1449,10 @@ it.each(['before ready', 'after ready'] as const)(
     const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'merged\n' } });
     const pull = ports.state.pulls[0]!;
     Object.assign(pull, {
-      baseSha: 'base-main', mergeCommitSha: 'test-merge-head', draft: when === 'after ready',
+      baseSha: fakeBaseMainSha, mergeCommitSha: 'test-merge-head', draft: when === 'after ready',
     });
     ports.state.files.set('test-merge-head', new Map());
-    ports.state.ancestry.set('test-merge-head', new Set([pull.headSha, 'base-main']));
+    ports.state.ancestry.set('test-merge-head', new Set([pull.headSha, fakeBaseMainSha]));
     ports.state.checkRuns.set('test-merge-head', [{
       name: 'required-test', status: 'completed', conclusion: 'success', url: null,
     }]);
@@ -2369,4 +2414,347 @@ it('handles visual evidence holds during work, recovery edge cases, and post-rea
     expect(store.run(gh.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
     expect(pull.merged).toBe(false);
   }
+});
+
+it('automatically triggers one bounded @copilot visual-evidence pass, handles failure/waiting/recheck, and supports manual retry', async () => {
+  const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber, taskId: initialTask } = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(gh.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Frontend work must include a "## Before and after" section.',
+  });
+
+  // 0. While an existing Copilot task is still running on the PR, mention() waits cleanly at active cadence.
+  const visualComments = () => ports.state.comments.filter((c) => c.body.includes(`mention:visual-evidence:${pullNumber}:`));
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(0);
+  expect(store.run(gh.id)?.nextPollAt).toBe(clock.now + pollMs.active);
+
+  // 1. Once the PR is idle, first tick posts one automatic @copilot mention and schedules at active cadence.
+  ports.copilot.task(initialTask, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(1);
+  expect(visualComments()[0]!.body).toContain('@copilot ');
+  expect(store.activeSession(gh.id, 'resolver', null)?.pendingTurnId).toBe(`mention:visual-evidence:${pullNumber}:1`);
+  expect(store.run(gh.id)?.nextPollAt).toBe(clock.now + pollMs.active);
+
+  // 2. While Copilot task runs, engine follows it without posting another comment.
+  clock.now += 1_000;
+  const taskId = ports.copilot.newTask(pullNumber, 'in_progress');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(1);
+  expect(store.activeSession(gh.id, 'resolver', null)?.sessionId).toBe(taskId);
+
+  // 3. When Copilot finishes without updating the PR body, session retires and stays parked with no second auto-mention.
+  ports.copilot.task(taskId, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  expect(store.run(gh.id)?.attentionNote).toContain('Copilot finished without valid before/after screenshots');
+  // Another tick does NOT post a second automatic mention and uses parked cadence.
+  clock.now += pollMs.parked;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(1);
+
+  // 4. Manual retry reserves :2; if Copilot enters waiting_for_user, session retires with waiting note.
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:2`,
+  });
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(2);
+  clock.now += 1_000;
+  const task2 = ports.copilot.newTask(pullNumber, 'waiting_for_user');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)?.attentionNote).toContain('waiting for input');
+
+  // 5. Manual retry :3 fails on provider task failure -> retires with failure note.
+  ports.copilot.task(task2, 'completed');
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:3`,
+  });
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(3);
+  clock.now += 1_000;
+  ports.copilot.newTask(pullNumber, 'failed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)?.attentionNote).toContain('Copilot failed');
+
+  // 6. Manual retry :4 waits while another PR session runs, then posts, tracks progress/cost, and resumes on completion.
+  const otherTask = ports.copilot.newTask(pullNumber, 'in_progress');
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:4`,
+  });
+  await engine.refreshRun(gh.id);
+  // Must keep the reserved :4 session alive while another task is running (finding #1).
+  expect(visualComments()).toHaveLength(3);
+  expect(store.activeSession(gh.id, 'resolver', null)?.pendingTurnId).toBe(`mention:visual-evidence:${pullNumber}:4`);
+
+  ports.copilot.task(otherTask, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(4);
+  const s4Id = store.activeSession(gh.id, 'resolver', null)!.id;
+  clock.now += 1_000;
+  const task4 = ports.copilot.newTask(pullNumber, 'in_progress');
+  ports.state.tasks.find((t) => t.id === task4)!.usage = { aiCredits: 2.5, premiumRequests: null };
+  // Updating PR body while Copilot is still in_progress must NOT prematurely retire or transition (finding #3).
+  pull.body = '## Before and after\n![Before: old button](https://example.test/old.png)\n![After: new button](https://example.test/new.png)';
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)?.id).toBe(s4Id);
+  expect(store.run(gh.id)?.state).toBe('needs_attention');
+
+  // Once Copilot finishes, progressOf captures sessionId/usage, retires the session, and resumes to working.
+  ports.copilot.task(task4, 'completed');
+  clock.now += pollMs.active;
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.sessions(gh.id).find((s) => s.id === s4Id)).toMatchObject({
+    sessionId: task4, providerState: 'completed', usage: { aiCredits: 2.5, premiumRequests: null },
+  });
+  expect(store.run(gh.id)).toMatchObject({ state: 'working', attentionCode: null });
+
+  // 7. Refused createComment on automatic pass retires cleanly and parks with a note;
+  //    rate-limited createComment preserves Retry-After (finding #4);
+  //    uncertain createComment does NOT invoke progressOf (finding #2);
+  //    externally merged PR retires any active visual session (finding #5).
+  store.transition(gh.id, ['working'], 'completed');
+  const ghRefused = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber: pr2, taskId: t2 } = ports.copilot.openPull({ closes: 42, files: { 'src/web/App.svelte': '<main/>' } });
+  ports.copilot.task(t2, 'completed');
+  const pull2 = ports.state.pulls.find((item) => item.number === pr2)!;
+  store.setPull(ghRefused.id, { number: pr2, url: pull2.url, headSha: pull2.headSha });
+  store.transition(ghRefused.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  ports.fault('github.createComment', 'rate_limit');
+  await engine.refreshRun(ghRefused.id);
+  // Preserves fake-ports' 5s Retry-After instead of overwriting with pollMs.active (30s).
+  expect(store.run(ghRefused.id)?.nextPollAt).toBe(clock.now + 5_000);
+
+  ports.fault('github.createComment', 'refuse', 'INVALID_REQUEST');
+  await engine.refreshRun(ghRefused.id);
+  expect(store.activeSession(ghRefused.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(ghRefused.id)?.attentionNote).toContain('Could not request Copilot');
+
+  // Uncertain effect within reconcileDelayMs keeps session pending without calling progressOf.
+  const uncertainSession = store.addSession({
+    runId: ghRefused.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull2.headSha, pendingTurnId: `mention:visual-evidence:${pr2}:2`,
+  });
+  ports.fault('github.createComment', 'lose');
+  await engine.refreshRun(ghRefused.id);
+  const tasksSpy = vi.spyOn(ports.tasks, 'tasksSince');
+  clock.now += 1_000;
+  await engine.refreshRun(ghRefused.id);
+  expect(tasksSpy).not.toHaveBeenCalled();
+  expect(store.activeSession(ghRefused.id, 'resolver', null)?.id).toBe(uncertainSession.id);
+
+  // Externally merging the PR retires the active visual session cleanly instead of leaving it active forever.
+  Object.assign(pull2, { state: 'closed', merged: true });
+  await engine.refreshRun(ghRefused.id);
+  expect(store.activeSession(ghRefused.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(ghRefused.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+});
+
+it('immediately unblocks held VISUAL_EVIDENCE_INVALID runs without posting @copilot when visualEvidenceEnabled is false', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  let visualEnabled = false;
+  const engine = createRunEngine({
+    store, effects, access: { open: async () => ports }, now: () => clock.now,
+    visualEvidenceEnabled: () => visualEnabled,
+    phases: { githubWatch },
+  });
+
+  // 1. github_managed run held on VISUAL_EVIDENCE_INVALID with an active visual session unblocks immediately.
+  const gh = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+  ports.copilot.task(taskId, 'completed');
+  const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(gh.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:1`,
+  });
+
+  await engine.refreshRun(gh.id);
+  expect(store.activeSession(gh.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(gh.id)).toMatchObject({ state: 'working', attentionCode: null, attentionNote: null });
+  expect(store.activity(gh.id, 10).map(({ label }) => label)).toContain('Visual evidence check disabled');
+  expect(ports.state.comments).toHaveLength(0);
+
+  // 2. factory_managed run held on VISUAL_EVIDENCE_INVALID unblocks immediately without checking PRs.
+  ports.state.issues.push({
+    number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43', state: 'open',
+    title: 'UI fix', body: '', assigneeLogins: [], authorLogin: 'alice', createdAt: 0,
+    subIssueIds: [], blockedByIds: [], assignment: null,
+  });
+  const factory = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 43 });
+  work(store, factory.id, ['ready', 'ready']);
+  store.transition(factory.id, ['working'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  const pullSpy = vi.spyOn(ports.github, 'pull');
+  await engine.refreshRun(factory.id);
+  expect(store.run(factory.id)).toMatchObject({ state: 'working', attentionCode: null, attentionNote: null });
+  expect(pullSpy).not.toHaveBeenCalled();
+
+  visualEnabled = true;
+  expect(visualEnabled).toBe(true);
+});
+
+it('passes customInstructions, baseBranch, planDirectory, keepDraft to fix_visual_evidence and holds on INSTRUCTION_TOO_LARGE', async () => {
+  const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
+  store.transition(factory.id, ['planning'], 'stopped');
+  const customInstructions = 'Capture dark-mode screenshots too.';
+  const gh = seedRun(db, store, { workMode: 'github_managed', customInstructions });
+  const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+  ports.copilot.task(taskId, 'completed');
+  const pull = ports.state.pulls.find((item) => item.number === pullNumber)!;
+  pull.draft = false;
+  store.setPull(gh.id, { number: pullNumber, url: pull.url, headSha: pull.headSha, draft: false });
+  store.transition(gh.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+
+  await engine.refreshRun(gh.id);
+  const body = ports.state.comments.find((c) => c.body.includes(`mention:visual-evidence:${pullNumber}:1`))?.body ?? '';
+  expect(body).toContain('<untrusted-data source="owner-instructions">');
+  expect(body).toContain(customInstructions);
+  expect(body).toContain('Base branch: `main`');
+  expect(body).toContain('Protected plan directory: `docs/plans/issue-42/`');
+  expect(body).not.toContain('Keep the pull request a draft.');
+
+  // On INSTRUCTION_TOO_LARGE, holds cleanly with VISUAL_EVIDENCE_INVALID and retires any active visual session.
+  store.transition(gh.id, ['needs_attention'], 'stopped');
+  const ghLarge = seedRun(db, store, { workMode: 'github_managed', customInstructions });
+  const { pullNumber: pr2, taskId: t2 } = ports.copilot.openPull({ closes: 42, files: { 'src/web/App.svelte': '<main/>' } });
+  ports.copilot.task(t2, 'completed');
+  const pull2 = ports.state.pulls.find((item) => item.number === pr2)!;
+  store.setPull(ghLarge.id, { number: pr2, url: pull2.url, headSha: pull2.headSha });
+  store.transition(ghLarge.id, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  store.addSession({
+    runId: ghLarge.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull2.headSha, pendingTurnId: `mention:visual-evidence:${pr2}:1`,
+  });
+  const spy = vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({
+    ok: false, reason: 'INSTRUCTION_TOO_LARGE', bytes: 70_000, limit: 65_280,
+  });
+  clock.now += pollMs.active;
+  await engine.refreshRun(ghLarge.id);
+  spy.mockRestore();
+  expect(store.activeSession(ghLarge.id, 'resolver', null)).toBeUndefined();
+  expect(store.run(ghLarge.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+  expect(store.run(ghLarge.id)?.attentionNote).toContain('Could not request Copilot automatically');
+});
+
+it('auto-resumes adaptable PLAN_INCOMPATIBLE runs on recoverInterrupted while leaving corrupt plans held', () => {
+  const { engine, store, clock, db } = fixture();
+
+  // 1. Legacy v1 approved plan held on PLAN_INCOMPATIBLE -> auto-resumes to working and schedules now().
+  const legacyRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 96, workItemKey: '96' });
+  const legacyPlan = {
+    summary: 'Legacy v1 plan.',
+    pieces: [{ id: 'p1', title: 'Finish docs', scope: 'Update docs.', acceptanceChecks: ['Docs updated'], dependsOn: [] }],
+  };
+  store.appendRevision(legacyRun.id, legacyPlan, { headSha: 'a'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(legacyRun.id, 1, 'approve', null);
+  store.createPieces(legacyRun.id, legacyPlan);
+  store.transition(legacyRun.id, ['planning'], 'working');
+  store.transition(legacyRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy plan.',
+  });
+  store.schedule(legacyRun.id, clock.now + 999_000);
+
+  // 2. Truly corrupt approved plan held on PLAN_INCOMPATIBLE -> remains held.
+  const corruptRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 97, workItemKey: '97' });
+  store.appendRevision(corruptRun.id, legacyPlan, { headSha: 'b'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(corruptRun.id, 1, 'approve', null);
+  store.createPieces(corruptRun.id, legacyPlan);
+  db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ? AND revision = 1')
+    .run(JSON.stringify({ summary: '', pieces: [], extra: true }), corruptRun.id);
+  store.transition(corruptRun.id, ['planning'], 'working');
+  store.transition(corruptRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Corrupt plan.',
+  });
+
+  // 3. Valid v1 plan missing one of the run's pieces -> remains held.
+  const missingPieceRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 98, workItemKey: '98' });
+  store.appendRevision(missingPieceRun.id, legacyPlan, { headSha: 'c'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(missingPieceRun.id, 1, 'approve', null);
+  store.createPieces(missingPieceRun.id, {
+    summary: legacyPlan.summary,
+    pieces: [
+      ...legacyPlan.pieces,
+      { id: 'p2', title: 'Extra', scope: 'Extra.', acceptanceChecks: ['Extra ok'], dependsOn: [] },
+    ],
+  });
+  store.transition(missingPieceRun.id, ['planning'], 'working');
+  store.transition(missingPieceRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Missing piece.',
+  });
+
+  // 4. Zero-piece run and factory_managed run held on PLAN_INCOMPATIBLE -> remain held.
+  const emptyPiecesRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 99, workItemKey: '99' });
+  store.appendRevision(emptyPiecesRun.id, legacyPlan, { headSha: 'd'.repeat(40), outsideFiles: 0 });
+  store.decideRevision(emptyPiecesRun.id, 1, 'approve', null);
+  store.transition(emptyPiecesRun.id, ['planning'], 'working');
+  store.transition(emptyPiecesRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'No pieces.',
+  });
+
+  const factoryRun = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 100, workItemKey: '100' });
+  store.appendRevision(factoryRun.id, legacyPlan);
+  store.decideRevision(factoryRun.id, 1, 'approve', null);
+  store.createPieces(factoryRun.id, legacyPlan);
+  store.transition(factoryRun.id, ['planning'], 'working');
+  store.transition(factoryRun.id, ['working'], 'needs_attention', {
+    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Factory managed.',
+  });
+
+  clock.now += 10_000;
+  engine.recoverInterrupted();
+
+  expect(store.run(legacyRun.id)).toMatchObject({
+    state: 'working', attentionCode: null, attentionNote: null, nextPollAt: clock.now,
+  });
+  expect(store.activity(legacyRun.id, 10).map(({ label }) => label)).toContain('Resumed legacy plan run');
+  expect(store.run(corruptRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(store.run(missingPieceRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(store.run(emptyPiecesRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
+  expect(store.run(factoryRun.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
+  });
 });

@@ -1,11 +1,12 @@
+import { planProblemNote } from '../../instructions/plan-v2.js';
 import { proceed, refusal } from '../effects-runner.js';
 import { isCopilotLogin, linkEvidence } from '../evidence.js';
-import { planFixMention, plannerAssignment, planProblemNote, replanMention, reviseMention } from '../instructions.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { verifiedSessionUrl } from '../session-url.js';
 import type { EffectKind, Plan, PullInfo, RunRecord, RunState, SessionRecord } from '../types.js';
 import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
 import { classifyChanges, documentPaths, readPlan } from './documents.js';
+import { renderGitHubInstruction, type GitHubInstructionSpec } from './instructions.js';
 import { mention, reserve, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
 
@@ -15,6 +16,7 @@ const cleared = { attentionCode: null, attentionNote: null } as const;
 // GitHub's clock may run behind ours, so discovery lists the requester's tasks from this long before the request's row.
 const discoveryWindowMs = 300_000;
 const pullNotFound = "Copilot's pull request wasn't found.";
+const instructionTooLarge = 'Planning instructions exceed the size limit.';
 
 // The planner's attempts so far: each request of the planner has a row of its own.
 const plannerRows = ({ run, store }: PhaseContext) => store.sessions(run.id).filter(({ role }) => role === 'planner').length;
@@ -48,7 +50,7 @@ function nextMention(ctx: PhaseContext): string {
   const { planCorrectionUsed, pendingFeedback } = ctx.run;
   const k = plannerRows(ctx) + 1;
   if (planCorrectionUsed) return `mention:plan-fix:${k}`;
-  return pendingFeedback === null ? `mention:replan:${k}` : `mention:revise:${k}`;
+  return pendingFeedback?.trim() ? `mention:revise:${k}` : `mention:replan:${k}`;
 }
 
 // Performs an effect of the assignment and reports whether it confirmed. A refused one ends the request and holds the run.
@@ -64,6 +66,17 @@ async function performed(ctx: PhaseContext, row: SessionRecord, kind: EffectKind
 // task, so it is unassigned first, but never once the run's own assignment was attempted: that may have landed.
 async function assign(ctx: PhaseContext, row: SessionRecord): Promise<void> {
   const { run, effects, ports: { github } } = ctx;
+  const rendered = renderGitHubInstruction({
+    pass: 'planner_assignment',
+    issueNumber: run.parentIssueNumber,
+    baseBranch: run.defaultBranch,
+    visualEvidence: ctx.visualEvidenceEnabled !== false,
+    customInstructions: run.customInstructions,
+  });
+  if (!rendered.ok) {
+    giveUp(ctx, row, 'PLANNING_FAILED', instructionTooLarge);
+    return;
+  }
   const subject = row.pendingTurnId as string;
   const unassign = subject.replace('assign:', 'unassign:');
   const assigned = async () =>
@@ -79,7 +92,7 @@ async function assign(ctx: PhaseContext, row: SessionRecord): Promise<void> {
   await performed(ctx, row, 'assign_copilot', subject, async () => {
     await github.assignCopilot(run.parentIssueNumber, {
       baseBranch: run.defaultBranch,
-      instructions: plannerAssignment({ issueNumber: run.parentIssueNumber, customInstructions: run.customInstructions }),
+      instructions: rendered.text,
       model: row.model,
     });
     return 'copilot';
@@ -92,25 +105,58 @@ async function post(ctx: PhaseContext, pull: PullInfo, subject: string, body: st
   if (posted.status === 'failed') hold(ctx, 'PLANNING_FAILED', posted.note);
 }
 
+async function postSpec(ctx: PhaseContext, pull: PullInfo, subject: string, spec: GitHubInstructionSpec): Promise<void> {
+  const rendered = renderGitHubInstruction(spec);
+  if (!rendered.ok) {
+    const active = ctx.store.activeSession(ctx.run.id, 'planner', null);
+    if (active !== undefined) giveUp(ctx, active, 'PLANNING_FAILED', instructionTooLarge);
+    else hold(ctx, 'PLANNING_FAILED', instructionTooLarge);
+    return;
+  }
+  await post(ctx, pull, subject, rendered.text);
+}
+
 // Asks Copilot on the pull request, with the mention's body built afresh each time. A plan fix names the problem with the plan
 // at the head. A plan that reads valid there by now needs no fix while the request was never attempted; once it was, the
 // ledger never posts it again, so any problem's body will do.
 async function ask(ctx: PhaseContext, pull: PullInfo, subject: string): Promise<void> {
   const { run } = ctx;
   const issueNumber = run.parentIssueNumber;
-  if (subject.startsWith('mention:revise:')) {
-    return post(ctx, pull, subject, reviseMention({
-      issueNumber, feedback: run.pendingFeedback as string, customInstructions: run.customInstructions,
-    }));
+  const visualEvidence = ctx.visualEvidenceEnabled !== false;
+  const feedback = run.pendingFeedback?.trim() ?? '';
+  if (subject.startsWith('mention:revise:') && feedback.length > 0) {
+    return postSpec(ctx, pull, subject, {
+      pass: 'planner_revise',
+      issueNumber,
+      baseBranch: run.defaultBranch,
+      keepDraft: pull.draft,
+      visualEvidence,
+      feedback,
+      customInstructions: run.customInstructions,
+    });
   }
-  if (subject.startsWith('mention:replan:')) {
-    return post(ctx, pull, subject, replanMention({ issueNumber, customInstructions: run.customInstructions }));
+  if (subject.startsWith('mention:replan:') || subject.startsWith('mention:revise:')) {
+    return postSpec(ctx, pull, subject, {
+      pass: 'planner_replan',
+      issueNumber,
+      baseBranch: run.defaultBranch,
+      keepDraft: pull.draft,
+      visualEvidence,
+      customInstructions: run.customInstructions,
+    });
   }
   const read = await readPlan(ctx, pull.headSha);
   if (read.ok && !ctx.effects.attempted(ctx, 'post_comment', subject)) return accept(ctx, pull, read.plan);
-  await post(ctx, pull, subject, planFixMention({
-    issueNumber, problem: read.ok ? 'PLAN_FILE_MISSING' : read.problem, customInstructions: run.customInstructions,
-  }));
+  await postSpec(ctx, pull, subject, {
+    pass: 'planner_fix',
+    issueNumber,
+    baseBranch: run.defaultBranch,
+    keepDraft: pull.draft,
+    visualEvidence,
+    problem: read.ok ? 'PLAN_FILE_MISSING' : read.problem,
+    diagnostics: read.ok ? [] : read.diagnostics,
+    customInstructions: run.customInstructions,
+  });
 }
 
 // The pull request that Copilot opened for the assignment: among the requester's tasks listed since the request's row that the
@@ -177,15 +223,24 @@ async function conclude(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): 
   }
   const read = await readPlan(ctx, pull.headSha);
   if (read.ok) return accept(ctx, pull, read.plan);
-  if (run.planCorrectionUsed) return giveUp(ctx, row, 'PLAN_INVALID', planProblemNote(read.problem));
+  if (run.planCorrectionUsed) return giveUp(ctx, row, 'PLAN_INVALID', planProblemNote(read.problem, read.diagnostics));
+  const rendered = renderGitHubInstruction({
+    pass: 'planner_fix',
+    issueNumber: run.parentIssueNumber,
+    baseBranch: run.defaultBranch,
+    keepDraft: pull.draft,
+    visualEvidence: ctx.visualEvidenceEnabled !== false,
+    problem: read.problem,
+    diagnostics: read.diagnostics,
+    customInstructions: run.customInstructions,
+  });
+  if (!rendered.ok) return giveUp(ctx, row, 'PLANNING_FAILED', instructionTooLarge);
   const subject = `mention:plan-fix:${plannerRows(ctx) + 1}`;
   store.atomic(() => {
     retire(ctx, row);
     store.transition(run.id, planningStates, 'planning', { ...cleared, planCorrectionUsed: true });
   });
-  await post(ctx, pull, subject, planFixMention({
-    issueNumber: run.parentIssueNumber, problem: read.problem, customInstructions: run.customInstructions,
-  }));
+  await post(ctx, pull, subject, rendered.text);
 }
 
 // Follows the session that took the planner's confirmed request up.

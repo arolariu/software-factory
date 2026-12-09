@@ -213,8 +213,6 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     (m, p, r) => m.repositories.issue(p, r.params.id, r.params.key, r.query));
   read('/api/connections/:id/pull-requests', { params: 'byId', querystring: 'prQuery' }, 'pullRequests',
     (m, p, r) => m.repositories.pullRequests(p, r.params.id, r.query));
-  read('/api/connections/:id/pull-requests/:key/checks', { params: 'byKey', querystring: 'checkQuery' }, 'checks',
-    (m, p, r) => m.repositories.checks(p, r.params.id, r.params.key, r.query));
   read('/api/operations/:id', { params: 'byId' }, 'operation', (m, p, r) => m.operations.read(p, r.params.id));
   read('/api/connections/:id/tasks', { params: 'byId', querystring: 'taskQuery' }, 'tasks',
     (m, p, r) => m.tasks.tasks(p, r.params.id, r.query));

@@ -66,10 +66,6 @@ function fixtures() {
       comments: { items: [], nextCursor: null },
     })),
     pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),
-    checks: vi.fn(() => ({
-      headRevision: 'head-1', availability: { available: false as const, reasonCode: 'UNVERIFIED' },
-      passed: null, total: null, items: null,
-    })),
   };
   const tasks = {
     start: vi.fn(() => ({ taskId: 'task_fixture', state: 'queued' as const })),
@@ -150,7 +146,8 @@ it('registers authenticated browser reads and strictly validates paging', async 
   const app = await server(f);
   for (const url of [
     '/api/me', '/api/copilot/accounts', '/api/connections', '/api/connections/c/issues?state=open',
-    '/api/connections/c/pull-requests?state=active', '/api/connections/c/pull-requests/p/checks?headRevision=head-1',
+    '/api/connections/c/issues?state=closed', '/api/connections/c/issues?state=archived',
+    '/api/connections/c/pull-requests?state=active',
     '/api/connections/c/tasks?state=active', '/api/unlinked-sessions', '/api/tasks/t/activity', '/api/statistics',
     '/api/connections/c/issues/42', '/api/connections/c/task-options?copilotAccountId=explicit-one', '/api/operations/remove-one',
   ]) {
@@ -163,7 +160,17 @@ it('registers authenticated browser reads and strictly validates paging', async 
     expect(bad.statusCode).toBe(400);
     expect(bad.json().code).toBe('INVALID_REQUEST');
   }
-  expect(f.repositories.issues).toHaveBeenCalledTimes(1);
+  expect(f.repositories.issues).toHaveBeenCalledTimes(3);
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(2, requester, 'c', { state: 'closed' });
+  expect(f.repositories.issues).toHaveBeenNthCalledWith(3, requester, 'c', { state: 'archived' });
+});
+
+it('does not expose the retired repository pull-request checks endpoint', async () => {
+  const app = await server(fixtures());
+  const response = await app.inject({
+    url: '/api/connections/c/pull-requests/p/checks?headRevision=head-1', headers: { cookie },
+  });
+  expect(response.statusCode).toBe(404);
 });
 
 it('keeps authorization purpose-specific and cookies opaque', async () => {
@@ -560,7 +567,7 @@ it('rejects request_changes without feedback with 400', async () => {
   const app = await server({ ...fixtures(), runs });
   const decide = (payload: object) => app.inject({ method: 'POST', url: '/api/runs/run%3A1/plan-decisions', headers, payload });
   const changes = { requestId: 'decision-2', revision: 1, decision: 'request_changes' };
-  for (const payload of [changes, { ...changes, feedback: '' }, { ...changes, feedback: 'x'.repeat(4_001) }]) {
+  for (const payload of [changes, { ...changes, feedback: '' }, { ...changes, feedback: '   \n\t  ' }, { ...changes, feedback: 'x'.repeat(4_001) }]) {
     const response = await decide(payload);
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({ code: 'INVALID_REQUEST' });
@@ -661,6 +668,7 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
       revision: '2026-12-03T10:00:00.000Z', taskId: null, linkedPr: null,
       launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     },
+    description: { format: 'markdown' as const, content: 'Details' },
   };
   const createIssue = vi.fn(() => created);
   const app = await server({ ...f, repositories: { ...f.repositories, createIssue } });

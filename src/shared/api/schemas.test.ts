@@ -30,9 +30,31 @@ it('preserves nullable titles and distinguishes inaccessible data from known emp
   expect(Value.Check(s.issues, { freshness: 'unavailable', items: [], nextCursor: null, fetchedAt: null })).toBe(false);
   expect(Value.Check(s.issues, { freshness: 'unavailable', items: null, nextCursor: null, fetchedAt: null })).toBe(true);
   expect(Value.Check(s.issues, { freshness: 'syncing', items: null, nextCursor: null, fetchedAt: null })).toBe(true);
-  const unavailable = { headRevision: 'rev', availability: { available: false, reasonCode: 'UNVERIFIED' } };
-  expect(Value.Check(s.checks, { ...unavailable, passed: 0, total: 0, items: null })).toBe(false);
-  expect(Value.Check(s.checks, { ...unavailable, passed: null, total: null, items: null })).toBe(true);
+});
+
+it('does not include checks in repository pull-request snapshots', () => {
+  const pull = {
+    key: '1', title: 'Pull', url: 'https://github.com/org/repo/pull/1', sourceBranch: 'topic', targetBranch: 'main',
+    state: 'active', draft: false, author: null, origin: 'unknown', session: null,
+  };
+  const snapshot = { freshness: 'current', items: [pull], nextCursor: null, fetchedAt: '2026-11-27T00:00:00Z' };
+  expect(Value.Check(s.pullRequests, snapshot)).toBe(true);
+  expect(Value.Check(s.pullRequests, { ...snapshot, items: [{ ...pull, checks: null }] })).toBe(false);
+});
+
+it('validates optional normalized issue close reasons', () => {
+  const issue = {
+    key: '42', title: 'Closed issue', url: 'https://github.com/org/repo/issues/42', state: 'closed',
+    author: null, createdAt: '2026-12-06T00:00:00.000Z', assignees: [], revision: null,
+    taskId: null, linkedPr: null, launch: { available: false, reasonCode: 'ISSUE_CLOSED' },
+  };
+  const snapshot = (item: object) => ({ freshness: 'current', items: [item], nextCursor: null, fetchedAt: issue.createdAt });
+  expect(Value.Check(s.issues, snapshot(issue))).toBe(true);
+  expect(Value.Check(s.issues, snapshot({ ...issue, closeReason: null }))).toBe(true);
+  for (const closeReason of ['completed', 'not_planned', 'reopened']) {
+    expect(Value.Check(s.issues, snapshot({ ...issue, closeReason }))).toBe(true);
+  }
+  expect(Value.Check(s.issues, snapshot({ ...issue, closeReason: 'unknown' }))).toBe(false);
 });
 
 it('validates the Copilot AI-credit balance without confusing request quota or deriving usage', () => {
@@ -168,6 +190,7 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.startRun, { ...startRun, merger: { model: '' } })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, merger: { model: 'x'.repeat(129) } })).toBe(false);
   expect(Value.Check(s.planDecision, { requestId: 'decision-1', revision: 2, decision: 'request_changes' })).toBe(false);
+  expect(Value.Check(s.planDecision, { requestId: 'decision-1', revision: 2, decision: 'request_changes', feedback: '   \n\t  ' })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, workMode: 'hybrid' })).toBe(false);
   expect(Value.Check(s.runAction, { requestId: 'action-1', action: 'retry_piece' })).toBe(false);
 });
@@ -222,6 +245,9 @@ it('carries the run row, operations, session owners and issue runs in the shapes
   const issues = (item: object) => Value.Check(s.issues, { freshness: 'current', items: [item], nextCursor: null, fetchedAt: issue.createdAt });
   expect(issues(issue)).toBe(true);
   expect(issues({ ...issue, run: null })).toBe(true);
+  expect(Value.Check(s.issueCreated, { issue, description: { format: 'markdown', content: 'Created **details**' } })).toBe(true);
+  expect(Value.Check(s.issueCreated, { issue, description: { format: 'markdown', content: '' } })).toBe(true);
+  expect(Value.Check(s.issueCreated, { issue })).toBe(false);
   for (const run of [{ runId: 'run-1', relation: 'child' }, { runId: 'run-1' }, 'run-1']) expect(issues({ ...issue, run })).toBe(false);
   expect(issues({ ...issue, runId: 'run-1' })).toBe(false);
 });

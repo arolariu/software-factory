@@ -1136,6 +1136,46 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
   await expect.element(picker().getByRole('button', { name: 'contoso/catalog-api · GitHub', exact: true })).toBeVisible();
 });
 
+it('opens the newest pull request run with the keyboard', async () => {
+  const pullUrl = 'https://github.com/contoso/catalog-api/pull/84';
+  const connection = {
+    id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', provider: 'github', host: 'github.com',
+    repositoryUrl: 'https://github.com/contoso/catalog-api', accountLabel: 'owner', state: 'connected', access: 'checked',
+  };
+  const unavailable = { available: false, reasonCode: 'NOT_NEEDED' };
+  const detail = {
+    run: {
+      runId: 'new:run', workItemKey: '42', title: 'Newest run detail',
+      issueUrl: 'https://github.com/contoso/catalog-api/issues/42', state: 'completed', workMode: 'github_managed',
+      pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 }, updatedAt: builtAt,
+    },
+    pull: null, planner: { model: 'model', reasoningEffort: null }, implementer: { model: 'model', reasoningEffort: null },
+    reviewer: { model: 'model', reasoningEffort: null, sameFamily: false }, attention: null, plan: null, previousPlan: null,
+    revisionsLeft: 0, pieces: [], sessions: [], activity: [], observedAt: null,
+    actions: { approve: unavailable, requestChanges: unavailable, reject: unavailable, retryPlanning: unavailable, recheck: unavailable, stop: unavailable },
+  };
+  const wire = show('/pull-requests', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [connection] });
+    if (url === '/api/runs?range=10y') return Response.json({ runs: [
+      { runId: 'old', connectionId: 'c1', pull: { number: 84, url: pullUrl }, createdAt: '2026-12-01', updatedAt: '2026-12-01' },
+      { runId: 'new:run', connectionId: 'c1', pull: { number: 84, url: pullUrl }, createdAt: '2026-12-02', updatedAt: '2026-12-02' },
+    ] });
+    if (url === '/api/connections/c1/pull-requests?state=active') return Response.json({
+      freshness: 'current', fetchedAt: builtAt, nextCursor: null,
+      items: [{ key: '84', title: 'Linked PR', url: pullUrl, sourceBranch: 'change', targetBranch: 'main', state: 'active', draft: false, author: null, origin: 'factory', session: null }],
+    });
+    if (url === '/api/runs/new%3Arun') return Response.json(detail);
+    return new Response(null, { status: 404 });
+  });
+  const link = page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#84' });
+  await expect.element(link).toHaveAttribute('href', '/runs/new%3Arun');
+  (link.element() as HTMLAnchorElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('heading', { name: /Newest run detail/ })).toBeVisible();
+  expect(location.pathname).toBe('/runs/new%3Arun');
+  expect(reads(wire, '/api/runs/new%3Arun')).toBe(1);
+});
+
 it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and dismisses a Settings toast', async () => {
   show('/runs/run-42', undefined, (url) => {
     if (url === '/api/runs/run-42') return new Response(null, { status: 404 });

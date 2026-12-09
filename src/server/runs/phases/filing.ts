@@ -28,7 +28,8 @@ export const filing: Phase = async (ctx) => {
     const subject = `issue:${piece.pieceId}`;
     const { pieceId: id, title, scope, acceptanceChecks, dependsOn } = piece;
     const body = pieceIssueBody({
-      piece: { id, title, scope, acceptanceChecks, dependsOn }, parentNumber: run.parentIssueNumber, marker: marker(run.id, subject),
+      piece: { id, title, scope, acceptanceChecks, dependsOn }, parentNumber: run.parentIssueNumber,
+      marker: marker(run.id, subject), visualEvidence: ctx.visualEvidenceEnabled !== false,
     });
     const ref = await write(ctx, 'create_issue', subject, async () => {
       const issue = await github.createIssue({ title, body });
