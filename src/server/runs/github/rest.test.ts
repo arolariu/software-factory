@@ -19,10 +19,10 @@ it('sends bearer, accept and API version headers', async () => {
     new Response(null, { status: 204 }),
   ]);
   expect(await rest.request('GET', '/repos/o/n/issues', { query: { state: 'all', creator_id: [7, 8] } }))
-    .toEqual({ status: 200, data: [{ number: 1 }], link });
+    .toEqual({ status: 200, data: [{ number: 1 }], link, etag: null });
   expect(await rest.request('POST', '/repos/o/n/issues', { body: { title: 'Piece' }, apiVersion: '2026-03-10' }))
-    .toEqual({ status: 201, data: { id: 7 }, link: null });
-  expect(await rest.request('DELETE', '/repos/o/n/issues/1/assignees')).toEqual({ status: 204, data: null, link: null });
+    .toEqual({ status: 201, data: { id: 7 }, link: null, etag: null });
+  expect(await rest.request('DELETE', '/repos/o/n/issues/1/assignees')).toEqual({ status: 204, data: null, link: null, etag: null });
   expect(fetcher).toHaveBeenNthCalledWith(1, 'https://api.github.com/repos/o/n/issues?state=all&creator_id=7&creator_id=8', {
     method: 'GET', redirect: 'manual', signal: expect.any(AbortSignal), headers: { ...headers, 'X-GitHub-Api-Version': '2022-11-28' },
   });
@@ -57,10 +57,38 @@ it('returns explicitly accepted error responses without changing normal error ha
   ]);
   await expect(rest.request('POST', '/repos/o/n/pulls/1/copilot-code-review', {
     acceptedStatuses: [409, 429],
-  })).resolves.toEqual({ status: 429, data: { failure_reason: 'RATE_LIMITED' }, link: null, retryAfter: 9 });
+  })).resolves.toEqual({ status: 429, data: { failure_reason: 'RATE_LIMITED' }, link: null, etag: null, retryAfter: 9 });
   await expect(rest.request('POST', '/repos/o/n/pulls/1/copilot-code-review')).rejects.toMatchObject({
     code: 'INVALID_REQUEST',
   });
+});
+
+it('sends If-None-Match, accepts 304 without JSON parse error, and surfaces ETag headers', async () => {
+  const { fetcher, rest } = setup('ghu_etag', [
+    Response.json({ object: { sha: 'a'.repeat(40) } }, { headers: { etag: 'W/"ref-v1"' } }),
+    new Response(null, { status: 304, headers: { etag: 'W/"ref-v1"' } }),
+    new Response(null, { status: 304, headers: { etag: 'W/"ref-v1"' } }),
+  ]);
+
+  const initial = await rest.request<{ object: { sha: string } }>('GET', '/repos/o/n/git/ref/heads/branch', {
+    accept: 'application/vnd.github.raw+json',
+  });
+  expect(initial).toEqual({ status: 200, data: { object: { sha: 'a'.repeat(40) } }, link: null, etag: 'W/"ref-v1"' });
+
+  const notModified = await rest.request<{ object: { sha: string } }>('GET', '/repos/o/n/git/ref/heads/branch', {
+    ifNoneMatch: 'W/"ref-v1"',
+    acceptedStatuses: [304],
+  });
+  expect(notModified).toEqual({ status: 304, data: undefined, link: null, etag: 'W/"ref-v1"' });
+
+  // Without 304 in acceptedStatuses, 304 still maps to NOT_FOUND as a 3xx redirect/non-ok response.
+  await expect(rest.request('GET', '/repos/o/n/git/ref/heads/branch', {
+    ifNoneMatch: 'W/"ref-v1"',
+  })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+  expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('accept')).toBe('application/vnd.github.raw+json');
+  expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('if-none-match')).toBeNull();
+  expect(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get('if-none-match')).toBe('W/"ref-v1"');
 });
 
 const limitedAt = { now: 1_800_000_000_000 };

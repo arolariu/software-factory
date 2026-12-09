@@ -1,0 +1,1887 @@
+import { createHash } from 'node:crypto';
+import SQLite from 'better-sqlite3';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ARTIFACT_MANIFEST_PATH,
+  buildArtifactManifest,
+} from '../../shared/artifacts.js';
+import { ATTACHMENT_MAX_BYTES } from '../../shared/attachments.js';
+import { ApiFailure } from '../http/problems.js';
+import { migrate } from '../persistence/migrations.js';
+import { createArtifactBranchStore } from './artifact-branch-store.js';
+import { ARTIFACT_CANDIDATE_REF, createArtifactEffectStore } from './artifact-effects.js';
+import { createArtifactGitHubService } from './artifact-github.js';
+import type { RepositoryAccess } from './provider.js';
+
+vi.mock('node:timers/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:timers/promises')>(),
+  setTimeout: async () => undefined,
+}));
+
+const alice = { id: 'alice' };
+const bob = { id: 'bob' };
+const branchName = 'software-factory-artifacts-arolariu';
+
+const gitBlobSha = (bytes: Buffer) =>
+  createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+const sha256 = (bytes: Buffer) =>
+  createHash('sha256').update(bytes).digest('hex');
+const fakeSha = (seed: string) =>
+  createHash('sha1').update(seed).digest('hex');
+
+const samplePng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+
+const githubConnection: RepositoryAccess = {
+  id: 'conn-1',
+  repoId: 'repo-1',
+  generation: 1,
+  grantId: 'grant-1',
+  provider: 'github',
+  repositoryId: '7',
+  scope: 'org',
+  target: { host: 'github.com', scope: 'org', name: 'repo', project: null },
+};
+
+const adoConnection: RepositoryAccess = {
+  id: 'conn-ado',
+  repoId: 'repo-ado',
+  generation: 1,
+  grantId: 'grant-ado',
+  provider: 'azure_devops',
+  repositoryId: '11111111-1111-1111-1111-111111111111',
+  scope: 'contoso',
+  target: { host: 'dev.azure.com', scope: 'contoso', name: 'service', project: 'proj' },
+};
+
+const databases: SQLite.Database[] = [];
+afterEach(() => {
+  for (const db of databases.splice(0)) db.close();
+});
+
+interface RecordedRequest {
+  method: string;
+  url: string;
+  path: string;
+  headers: Headers;
+  body: Record<string, unknown> | undefined;
+}
+
+interface MockGitCommit {
+  sha: string;
+  treeSha: string;
+  parents: string[];
+  message: string;
+  files: Map<string, string>; // path -> blobSha
+}
+
+function createFixture(options?: {
+  connection?: RepositoryAccess;
+  token?: string;
+  ownerAlias?: string | (() => Promise<{ ownerAlias: string }>);
+  permissions?: { push?: boolean; pull?: boolean } | null;
+  repoIdOnRemote?: string;
+  etag?: string | null;
+}) {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys = ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice'), ('bob');
+    INSERT INTO identities (id, user_id, provider, issuer, subject, login) VALUES
+      ('id-alice', 'alice', 'github', 'portal:github.com', '1', 'arolariu'),
+      ('id-bob', 'bob', 'github', 'portal:github.com', '2', 'bob');
+    INSERT INTO repositories (id, provider, canonical_host, provider_scope, provider_repo_id, canonical_url) VALUES
+      ('repo-1', 'github', 'github.com', 'org', '7', 'https://github.com/org/repo'),
+      ('repo-ghe', 'github', 'acme.ghe.com', 'org', '8', 'https://acme.ghe.com/org/repo'),
+      ('repo-ado', 'azure_devops', 'dev.azure.com', 'contoso', '11111111-1111-1111-1111-111111111111', 'https://dev.azure.com/contoso/proj/_git/service');
+    INSERT INTO repo_connections (id, repo_id, user_id, identity_id, connected_at) VALUES
+      ('conn-1', 'repo-1', 'alice', 'id-alice', 1),
+      ('conn-ghe', 'repo-ghe', 'alice', 'id-alice', 2),
+      ('conn-ado', 'repo-ado', 'alice', 'id-alice', 3);
+  `);
+
+  const clock = { now: 1_700_000_000_000 };
+  const branches = createArtifactBranchStore(db, () => clock.now);
+  const effects = createArtifactEffectStore(db, () => clock.now);
+
+  const blobs = new Map<string, Buffer>();
+  const trees = new Map<string, Map<string, string>>();
+  const commits = new Map<string, MockGitCommit>();
+  const refs = new Map<string, string>();
+  const requests: RecordedRequest[] = [];
+
+  let currentConnection = options?.connection ?? githubConnection;
+  let currentToken = options?.token ?? 'ghu_secret_token_never_log';
+  let refCounter = 1;
+  let currentEtag: string | null = options?.etag === undefined ? 'W/"etag-1"' : options.etag;
+
+  const hooks: {
+    onRepo?: (() => Response | undefined) | undefined;
+    onGetRef?: ((branch: string, headers: Headers) => Response | undefined) | undefined;
+    onPostBlob?: ((body: Record<string, unknown>) => Response | undefined) | undefined;
+    onPostTree?: ((body: Record<string, unknown>) => Response | undefined) | undefined;
+    onPostCommit?: ((body: Record<string, unknown>) => Response | undefined) | undefined;
+    onPostRef?: ((body: Record<string, unknown>) => Response | undefined) | undefined;
+    onPatchRef?: ((branch: string, body: Record<string, unknown>) => Response | undefined) | undefined;
+    onGetContent?: ((filePath: string, ref: string | null) => Response | undefined) | undefined;
+    onGetBlob?: ((blobSha: string) => Response | undefined) | undefined;
+  } = {};
+
+  function seedBranch(targetBranch: string, files: Record<string, Buffer | string>, parents: string[] = []): string {
+    const fileMap = new Map<string, string>();
+    for (const [filePath, content] of Object.entries(files)) {
+      const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+      const bSha = gitBlobSha(bytes);
+      blobs.set(bSha, bytes);
+      fileMap.set(filePath, bSha);
+    }
+    const treeSha = fakeSha(`tree:${refCounter++}`);
+    trees.set(treeSha, fileMap);
+    const commitSha = fakeSha(`commit:${refCounter++}`);
+    commits.set(commitSha, { sha: commitSha, treeSha, parents, message: 'seed', files: fileMap });
+    refs.set(targetBranch, commitSha);
+    return commitSha;
+  }
+
+  function validManifestText(repoId = currentConnection.repositoryId, alias = 'arolariu'): string {
+    return `${JSON.stringify(buildArtifactManifest({
+      ownerAlias: alias,
+      provider: 'github',
+      repositoryId: repoId,
+      createdAt: '2026-12-09T00:00:00.000Z',
+    }), null, 2)}\n`;
+  }
+
+  const fetcher: typeof fetch = async (url, init) => {
+    const parsed = new URL(String(url));
+    const prefix = `/repos/${encodeURIComponent(currentConnection.target.scope)}/${encodeURIComponent(currentConnection.target.name)}`;
+    const path = parsed.pathname.startsWith(prefix) ? parsed.pathname.slice(prefix.length) : parsed.pathname;
+    const method = init?.method ?? 'GET';
+    const reqHeaders = new Headers(init?.headers);
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    requests.push({ method, url: String(url), path, headers: reqHeaders, body });
+
+    const json = (data: unknown, status = 200, extraHeaders: Record<string, string> = {}) =>
+      new Response(JSON.stringify(data), {
+        status,
+        headers: { 'content-type': 'application/json', ...extraHeaders },
+      });
+
+    if (path === '' && method === 'GET') {
+      const custom = hooks.onRepo?.();
+      if (custom) return custom;
+      const repoId = Number(options?.repoIdOnRemote ?? currentConnection.repositoryId);
+      const permissions = options?.permissions === undefined ? { push: true, pull: true } : options.permissions;
+      return json({
+        id: repoId,
+        default_branch: 'main',
+        ...(permissions === null ? {} : { permissions }),
+      });
+    }
+
+    if (path.startsWith('/git/ref/heads/') && method === 'GET') {
+      const branch = decodeURIComponent(path.slice('/git/ref/heads/'.length));
+      const custom = hooks.onGetRef?.(branch, reqHeaders);
+      if (custom) return custom;
+      const head = refs.get(branch);
+      if (!head) return json({ message: 'Not Found' }, 404);
+      const ifNoneMatch = reqHeaders.get('if-none-match');
+      if (ifNoneMatch && currentEtag && ifNoneMatch === currentEtag) {
+        return new Response(null, { status: 304, headers: { etag: currentEtag } });
+      }
+      return json(
+        { ref: `refs/heads/${branch}`, object: { sha: head, type: 'commit' } },
+        200,
+        currentEtag ? { etag: currentEtag } : {},
+      );
+    }
+
+    if (path === '/git/blobs' && method === 'POST') {
+      const custom = hooks.onPostBlob?.(body ?? {});
+      if (custom) return custom;
+      const bytes = Buffer.from(String(body?.['content'] ?? ''), 'base64');
+      const bSha = gitBlobSha(bytes);
+      blobs.set(bSha, bytes);
+      return json({ sha: bSha }, 201);
+    }
+
+    if (path === '/git/trees' && method === 'POST') {
+      const custom = hooks.onPostTree?.(body ?? {});
+      if (custom) return custom;
+      const baseTreeId = typeof body?.['base_tree'] === 'string' ? body['base_tree'] : undefined;
+      let baseFiles = new Map<string, string>();
+      if (baseTreeId) {
+        const parentCommit = commits.get(baseTreeId);
+        const parentTree = trees.get(baseTreeId);
+        if (parentCommit) baseFiles = new Map(parentCommit.files);
+        else if (parentTree) baseFiles = new Map(parentTree);
+        else return json({ message: 'Base tree not found' }, 422);
+      }
+      const entries = (body?.['tree'] as Array<{ path: string; sha: string }> | undefined) ?? [];
+      for (const entry of entries) {
+        baseFiles.set(entry.path, entry.sha);
+      }
+      const treeSha = fakeSha(`tree:${refCounter++}`);
+      trees.set(treeSha, baseFiles);
+      return json({ sha: treeSha }, 201);
+    }
+
+    if (path === '/git/commits' && method === 'POST') {
+      const custom = hooks.onPostCommit?.(body ?? {});
+      if (custom) return custom;
+      const treeSha = String(body?.['tree'] ?? '');
+      const treeFiles = trees.get(treeSha);
+      if (!treeFiles) return json({ message: 'Tree not found' }, 422);
+      const parents = Array.isArray(body?.['parents']) ? body['parents'].map(String) : [];
+      const commitSha = fakeSha(`commit:${refCounter++}`);
+      commits.set(commitSha, {
+        sha: commitSha,
+        treeSha,
+        parents,
+        message: String(body?.['message'] ?? ''),
+        files: new Map(treeFiles),
+      });
+      return json({ sha: commitSha }, 201);
+    }
+
+    if (path === '/git/refs' && method === 'POST') {
+      const custom = hooks.onPostRef?.(body ?? {});
+      if (custom) return custom;
+      const refName = String(body?.['ref'] ?? '');
+      const branch = refName.replace(/^refs\/heads\//, '');
+      const commitSha = String(body?.['sha'] ?? '');
+      if (refs.has(branch)) return json({ message: 'Reference already exists' }, 422);
+      refs.set(branch, commitSha);
+      currentEtag = `W/"etag-${refCounter++}"`;
+      return json({ ref: refName, object: { sha: commitSha } }, 201, { etag: currentEtag });
+    }
+
+    if (path.startsWith('/git/refs/heads/') && method === 'PATCH') {
+      const branch = decodeURIComponent(path.slice('/git/refs/heads/'.length));
+      const custom = hooks.onPatchRef?.(branch, body ?? {});
+      if (custom) return custom;
+      const currentHead = refs.get(branch);
+      if (!currentHead) return json({ message: 'Reference does not exist' }, 404);
+      const targetSha = String(body?.['sha'] ?? '');
+      const targetCommit = commits.get(targetSha);
+      const force = Boolean(body?.['force']);
+      if (!targetCommit) return json({ message: 'Commit not found' }, 422);
+      if (!force && !targetCommit.parents.includes(currentHead)) {
+        return json({ message: 'Update is not a fast forward' }, 422);
+      }
+      refs.set(branch, targetSha);
+      currentEtag = `W/"etag-${refCounter++}"`;
+      return json({ ref: `refs/heads/${branch}`, object: { sha: targetSha } }, 200, { etag: currentEtag });
+    }
+
+    if (path.startsWith('/contents/') && method === 'GET') {
+      const filePath = decodeURIComponent(path.slice('/contents/'.length));
+      const ref = parsed.searchParams.get('ref');
+      const custom = hooks.onGetContent?.(filePath, ref);
+      if (custom) return custom;
+      const commitObj = ref ? commits.get(ref) : undefined;
+      const bSha = commitObj?.files.get(filePath);
+      if (!bSha) return json({ message: 'Not Found' }, 404);
+      const bytes = blobs.get(bSha);
+      if (!bytes) return json({ message: 'Not Found' }, 404);
+      return json({
+        type: 'file',
+        name: filePath.split('/').at(-1),
+        path: filePath,
+        sha: bSha,
+        size: bytes.length,
+        encoding: 'none',
+        content: '',
+      });
+    }
+
+    if (path.startsWith('/git/blobs/') && method === 'GET') {
+      const bSha = path.slice('/git/blobs/'.length);
+      const custom = hooks.onGetBlob?.(bSha);
+      if (custom) return custom;
+      const bytes = blobs.get(bSha);
+      if (!bytes) return json({ message: 'Not Found' }, 404);
+      return json({
+        sha: bSha,
+        size: bytes.length,
+        encoding: 'base64',
+        content: bytes.toString('base64'),
+      });
+    }
+
+    return json({ message: 'Unexpected endpoint' }, 404);
+  };
+
+  let resolveImpl = async (requester: { id: string }, connectionId: string) => {
+    if (requester.id !== 'alice' || connectionId !== currentConnection.id) {
+      throw new ApiFailure('NOT_FOUND');
+    }
+    return { connection: currentConnection, token: currentToken };
+  };
+
+  const initialOwnerAlias = options?.ownerAlias;
+  let resolveOwnerAliasImpl: (requester: { id: string }) => Promise<{ ownerAlias: string }> =
+    typeof initialOwnerAlias === 'function'
+      ? () => initialOwnerAlias()
+      : async () => ({ ownerAlias: initialOwnerAlias ?? 'arolariu' });
+
+  const service = createArtifactGitHubService({
+    branches,
+    effects,
+    resolve: (requester, connectionId) => resolveImpl(requester, connectionId),
+    resolveOwnerAlias: (requester) => resolveOwnerAliasImpl(requester),
+    fetcher,
+    now: () => clock.now,
+  });
+
+  return {
+    db,
+    clock,
+    branches,
+    effects,
+    blobs,
+    trees,
+    commits,
+    refs,
+    requests,
+    hooks,
+    service,
+    seedBranch,
+    validManifestText,
+    setConnection: (next: RepositoryAccess) => { currentConnection = next; },
+    setToken: (next: string) => { currentToken = next; },
+    setEtag: (next: string | null) => { currentEtag = next; },
+    setResolve: (fn: typeof resolveImpl) => { resolveImpl = fn; },
+    setResolveOwnerAlias: (fn: typeof resolveOwnerAliasImpl) => { resolveOwnerAliasImpl = fn; },
+  };
+}
+
+describe('artifact-github', () => {
+  it('ensureBranch creates a true orphan branch with manifest.json, verifies read-back, and reports status', async () => {
+    const f = createFixture();
+    expect(f.service.getBranchStatus(alice, 'conn-1')).toBeNull();
+
+    const status = await f.service.ensureBranch(alice, 'conn-1', { requestId: 'init-req-1' });
+    expect(status).toMatchObject({
+      connectionId: 'conn-1',
+      ownerAlias: 'arolariu',
+      branchName,
+      state: 'ready',
+      reasonCode: null,
+      rootCommitSha: expect.stringMatching(/^[0-9a-f]{40}$/),
+      lastFactoryCommitSha: expect.stringMatching(/^[0-9a-f]{40}$/),
+      observedHeadSha: expect.stringMatching(/^[0-9a-f]{40}$/),
+      lastVerifiedAt: new Date(f.clock.now).toISOString(),
+    });
+    expect(status.rootCommitSha).toBe(status.lastFactoryCommitSha);
+    expect(f.service.getBranchStatus(alice, 'conn-1')).toEqual(status);
+    expect(f.service.getBranchStatus(bob, 'conn-1')).toBeNull();
+
+    // Verify exact Git Data API orphan-branch sequence
+    const postTree = f.requests.find((r) => r.method === 'POST' && r.path === '/git/trees');
+    expect(postTree?.body).toBeDefined();
+    expect(postTree?.body).not.toHaveProperty('base_tree');
+
+    const postCommit = f.requests.find((r) => r.method === 'POST' && r.path === '/git/commits');
+    expect(postCommit?.body?.['parents']).toEqual([]);
+
+    const postRef = f.requests.find((r) => r.method === 'POST' && r.path === '/git/refs');
+    expect(postRef?.body).toEqual({
+      ref: `refs/heads/${branchName}`,
+      sha: status.rootCommitSha,
+    });
+
+    // Verify no PUT /contents was ever issued
+    expect(f.requests.some((r) => r.method === 'PUT')).toBe(false);
+
+    // Verify read-back of manifest.json happened
+    expect(f.requests.some((r) => r.method === 'GET' && r.path === `/contents/${ARTIFACT_MANIFEST_PATH}`)).toBe(true);
+
+    // Verify init_branch effect is confirmed
+    const initEffect = f.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-req-1');
+    expect(initEffect?.state).toBe('confirmed');
+    expect(initEffect?.commitSha).toBe(status.rootCommitSha);
+
+    // Subsequent ensureBranch on ready branch is idempotent without writes
+    const countBefore = f.requests.length;
+    const second = await f.service.ensureBranch(alice, 'conn-1');
+    expect(second).toEqual(status);
+    expect(f.requests.length).toBe(countBefore);
+  });
+
+  it('normalizes oversized ETags (> 512 chars) to null before storing', async () => {
+    const f = createFixture({ etag: `"${'x'.repeat(600)}"` });
+    f.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: f.validManifestText() });
+
+    const status = await f.service.ensureBranch(alice, 'conn-1');
+    expect(status.state).toBe('ready');
+    expect(f.branches.get('conn-1')?.etag).toBeNull();
+  });
+
+  it('adopts an existing branch with matching manifest.json and refuses foreign/mismatched branches without writes', async () => {
+    const f = createFixture();
+    const existingHead = f.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: f.validManifestText() });
+
+    const adopted = await f.service.ensureBranch(alice, 'conn-1');
+    expect(adopted).toMatchObject({
+      state: 'ready',
+      reasonCode: null,
+      rootCommitSha: existingHead,
+      lastFactoryCommitSha: existingHead,
+      observedHeadSha: existingHead,
+    });
+    expect(f.requests.every((r) => r.method === 'GET')).toBe(true);
+
+    // Mismatched repositoryId in manifest -> drifted (FOREIGN_BRANCH_CONTENT), zero writes
+    const foreign1 = createFixture();
+    const foreignHead1 = foreign1.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: foreign1.validManifestText('999999'),
+    });
+    const status1 = await foreign1.service.ensureBranch(alice, 'conn-1');
+    expect(status1).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      observedHeadSha: foreignHead1,
+      lastFactoryCommitSha: null,
+    });
+    expect(foreign1.requests.every((r) => r.method === 'GET')).toBe(true);
+
+    // Missing manifest.json on existing branch -> drifted (FOREIGN_BRANCH_CONTENT), zero writes
+    const foreign2 = createFixture();
+    foreign2.seedBranch(branchName, { 'README.md': 'unrelated branch' });
+    const status2 = await foreign2.service.ensureBranch(alice, 'conn-1');
+    expect(status2).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+    });
+    expect(foreign2.requests.every((r) => r.method === 'GET')).toBe(true);
+
+    // After owner deletes the foreign branch on GitHub, ensureBranch creates a fresh orphan branch
+    foreign2.refs.delete(branchName);
+    const recovered = await foreign2.service.ensureBranch(alice, 'conn-1');
+    expect(recovered.state).toBe('ready');
+  });
+
+  it('Review Focus #4: marks EMPTY_REPOSITORY on 0-commit repo 409 without ever touching main', async () => {
+    const f = createFixture();
+    f.hooks.onPostBlob = () => Response.json({ message: 'Git Repository is empty.' }, { status: 409 });
+
+    const status = await f.service.ensureBranch(alice, 'conn-1', { requestId: 'empty-init' });
+    expect(status).toMatchObject({
+      state: 'unavailable',
+      reasonCode: 'EMPTY_REPOSITORY',
+      lastFactoryCommitSha: null,
+    });
+    expect(f.requests.some((r) => r.url.includes('main'))).toBe(false);
+    expect(f.requests.some((r) => r.method === 'PUT')).toBe(false);
+    expect(f.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'empty-init')?.state).toBe('failed');
+  });
+
+  it('Review Focus #2: marks unavailable on permissions.push=false or write-only 403 without throwing ACCESS_DENIED', async () => {
+    // Case A: permissions.push === false
+    const readOnly = createFixture({ permissions: { push: false, pull: true } });
+    const statusA = await readOnly.service.ensureBranch(alice, 'conn-1');
+    expect(statusA).toMatchObject({
+      state: 'unavailable',
+      reasonCode: 'MISSING_WRITE_PERMISSION',
+    });
+    expect(readOnly.requests.every((r) => r.method === 'GET')).toBe(true);
+
+    // Case B: POST /git/refs returns 403 while GET /repos succeeds -> MISSING_WRITE_PERMISSION
+    const writeDenied = createFixture({ permissions: null });
+    writeDenied.hooks.onPostRef = () => Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+    const statusB = await writeDenied.service.ensureBranch(alice, 'conn-1');
+    expect(statusB).toMatchObject({
+      state: 'unavailable',
+      reasonCode: 'MISSING_WRITE_PERMISSION',
+    });
+
+    // Case C: POST /git/refs returns 403 ruleset refusal while GET /repos succeeds -> RULESET_BLOCKED
+    const rulesetDenied = createFixture();
+    rulesetDenied.hooks.onPostRef = () =>
+      Response.json({ message: 'Repository rule violations found: branch creation blocked by ruleset' }, { status: 403 });
+    const statusC = await rulesetDenied.service.ensureBranch(alice, 'conn-1');
+    expect(statusC).toMatchObject({
+      state: 'unavailable',
+      reasonCode: 'RULESET_BLOCKED',
+    });
+
+    // Case D: GET /repos itself fails with 403 -> still propagates ACCESS_DENIED
+    const repoDenied = createFixture();
+    repoDenied.hooks.onRepo = () => Response.json({ message: 'Forbidden' }, { status: 403 });
+    await expect(repoDenied.service.ensureBranch(alice, 'conn-1')).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  });
+
+  it('Review Focus #3: marks needs_recovery (OWNER_ALIAS_UNAVAILABLE) on transient resolveOwnerAlias error without GitHub writes', async () => {
+    const f = createFixture({
+      ownerAlias: async () => { throw new ApiFailure('PROVIDER_ERROR'); },
+    });
+
+    const status = await f.service.ensureBranch(alice, 'conn-1');
+    expect(status).toEqual({
+      connectionId: 'conn-1',
+      branchName: null,
+      ownerAlias: null,
+      state: 'needs_recovery',
+      reasonCode: 'OWNER_ALIAS_UNAVAILABLE',
+      rootCommitSha: null,
+      lastFactoryCommitSha: null,
+      observedHeadSha: null,
+      lastVerifiedAt: null,
+    });
+    expect(f.requests).toHaveLength(0);
+    expect(f.service.getBranchStatus(alice, 'conn-1')).toEqual(status);
+
+    // Once resolveOwnerAlias recovers, ensureBranch binds the alias and initializes
+    f.setResolveOwnerAlias(async () => ({ ownerAlias: 'arolariu' }));
+    const ready = await f.service.ensureBranch(alice, 'conn-1');
+    expect(ready).toMatchObject({
+      branchName,
+      ownerAlias: 'arolariu',
+      state: 'ready',
+      reasonCode: null,
+    });
+  });
+
+  it('inspectBranch uses If-None-Match (304 keeps ready), detects BRANCH_DELETED (404), EXTERNAL_COMMITS_DETECTED, and FOREIGN_BRANCH_CONTENT', async () => {
+    const f = createFixture();
+    const initial = await f.service.ensureBranch(alice, 'conn-1');
+    const savedEtag = f.branches.get('conn-1')!.etag!;
+    expect(savedEtag).toBeTruthy();
+
+    // 304 Not Modified keeps ready and updates lastVerifiedAt
+    f.clock.now += 5_000;
+    const stillReady = await f.service.inspectBranch(alice, 'conn-1');
+    expect(stillReady).toMatchObject({
+      state: 'ready',
+      lastFactoryCommitSha: initial.lastFactoryCommitSha,
+      observedHeadSha: initial.observedHeadSha,
+      lastVerifiedAt: new Date(f.clock.now).toISOString(),
+    });
+    const refReq = f.requests.filter((r) => r.method === 'GET' && r.path === `/git/ref/heads/${branchName}`).at(-1);
+    expect(refReq?.headers.get('if-none-match')).toBe(savedEtag);
+
+    // External commit with valid manifest -> EXTERNAL_COMMITS_DETECTED
+    const externalHead = f.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+      'jobs/manual.yaml': 'name: manual',
+    }, [initial.lastFactoryCommitSha!]);
+    f.setEtag('W/"etag-ext"');
+    const extDrifted = await f.service.inspectBranch(alice, 'conn-1');
+    expect(extDrifted).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      lastFactoryCommitSha: initial.lastFactoryCommitSha,
+      observedHeadSha: externalHead,
+    });
+
+    // External commit with corrupted manifest -> FOREIGN_BRANCH_CONTENT
+    const corruptedHead = f.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: '{not-valid-json',
+    }, [externalHead]);
+    f.setEtag('W/"etag-corrupt"');
+    const corruptDrifted = await f.service.inspectBranch(alice, 'conn-1');
+    expect(corruptDrifted).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      observedHeadSha: corruptedHead,
+    });
+
+    // Branch deleted (404) -> BRANCH_DELETED
+    f.refs.delete(branchName);
+    const deleted = await f.service.inspectBranch(alice, 'conn-1');
+    expect(deleted).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'BRANCH_DELETED',
+      observedHeadSha: null,
+    });
+  });
+
+  it('Review Focus #5: acknowledgeDrift accepts EXTERNAL_COMMITS_DETECTED, refuses FOREIGN_BRANCH_CONTENT, and allowReinitAfterDelete preserves confirmed effects', async () => {
+    const f = createFixture();
+    const initial = await f.service.ensureBranch(alice, 'conn-1');
+
+    // Upload an attachment so we have a confirmed effect
+    const uploaded = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'req-keep',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'keep.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add attachment',
+    });
+    expect(uploaded.effect.state).toBe('confirmed');
+
+    // External commit with valid manifest -> acknowledgeDrift advances lastFactoryCommitSha to observedHeadSha
+    const extHead = f.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+    }, [uploaded.effect.commitSha!]);
+    f.setEtag('W/"etag-after-ext"');
+    expect((await f.service.inspectBranch(alice, 'conn-1')).reasonCode).toBe('EXTERNAL_COMMITS_DETECTED');
+
+    const acked = await f.service.acknowledgeDrift(alice, 'conn-1');
+    expect(acked).toMatchObject({
+      state: 'ready',
+      reasonCode: null,
+      rootCommitSha: initial.rootCommitSha,
+      lastFactoryCommitSha: extHead,
+      observedHeadSha: extHead,
+    });
+    // Idempotent when already ready
+    expect(await f.service.acknowledgeDrift(alice, 'conn-1')).toEqual(acked);
+
+    // Corrupted manifest -> acknowledgeDrift MUST refuse with ARTIFACT_BRANCH_DRIFTED
+    f.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: 'corrupted' }, [extHead]);
+    f.setEtag('W/"etag-bad"');
+    expect((await f.service.inspectBranch(alice, 'conn-1')).reasonCode).toBe('FOREIGN_BRANCH_CONTENT');
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'ARTIFACT_BRANCH_DRIFTED',
+    });
+
+    // Branch deleted -> acknowledgeDrift refuses; ensureBranch without allowReinitAfterDelete stays drifted
+    f.refs.delete(branchName);
+    expect((await f.service.inspectBranch(alice, 'conn-1')).reasonCode).toBe('BRANCH_DELETED');
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'ARTIFACT_BRANCH_DRIFTED',
+    });
+    expect((await f.service.ensureBranch(alice, 'conn-1')).reasonCode).toBe('BRANCH_DELETED');
+
+    // ensureBranch({ allowReinitAfterDelete: true }) creates fresh orphan branch without mutating prior confirmed effect
+    const reinit = await f.service.ensureBranch(alice, 'conn-1', { allowReinitAfterDelete: true });
+    expect(reinit.state).toBe('ready');
+    expect(reinit.rootCommitSha).not.toBe(initial.rootCommitSha);
+    expect(f.effects.get(uploaded.effect.id)).toEqual(uploaded.effect);
+  });
+
+  it('Review Focus #1: putArtifact uses Git Data API CAS (force:false) and handles TOCTOU 422 drift without advancing lastFactoryCommitSha', async () => {
+    const f = createFixture();
+    const initial = await f.service.ensureBranch(alice, 'conn-1');
+    const baseSha = initial.lastFactoryCommitSha!;
+
+    const firstWrite = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'req-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add work-item attachment',
+    });
+
+    expect(firstWrite.effect.state).toBe('confirmed');
+    expect(firstWrite.effect.blobSha).toBe(gitBlobSha(samplePng));
+    expect(firstWrite.branch.lastFactoryCommitSha).toBe(firstWrite.effect.commitSha);
+
+    // Assert exact Git Data API sequence and NO PUT /contents or force:true
+    expect(f.requests.some((r) => r.method === 'PUT')).toBe(false);
+    const treeReq = f.requests.filter((r) => r.method === 'POST' && r.path === '/git/trees').at(-1);
+    expect(treeReq?.body?.['base_tree']).toBe(baseSha);
+    const commitReq = f.requests.filter((r) => r.method === 'POST' && r.path === '/git/commits').at(-1);
+    expect(commitReq?.body?.['parents']).toEqual([baseSha]);
+    const patchReq = f.requests.filter((r) => r.method === 'PATCH' && r.path === `/git/refs/heads/${branchName}`).at(-1);
+    expect(patchReq?.body).toEqual({ sha: firstWrite.effect.commitSha, force: false });
+
+    // Simulate concurrent external commit landing right before PATCH /git/refs (TOCTOU race)
+    const beforeRaceSha = firstWrite.branch.lastFactoryCommitSha!;
+    let racedSha = '';
+    f.hooks.onPatchRef = () => {
+      racedSha = f.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+        'jobs/raced.yaml': 'name: raced',
+      }, [beforeRaceSha]);
+      return Response.json({ message: 'Update is not a fast forward' }, { status: 422 });
+    };
+
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'req-2',
+      repositoryPath: 'attachments/22222222-2222-2222-2222-222222222222.png',
+      displayName: 'shot2.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add second attachment',
+    })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+
+    const branchAfterRace = f.branches.get('conn-1')!;
+    expect(branchAfterRace.state).toBe('drifted');
+    expect(branchAfterRace.reasonCode).toBe('EXTERNAL_COMMITS_DETECTED');
+    expect(branchAfterRace.lastFactoryCommitSha).toBe(beforeRaceSha);
+    expect(branchAfterRace.observedHeadSha).toBe(racedSha);
+  });
+
+  it('putArtifact refuses writes when drifted, unavailable, or needs_recovery (after read-only reconciliation)', async () => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+    const makeInput = (requestId: string, uuid: string) => ({
+      scopeId: 'batch-1',
+      namespace: 'attachments' as const,
+      requestId,
+      repositoryPath: `attachments/${uuid}.png`,
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add attachment',
+    });
+
+    // Drifted -> ARTIFACT_BRANCH_DRIFTED
+    f.branches.markDrifted('conn-1', {
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: fakeSha('ext'),
+    });
+    await expect(f.service.putArtifact(alice, 'conn-1', makeInput('r-drift', '11111111-1111-1111-1111-111111111111')))
+      .rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+
+    // Unavailable -> CAPABILITY_UNAVAILABLE
+    f.branches.markUnavailable('conn-1', 'MISSING_WRITE_PERMISSION');
+    await expect(f.service.putArtifact(alice, 'conn-1', makeInput('r-unavail', '22222222-2222-2222-2222-222222222222')))
+      .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+
+    // needs_recovery when remote branch is still missing -> ARTIFACT_BRANCH_NEEDS_RECOVERY
+    const f2 = createFixture();
+    f2.branches.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
+    f2.branches.markNeedsRecovery('conn-1', 'PROVISIONING_UNCERTAIN');
+    await expect(f2.service.putArtifact(alice, 'conn-1', makeInput('r-rec', '33333333-3333-3333-3333-333333333333')))
+      .rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
+
+    // needs_recovery when remote branch DID materialize -> read-only reconciliation confirms ready, write succeeds!
+    f2.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: f2.validManifestText() });
+    const recoveredWrite = await f2.service.putArtifact(
+      alice,
+      'conn-1',
+      makeInput('r-rec-ok', '44444444-4444-4444-4444-444444444444'),
+    );
+    expect(recoveredWrite.effect.state).toBe('confirmed');
+    expect(recoveredWrite.branch.state).toBe('ready');
+  });
+
+  it('putArtifact verifies git-blob SHA-1 and SHA-256 on read-back, serializes concurrent calls, and supports idempotent retries', async () => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+
+    // Concurrent calls on the same repo are serialized so the second fast-forwards on top of the first
+    const [res1, res2] = await Promise.all([
+      f.service.putArtifact(alice, 'conn-1', {
+        scopeId: 'batch-1',
+        namespace: 'attachments',
+        requestId: 'conc-1',
+        repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+        displayName: 'one.png',
+        mimeType: 'image/png',
+        bytes: samplePng,
+        commitMessage: 'Add one',
+      }),
+      f.service.putArtifact(alice, 'conn-1', {
+        scopeId: 'batch-1',
+        namespace: 'attachments',
+        requestId: 'conc-2',
+        repositoryPath: 'attachments/22222222-2222-2222-2222-222222222222.png',
+        displayName: 'two.png',
+        mimeType: 'image/png',
+        bytes: Buffer.from([1, 2, 3, 4]),
+        commitMessage: 'Add two',
+      }),
+    ]);
+    expect(res1.effect.state).toBe('confirmed');
+    expect(res2.effect.state).toBe('confirmed');
+    expect(f.commits.get(res2.effect.commitSha!)?.parents).toEqual([res1.effect.commitSha]);
+
+    // Idempotent retry returns confirmed receipt without new writes
+    const countBefore = f.requests.length;
+    const repeated = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'conc-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'one.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add one',
+    });
+    expect(repeated.effect).toEqual(res1.effect);
+    expect(f.requests.length).toBe(countBefore);
+
+    // Reused requestId with different bytes throws REQUEST_ID_REUSED
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'conc-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'one.png',
+      mimeType: 'image/png',
+      bytes: Buffer.from([9, 9, 9]),
+      commitMessage: 'Add one',
+    })).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED', existingId: res1.effect.id });
+
+    // Tampered read-back blob (wrong bytes for SHA) fails with ATTACHMENT_UNCERTAIN/CONFLICT and does not confirm
+    const bad = createFixture();
+    await bad.service.ensureBranch(alice, 'conn-1');
+    bad.hooks.onGetBlob = (bSha) =>
+      Response.json({
+        sha: bSha,
+        size: 4,
+        encoding: 'base64',
+        content: Buffer.from('evil').toString('base64'),
+      });
+    await expect(bad.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'tampered',
+      repositoryPath: 'attachments/33333333-3333-3333-3333-333333333333.png',
+      displayName: 'tampered.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add tampered',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    const uncertainEffect = bad.effects.findByKey('alice', 'conn-1', 'batch-1', 'put_artifact', 'tampered');
+    expect(uncertainEffect?.state).toBe('uncertain');
+    expect(uncertainEffect?.evidence?.providerRef).toBe(ARTIFACT_CANDIDATE_REF);
+  });
+
+  it('readArtifactBlob, recheckEffect, and abandonEffect enforce integrity, ownership, and stream limits', async () => {
+    const f = createFixture();
+    const { effect } = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'read-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add shot',
+    });
+
+    // Verified blob read succeeds
+    const readBytes = await f.service.readArtifactBlob(alice, 'conn-1', effect);
+    expect(readBytes.equals(samplePng)).toBe(true);
+
+    // Rejects tampered blob content on read
+    f.hooks.onGetBlob = () => Response.json({
+      sha: effect.blobSha,
+      size: effect.sizeBytes,
+      encoding: 'base64',
+      content: Buffer.alloc(effect.sizeBytes, 0xff).toString('base64'),
+    });
+    await expect(f.service.readArtifactBlob(alice, 'conn-1', effect)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    // Rejects oversized Content-Length stream response
+    f.hooks.onGetBlob = () => new Response('x', {
+      status: 200,
+      headers: { 'content-length': String(ATTACHMENT_MAX_BYTES * 4) },
+    });
+    await expect(f.service.readArtifactBlob(alice, 'conn-1', effect)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    f.hooks.onGetBlob = undefined;
+
+    // Abandoning confirmed effect leaves it confirmed
+    await f.service.abandonEffect(alice, 'conn-1', effect.id);
+    expect(f.effects.get(effect.id)?.state).toBe('confirmed');
+
+    // Simulate read-back failure after PATCH -> uncertain candidate -> recheckEffect confirms and advances head!
+    let failReadOnce = true;
+    f.hooks.onGetBlob = () => {
+      if (failReadOnce) {
+        failReadOnce = false;
+        return new Response('boom', { status: 502 });
+      }
+      return undefined;
+    };
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'recheck-1',
+      repositoryPath: 'attachments/22222222-2222-2222-2222-222222222222.png',
+      displayName: 'recheck.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add recheck',
+    })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    const pending = f.effects.findByKey('alice', 'conn-1', 'batch-1', 'put_artifact', 'recheck-1')!;
+    expect(pending.state).toBe('uncertain');
+    const rechecked = await f.service.recheckEffect(alice, 'conn-1', pending.id);
+    expect(rechecked.effect.state).toBe('confirmed');
+    expect(f.branches.get('conn-1')?.lastFactoryCommitSha).toBe(rechecked.effect.commitSha);
+
+    // Failed effect with absent path -> recheckEffect releases for retry (ATTACHMENT_RETRYABLE), then abandonEffect works
+    const reserved = f.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'retry-1',
+      repositoryPath: 'attachments/33333333-3333-3333-3333-333333333333.png',
+      branchName,
+      displayName: 'retry.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    f.effects.begin(reserved.id, branchName);
+    f.effects.fail(reserved.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: f.clock.now,
+    });
+    await expect(f.service.recheckEffect(alice, 'conn-1', reserved.id)).rejects.toMatchObject({
+      code: 'ATTACHMENT_RETRYABLE',
+      existingId: reserved.id,
+    });
+    await f.service.abandonEffect(alice, 'conn-1', reserved.id);
+    expect(f.effects.get(reserved.id)?.state).toBe('abandoned');
+    await expect(f.service.recheckEffect(alice, 'conn-1', reserved.id)).rejects.toMatchObject({
+      code: 'ATTACHMENT_ABANDONED',
+      existingId: reserved.id,
+    });
+  });
+
+  it('enforces sameConnection/token guard before every non-GET and verifyRepository ID check without leaking tokens', async () => {
+    // Repo ID mismatch
+    const wrongRepo = createFixture({ repoIdOnRemote: '999' });
+    await expect(wrongRepo.service.ensureBranch(alice, 'conn-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // Token rotation mid-flight aborts before dispatching POST /git/blobs
+    const rotating = createFixture();
+    let resolveCount = 0;
+    rotating.setResolve(async () => {
+      resolveCount += 1;
+      // Calls 1 & 2 are outer/inner withAccess; call 3 is before POST /git/blobs
+      return {
+        connection: githubConnection,
+        token: resolveCount >= 3 ? 'ghu_rotated_token' : 'ghu_secret_token_never_log',
+      };
+    });
+    let caught: unknown;
+    try {
+      await rotating.service.ensureBranch(alice, 'conn-1');
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+    expect(String(caught)).not.toContain('ghu_');
+    expect(rotating.requests.every((r) => r.method === 'GET')).toBe(true);
+  });
+
+  it('degrades cleanly on non-GitHub (Azure DevOps) connections without crashing', async () => {
+    const f = createFixture({ connection: adoConnection });
+
+    const ensured = await f.service.ensureBranch(alice, 'conn-ado');
+    expect(ensured).toMatchObject({
+      connectionId: 'conn-ado',
+      branchName,
+      ownerAlias: 'arolariu',
+      state: 'unavailable',
+      reasonCode: 'PLATFORM_UNSUPPORTED',
+    });
+
+    const inspected = await f.service.inspectBranch(alice, 'conn-ado');
+    expect(inspected).toMatchObject({
+      state: 'unavailable',
+      reasonCode: 'PLATFORM_UNSUPPORTED',
+    });
+
+    await expect(f.service.acknowledgeDrift(alice, 'conn-ado')).rejects.toMatchObject({
+      code: 'CAPABILITY_UNAVAILABLE',
+    });
+    await expect(f.service.putArtifact(alice, 'conn-ado', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'ado-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add shot',
+    })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    await expect(f.service.recheckEffect(alice, 'conn-ado', 'effect-1')).rejects.toMatchObject({
+      code: 'CAPABILITY_UNAVAILABLE',
+    });
+    await expect(f.service.abandonEffect(alice, 'conn-ado', 'effect-1')).rejects.toMatchObject({
+      code: 'CAPABILITY_UNAVAILABLE',
+    });
+    expect(f.requests).toHaveLength(0);
+
+    // Non-GitHub inspectBranch when resolveOwnerAlias fails transiently -> OWNER_ALIAS_UNAVAILABLE
+    const f2 = createFixture({
+      connection: adoConnection,
+      ownerAlias: async () => { throw new ApiFailure('PROVIDER_ERROR'); },
+    });
+    expect(await f2.service.inspectBranch(alice, 'conn-ado')).toMatchObject({
+      state: 'needs_recovery',
+      reasonCode: 'OWNER_ALIAS_UNAVAILABLE',
+    });
+  });
+
+  it('ensureBranch handles concurrent 422 races, ruleset 422, read-denied 403, network failure, and GHE hosts', async () => {
+    // Concurrent creation race: POST /git/refs 422 with valid manifest -> adopts branch
+    const raceValid = createFixture();
+    let racedValidSha = '';
+    raceValid.hooks.onPostRef = () => {
+      racedValidSha = raceValid.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: raceValid.validManifestText(),
+      });
+      return Response.json({ message: 'Reference already exists' }, { status: 422 });
+    };
+    const adopted = await raceValid.service.ensureBranch(alice, 'conn-1');
+    expect(adopted).toMatchObject({
+      state: 'ready',
+      lastFactoryCommitSha: racedValidSha,
+    });
+
+    // Concurrent creation race: POST /git/refs 422 with foreign branch -> FOREIGN_BRANCH_CONTENT
+    const raceForeign = createFixture();
+    raceForeign.hooks.onPostRef = () => {
+      raceForeign.seedBranch(branchName, { 'README.md': 'foreign' });
+      return Response.json({ message: 'Reference already exists' }, { status: 422 });
+    };
+    expect(await raceForeign.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+    });
+
+    // POST /git/refs 422 with ruleset message -> RULESET_BLOCKED
+    const ruleset422 = createFixture();
+    ruleset422.hooks.onPostRef = () =>
+      Response.json({ message: 'Repository rule violations found' }, { status: 422 });
+    expect(await ruleset422.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'unavailable',
+      reasonCode: 'RULESET_BLOCKED',
+    });
+
+    // POST /git/refs 422 with ref still missing -> RULESET_BLOCKED
+    const missing422 = createFixture();
+    missing422.hooks.onPostRef = () => Response.json({ message: 'Validation failed' }, { status: 422 });
+    expect(await missing422.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'unavailable',
+      reasonCode: 'RULESET_BLOCKED',
+    });
+
+    // POST /git/refs 403 when read check ALSO fails with 403 -> throws ACCESS_DENIED
+    const bothDenied = createFixture();
+    let repoChecks = 0;
+    bothDenied.hooks.onRepo = () => {
+      repoChecks += 1;
+      if (repoChecks >= 2) return Response.json({ message: 'Forbidden' }, { status: 403 });
+      return undefined;
+    };
+    bothDenied.hooks.onPostRef = () => Response.json({ message: 'Forbidden' }, { status: 403 });
+    await expect(bothDenied.service.ensureBranch(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'ACCESS_DENIED',
+    });
+    expect(bothDenied.branches.get('conn-1')?.state).toBe('needs_recovery');
+
+    // POST /git/refs 502 -> PROVISIONING_UNCERTAIN
+    const serverError = createFixture();
+    serverError.hooks.onPostRef = () => new Response('bad gateway', { status: 502 });
+    expect(await serverError.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'needs_recovery',
+      reasonCode: 'PROVISIONING_UNCERTAIN',
+    });
+
+    // Enterprise *.ghe.com host routes to https://api.<host>
+    const gheConnection: RepositoryAccess = {
+      id: 'conn-ghe',
+      repoId: 'repo-ghe',
+      generation: 1,
+      grantId: 'grant-ghe',
+      provider: 'github',
+      repositoryId: '8',
+      scope: 'org',
+      target: { host: 'acme.ghe.com', scope: 'org', name: 'repo', project: null },
+    };
+    const ghe = createFixture({ connection: gheConnection });
+    const gheStatus = await ghe.service.ensureBranch(alice, 'conn-ghe');
+    expect(gheStatus.state).toBe('ready');
+    expect(ghe.requests.every((r) => r.url.startsWith('https://api.acme.ghe.com/'))).toBe(true);
+  });
+
+  it('inspectBranch covers 200 steady-state, deleted foreign branch, unavailable 404, reverted head, and alias failures', async () => {
+    const f = createFixture({ etag: null });
+    await f.service.ensureBranch(alice, 'conn-1');
+    // Steady-state 200 (no etag stored) refreshes lastVerifiedAt
+    f.clock.now += 2_000;
+    const checked = await f.service.inspectBranch(alice, 'conn-1');
+    expect(checked).toMatchObject({
+      state: 'ready',
+      lastVerifiedAt: new Date(f.clock.now).toISOString(),
+    });
+
+    // Reverted head matching lastFactoryCommitSha after drift -> re-verifies manifest -> ready
+    f.branches.markDrifted('conn-1', {
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: fakeSha('temp'),
+    });
+    expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+
+    // Reverted head matching lastFactoryCommitSha but manifest unreadable -> FOREIGN_BRANCH_CONTENT
+    f.branches.markDrifted('conn-1', {
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: fakeSha('temp2'),
+    });
+    f.hooks.onGetContent = () => Response.json({ message: 'Not Found' }, { status: 404 });
+    expect((await f.service.inspectBranch(alice, 'conn-1')).reasonCode).toBe('FOREIGN_BRANCH_CONTENT');
+    f.hooks.onGetContent = undefined;
+
+    // Foreign branch removed by owner (no prior lastFactoryCommitSha) -> needs_recovery
+    const f2 = createFixture();
+    f2.seedBranch(branchName, { 'README.md': 'foreign' });
+    expect((await f2.service.inspectBranch(alice, 'conn-1')).reasonCode).toBe('FOREIGN_BRANCH_CONTENT');
+    f2.refs.delete(branchName);
+    expect(await f2.service.inspectBranch(alice, 'conn-1')).toMatchObject({
+      state: 'needs_recovery',
+      reasonCode: 'PROVISIONING_UNCERTAIN',
+    });
+
+    // Unavailable stays unavailable on 404
+    f2.branches.markUnavailable('conn-1', 'EMPTY_REPOSITORY');
+    expect(await f2.service.inspectBranch(alice, 'conn-1')).toMatchObject({
+      state: 'unavailable',
+      reasonCode: 'EMPTY_REPOSITORY',
+    });
+
+    // Previously never-initialized branch appearing on remote with valid manifest -> adopts as ready
+    f2.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: f2.validManifestText() });
+    expect((await f2.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+
+    // inspectBranch propagates repo read errors
+    f2.hooks.onRepo = () => Response.json({ message: 'Forbidden' }, { status: 403 });
+    await expect(f2.service.inspectBranch(alice, 'conn-1')).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  });
+
+  it('acknowledgeDrift enforces all preconditions and guards against mid-flight remote changes', async () => {
+    const f = createFixture();
+    // Missing record -> NOT_FOUND
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    const initial = await f.service.ensureBranch(alice, 'conn-1');
+    // Unavailable -> CAPABILITY_UNAVAILABLE
+    f.branches.markUnavailable('conn-1', 'MISSING_WRITE_PERMISSION');
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'CAPABILITY_UNAVAILABLE',
+    });
+
+    // needs_recovery -> ARTIFACT_BRANCH_NEEDS_RECOVERY
+    f.branches.markNeedsRecovery('conn-1', 'PROVISIONING_UNCERTAIN');
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY',
+    });
+
+    // Another commit landed between inspectBranch and acknowledgeDrift -> updates observedHeadSha & throws ARTIFACT_BRANCH_DRIFTED
+    const ext1 = f.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: f.validManifestText() }, [initial.lastFactoryCommitSha!]);
+    f.branches.markDrifted('conn-1', { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: ext1 });
+    const ext2 = f.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: f.validManifestText() }, [ext1]);
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'ARTIFACT_BRANCH_DRIFTED',
+    });
+    expect(f.branches.get('conn-1')?.observedHeadSha).toBe(ext2);
+
+    // Manifest corrupted right before acknowledgeDrift -> marks FOREIGN_BRANCH_CONTENT & throws ARTIFACT_BRANCH_DRIFTED
+    const corrupt = f.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: 'bad' }, [ext2]);
+    f.branches.markDrifted('conn-1', { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: corrupt });
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'ARTIFACT_BRANCH_DRIFTED',
+    });
+    expect(f.branches.get('conn-1')?.reasonCode).toBe('FOREIGN_BRANCH_CONTENT');
+
+    // Branch deleted right before acknowledgeDrift -> marks BRANCH_DELETED & throws ARTIFACT_BRANCH_DRIFTED
+    f.branches.markDrifted('conn-1', { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: ext2 });
+    f.refs.delete(branchName);
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'ARTIFACT_BRANCH_DRIFTED',
+    });
+    expect(f.branches.get('conn-1')?.reasonCode).toBe('BRANCH_DELETED');
+  });
+
+  it('putArtifact covers validation, non-attachment namespaces, write errors, 404/403/409/429/ruleset, and effect reconciliation', async () => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+    const baseInput = {
+      scopeId: 'batch-1',
+      namespace: 'attachments' as const,
+      requestId: 'req-a',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add shot',
+    };
+
+    // Empty / invalid path
+    await expect(f.service.putArtifact(alice, 'conn-1', { ...baseInput, bytes: Buffer.alloc(0) }))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_TOO_LARGE' });
+    await expect(f.service.putArtifact(alice, 'conn-1', { ...baseInput, repositoryPath: 'attachments/../evil.png' }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+    // Non-attachment namespace (jobs/) writes & updates cleanly
+    const job1 = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'job-1',
+      namespace: 'jobs',
+      requestId: 'job-req-1',
+      repositoryPath: 'jobs/nightly.yaml',
+      displayName: 'nightly.yaml',
+      mimeType: 'application/x-yaml',
+      bytes: Buffer.from('schedule: daily\n'),
+      commitMessage: 'Save nightly job',
+    });
+    expect(job1.effect.state).toBe('confirmed');
+    const job2 = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'job-1',
+      namespace: 'jobs',
+      requestId: 'job-req-2',
+      repositoryPath: 'jobs/nightly.yaml',
+      displayName: 'nightly.yaml',
+      mimeType: 'application/x-yaml',
+      bytes: Buffer.from('schedule: hourly\n'),
+      commitMessage: 'Update nightly job',
+    });
+    expect(job2.effect.state).toBe('confirmed');
+
+    // Pre-existing attachment path collision -> ATTACHMENT_CONFLICT
+    const firstAtt = await f.service.putArtifact(alice, 'conn-1', baseInput);
+    expect(firstAtt.effect.state).toBe('confirmed');
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-dup-path',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+
+    // PATCH 422 ruleset -> RULESET_BLOCKED + CAPABILITY_UNAVAILABLE
+    f.hooks.onPatchRef = () =>
+      Response.json({ message: 'Repository rule violations found' }, { status: 422 });
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-ruleset',
+      repositoryPath: 'attachments/22222222-2222-2222-2222-222222222222.png',
+    })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    expect(f.branches.get('conn-1')?.reasonCode).toBe('RULESET_BLOCKED');
+
+    // Re-ready and test PATCH 404 -> BRANCH_DELETED + ARTIFACT_BRANCH_DRIFTED
+    const curHead = f.refs.get(branchName)!;
+    f.branches.markReady('conn-1', { lastFactoryCommitSha: curHead, observedHeadSha: curHead });
+    f.hooks.onPatchRef = () => Response.json({ message: 'Not Found' }, { status: 404 });
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-404',
+      repositoryPath: 'attachments/33333333-3333-3333-3333-333333333333.png',
+    })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+    expect(f.branches.get('conn-1')?.reasonCode).toBe('BRANCH_DELETED');
+
+    // Re-ready and test PATCH 403 write-only -> MISSING_WRITE_PERMISSION + CAPABILITY_UNAVAILABLE
+    f.branches.markReady('conn-1', { lastFactoryCommitSha: curHead, observedHeadSha: curHead });
+    f.hooks.onPatchRef = () => Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-403',
+      repositoryPath: 'attachments/44444444-4444-4444-4444-444444444444.png',
+    })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    expect(f.branches.get('conn-1')?.reasonCode).toBe('MISSING_WRITE_PERMISSION');
+
+    // Re-ready and test POST /git/blobs 409 -> EMPTY_REPOSITORY + CAPABILITY_UNAVAILABLE
+    f.branches.markReady('conn-1', { lastFactoryCommitSha: curHead, observedHeadSha: curHead });
+    f.hooks.onPatchRef = undefined;
+    f.hooks.onPostBlob = () => Response.json({ message: 'Git Repository is empty.' }, { status: 409 });
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-409',
+      repositoryPath: 'attachments/55555555-5555-5555-5555-555555555555.png',
+    })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    expect(f.branches.get('conn-1')?.reasonCode).toBe('EMPTY_REPOSITORY');
+
+    // Re-ready and test POST /git/blobs 429 -> RATE_LIMITED
+    f.branches.markReady('conn-1', { lastFactoryCommitSha: curHead, observedHeadSha: curHead });
+    f.hooks.onPostBlob = () => new Response('{}', { status: 429, headers: { 'retry-after': '12' } });
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-429',
+      repositoryPath: 'attachments/66666666-6666-6666-6666-666666666666.png',
+    })).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 12 });
+
+    // Re-ready and test PATCH 500 -> ATTACHMENT_UNCERTAIN
+    f.hooks.onPostBlob = undefined;
+    f.hooks.onPatchRef = () => new Response('err', { status: 500 });
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-500',
+      repositoryPath: 'attachments/77777777-7777-7777-7777-777777777777.png',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+
+    // Retrying an abandoned effect -> ATTACHMENT_ABANDONED; retrying a failed effect -> ATTACHMENT_CONFLICT
+    const failedEffect = f.effects.findByKey('alice', 'conn-1', 'batch-1', 'put_artifact', 'req-429')!;
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-429',
+      repositoryPath: 'attachments/66666666-6666-6666-6666-666666666666.png',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT', existingId: failedEffect.id });
+
+    await f.service.abandonEffect(alice, 'conn-1', failedEffect.id);
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-429',
+      repositoryPath: 'attachments/66666666-6666-6666-6666-666666666666.png',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_ABANDONED', existingId: failedEffect.id });
+
+    // permissions.push === false during putArtifact -> MISSING_WRITE_PERMISSION + CAPABILITY_UNAVAILABLE
+    f.hooks.onPatchRef = undefined;
+    f.hooks.onRepo = () => Response.json({ id: 7, default_branch: 'main', permissions: { push: false } });
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      ...baseInput,
+      requestId: 'req-ro',
+      repositoryPath: 'attachments/88888888-8888-8888-8888-888888888888.png',
+    })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  });
+
+  it('enforces stream chunk limits, readArtifactBlob validation, recheckEffect edge cases, and connection-immutability locks', async () => {
+    const f = createFixture();
+    const { effect } = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      requestId: 'stream-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add shot',
+    });
+
+    // Chunked stream overflow without Content-Length header
+    f.hooks.onGetBlob = () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(100_000));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200 });
+    };
+    await expect(f.service.readArtifactBlob(alice, 'conn-1', effect)).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+    });
+    f.hooks.onGetBlob = undefined;
+
+    // readArtifactBlob rejects unconfirmed or bad-path or mismatched-owner effects with NOT_FOUND
+    await expect(f.service.readArtifactBlob(alice, 'conn-1', { ...effect, state: 'uncertain' }))
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(f.service.readArtifactBlob(alice, 'conn-1', { ...effect, repositoryPath: 'bad/path' }))
+      .rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // recheckEffect on unknown effect -> NOT_FOUND
+    await expect(f.service.recheckEffect(alice, 'conn-1', 'nonexistent')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+
+    // recheckEffect on uncertain effect without candidate: stays uncertain if absent, confirms if present on remote head
+    const unc = f.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'unc-no-cand',
+      repositoryPath: 'attachments/99999999-9999-9999-9999-999999999999.png',
+      branchName,
+      displayName: 'unc.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    f.effects.begin(unc.id, branchName);
+    f.effects.uncertain(unc.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: f.clock.now,
+    });
+    await expect(f.service.recheckEffect(alice, 'conn-1', unc.id)).rejects.toMatchObject({
+      code: 'ATTACHMENT_UNCERTAIN',
+      existingId: unc.id,
+    });
+    // Now place the file on remote head and recheck -> confirms!
+    f.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+      [unc.repositoryPath]: samplePng,
+    });
+    const confirmedUnc = await f.service.recheckEffect(alice, 'conn-1', unc.id);
+    expect(confirmedUnc.effect.state).toBe('confirmed');
+
+    // Failed effect when file DID appear on remote head -> ATTACHMENT_CONFLICT
+    const failedConflict = f.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'batch-1',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'fail-conflict',
+      repositoryPath: unc.repositoryPath,
+      branchName,
+      displayName: 'dup.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    f.effects.begin(failedConflict.id, branchName);
+    f.effects.fail(failedConflict.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: f.clock.now,
+    });
+    await expect(f.service.recheckEffect(alice, 'conn-1', failedConflict.id)).rejects.toMatchObject({
+      code: 'ATTACHMENT_CONFLICT',
+      existingId: failedConflict.id,
+    });
+
+    // Connection mutated between pre-lock and inside-lock -> ACCESS_UNVERIFIED
+    const mut = createFixture();
+    let calls = 0;
+    mut.setResolve(async () => {
+      calls += 1;
+      return {
+        connection: { ...githubConnection, generation: calls },
+        token: 'ghu_secret',
+      };
+    });
+    await expect(mut.service.ensureBranch(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'ACCESS_UNVERIFIED',
+    });
+
+    // Invalid GitHub connection target (e.g. non-github host or empty token) -> NOT_FOUND
+    const badTarget = createFixture({
+      connection: { ...githubConnection, target: { ...githubConnection.target, host: 'evil.example' } },
+    });
+    await expect(badTarget.service.ensureBranch(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+
+    // Connection ID mismatch from resolve -> NOT_FOUND
+    const mismatch = createFixture();
+    mismatch.setResolve(async () => ({ connection: { ...githubConnection, id: 'other' }, token: 'ghu_x' }));
+    await expect(mismatch.service.ensureBranch(alice, 'conn-1')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('covers batch limits, BeforeDispatchFailure on putArtifact, PATCH 422 drift variants, and read/observe conflicts', async () => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+
+    // Attachment batch count limit (10) -> ATTACHMENT_COUNT_EXCEEDED
+    for (let i = 0; i < 10; i += 1) {
+      f.effects.reserve({
+        userId: 'alice',
+        connectionId: 'conn-1',
+        scopeId: 'full-batch',
+        namespace: 'attachments',
+        operation: 'put_artifact',
+        requestId: `fill-${i}`,
+        repositoryPath: `attachments/00000000-0000-0000-0000-${String(i).padStart(12, '0')}.png`,
+        branchName,
+        displayName: `f${i}.png`,
+        mimeType: 'image/png',
+        sizeBytes: samplePng.length,
+        contentDigest: sha256(samplePng),
+        host: 'github.com',
+      });
+    }
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'full-batch',
+      namespace: 'attachments',
+      requestId: 'fill-11',
+      repositoryPath: 'attachments/ffffffff-ffff-ffff-ffff-ffffffffffff.png',
+      displayName: 'overflow.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Overflow',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_COUNT_EXCEEDED' });
+
+    // BeforeDispatchFailure during putArtifact -> ACCESS_UNVERIFIED + failed effect
+    const rot = createFixture();
+    await rot.service.ensureBranch(alice, 'conn-1');
+    let calls = 0;
+    rot.setResolve(async () => {
+      calls += 1;
+      return { connection: githubConnection, token: calls >= 3 ? 'ghu_rotated' : 'ghu_secret_token_never_log' };
+    });
+    await expect(rot.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'b-rot',
+      namespace: 'attachments',
+      requestId: 'rot-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'rot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Rot',
+    })).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+    expect(rot.effects.findByKey('alice', 'conn-1', 'b-rot', 'put_artifact', 'rot-1')?.state).toBe('failed');
+
+    // PATCH 422 when remote branch was deleted -> BRANCH_DELETED; when manifest corrupted -> FOREIGN_BRANCH_CONTENT
+    const d1 = createFixture();
+    await d1.service.ensureBranch(alice, 'conn-1');
+    d1.hooks.onPatchRef = () => {
+      d1.refs.delete(branchName);
+      return Response.json({ message: 'Not fast forward' }, { status: 422 });
+    };
+    await expect(d1.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'b-del',
+      namespace: 'attachments',
+      requestId: 'del-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'del.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Del',
+    })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+    expect(d1.branches.get('conn-1')?.reasonCode).toBe('BRANCH_DELETED');
+
+    const d2 = createFixture();
+    await d2.service.ensureBranch(alice, 'conn-1');
+    d2.hooks.onPatchRef = () => {
+      d2.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: 'not-json' });
+      return Response.json({ message: 'Not fast forward' }, { status: 422 });
+    };
+    await expect(d2.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'b-corrupt',
+      namespace: 'attachments',
+      requestId: 'corrupt-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'corrupt.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Corrupt',
+    })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+    expect(d2.branches.get('conn-1')?.reasonCode).toBe('FOREIGN_BRANCH_CONTENT');
+
+    // PATCH 403 when read check ALSO fails -> throws ACCESS_DENIED
+    const d3 = createFixture();
+    await d3.service.ensureBranch(alice, 'conn-1');
+    let d3Repo = 0;
+    d3.hooks.onRepo = () => {
+      d3Repo += 1;
+      return d3Repo >= 2 ? Response.json({ message: 'Forbidden' }, { status: 403 }) : undefined;
+    };
+    d3.hooks.onPatchRef = () => Response.json({ message: 'Forbidden' }, { status: 403 });
+    await expect(d3.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'b-403',
+      namespace: 'attachments',
+      requestId: 'forb-1',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'forb.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Forb',
+    })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+
+    // putArtifact retrying an uncertain candidate that now verifies on GitHub confirms seamlessly
+    const rec = createFixture();
+    await rec.service.ensureBranch(alice, 'conn-1');
+    let failOnce = true;
+    rec.hooks.onGetBlob = () => {
+      if (failOnce) {
+        failOnce = false;
+        return new Response('err', { status: 502 });
+      }
+      return undefined;
+    };
+    const recInput = {
+      scopeId: 'b-rec',
+      namespace: 'attachments' as const,
+      requestId: 'rec-retry',
+      repositoryPath: 'attachments/11111111-1111-1111-1111-111111111111.png',
+      displayName: 'rec.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Rec',
+    };
+    await expect(rec.service.putArtifact(alice, 'conn-1', recInput)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    const confirmedRetry = await rec.service.putArtifact(alice, 'conn-1', recInput);
+    expect(confirmedRetry.effect.state).toBe('confirmed');
+
+    // observeEffect directory collision (type: 'dir') -> ATTACHMENT_CONFLICT; readArtifactBlob manifest & missing path
+    const dirCheck = createFixture();
+    const { effect: okEff } = await dirCheck.service.putArtifact(alice, 'conn-1', recInput);
+    dirCheck.hooks.onGetContent = () => Response.json({ type: 'dir', sha: fakeSha('dir') });
+    await expect(dirCheck.service.readArtifactBlob(alice, 'conn-1', okEff)).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+    });
+    dirCheck.hooks.onGetContent = undefined;
+    const initEff = dirCheck.effects.get(
+      dirCheck.db.prepare<[], { id: string }>("SELECT id FROM artifact_effects WHERE operation = 'init_branch'").get()!.id,
+    )!;
+    const manifestBytes = await dirCheck.service.readArtifactBlob(alice, 'conn-1', initEff);
+    expect(manifestBytes.toString('utf8')).toContain('"software-factory-artifacts"');
+
+    // Bad blob SHA response from GitHub POST /git/blobs -> marks init_branch uncertain / needs_recovery
+    const badSha = createFixture();
+    badSha.hooks.onPostBlob = () => Response.json({ sha: 'not-a-sha' }, { status: 201 });
+    expect(await badSha.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'needs_recovery',
+      reasonCode: 'PROVISIONING_UNCERTAIN',
+    });
+
+    // Blob SHA mismatch (valid hex, wrong hash) from POST /git/blobs -> needs_recovery
+    const wrongSha = createFixture();
+    wrongSha.hooks.onPostBlob = () => Response.json({ sha: 'f'.repeat(40) }, { status: 201 });
+    expect(await wrongSha.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'needs_recovery',
+      reasonCode: 'PROVISIONING_UNCERTAIN',
+    });
+
+    // Invalid ref SHA / content SHA from GitHub -> PROVIDER_ERROR
+    const badRef = createFixture();
+    badRef.hooks.onGetRef = () => Response.json({ object: { sha: 'bad-sha' } });
+    await expect(badRef.service.ensureBranch(alice, 'conn-1')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    const badContent = createFixture();
+    badContent.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: badContent.validManifestText() });
+    badContent.hooks.onGetContent = () => Response.json({ type: 'file', sha: 'bad-sha' });
+    await expect(badContent.service.ensureBranch(alice, 'conn-1')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    // observeEffect conflicts: directory at path during read-back & digest mismatch during observe
+    const obs = createFixture();
+    await obs.service.ensureBranch(alice, 'conn-1');
+    obs.hooks.onGetContent = (p, ref) =>
+      p === recInput.repositoryPath && ref !== obs.refs.get(branchName)
+        ? Response.json({ type: 'dir', sha: fakeSha('dir') })
+        : undefined;
+    // Wait: during read-back ref IS the new head; simulate directory only after PATCH
+    let patchDone = false;
+    obs.hooks.onGetContent = (p) => (patchDone && p === recInput.repositoryPath
+      ? Response.json({ type: 'dir', sha: fakeSha('dir') })
+      : undefined);
+    obs.hooks.onPatchRef = () => { patchDone = true; return undefined; };
+    await expect(obs.service.putArtifact(alice, 'conn-1', recInput)).rejects.toMatchObject({
+      code: 'ATTACHMENT_CONFLICT',
+    });
+
+    // observeEffect digest mismatch (valid git-blob SHA for different bytes) -> ATTACHMENT_CONFLICT
+    const diffBytes = Buffer.from('different-content');
+    const diffPath = 'attachments/55555555-5555-5555-5555-555555555555.png';
+    const uncDiff = obs.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'b-diff',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'diff-1',
+      repositoryPath: diffPath,
+      branchName,
+      displayName: 'diff.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    obs.effects.begin(uncDiff.id, branchName);
+    obs.effects.uncertain(uncDiff.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: obs.clock.now,
+    });
+    obs.hooks.onGetContent = undefined;
+    obs.hooks.onPatchRef = undefined;
+    obs.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: obs.validManifestText(), [diffPath]: diffBytes });
+    await expect(obs.service.recheckEffect(alice, 'conn-1', uncDiff.id)).rejects.toMatchObject({
+      code: 'ATTACHMENT_CONFLICT',
+      existingId: uncDiff.id,
+    });
+
+    // recheckEffect on confirmed returns immediately; on failed when branch missing -> ATTACHMENT_CONFLICT;
+    // on uncertain candidate missing on remote -> ATTACHMENT_UNCERTAIN; on retry putArtifact stays uncertain
+    const rec2 = createFixture();
+    const { effect: conf2 } = await rec2.service.putArtifact(alice, 'conn-1', recInput);
+    expect((await rec2.service.recheckEffect(alice, 'conn-1', conf2.id)).effect.state).toBe('confirmed');
+
+    const candMissing = rec2.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'b-cm',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'cm-1',
+      repositoryPath: 'attachments/66666666-6666-6666-6666-666666666666.png',
+      branchName,
+      displayName: 'cm.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    rec2.effects.begin(candMissing.id, branchName);
+    rec2.effects.recordCandidate(candMissing.id, gitBlobSha(samplePng), fakeSha('missing-commit'));
+    rec2.effects.uncertain(candMissing.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: rec2.clock.now,
+    });
+    await expect(rec2.service.recheckEffect(alice, 'conn-1', candMissing.id)).rejects.toMatchObject({
+      code: 'ATTACHMENT_UNCERTAIN',
+      existingId: candMissing.id,
+    });
+    await expect(rec2.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'b-cm',
+      namespace: 'attachments',
+      requestId: 'cm-1',
+      repositoryPath: 'attachments/66666666-6666-6666-6666-666666666666.png',
+      displayName: 'cm.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'CM',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN', existingId: candMissing.id });
+
+    // recheckEffect on failed effect when branch is gone -> ATTACHMENT_CONFLICT; when provider errors -> PROVIDER_ERROR
+    const failedGone = rec2.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'b-fg',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'fg-1',
+      repositoryPath: 'attachments/77777777-7777-7777-7777-777777777777.png',
+      branchName,
+      displayName: 'fg.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    rec2.effects.begin(failedGone.id, branchName);
+    rec2.effects.fail(failedGone.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: rec2.clock.now,
+    });
+    rec2.refs.delete(branchName);
+    await expect(rec2.service.recheckEffect(alice, 'conn-1', failedGone.id)).rejects.toMatchObject({
+      code: 'ATTACHMENT_CONFLICT',
+      existingId: failedGone.id,
+    });
+
+    // recheckEffect on failed effect when batch is full -> ATTACHMENT_COUNT_EXCEEDED
+    const fullCheck = createFixture();
+    await fullCheck.service.ensureBranch(alice, 'conn-1');
+    const failedToRelease = fullCheck.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'full-recheck',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'fr-0',
+      repositoryPath: 'attachments/00000000-0000-0000-0000-000000000099.png',
+      branchName,
+      displayName: 'fr.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    fullCheck.effects.begin(failedToRelease.id, branchName);
+    fullCheck.effects.fail(failedToRelease.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: fullCheck.clock.now,
+    });
+    for (let i = 0; i < 10; i += 1) {
+      fullCheck.effects.reserve({
+        userId: 'alice',
+        connectionId: 'conn-1',
+        scopeId: 'full-recheck',
+        namespace: 'attachments',
+        operation: 'put_artifact',
+        requestId: `fr-fill-${i}`,
+        repositoryPath: `attachments/00000000-0000-0000-0000-${String(i).padStart(12, '0')}.png`,
+        branchName,
+        displayName: `f${i}.png`,
+        mimeType: 'image/png',
+        sizeBytes: samplePng.length,
+        contentDigest: sha256(samplePng),
+        host: 'github.com',
+      });
+    }
+    await expect(fullCheck.service.recheckEffect(alice, 'conn-1', failedToRelease.id)).rejects.toMatchObject({
+      code: 'ATTACHMENT_COUNT_EXCEEDED',
+      existingId: failedToRelease.id,
+    });
+
+    // putArtifact on a pre-seeded 'pending' branch initializes it automatically; recheckEffect propagates provider errors
+    const pend = createFixture();
+    pend.branches.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
+    const pendRes = await pend.service.putArtifact(alice, 'conn-1', recInput);
+    expect(pendRes.effect.state).toBe('confirmed');
+    expect(pendRes.branch.state).toBe('ready');
+
+    // readArtifactBlob rejects invalid base64 content and non-matching size
+    pend.hooks.onGetBlob = () => Response.json({
+      sha: pendRes.effect.blobSha,
+      size: pendRes.effect.sizeBytes,
+      encoding: 'base64',
+      content: '!!!not-base64!!!',
+    });
+    await expect(pend.service.readArtifactBlob(alice, 'conn-1', pendRes.effect))
+      .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    pend.hooks.onGetBlob = () => Response.json({
+      sha: pendRes.effect.blobSha,
+      size: pendRes.effect.sizeBytes,
+      encoding: 'base64',
+      content: Buffer.from('a').toString('base64'),
+    });
+    await expect(pend.service.readArtifactBlob(alice, 'conn-1', pendRes.effect))
+      .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    // recheckEffect propagates provider 502 error
+    pend.hooks.onGetBlob = undefined;
+    pend.hooks.onRepo = () => new Response('down', { status: 502 });
+    const uncErr = pend.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'b-err',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'err-502',
+      repositoryPath: 'attachments/88888888-8888-8888-8888-888888888888.png',
+      branchName,
+      displayName: 'e.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    pend.effects.begin(uncErr.id, branchName);
+    pend.effects.uncertain(uncErr.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: pend.clock.now,
+    });
+    await expect(pend.service.recheckEffect(alice, 'conn-1', uncErr.id))
+      .rejects.toMatchObject({ code: 'PROVIDER_ERROR', existingId: uncErr.id });
+  });
+});

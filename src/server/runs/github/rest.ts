@@ -11,8 +11,8 @@ export type Query = Record<string, string | number | readonly (string | number)[
 export interface GitHubRest {
   request<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string,
     options?: { body?: unknown; query?: Query; apiVersion?: ApiVersion; acceptedStatuses?: readonly number[];
-      accept?: ContentMediaType }):
-    Promise<{ status: number; data: T; link: string | null; retryAfter?: number }>;
+      accept?: string; ifNoneMatch?: string }):
+    Promise<{ status: number; data: T; link: string | null; etag: string | null; retryAfter?: number }>;
   paginate<T>(path: string, options: { query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string }):
     Promise<{ items: T[]; complete: boolean }>;   // key = array property of an object page (e.g. 'check_runs')
   graphql<T>(query: string, variables: Record<string, unknown>): Promise<T>;
@@ -123,13 +123,14 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
   }
 
   async function send(method: Method, url: URL, body: unknown, apiVersion: ApiVersion = '2022-11-28',
-    acceptedStatuses: readonly number[] = [], accept: ContentMediaType | 'application/vnd.github+json' = 'application/vnd.github+json') {
+    acceptedStatuses: readonly number[] = [], accept = 'application/vnd.github+json', ifNoneMatch?: string) {
     let response: Response;
     try {
       response = await fetcher(url.href, {
         method, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
         headers: {
           ...bearerHeaders(token), Accept: accept, 'X-GitHub-Api-Version': apiVersion,
+          ...(ifNoneMatch !== undefined && { 'If-None-Match': ifNoneMatch }),
           ...(body !== undefined && { 'Content-Type': 'application/json' }),
         },
         ...(body !== undefined && { body: JSON.stringify(body) }),
@@ -139,6 +140,9 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
     }
     if (!response.ok) {
       if (!acceptedStatuses.includes(response.status)) throw await failure(response, now());
+      if (response.status === 304) {
+        return { status: 304, headers: response.headers, data: undefined as unknown };
+      }
       if (response.status === 403) {
         const classified = await failure(response.clone(), now());
         if (classified.code === 'RATE_LIMITED') throw classified;
@@ -156,13 +160,21 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
   }
 
   return {
-    async request<T>(method: Method, path: string, { body, query, apiVersion, acceptedStatuses, accept }: {
+    async request<T>(method: Method, path: string, { body, query, apiVersion, acceptedStatuses, accept, ifNoneMatch }: {
       body?: unknown; query?: Query; apiVersion?: ApiVersion;
-      acceptedStatuses?: readonly number[]; accept?: ContentMediaType;
+      acceptedStatuses?: readonly number[]; accept?: string; ifNoneMatch?: string;
     } = {}) {
       if (method !== 'GET') await spaceWrite();
-      const { status, headers, data, retryAfter } = await send(method, address(path, query), body, apiVersion, acceptedStatuses, accept);
-      return { status, data: data as T, link: headers.get('link'), ...(retryAfter === undefined ? {} : { retryAfter }) };
+      const { status, headers, data, retryAfter } = await send(
+        method, address(path, query), body, apiVersion, acceptedStatuses, accept, ifNoneMatch,
+      );
+      if (status === 304) {
+        return { status: 304, data: undefined as T, link: null, etag: headers.get('etag') };
+      }
+      return {
+        status, data: data as T, link: headers.get('link'), etag: headers.get('etag'),
+        ...(retryAfter === undefined ? {} : { retryAfter }),
+      };
     },
     async paginate<T>(path: string, { query, apiVersion, maxPages, key }: {
       query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string;

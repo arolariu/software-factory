@@ -40,3 +40,21 @@ it('marks recorded effect failures without marking ordinary problems', async () 
   expect((await problemFor(failed)).headers['x-effect-state']).toBe('failed');
   expect((await problemFor(new ApiFailure('RATE_LIMITED'))).headers['x-effect-state']).toBeUndefined();
 });
+
+it('maps artifact branch conflict codes to 409 problem responses', async () => {
+  const drifted = await problemFor(new ApiFailure('ARTIFACT_BRANCH_DRIFTED'));
+  expect(drifted.statusCode).toBe(409);
+  expect(drifted.json()).toMatchObject({
+    status: 409,
+    code: 'ARTIFACT_BRANCH_DRIFTED',
+    title: 'Artifact branch has drifted',
+  });
+
+  const recovery = await problemFor(new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY'));
+  expect(recovery.statusCode).toBe(409);
+  expect(recovery.json()).toMatchObject({
+    status: 409,
+    code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY',
+    title: 'Artifact branch needs recovery',
+  });
+});

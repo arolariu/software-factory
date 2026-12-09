@@ -26,6 +26,8 @@ const problems = {
   ATTACHMENT_TYPE_MISMATCH: [400, 'Attachment type does not match its contents'],
   ATTACHMENT_INVALID_IMAGE: [400, 'Attachment image is invalid'],
   ATTACHMENT_COUNT_EXCEEDED: [409, 'Attachment limit exceeded'],
+  ARTIFACT_BRANCH_DRIFTED: [409, 'Artifact branch has drifted'],
+  ARTIFACT_BRANCH_NEEDS_RECOVERY: [409, 'Artifact branch needs recovery'],
   SNAPSHOT_CHANGED: [409, 'Snapshot has changed'],
   STALE_QUESTION: [409, 'Question is no longer pending'],
   TASK_ALREADY_ACTIVE: [409, 'Task already active'],
