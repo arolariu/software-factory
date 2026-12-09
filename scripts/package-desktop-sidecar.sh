@@ -113,8 +113,6 @@ stage="$repo/src-tauri/target/desktop-resources"
 cache_dir="$repo/src-tauri/target/desktop-cache"
 mkdir -p -- "$cache_dir"
 scratch=$(mktemp -d "$repo/.factory-desktop-package.XXXXXX")
-touch "$scratch/npm-user.npmrc"
-export NPM_CONFIG_USERCONFIG="$scratch/npm-user.npmrc"
 export NPM_CONFIG_CACHE="$cache_dir/npm-cache"
 cleanup() {
   local status=$?
@@ -202,12 +200,19 @@ export PATH="$(dirname -- "$packaged_node"):$PATH"
       --no-audit \
       --no-fund
   fi
+  rm -rf -- "$repo/dist"
   "$packaged_node" "$npm_cli" run build
 )
 
 rm -rf -- "$stage"
 mkdir -p -- "$stage"
 cp -R -- "$repo/dist" "$stage/"
+rm -f -- \
+  "$stage/dist/server/identity/copilot-access.js" \
+  "$stage/dist/server/tasks/copilot-cloud-trial.js" \
+  "$stage/dist/server/tasks/copilot-portal-trial.js" \
+  "$stage/dist/server/runs/proofs/prove-team-runs.js" \
+  "$stage/dist/server/runs/proofs/proof-steps.js"
 cp -- "$repo/package.json" "$repo/package-lock.json" "$repo/.npmrc" "$stage/"
 (
   cd "$stage"

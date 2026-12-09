@@ -4,9 +4,7 @@ export LC_ALL=C
 
 repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 target=${1:-}
-stage_args=()
-[[ -z $target ]] || stage_args+=("$target")
-bash "$repo/scripts/package-desktop-sidecar.sh" --stage "${stage_args[@]}"
+bash "$repo/scripts/package-desktop-sidecar.sh" --stage ${target:+"$target"}
 
 cd "$repo"
 FACTORY_TEST_DESKTOP_STAGE="$repo/src-tauri/target/desktop-resources" \

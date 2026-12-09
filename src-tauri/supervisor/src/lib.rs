@@ -37,7 +37,6 @@ pub struct Sidecar {
     token: Zeroizing<[u8; 32]>,
     port: u16,
     stopping: Arc<AtomicBool>,
-    exited: Arc<AtomicBool>,
 }
 
 impl Sidecar {
@@ -101,7 +100,6 @@ impl Sidecar {
         let control = child.take_stdin();
         let output = child.take_stdout();
         let stopping = Arc::new(AtomicBool::new(false));
-        let exited = Arc::new(AtomicBool::new(false));
         let mut started = Self {
             child,
             control,
@@ -109,7 +107,6 @@ impl Sidecar {
             token,
             port: 0,
             stopping,
-            exited,
         };
         let input = started
             .control
@@ -132,12 +129,7 @@ impl Sidecar {
             .wait_for_readiness(output, START_TIMEOUT)
             .map_err(|error| startup_error("readiness", error))?;
         started.port = port;
-        watch_sidecar_output(
-            remaining_output,
-            Arc::clone(&started.stopping),
-            Arc::clone(&started.exited),
-            on_exit,
-        );
+        watch_sidecar_output(remaining_output, Arc::clone(&started.stopping), on_exit);
         Ok(started)
     }
 
@@ -152,10 +144,6 @@ impl Sidecar {
             let _ = write!(token, "{byte:02x}");
         }
         token
-    }
-
-    pub fn sidecar_exited(&self) -> bool {
-        self.exited.load(Ordering::Acquire)
     }
 
     pub fn stop(&mut self) -> io::Result<ExitStatus> {
@@ -210,14 +198,12 @@ impl Sidecar {
 fn watch_sidecar_output(
     mut output: impl Read + Send + 'static,
     stopping: Arc<AtomicBool>,
-    exited: Arc<AtomicBool>,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 ) {
     let _ = thread::Builder::new()
         .name("factory-desktop-watch".into())
         .spawn(move || {
             let _ = io::copy(&mut output, &mut io::sink());
-            exited.store(true, Ordering::Release);
             if !stopping.load(Ordering::Acquire)
                 && let Some(callback) = on_exit
             {

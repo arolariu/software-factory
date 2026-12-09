@@ -79,7 +79,11 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
     schema: { body: ApiSchemas.authorizationIntent, response: { 200: FlowStart } }, errorHandler: sendProblem,
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    return authorization.start(await verified(request), request.body);
+    const id = await verified(request);
+    if (management.nativeSetup && request.body.intent === 'sign_in' && management.setup.status().state === 'unclaimed') {
+      management.setup.grantNativeClaim(id);
+    }
+    return authorization.start(id, request.body);
   });
   app.get('/api/authorization/flows', {
     schema: { response: { 200: ActiveFlow } }, errorHandler: sendProblem,

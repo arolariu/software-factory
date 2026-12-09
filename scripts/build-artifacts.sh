@@ -14,11 +14,7 @@ if [[ -z $revision ]]; then
   revision=$(git rev-parse HEAD 2>/dev/null || true)
 fi
 if [[ -z $built_at && -n $revision ]]; then
-  commit_time=$(git show -s --format=%ct "$revision" 2>/dev/null || true)
-  if [[ $commit_time =~ ^[0-9]+$ ]]; then
-    built_at=$(node -e 'process.stdout.write(new Date(Number(process.argv[1]) * 1000).toISOString())' \
-      "$commit_time")
-  fi
+  built_at=$(node -e 'process.stdout.write(new Date().toISOString())')
 fi
 
 [[ -z $revision || $revision =~ ^[0-9a-f]{40}$ ]] || fail BUILD_REVISION

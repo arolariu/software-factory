@@ -22,9 +22,21 @@ use zeroize::Zeroizing;
 
 const PROOF_COOKIE: &str = "factory_desktop_proxy";
 const CHANNEL_HEADER: &str = "x-factory-desktop-channel";
+const DESKTOP_HOST: &str = "factory.localhost";
 const DESKTOP_ORIGIN: &str = "https://factory.localhost";
 const DEFAULT_PROXY_PORT: u16 = 47_821;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+const HOP_HEADERS: [HeaderName; 9] = [
+    CONNECTION,
+    HeaderName::from_static("keep-alive"),
+    HeaderName::from_static("proxy-authenticate"),
+    HeaderName::from_static("proxy-authorization"),
+    HeaderName::from_static("proxy-connection"),
+    HeaderName::from_static("te"),
+    HeaderName::from_static("trailer"),
+    HeaderName::from_static("transfer-encoding"),
+    HeaderName::from_static("upgrade"),
+];
 
 type BoxError = Box<dyn StdError + Send + Sync>;
 type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
@@ -33,6 +45,7 @@ type ProxyClient = Client<HttpConnector, Incoming>;
 #[derive(Clone)]
 struct ProxyState {
     proxy_authority: String,
+    proxy_origin: String,
     upstream_authority: String,
     proof: Arc<Zeroizing<String>>,
     channel: Arc<Zeroizing<String>>,
@@ -40,6 +53,8 @@ struct ProxyState {
 }
 
 pub struct NativeProxy {
+    port: u16,
+    #[cfg(test)]
     origin: String,
     proof: Arc<Zeroizing<String>>,
     shutdown: watch::Sender<bool>,
@@ -60,12 +75,14 @@ impl NativeProxy {
         let listener = bind_loopback_listener(preferred_port).await?;
         let address = listener.local_addr()?;
         let proxy_authority = address.to_string();
+        let proxy_origin = format!("http://{address}");
         let upstream_authority = format!("127.0.0.1:{upstream_port}");
         let mut connector = HttpConnector::new();
         connector.set_nodelay(true);
         let client = Client::builder(TokioExecutor::new()).build(connector);
         let state = ProxyState {
             proxy_authority,
+            proxy_origin: proxy_origin.clone(),
             upstream_authority,
             proof: Arc::clone(&proof),
             channel: Arc::new(channel),
@@ -74,13 +91,20 @@ impl NativeProxy {
         let (shutdown, receive) = watch::channel(false);
         let task = tokio::spawn(run_listener(listener, state, receive));
         Ok(Self {
-            origin: format!("http://{address}"),
+            port: address.port(),
+            #[cfg(test)]
+            origin: proxy_origin,
             proof,
             shutdown,
             task: Some(task),
         })
     }
 
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    #[cfg(test)]
     pub fn origin(&self) -> &str {
         &self.origin
     }
@@ -201,10 +225,7 @@ fn prepare_request(
         return None;
     }
     strip_hop_headers(request.headers_mut());
-    if !accepts_proxy_origin(
-        request.headers(),
-        &format!("http://{}", state.proxy_authority),
-    ) {
+    if !accepts_proxy_origin(request.headers(), &state.proxy_origin) {
         return None;
     }
     let (has_proof, cookie) = remove_proof_cookie(request.headers(), state.proof.as_str());
@@ -314,7 +335,6 @@ fn remove_proof_cookie(headers: &HeaderMap, proof: &str) -> (bool, Option<String
                 seen += 1;
                 if value == proof {
                     valid = true;
-                    continue;
                 }
                 continue;
             }
@@ -337,17 +357,7 @@ fn strip_hop_headers(headers: &mut HeaderMap) {
         .flat_map(|value| value.split(','))
         .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
         .collect();
-    for name in [
-        CONNECTION,
-        HeaderName::from_static("keep-alive"),
-        HeaderName::from_static("proxy-authenticate"),
-        HeaderName::from_static("proxy-authorization"),
-        HeaderName::from_static("proxy-connection"),
-        HeaderName::from_static("te"),
-        HeaderName::from_static("trailer"),
-        HeaderName::from_static("transfer-encoding"),
-        HeaderName::from_static("upgrade"),
-    ] {
+    for name in &HOP_HEADERS {
         headers.remove(name);
     }
     for name in connection_names {
@@ -365,10 +375,9 @@ fn strip_secure(value: &str) -> String {
 
 fn rewrite_location(location: &str, proxy_authority: &str) -> Option<String> {
     let location = url::Url::parse(location).ok()?;
-    let expected = url::Url::parse(DESKTOP_ORIGIN).ok()?;
-    if location.scheme() != expected.scheme()
-        || location.host_str() != expected.host_str()
-        || location.port_or_known_default() != expected.port_or_known_default()
+    if location.scheme() != "https"
+        || location.host_str() != Some(DESKTOP_HOST)
+        || location.port_or_known_default() != Some(443)
     {
         return None;
     }

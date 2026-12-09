@@ -94,6 +94,9 @@ jobs:
             libfuse2 \
             dbus-x11 \
             gnome-keyring
+      - name: Run native Rust unit tests
+        if: runner.os != 'Linux'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
       - name: Test native macOS key store
         if: runner.os == 'macOS'
         run: bash scripts/desktop-test-macos-keyring.sh

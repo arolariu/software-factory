@@ -4,11 +4,7 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, atomic::AtomicBool, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -112,38 +108,30 @@ fn node_environment_does_not_inherit_unrelated_credentials() {
 #[test]
 fn notifies_on_unexpected_sidecar_exit_and_suppresses_when_stopping() {
     let stopping = Arc::new(AtomicBool::new(false));
-    let exited = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel(1);
     watch_sidecar_output(
         Cursor::new(Vec::<u8>::new()),
         Arc::clone(&stopping),
-        Arc::clone(&exited),
         Some(Box::new(move || {
             let _ = tx.send(());
         })),
     );
     rx.recv_timeout(Duration::from_secs(2))
         .expect("unexpected exit callback was not invoked");
-    assert!(exited.load(Ordering::Acquire));
 
     let stopping = Arc::new(AtomicBool::new(true));
-    let exited = Arc::new(AtomicBool::new(false));
-    let notified = Arc::new(AtomicBool::new(false));
-    let notified_flag = Arc::clone(&notified);
+    let (tx, rx) = mpsc::sync_channel(1);
     watch_sidecar_output(
         Cursor::new(Vec::<u8>::new()),
         Arc::clone(&stopping),
-        Arc::clone(&exited),
         Some(Box::new(move || {
-            notified_flag.store(true, Ordering::Release);
+            let _ = tx.send(());
         })),
     );
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !exited.load(Ordering::Acquire) {
-        assert!(Instant::now() < deadline, "sidecar EOF was not observed");
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!notified.load(Ordering::Acquire));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
 }
 
 #[test]

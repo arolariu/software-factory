@@ -24,7 +24,7 @@ Use Tauri 2 only as the native lifecycle and WebView shell.
 3. The supervisor owns the data-directory instance lock, inherited-pipe protocol and direct Node process-tree cleanup (Windows Job Object with `KILL_ON_JOB_CLOSE`; Unix process group `setpgid(0, 0)` with `umask(0o077)` and Linux `PR_SET_PDEATHSIG`).
 4. The vault-key crate owns Secret Service, DPAPI or Keychain. It fails closed when an existing vault loses its key.
 5. A native proxy on a stable default loopback port (falling back to an ephemeral port if occupied) attaches the private channel token and preserves WebView `localStorage` across restarts while streaming SSE without buffering. The channel-authenticated WebView receives a bounded setup claim for a fresh desktop data directory, but never the channel token, vault key, or a native setup command.
-6. Only an exact supervised loopback origin may navigate inside the WebView. Approved HTTPS product/provider links open in the system browser.
+6. Only an exact supervised loopback origin may navigate inside the WebView. Public HTTPS links (no credentials, IP literals, or local domains) open in the system browser.
 7. Packages contain one exact Node runtime, the shared `dist`, production dependencies and the target's native modules. AppImage, per-user NSIS and DMG are the three initial formats.
 8. The initial PR proves locked builds, Rust contracts and the real staged sidecar. Signing, notarization, upgrade policy and release publication are separate future work.
 

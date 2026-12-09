@@ -108,12 +108,7 @@ impl DesktopAdapter {
             sidecar.port(),
             sidecar.channel_token(),
         ))?;
-        let origin = DesktopOrigin::from_url(
-            proxy
-                .origin()
-                .parse()
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
-        )?;
+        let origin = DesktopOrigin::loopback(proxy.port())?;
         let proof = proxy.proof_cookie();
         *slot = Some(DesktopSession { sidecar, proxy });
         Ok(WindowBinding { origin, proof })

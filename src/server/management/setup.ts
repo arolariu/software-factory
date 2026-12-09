@@ -33,7 +33,9 @@ export function createSetupStore(db: SQLite.Database, clock = Date.now) {
         unclaimed();
         const now = clock();
         db.prepare('DELETE FROM management_claims WHERE expires_at<=?').run(now);
-        db.prepare('INSERT OR IGNORE INTO management_claims VALUES (?, ?)').run(sessionHash(sessionId), now + pairingAge);
+        db.prepare(`INSERT INTO management_claims VALUES (?, ?)
+          ON CONFLICT(session_hash) DO UPDATE SET expires_at=MAX(expires_at, excluded.expires_at)`)
+          .run(sessionHash(sessionId), now + pairingAge);
       }).immediate();
     },
     extendClaim(sessionId: string, expiresAt: number): void {
