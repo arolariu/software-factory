@@ -129,6 +129,7 @@ function createFixture(options?: {
     onPatchRef?: ((branch: string, body: Record<string, unknown>) => Response | undefined) | undefined;
     onGetContent?: ((filePath: string, ref: string | null) => Response | undefined) | undefined;
     onGetBlob?: ((blobSha: string) => Response | undefined) | undefined;
+    onGetCommit?: ((commitSha: string) => Response | undefined) | undefined;
   } = {};
 
   function seedBranch(targetBranch: string, files: Record<string, Buffer | string>, parents: string[] = []): string {
@@ -310,6 +311,20 @@ function createFixture(options?: {
         size: bytes.length,
         encoding: 'base64',
         content: bytes.toString('base64'),
+      });
+    }
+
+    if (path.startsWith('/git/commits/') && method === 'GET') {
+      const cSha = path.slice('/git/commits/'.length);
+      const custom = hooks.onGetCommit?.(cSha);
+      if (custom) return custom;
+      const commitObj = commits.get(cSha);
+      if (!commitObj) return json({ message: 'Not Found' }, 404);
+      return json({
+        sha: commitObj.sha,
+        tree: { sha: commitObj.treeSha },
+        parents: commitObj.parents.map((parentSha) => ({ sha: parentSha })),
+        message: commitObj.message,
       });
     }
 
@@ -1883,5 +1898,481 @@ describe('artifact-github', () => {
     });
     await expect(pend.service.recheckEffect(alice, 'conn-1', uncErr.id))
       .rejects.toMatchObject({ code: 'PROVIDER_ERROR', existingId: uncErr.id });
+  });
+
+  it('Fix #1: reconcileEffectLocked verifies manifest and single-parent ancestry before advancing lastFactoryCommitSha on non-candidate path', async () => {
+    // Case A: direct single-parent child of lastFactoryCommitSha with valid manifest -> confirms & advances head
+    const direct = createFixture();
+    const initA = await direct.service.ensureBranch(alice, 'conn-1');
+    const baseShaA = initA.lastFactoryCommitSha!;
+    const pathA = 'attachments/11111111-1111-1111-1111-111111111111.png';
+    direct.hooks.onPatchRef = (b, body) => {
+      // Simulate PATCH succeeding on GitHub before timing out / returning 500
+      const targetSha = String(body['sha']);
+      direct.refs.set(b, targetSha);
+      direct.setEtag('W/"etag-direct"');
+      return new Response('timeout', { status: 500 });
+    };
+    await expect(direct.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'b-fix1',
+      namespace: 'attachments',
+      requestId: 'fix1-direct',
+      repositoryPath: pathA,
+      displayName: 'direct.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add direct',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    direct.hooks.onPatchRef = undefined;
+
+    const directEffect = direct.effects.findByKey('alice', 'conn-1', 'b-fix1', 'put_artifact', 'fix1-direct')!;
+    expect(directEffect.state).toBe('uncertain');
+    const directHead = direct.refs.get(branchName)!;
+    const recheckedDirect = await direct.service.recheckEffect(alice, 'conn-1', directEffect.id);
+    expect(recheckedDirect.effect.state).toBe('confirmed');
+    expect(direct.branches.get('conn-1')).toMatchObject({
+      state: 'ready',
+      reasonCode: null,
+      lastFactoryCommitSha: directHead,
+      observedHeadSha: directHead,
+    });
+    expect(direct.branches.get('conn-1')?.lastFactoryCommitSha).not.toBe(baseShaA);
+
+    // Case B: external commit landed on top of factory commit (valid manifest) -> confirms effect, marks drifted, does NOT advance lastFactoryCommitSha
+    const ext = createFixture();
+    const initB = await ext.service.ensureBranch(alice, 'conn-1');
+    const baseShaB = initB.lastFactoryCommitSha!;
+    const pathB = 'attachments/22222222-2222-2222-2222-222222222222.png';
+    let factoryShaB = '';
+    ext.hooks.onPatchRef = (b, body) => {
+      factoryShaB = String(body['sha']);
+      ext.refs.set(b, factoryShaB);
+      return new Response('err', { status: 500 });
+    };
+    await expect(ext.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'b-fix1',
+      namespace: 'attachments',
+      requestId: 'fix1-ext',
+      repositoryPath: pathB,
+      displayName: 'ext.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add before external commit',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    ext.hooks.onPatchRef = undefined;
+
+    const externalHeadB = ext.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: ext.validManifestText(),
+      [pathB]: samplePng,
+      'jobs/manual.yaml': 'manual: true\n',
+    }, [factoryShaB]);
+    ext.setEtag('W/"etag-ext-b"');
+
+    const extEffect = ext.effects.findByKey('alice', 'conn-1', 'b-fix1', 'put_artifact', 'fix1-ext')!;
+    const recheckedExt = await ext.service.recheckEffect(alice, 'conn-1', extEffect.id);
+    expect(recheckedExt.effect.state).toBe('confirmed');
+    expect(ext.branches.get('conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      lastFactoryCommitSha: baseShaB,
+      observedHeadSha: externalHeadB,
+    });
+
+    // Case C: merge commit (2 parents including lastFactoryCommitSha) -> marks drifted, does NOT advance lastFactoryCommitSha
+    const merge = createFixture();
+    const initC = await merge.service.ensureBranch(alice, 'conn-1');
+    const baseShaC = initC.lastFactoryCommitSha!;
+    const pathC = 'attachments/33333333-3333-3333-3333-333333333333.png';
+    const mergeUnc = merge.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'b-fix1',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'fix1-merge',
+      repositoryPath: pathC,
+      branchName,
+      displayName: 'merge.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    merge.effects.begin(mergeUnc.id, branchName);
+    merge.effects.uncertain(mergeUnc.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: merge.clock.now,
+    });
+    const mergeHead = merge.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: merge.validManifestText(),
+      [pathC]: samplePng,
+    }, [baseShaC, fakeSha('other-branch')]);
+    const recheckedMerge = await merge.service.recheckEffect(alice, 'conn-1', mergeUnc.id);
+    expect(recheckedMerge.effect.state).toBe('confirmed');
+    expect(merge.branches.get('conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      lastFactoryCommitSha: baseShaC,
+      observedHeadSha: mergeHead,
+    });
+
+    // Case D: external commit corrupted/deleted manifest.json -> marks FOREIGN_BRANCH_CONTENT, leaves effect uncertain, does NOT advance lastFactoryCommitSha
+    const corrupt = createFixture();
+    const initD = await corrupt.service.ensureBranch(alice, 'conn-1');
+    const baseShaD = initD.lastFactoryCommitSha!;
+    const pathD = 'attachments/44444444-4444-4444-4444-444444444444.png';
+    const corruptUnc = corrupt.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'b-fix1',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'fix1-corrupt',
+      repositoryPath: pathD,
+      branchName,
+      displayName: 'corrupt.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    corrupt.effects.begin(corruptUnc.id, branchName);
+    corrupt.effects.uncertain(corruptUnc.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: corrupt.clock.now,
+    });
+    const corruptHead = corrupt.seedBranch(branchName, {
+      [pathD]: samplePng,
+    }, [baseShaD]);
+    await expect(corrupt.service.recheckEffect(alice, 'conn-1', corruptUnc.id)).rejects.toMatchObject({
+      code: 'ATTACHMENT_UNCERTAIN',
+      existingId: corruptUnc.id,
+    });
+    expect(corrupt.effects.get(corruptUnc.id)?.state).toBe('uncertain');
+    expect(corrupt.branches.get('conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      lastFactoryCommitSha: baseShaD,
+      observedHeadSha: corruptHead,
+    });
+
+    // Case E: uncertain init_branch non-candidate effect on orphan root -> confirms & marks ready; invalid commit parents -> PROVIDER_ERROR
+    const initRec = createFixture();
+    initRec.hooks.onPostRef = (body) => {
+      const commitSha = String(body['sha']);
+      initRec.refs.set(branchName, commitSha);
+      return new Response('err', { status: 502 });
+    };
+    const recStatus = await initRec.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc' });
+    expect(recStatus).toMatchObject({ state: 'needs_recovery', reasonCode: 'PROVISIONING_UNCERTAIN' });
+    initRec.hooks.onPostRef = undefined;
+    const initUncEffect = initRec.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-unc')!;
+    const recheckedInit = await initRec.service.recheckEffect(alice, 'conn-1', initUncEffect.id);
+    expect(recheckedInit.effect.state).toBe('confirmed');
+    expect(initRec.branches.get('conn-1')).toMatchObject({
+      state: 'ready',
+      lastFactoryCommitSha: initRec.refs.get(branchName),
+    });
+
+    // Case F: uncertain init_branch when external commit landed on top of orphan root -> marks drifted, does NOT advance lastFactoryCommitSha
+    const initExt = createFixture();
+    let rootShaF = '';
+    initExt.hooks.onPostRef = (body) => {
+      rootShaF = String(body['sha']);
+      initExt.refs.set(branchName, rootShaF);
+      return new Response('err', { status: 502 });
+    };
+    await initExt.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-ext' });
+    initExt.hooks.onPostRef = undefined;
+    const initExtEffect = initExt.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-unc-ext')!;
+    const initManifest = buildArtifactManifest({
+      ownerAlias: 'arolariu',
+      provider: 'github',
+      repositoryId: '7',
+      createdAt: new Date(initExt.branches.get('conn-1')!.createdAt).toISOString(),
+    });
+    const initExtHead = initExt.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: `${JSON.stringify(initManifest, null, 2)}\n`,
+      'jobs/extra.yaml': 'extra: true\n',
+    }, [rootShaF]);
+    const recheckedInitExt = await initExt.service.recheckEffect(alice, 'conn-1', initExtEffect.id);
+    expect(recheckedInitExt.effect.state).toBe('confirmed');
+    expect(initExt.branches.get('conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      lastFactoryCommitSha: null,
+      observedHeadSha: initExtHead,
+    });
+
+    // Case G: uncertain put_artifact where remote head is still lastFactoryCommitSha (same-content jobs/ file) -> confirms & keeps ready
+    const sameHead = createFixture();
+    const jobWrite = await sameHead.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'job-same',
+      namespace: 'jobs',
+      requestId: 'job-same-1',
+      repositoryPath: 'jobs/same.yaml',
+      displayName: 'same.yaml',
+      mimeType: 'application/x-yaml',
+      bytes: Buffer.from('schedule: daily\n'),
+      commitMessage: 'Initial job',
+    });
+    const sameUnc = sameHead.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'job-same',
+      namespace: 'jobs',
+      operation: 'put_artifact',
+      requestId: 'job-same-2',
+      repositoryPath: 'jobs/same.yaml',
+      branchName,
+      displayName: 'same.yaml',
+      mimeType: 'application/x-yaml',
+      sizeBytes: Buffer.from('schedule: daily\n').length,
+      contentDigest: sha256(Buffer.from('schedule: daily\n')),
+      host: 'github.com',
+    });
+    sameHead.effects.begin(sameUnc.id, branchName);
+    sameHead.effects.uncertain(sameUnc.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: sameHead.clock.now,
+    });
+    const recheckedSame = await sameHead.service.recheckEffect(alice, 'conn-1', sameUnc.id);
+    expect(recheckedSame.effect.state).toBe('confirmed');
+    expect(sameHead.branches.get('conn-1')).toMatchObject({
+      state: 'ready',
+      lastFactoryCommitSha: jobWrite.branch.lastFactoryCommitSha,
+    });
+
+    // Invalid GET /git/commits response (non-array parents) -> PROVIDER_ERROR
+    const badCommit = createFixture();
+    await badCommit.service.ensureBranch(alice, 'conn-1');
+    const badUnc = badCommit.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'b-fix1',
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId: 'fix1-bad-commit',
+      repositoryPath: pathA,
+      branchName,
+      displayName: 'bad.png',
+      mimeType: 'image/png',
+      sizeBytes: samplePng.length,
+      contentDigest: sha256(samplePng),
+      host: 'github.com',
+    });
+    badCommit.effects.begin(badUnc.id, branchName);
+    badCommit.effects.uncertain(badUnc.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: badCommit.clock.now,
+    });
+    badCommit.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: badCommit.validManifestText(),
+      [pathA]: samplePng,
+    });
+    badCommit.hooks.onGetCommit = () => Response.json({ sha: badCommit.refs.get(branchName), parents: 'invalid' });
+    await expect(badCommit.service.recheckEffect(alice, 'conn-1', badUnc.id)).rejects.toMatchObject({
+      code: 'PROVIDER_ERROR',
+      existingId: badUnc.id,
+    });
+  });
+
+  it('Fix #2: putArtifact treats definitive PATCH /git/refs rejections (400, 401, 409, 429, 403 rate-limit) as failed effects, not ATTACHMENT_UNCERTAIN', async () => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+    const makeInput = (requestId: string, uuid: string) => ({
+      scopeId: 'b-fix2',
+      namespace: 'attachments' as const,
+      requestId,
+      repositoryPath: `attachments/${uuid}.png`,
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Add shot',
+    });
+
+    // PATCH 401 -> AUTH_REQUIRED + failed effect
+    f.hooks.onPatchRef = () => Response.json({ message: 'Bad credentials' }, { status: 401 });
+    await expect(f.service.putArtifact(alice, 'conn-1', makeInput('p-401', '11111111-1111-1111-1111-111111111111')))
+      .rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(f.effects.findByKey('alice', 'conn-1', 'b-fix2', 'put_artifact', 'p-401')?.state).toBe('failed');
+
+    // PATCH 429 -> RATE_LIMITED with retryAfter preserved + failed effect
+    f.hooks.onPatchRef = () => new Response('{}', { status: 429, headers: { 'retry-after': '17' } });
+    await expect(f.service.putArtifact(alice, 'conn-1', makeInput('p-429', '22222222-2222-2222-2222-222222222222')))
+      .rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 17 });
+    expect(f.effects.findByKey('alice', 'conn-1', 'b-fix2', 'put_artifact', 'p-429')?.state).toBe('failed');
+
+    // PATCH 403 rate-limit -> RATE_LIMITED with retryAfter preserved + failed effect (branch stays ready)
+    f.hooks.onPatchRef = () => Response.json(
+      { message: 'You have exceeded a secondary rate limit' },
+      { status: 403, headers: { 'retry-after': '25' } },
+    );
+    await expect(f.service.putArtifact(alice, 'conn-1', makeInput('p-403rl', '33333333-3333-3333-3333-333333333333')))
+      .rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 25 });
+    expect(f.effects.findByKey('alice', 'conn-1', 'b-fix2', 'put_artifact', 'p-403rl')?.state).toBe('failed');
+    expect(f.branches.get('conn-1')?.state).toBe('ready');
+
+    // PATCH 400 -> INVALID_REQUEST + failed effect
+    f.hooks.onPatchRef = () => Response.json({ message: 'Problems parsing JSON' }, { status: 400 });
+    await expect(f.service.putArtifact(alice, 'conn-1', makeInput('p-400', '44444444-4444-4444-4444-444444444444')))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(f.effects.findByKey('alice', 'conn-1', 'b-fix2', 'put_artifact', 'p-400')?.state).toBe('failed');
+
+    // PATCH 409 -> ATTACHMENT_CONFLICT + failed effect (must NOT falsely mark EMPTY_REPOSITORY)
+    f.hooks.onPatchRef = () => Response.json({ message: 'Reference update conflict' }, { status: 409 });
+    await expect(f.service.putArtifact(alice, 'conn-1', makeInput('p-409', '55555555-5555-5555-5555-555555555555')))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    expect(f.effects.findByKey('alice', 'conn-1', 'b-fix2', 'put_artifact', 'p-409')?.state).toBe('failed');
+    expect(f.branches.get('conn-1')?.state).toBe('ready');
+  });
+
+  it('Fix #3: ensureBranch retries with caller-supplied requestId cleanly across clock ticks and handles non-retryable effect states', async () => {
+    // Retry after EMPTY_REPOSITORY (409) with later timestamp -> releases failed effect & confirms it
+    const f = createFixture();
+    f.hooks.onPostBlob = () => Response.json({ message: 'Git Repository is empty.' }, { status: 409 });
+    const emptyStatus = await f.service.ensureBranch(alice, 'conn-1', { requestId: 'init-retry-1' });
+    expect(emptyStatus).toMatchObject({ state: 'unavailable', reasonCode: 'EMPTY_REPOSITORY' });
+    const firstEff = f.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-retry-1')!;
+    expect(firstEff.state).toBe('failed');
+    expect(firstEff.attempts).toBe(1);
+
+    // Advance clock significantly, clear empty-repo error, and retry with the same requestId
+    f.clock.now += 60_000;
+    f.hooks.onPostBlob = undefined;
+    const readyStatus = await f.service.ensureBranch(alice, 'conn-1', { requestId: 'init-retry-1' });
+    expect(readyStatus.state).toBe('ready');
+    const confirmedEff = f.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-retry-1')!;
+    expect(confirmedEff.id).toBe(firstEff.id);
+    expect(confirmedEff.state).toBe('confirmed');
+    expect(confirmedEff.attempts).toBe(2);
+    expect(confirmedEff.commitSha).toBe(readyStatus.rootCommitSha);
+
+    // Retry after BeforeDispatchFailure (token rotation) with later timestamp -> releases failed effect & confirms it
+    const rotRetry = createFixture();
+    let rotCalls = 0;
+    rotRetry.setResolve(async () => {
+      rotCalls += 1;
+      return {
+        connection: githubConnection,
+        token: rotCalls === 3 ? 'ghu_rotated_once' : 'ghu_secret_token_never_log',
+      };
+    });
+    await expect(rotRetry.service.ensureBranch(alice, 'conn-1', { requestId: 'init-rot-retry' }))
+      .rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+    expect(rotRetry.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-rot-retry')?.state).toBe('failed');
+    rotRetry.clock.now += 15_000;
+    const rotReady = await rotRetry.service.ensureBranch(alice, 'conn-1', { requestId: 'init-rot-retry' });
+    expect(rotReady.state).toBe('ready');
+    expect(rotRetry.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-rot-retry')).toMatchObject({
+      state: 'confirmed',
+      attempts: 2,
+      commitSha: rotReady.rootCommitSha,
+    });
+
+    // Adopting an existing branch with a caller-supplied requestId that has no prior effect succeeds cleanly
+    const adoptWithReqId = createFixture();
+    adoptWithReqId.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: adoptWithReqId.validManifestText() });
+    expect((await adoptWithReqId.service.ensureBranch(alice, 'conn-1', { requestId: 'adopt-req-1' })).state).toBe('ready');
+
+    // Reusing an already-confirmed requestId after branch deletion refuses writes with ATTACHMENT_CONFLICT
+    f.refs.delete(branchName);
+    expect((await f.service.inspectBranch(alice, 'conn-1')).reasonCode).toBe('BRANCH_DELETED');
+    const reqCountBeforeConfirmedReuse = f.requests.length;
+    await expect(f.service.ensureBranch(alice, 'conn-1', {
+      requestId: 'init-retry-1',
+      allowReinitAfterDelete: true,
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT', existingId: confirmedEff.id });
+    expect(f.requests.slice(reqCountBeforeConfirmedReuse).every((r) => r.method === 'GET')).toBe(true);
+
+    // Retry after PROVISIONING_UNCERTAIN (502):
+    // (a) remote branch missing -> throws ATTACHMENT_UNCERTAIN without dispatching writes or raw ArtifactRequestIdReuseError
+    const unc = createFixture();
+    unc.hooks.onPostRef = () => new Response('bad gateway', { status: 502 });
+    expect(await unc.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-retry' })).toMatchObject({
+      state: 'needs_recovery',
+      reasonCode: 'PROVISIONING_UNCERTAIN',
+    });
+    const uncEff = unc.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-unc-retry')!;
+    expect(uncEff.state).toBe('uncertain');
+    unc.clock.now += 30_000;
+    unc.hooks.onPostRef = undefined;
+    const reqBeforeUncRetry = unc.requests.length;
+    await expect(unc.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-retry' }))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN', existingId: uncEff.id });
+    expect(unc.requests.slice(reqBeforeUncRetry).every((r) => r.method === 'GET')).toBe(true);
+
+    // (b) remote branch DID materialize with matching manifest -> adopts branch AND confirms uncertain init_branch effect
+    const uncAdopted = createFixture();
+    uncAdopted.hooks.onPostRef = (body) => {
+      uncAdopted.refs.set(branchName, String(body['sha']));
+      return new Response('bad gateway', { status: 502 });
+    };
+    expect(await uncAdopted.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-adopt' })).toMatchObject({
+      state: 'needs_recovery',
+      reasonCode: 'PROVISIONING_UNCERTAIN',
+    });
+    uncAdopted.clock.now += 45_000;
+    uncAdopted.hooks.onPostRef = undefined;
+    const adoptedStatus = await uncAdopted.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-adopt' });
+    expect(adoptedStatus.state).toBe('ready');
+    expect(uncAdopted.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-unc-adopt')?.state).toBe('confirmed');
+
+    // Abandoned init_branch effect -> ATTACHMENT_ABANDONED without writes
+    await unc.service.abandonEffect(alice, 'conn-1', uncEff.id);
+    const reqBeforeAbandon = unc.requests.length;
+    await expect(unc.service.ensureBranch(alice, 'conn-1', { requestId: 'init-unc-retry' }))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_ABANDONED', existingId: uncEff.id });
+    expect(unc.requests.slice(reqBeforeAbandon).every((r) => r.method === 'GET')).toBe(true);
+
+    // Exhausted retry budget (3 failed attempts) -> ATTACHMENT_CONFLICT without 4th write
+    const exhausted = createFixture();
+    exhausted.hooks.onPostBlob = () => Response.json({ message: 'Git Repository is empty.' }, { status: 409 });
+    for (let i = 0; i < 3; i += 1) {
+      exhausted.clock.now += 10_000;
+      expect((await exhausted.service.ensureBranch(alice, 'conn-1', { requestId: 'init-max-retry' })).reasonCode)
+        .toBe('EMPTY_REPOSITORY');
+    }
+    const reqBefore4th = exhausted.requests.length;
+    await expect(exhausted.service.ensureBranch(alice, 'conn-1', { requestId: 'init-max-retry' }))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    expect(exhausted.requests.slice(reqBefore4th).every((r) => r.method === 'GET')).toBe(true);
+
+    // Pre-existing init_branch effect with different contentDigest -> ApiFailure('REQUEST_ID_REUSED'), not raw error
+    const reused = createFixture();
+    reused.branches.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
+    const foreignInit = reused.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'conn-1',
+      namespace: 'manifest',
+      operation: 'init_branch',
+      requestId: 'reused-init-id',
+      branchName,
+      repositoryPath: ARTIFACT_MANIFEST_PATH,
+      displayName: ARTIFACT_MANIFEST_PATH,
+      mimeType: 'application/json',
+      sizeBytes: 10,
+      contentDigest: sha256(Buffer.from('other-manifest')),
+      host: 'github.com',
+    });
+    await expect(reused.service.ensureBranch(alice, 'conn-1', { requestId: 'reused-init-id' }))
+      .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED', existingId: foreignInit.id });
   });
 });

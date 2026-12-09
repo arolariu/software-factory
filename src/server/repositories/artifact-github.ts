@@ -391,7 +391,14 @@ export function createArtifactGitHubService({
       }
     }
 
-    return { request, requestWithMeta, verifyRepository, ref, pathBlob };
+    async function commitParents(commitSha: string): Promise<string[]> {
+      const data = object(await request(`/git/commits/${commitSha}`));
+      const parents = data['parents'];
+      if (!Array.isArray(parents)) throw new Error('Invalid GitHub commit');
+      return parents.map((entry) => requireSha(object(entry)['sha'], 'commit parent'));
+    }
+
+    return { request, requestWithMeta, verifyRepository, ref, pathBlob, commitParents };
   }
 
   type ApiClient = ReturnType<typeof client>;
@@ -601,6 +608,29 @@ export function createArtifactGitHubService({
         throw providerFailure(error);
       }
       if (verified) {
+        if (options?.requestId !== undefined) {
+          const existingInit = effects.findByKey(
+            requester.id,
+            connection.id,
+            connection.id,
+            'init_branch',
+            options.requestId,
+          );
+          if (
+            existingInit &&
+            (existingInit.state === 'uncertain' || existingInit.state === 'in_flight') &&
+            existingInit.contentDigest === verified.digest
+          ) {
+            effects.confirm(existingInit.id, {
+              kind: 'path_confirmed',
+              providerRef: branchName,
+              path: ARTIFACT_MANIFEST_PATH,
+              blobSha: verified.blobSha,
+              commitSha: remote.sha,
+              observedAt: now(),
+            });
+          }
+        }
         const ready = branches.markReady(connection.id, {
           rootCommitSha: record.rootCommitSha ?? remote.sha,
           lastFactoryCommitSha: remote.sha,
@@ -625,30 +655,56 @@ export function createArtifactGitHubService({
       ownerAlias,
       provider: 'github',
       repositoryId: connection.repositoryId,
-      createdAt: new Date(now()).toISOString(),
+      createdAt: new Date(record.createdAt).toISOString(),
     });
     const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
     const manifestDigest = digest(manifestBytes);
     const expectedBlobSha = gitBlob(manifestBytes);
 
-    let initEffect = effects.reserve({
-      userId: requester.id,
-      connectionId: connection.id,
-      scopeId: connection.id,
-      namespace: 'manifest',
-      operation: 'init_branch',
-      requestId: options?.requestId ?? randomUUID(),
-      branchName,
-      repositoryPath: ARTIFACT_MANIFEST_PATH,
-      displayName: ARTIFACT_MANIFEST_PATH,
-      mimeType: 'application/json',
-      sizeBytes: manifestBytes.length,
-      contentDigest: manifestDigest,
-      host: connection.target.host,
-    });
+    let initEffect: ArtifactEffect;
+    try {
+      initEffect = effects.reserve({
+        userId: requester.id,
+        connectionId: connection.id,
+        scopeId: connection.id,
+        namespace: 'manifest',
+        operation: 'init_branch',
+        requestId: options?.requestId ?? randomUUID(),
+        branchName,
+        repositoryPath: ARTIFACT_MANIFEST_PATH,
+        displayName: ARTIFACT_MANIFEST_PATH,
+        mimeType: 'application/json',
+        sizeBytes: manifestBytes.length,
+        contentDigest: manifestDigest,
+        host: connection.target.host,
+      });
+    } catch (error) {
+      if (error instanceof ArtifactRequestIdReuseError) {
+        throw new ApiFailure('REQUEST_ID_REUSED', undefined, undefined, error.effectId);
+      }
+      throw error;
+    }
 
+    if (initEffect.state === 'abandoned') {
+      throw effectFailure('ATTACHMENT_ABANDONED', initEffect.id);
+    }
+    if (initEffect.state === 'uncertain' || initEffect.state === 'in_flight') {
+      branches.markNeedsRecovery(connection.id, 'PROVISIONING_UNCERTAIN');
+      throw effectFailure('ATTACHMENT_UNCERTAIN', initEffect.id);
+    }
+    if (initEffect.state === 'confirmed') {
+      throw effectFailure('ATTACHMENT_CONFLICT', initEffect.id);
+    }
+    if (initEffect.state === 'failed') {
+      const released = effects.releaseForRetry(initEffect.id, evidence(ARTIFACT_MANIFEST_PATH, branchName, 'path_absent'));
+      if (!released) throw effectFailure('ATTACHMENT_CONFLICT', initEffect.id);
+      initEffect = released;
+    }
+
+    const started = effects.begin(initEffect.id, branchName);
+    if (!started) throw effectFailure('ATTACHMENT_CONFLICT', initEffect.id);
+    initEffect = started;
     branches.markProvisioning(connection.id);
-    initEffect = effects.begin(initEffect.id, branchName) ?? initEffect;
 
     try {
       const { blobSha, commitSha } = await createGitCommit(api, {
@@ -863,7 +919,13 @@ export function createArtifactGitHubService({
     if (effect.state !== 'uncertain' && effect.state !== 'in_flight' && effect.state !== 'failed') {
       return effect;
     }
-    const api = client(connection, token, requester, connection.id, responseLimit(effect.sizeBytes));
+    const api = client(
+      connection,
+      token,
+      requester,
+      connection.id,
+      responseLimit(Math.max(effect.sizeBytes, MANIFEST_MAX_BYTES)),
+    );
     try {
       await api.verifyRepository();
       if (effect.evidence?.providerRef === ARTIFACT_CANDIDATE_REF) {
@@ -901,11 +963,50 @@ export function createArtifactGitHubService({
 
       const found = await observeEffect(effect, api, remote.sha);
       if (!found) return effect;
-      const confirmed = effects.confirm(effect.id, found)!;
-      branches.advanceFactoryHead(connection.id, {
-        commitSha: remote.sha,
-        etag: normalizeEtag(remote.etag),
+
+      const branch = branches.getForUser(connection.id, requester.id);
+      if (!branch || branch.ownerAlias === null) return effect;
+
+      const etag = normalizeEtag(remote.etag);
+      const manifestOk = await readManifestAt(api, remote.sha, {
+        ownerAlias: branch.ownerAlias,
+        repositoryId: connection.repositoryId,
       });
+      if (!manifestOk) {
+        branches.markDrifted(connection.id, {
+          reasonCode: 'FOREIGN_BRANCH_CONTENT',
+          observedHeadSha: remote.sha,
+          etag,
+        });
+        return effect;
+      }
+
+      const parents = remote.sha === branch.lastFactoryCommitSha ? null : await api.commitParents(remote.sha);
+      const confirmed = effects.confirm(effect.id, found)!;
+      if (branch.lastFactoryCommitSha !== null) {
+        if (parents === null || (parents.length === 1 && parents[0] === branch.lastFactoryCommitSha)) {
+          branches.advanceFactoryHead(connection.id, { commitSha: remote.sha, etag });
+        } else {
+          branches.markDrifted(connection.id, {
+            reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+            observedHeadSha: remote.sha,
+            etag,
+          });
+        }
+      } else if (effect.operation === 'init_branch' && parents?.length === 0) {
+        branches.markReady(connection.id, {
+          rootCommitSha: branch.rootCommitSha ?? remote.sha,
+          lastFactoryCommitSha: remote.sha,
+          observedHeadSha: remote.sha,
+          etag,
+        });
+      } else {
+        branches.markDrifted(connection.id, {
+          reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+          observedHeadSha: remote.sha,
+          etag,
+        });
+      }
       return confirmed;
     } catch (error) {
       if (isEffectFailure(error)) throw error;
@@ -1182,12 +1283,12 @@ export function createArtifactGitHubService({
             branches.markDrifted(connectionId, { reasonCode: 'BRANCH_DELETED', observedHeadSha: null, etag: null });
             throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED', undefined, undefined, effect.id);
           }
-          if (!patchDispatched && (
+          if (
             (error instanceof ProviderFailure && [400, 401, 404, 409, 422].includes(error.status)) ||
             (error instanceof ApiFailure && error.code === 'RATE_LIMITED')
-          )) {
+          ) {
             effects.fail(effect.id, evidence(effect.repositoryPath, branchName, 'path_absent'));
-            if (error instanceof ProviderFailure && error.status === 409) {
+            if (!patchDispatched && error instanceof ProviderFailure && error.status === 409) {
               branches.markUnavailable(connectionId, 'EMPTY_REPOSITORY');
               throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, undefined, effect.id);
             }
