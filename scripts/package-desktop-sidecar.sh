@@ -285,27 +285,20 @@ fi
 
 if [[ $bundle == msi ]]; then
   generated_template="$scratch/msi-per-user.wxs"
+  generated_resources="$scratch/msi-resources.wxs"
   generated_config="$scratch/tauri.windows.generated.json"
-  node --input-type=module - \
+  "$packaged_node" "$repo/scripts/prepare-msi-resources.mjs" \
     "$repo/src-tauri/app/windows/msi-per-user.wxs" \
+    "$stage" \
     "$generated_template" \
-    "$generated_config" <<'NODE'
-import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-const [source, template, config] = process.argv.slice(2);
-writeFileSync(
-  template,
-  readFileSync(source, 'utf8')
-    .replace('__FACTORY_PRODUCT_CODE__', randomUUID())
-    .replace('__FACTORY_PACKAGE_CODE__', randomUUID()),
-);
-writeFileSync(config, `${JSON.stringify({
-  bundle: { windows: { wix: { template } } },
-}, null, 2)}\n`);
-NODE
+    "$generated_resources" \
+    "$generated_config"
   tauri_args+=(--config "$generated_config")
 fi
 
+if [[ $target == x86_64-unknown-linux-gnu ]]; then
+  export APPIMAGE_EXTRACT_AND_RUN=1
+fi
 (
   cd "$repo"
   "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" build \

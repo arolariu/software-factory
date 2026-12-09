@@ -91,6 +91,7 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
+            libfuse2 \
             dbus-x11 \
             gnome-keyring \
             libsecret-tools
@@ -104,8 +105,7 @@ jobs:
             "$RUNNER_TEMP/desktop-package"
       - name: Test packaged sidecar lifecycle
         run: |
-          export FACTORY_TEST_DESKTOP_STAGE=\
-            "$GITHUB_WORKSPACE/src-tauri/target/desktop-resources"
+          export FACTORY_TEST_DESKTOP_STAGE="$GITHUB_WORKSPACE/src-tauri/target/desktop-resources"
           if [[ $RUNNER_OS == Linux ]]; then
             dbus-run-session -- bash -c '
               eval "$(gnome-keyring-daemon --start --components=secrets)"
