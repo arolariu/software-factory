@@ -231,6 +231,7 @@
     return created ? {
       issue: created.item,
       description: created.description,
+      edit: { available: false, reasonCode: 'NOT_SYNCED' },
       fields: [],
       related: [],
       comments: { items: [], nextCursor: null },

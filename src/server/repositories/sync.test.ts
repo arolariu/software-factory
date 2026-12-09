@@ -377,8 +377,8 @@ it('catches an automatic queue failure without changing the unavailable report',
     clock += 900_000;
     expect(() => api.issues(requester, 'conn', { state: 'open' })).toThrow('ACCESS_UNVERIFIED');
     issue.mockResolvedValueOnce({
-      issue: row('1'), description: { format: 'text', content: '' }, fields: [], related: [],
-      comments: { items: [], nextCursor: null },
+      issue: row('1'), description: { format: 'text', content: '' }, edit: { available: false, reasonCode: 'NOT_SUPPORTED' },
+      fields: [], related: [], comments: { items: [], nextCursor: null },
     });
     grant = 'unverified';
     await api.issue(requester, 'conn', '1', {});

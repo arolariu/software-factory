@@ -82,17 +82,6 @@ const issueEdit = Type.Union([
   object({ available: Type.Literal(true), revision: id, fields: Type.Array(editableField, { minItems: 1, maxItems: 4 }) }),
   object({ available: Type.Literal(false), reasonCode }),
 ]);
-const checkCounts = {
-  available: { availability: available, passed: count, total: count },
-  unavailable: { availability: unavailable, passed: Type.Null(), total: Type.Null() },
-};
-const checkRow = object({
-  id, name: text, state: names('passed', 'failed', 'pending', 'not_run', 'unknown'), url: nullable(url),
-});
-const checkSummary = Type.Union([
-  object({ headRevision: id, ...checkCounts.available }),
-  object({ headRevision: id, ...checkCounts.unavailable }),
-]);
 const taskFields = { taskId: id, repoId: id, workItemKey: id, title: nullable(text), issueUrl: nullable(url) };
 const task = object({ ...taskFields, state: taskState });
 const usage = object({ measured: nullable(credits), unmeasuredTasks: count });

@@ -108,7 +108,7 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
       ...(providerPicked && resolvedModel !== undefined && { modelSource: 'provider' as const }),
       ...(conflictResolver && switchedTask && resolvedModel === undefined &&
         { model: ctx.run.merger.model, modelSource: 'configured' as const }),
-      ...(!conflictResolver && providerPicked && switchedTask && resolvedModel === undefined &&
+      ...(!conflictResolver && providerPicked && switchedTask && resolvedModel === undefined && row.modelSource === 'provider' &&
         { modelSource: 'configured' as const }),
       ...usagePatch, ...patch,
     });
