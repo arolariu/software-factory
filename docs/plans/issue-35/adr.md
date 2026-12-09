@@ -23,7 +23,7 @@ Use Tauri 2 only as the native lifecycle and WebView shell.
 2. Tauri starts `factory-desktop-supervisor`, creates the one Factory window after readiness, and stops the sidecar on close or failure.
 3. The supervisor owns the data-directory instance lock, guardian, inherited-pipe protocol and process-tree cleanup.
 4. The vault-key crate owns Secret Service, DPAPI or Keychain. It fails closed when an existing vault loses its key.
-5. A native proxy attaches the private channel token. The WebView never receives the token or vault key and has no general native command permissions.
+5. A native proxy attaches the private channel token. The channel-authenticated WebView receives a bounded setup claim for a fresh desktop data directory, but never the channel token, vault key, or a native setup command.
 6. Only an exact supervised loopback origin may navigate inside the WebView. Approved HTTPS product/provider links open in the system browser.
 7. Packages contain one exact Node runtime, the shared `dist`, production dependencies and the target's native modules. AppImage, per-user MSI and DMG are the three initial formats.
 8. The initial PR proves locked builds, Rust contracts and the real staged sidecar. Signing, notarization, upgrade policy and release publication are separate future work.
@@ -50,7 +50,9 @@ Rejected for this scope. Signing, provenance and upgrade tests obscured the wrap
 
 - The install contains a Tauri application plus an owned guardian/Node tree.
 - Startup fails when required resources, a secure key store or a valid readiness frame are unavailable.
+- Startup errors are shown as one allowlisted action for instance locks, data access, secure-store access or installation repair; raw paths and OS details stay out of the dialog.
 - The WebView and loopback remain untrusted; the proxy and server-side channel check are both required.
+- A fresh desktop instance can proceed to owner GitHub approval without a terminal setup code; direct loopback clients and regular hosts retain the existing explicit pairing flow.
 - A local `desktop:dev` command and one package command exercise the same resource layout.
 - Current CI artifacts are unsigned development packages, not public releases.
 

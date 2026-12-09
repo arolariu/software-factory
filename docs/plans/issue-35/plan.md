@@ -26,6 +26,7 @@ flowchart LR
 - The supervisor owns the single-instance lock, guardian and Node process tree.
 - The guardian passes the vault key and channel token through inherited pipes.
 - The native proxy is the only component that attaches the channel token.
+- A channel-authenticated first-run browser receives the bounded setup claim needed to start owner sign-in.
 - The WebView receives no native command permissions, secrets or test hooks.
 
 ## Packages
@@ -43,7 +44,7 @@ Each package contains the exact pinned Node runtime, the shared `dist`, producti
 - `npm run check`, server/UI tests and 95% coverage.
 - Locked Rust formatting, tests and Clippy.
 - A target-native package build on Linux, Windows and macOS.
-- Direct packaged-sidecar tests for readiness, channel protection, restart, second-instance rejection and forced-cleanup behavior.
+- Direct packaged-sidecar tests for first-run setup, Copilot availability, readiness, channel protection, restart, second-instance rejection and forced-cleanup behavior.
 - A native secure-store test where the platform requires it.
 
 ## Deferred

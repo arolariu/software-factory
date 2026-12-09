@@ -446,8 +446,10 @@ mod platform {
     };
 
     use super::{GuardianOptions, POLL_INTERVAL, node_command};
+    use crate::unix_process::process_group_members;
 
     const FORCE_GRACE: Duration = Duration::from_millis(500);
+    const GROUP_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 
     pub(super) struct NodeTree {
         child: Child,
@@ -516,8 +518,7 @@ mod platform {
             let deadline = Instant::now() + timeout;
             loop {
                 if self.child.try_wait()?.is_some() {
-                    self.finished = true;
-                    return Ok(());
+                    return self.stop_descendants();
                 }
                 if Instant::now() >= deadline {
                     return self.force_stop_inherited_group();
@@ -531,21 +532,45 @@ mod platform {
                 return Ok(());
             }
             if self.child.try_wait()?.is_some() {
-                self.finished = true;
-                return Ok(());
+                return self.stop_descendants();
             }
             signal_process(self.child_pid, libc::SIGTERM)?;
             let force_at = Instant::now() + FORCE_GRACE;
             loop {
                 if self.child.try_wait()?.is_some() {
-                    self.finished = true;
-                    return Ok(());
+                    return self.stop_descendants();
                 }
                 if Instant::now() >= force_at {
                     signal_process(self.child_pid, libc::SIGKILL)?;
                     self.child.wait()?;
+                    return self.stop_descendants();
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+        }
+
+        fn stop_descendants(&mut self) -> io::Result<()> {
+            let guardian = libc::pid_t::try_from(std::process::id()).map_err(|_| {
+                io::Error::other("The desktop guardian process identifier is invalid.")
+            })?;
+            let deadline = Instant::now() + GROUP_CLEANUP_TIMEOUT;
+            loop {
+                let mut signalled = false;
+                for process in process_group_members(self.group)? {
+                    if process != guardian {
+                        signal_process(process, libc::SIGKILL)?;
+                        signalled = true;
+                    }
+                }
+                if !signalled {
                     self.finished = true;
                     return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "The desktop Node descendants did not become quiescent.",
+                    ));
                 }
                 thread::sleep(POLL_INTERVAL);
             }

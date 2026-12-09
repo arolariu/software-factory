@@ -68,6 +68,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B1.3 | I | A remote image in platform text reports when the owner reads | `img-src 'self' data:`; such images show as links | Rule 17 | Proposed |
 | B1.4 | E | A page frames the portal to win a click on Approve | `frame-ancestors 'none'` | Rule 17 | Proposed |
 | B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; a foreign `Host` refused | `main`; rule 15 | Built (token); proposed |
+| B1.10 | S, E | A process or page impersonates the desktop WebView to bypass first-run pairing | Only the channel-authenticated proxy request may receive a bounded setup claim; it does not receive a token or vault key, and owner identity still requires GitHub approval | `desktop-sidecar`; `management/setup` | Built (desktop) |
 | B1.6 | S | Another GitHub account signs in | Other identities refused | [ADR 0011][a0011] rule 1 | Built |
 | B1.7 | I | A token reaches the browser in a DTO, URL or event | None in DTOs or URLs; canaries planted in events (contract test 10) | [Runtime contract][s-rc]; rule 10 | Built (DTOs); proposed |
 | B1.8 | T | An agent's question asks for a secret, or for an unrelated approval | Shown as agent text, never HTML; secrets entered only in Settings | Rules 4, 16 | Proposed |

@@ -163,6 +163,55 @@ fn external_https_urls_open_outside_webview() {
 }
 
 #[test]
+fn startup_errors_select_actionable_sanitized_messages() {
+    use std::io;
+
+    use crate::StartupIssue;
+
+    for (source, expected) in [
+        (
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Desktop instance lock failed: operation would block at C:\\private\\factory",
+            ),
+            "Another Software Factory instance is already using its data directory. Close that instance and try again.",
+        ),
+        (
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Desktop instance lock failed: Access is denied for C:\\private\\factory",
+            ),
+            "Software Factory cannot access its data directory. Check that the folder is writable and that the operating system allows the app to use it.",
+        ),
+        (
+            io::Error::other("Desktop vault key failed: protected data is invalid"),
+            "Software Factory could not open its credential vault. Unlock the operating system's secure store for the same desktop account, then try again.",
+        ),
+        (
+            io::Error::other(
+                "Desktop runtime paths failed: missing C:\\private\\runtime\\node.exe",
+            ),
+            "The Software Factory installation is incomplete. Repair or reinstall the application, then try again.",
+        ),
+        (
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Desktop guardian launch failed: execute access was denied",
+            ),
+            "The Software Factory installation is incomplete. Repair or reinstall the application, then try again.",
+        ),
+        (
+            io::Error::other("unclassified private failure C:\\private\\token"),
+            "Software Factory could not start. Verify the installation and data directory, then try again.",
+        ),
+    ] {
+        let issue = StartupIssue::from_error(&source);
+        assert_eq!(issue.message(), expected);
+        assert!(!issue.message().contains(r"C:\private"));
+    }
+}
+
+#[test]
 fn loopback_credentials_and_non_https_stay_blocked() {
     for value in [
         "http://github.com/login/device",
@@ -201,14 +250,14 @@ fn startup_failures_stop_before_showing_one_dialog_and_exit_failure() {
 
     for failure in [
         StartupFailure::Builder,
-        StartupFailure::Setup,
+        StartupFailure::Setup(crate::StartupIssue::Unknown),
         StartupFailure::Run(7),
     ] {
         let actions = RefCell::new(Vec::new());
         let exit_code = finish_startup(
             Err(failure),
             || actions.borrow_mut().push("stop"),
-            || actions.borrow_mut().push("dialog"),
+            |_| actions.borrow_mut().push("dialog"),
         );
 
         assert_eq!(exit_code, 1);
@@ -226,7 +275,7 @@ fn successful_startup_does_not_repeat_cleanup_or_show_a_dialog() {
     let exit_code = finish_startup(
         Ok(()),
         || actions.borrow_mut().push("stop"),
-        || actions.borrow_mut().push("dialog"),
+        |_| actions.borrow_mut().push("dialog"),
     );
 
     assert_eq!(exit_code, 0);
@@ -243,7 +292,7 @@ fn runtime_failures_stop_without_showing_a_startup_dialog() {
     let exit_code = finish_startup(
         Err(StartupFailure::Runtime(2)),
         || actions.borrow_mut().push("stop"),
-        || actions.borrow_mut().push("dialog"),
+        |_| actions.borrow_mut().push("dialog"),
     );
 
     assert_eq!(exit_code, crate::RUNTIME_EXIT_CODE);

@@ -575,6 +575,49 @@ fn guardian_exits_when_node_exits_while_control_remains_open() {
 
 #[cfg(unix)]
 #[test]
+fn guardian_kills_descendants_after_clean_node_exit() {
+    use std::os::unix::process::CommandExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut command = guardian_fixture(root.path());
+    command
+        .env("FACTORY_TEST_DESCENDANT_IGNORES_TERM", "1")
+        .process_group(0);
+    let mut guardian = command.spawn().unwrap();
+    let mut output = BufReader::new(guardian.stdout.take().unwrap());
+
+    read_line_marker(&mut output, "guardian ");
+    let mut control = guardian.stdin.take().unwrap();
+    control.write_all(&[8; 64]).unwrap();
+    control.flush().unwrap();
+    read_line_marker(&mut output, "ready ");
+    let (node_port, descendant_port) = tree_ports(root.path());
+    let descendant = process_identity(root.path(), "descendant-process").0;
+
+    drop(control);
+    assert!(guardian.wait().unwrap().success());
+    listener_closes(node_port);
+    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, descendant_port).into();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut survived = TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok();
+    while survived && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(25));
+        survived = TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok();
+    }
+    if survived {
+        signal_process(descendant, libc::SIGKILL);
+        listener_closes(descendant_port);
+    }
+
+    assert!(
+        !survived,
+        "guardian exit left a Node descendant listener alive"
+    );
+    listener_closes(descendant_port);
+}
+
+#[cfg(unix)]
+#[test]
 fn stop_tree_kills_term_ignoring_descendant_after_leader_exit() {
     let root = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -600,8 +643,6 @@ fn stop_tree_kills_term_ignoring_descendant_after_leader_exit() {
     signal_process(node.0, libc::SIGTERM);
     drop(control);
     wait_for_process_exit(node.0);
-    assert!(process_exists(descendant.0));
-    TcpStream::connect((Ipv4Addr::LOCALHOST, descendant_port)).unwrap();
 
     assert!(
         owned
@@ -613,7 +654,6 @@ fn stop_tree_kills_term_ignoring_descendant_after_leader_exit() {
     listener_closes(descendant_port);
     listener_closes(node_port);
     listener_closes(descendant_port);
-    wait_for_process_exit(descendant.0);
     assert_eq!(
         fs::metadata(root.path().join("descendant-term"))
             .unwrap()

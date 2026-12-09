@@ -135,7 +135,7 @@ export async function startServer(options: StartupOptions) {
     const app = await buildApp({
       db, staticRoot: join(artifactDir, 'web'), build, isDraining: () => draining, logger,
       ...(portal && { portal }),
-      ...(management && { management }),
+      ...(management && { management: desktop ? { ...management, nativeSetup: true } : management }),
       ...(allowRequest && { allowRequest }),
     });
     const address = await app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port });

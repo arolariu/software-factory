@@ -22,6 +22,8 @@ use readiness::read_ready;
 pub mod guardian;
 mod platform;
 mod readiness;
+#[cfg(unix)]
+mod unix_process;
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);

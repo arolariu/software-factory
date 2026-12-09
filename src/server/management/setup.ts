@@ -28,6 +28,14 @@ export function createSetupStore(db: SQLite.Database, clock = Date.now) {
     owner,
     status: () => ({ state: owner() ? 'claimed' as const : 'unclaimed' as const }),
     hasClaim: (sessionId: string) => claimExpires.get(sessionHash(sessionId), clock()) !== undefined,
+    grantNativeClaim(sessionId: string): void {
+      db.transaction(() => {
+        unclaimed();
+        const now = clock();
+        db.prepare('DELETE FROM management_claims WHERE expires_at<=?').run(now);
+        db.prepare('INSERT OR IGNORE INTO management_claims VALUES (?, ?)').run(sessionHash(sessionId), now + pairingAge);
+      }).immediate();
+    },
     issueCode() {
       return db.transaction(() => {
         unclaimed();

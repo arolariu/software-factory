@@ -1,5 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
 import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../main.js';
 import { InstanceLockError } from '../persistence/instance-lock.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
@@ -48,6 +49,7 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
           publicOrigin: desktopOrigin,
           loadVaultKey: () => frame.subarray(32),
           githubClientId: options.githubClientId ?? defaultGitHubClientId,
+          inspectCopilot: inspectCatalogWithSdk,
           repositoryAutoSync,
         },
       });

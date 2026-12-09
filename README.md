@@ -277,7 +277,7 @@ npm run desktop:package -- <target> /path/to/new-output
 
 The packager fetches the exact-pinned Node archive, builds the shared `dist`, installs production dependencies, keeps only the target's native modules, and writes the package plus a SHA-256 file. It accepts the current worktree, so local wrapper changes can be built and exercised without first creating a commit.
 
-The native supervisor owns one guardian and one Node child per data directory. It passes the vault key and per-launch channel token through anonymous pipes and closes the complete process tree when either the native shell or Node exits unexpectedly. The Node sidecar binds an ephemeral IPv4 loopback port; the Tauri window reaches it through a native proxy, while ordinary browsers and direct sidecar requests are rejected.
+The native supervisor owns one guardian and one Node child per data directory. It passes the vault key and per-launch channel token through anonymous pipes and closes the complete process tree when either the native shell or Node exits unexpectedly. The Node sidecar binds an ephemeral IPv4 loopback port; the Tauri window reaches it through a native proxy, while ordinary browsers and direct sidecar requests are rejected. Startup dialogs distinguish another instance, data access, secure-store access and incomplete installation without exposing local paths. On first launch, only the channel-authenticated WebView receives a bounded setup claim, so the owner can complete GitHub sign-in without a terminal pairing code; the regular host flow still requires `setup-code`.
 
 Exercise the staged product and real packaged Node/SQLite path with:
 

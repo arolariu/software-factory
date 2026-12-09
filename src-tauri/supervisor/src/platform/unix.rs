@@ -6,8 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(target_os = "linux")]
-use std::fs;
+use crate::unix_process::process_group_members;
 
 const FORCE_PROOF_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -224,93 +223,11 @@ fn group_quiescent(group: libc::pid_t) -> io::Result<bool> {
     }
 
     for process in process_group_members(group)? {
-        // A zombie leader still satisfies kill(-pgid, 0); it is the one member
-        // allowed while the leader remains unreaped.
         if process != group {
             return Ok(false);
         }
     }
     Ok(true)
-}
-
-#[cfg(target_os = "linux")]
-fn process_group_members(group: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
-    let mut members = Vec::new();
-    for entry in fs::read_dir("/proc")? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        let Ok(process) = name.parse::<libc::pid_t>() else {
-            continue;
-        };
-        let stat = match fs::read_to_string(entry.path().join("stat")) {
-            Ok(stat) => stat,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        let Some(process_group) = stat_process_group(&stat) else {
-            continue;
-        };
-        if process_group == group {
-            members.push(process);
-        }
-    }
-    Ok(members)
-}
-
-#[cfg(target_os = "linux")]
-fn stat_process_group(stat: &str) -> Option<libc::pid_t> {
-    let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
-    let _state = fields.next()?;
-    let _parent = fields.next()?;
-    fields.next()?.parse().ok()
-}
-
-#[cfg(target_os = "macos")]
-fn process_group_members(group: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
-    const PROC_PGRP_ONLY: u32 = 2;
-    const MAX_GROUP_SNAPSHOT_MEMBERS: usize = 65_536;
-
-    let group_id = u32::try_from(group).map_err(io::Error::other)?;
-    let required =
-        unsafe { libc::proc_listpids(PROC_PGRP_ONLY, group_id, std::ptr::null_mut(), 0) };
-    if required < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if required == 0 {
-        return Ok(Vec::new());
-    }
-
-    let entry_size = std::mem::size_of::<libc::pid_t>();
-    let mut capacity = (required as usize / entry_size).max(1) + 8;
-    while capacity <= MAX_GROUP_SNAPSHOT_MEMBERS {
-        let size = libc::c_int::try_from(capacity * entry_size).map_err(io::Error::other)?;
-        let mut members = vec![0; capacity];
-        let written = unsafe {
-            libc::proc_listpids(PROC_PGRP_ONLY, group_id, members.as_mut_ptr().cast(), size)
-        };
-        if written < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let written = written as usize;
-        if written < size as usize {
-            members.truncate(written / entry_size);
-            return Ok(members);
-        }
-        capacity = capacity.saturating_mul(2);
-    }
-    Err(io::Error::other(
-        "The owned desktop guardian process group snapshot was too large.",
-    ))
 }
 
 fn settle_stop<T: StopOperations>(operations: &mut T, timeout: Duration) -> io::Result<T::Status> {

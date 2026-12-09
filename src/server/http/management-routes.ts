@@ -21,6 +21,7 @@ export interface ManagementRoutes {
   generateSkill?: SkillGenerator | undefined;
   disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
   syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
+  nativeSetup?: true | undefined;
 }
 
 export function registerManagementRoutes(app: FastifyInstance, management: ManagementRoutes, identity?: PortalModules['identity']) {
@@ -29,7 +30,15 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
   }, (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const { state } = management.setup.status();
-    const id = sessionId(request);
+    let id = sessionId(request);
+    if (state === 'unclaimed' && management.nativeSetup) {
+      const session = management.setup.preSession(id);
+      if (session.sessionId !== undefined) {
+        id = session.sessionId;
+        setSession(reply, id, management.origin.startsWith('https:'));
+      }
+      if (id) management.setup.grantNativeClaim(id);
+    }
     return { state, pairingAvailable: state === 'unclaimed', paired: !!id && management.setup.hasClaim(id),
       signInAvailable: !!management.authorization } satisfies SetupStatus;
   });

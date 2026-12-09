@@ -12,19 +12,89 @@ pub mod adapter;
 mod external;
 mod proxy;
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex};
 
 const STARTUP_EXIT_CODE: i32 = 1;
 const RUNTIME_EXIT_CODE: i32 = 2;
-const STARTUP_ERROR_MESSAGE: &str = "Software Factory could not start. Close any other running instance, verify that the installation is complete and that the data directory is writable, then try again.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StartupIssue {
+    AlreadyRunning,
+    DataDirectory,
+    Vault,
+    Runtime,
+    Unknown,
+}
+
+impl StartupIssue {
+    fn from_error(error: &(dyn std::error::Error + 'static)) -> Self {
+        let mut error = Some(error);
+        while let Some(current) = error {
+            let text = current.to_string();
+            let kind = current
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind);
+            if text.contains("Another Factory process owns this data directory") {
+                return Self::AlreadyRunning;
+            }
+            if text.contains("Desktop instance lock") {
+                return if kind == Some(std::io::ErrorKind::WouldBlock) {
+                    Self::AlreadyRunning
+                } else {
+                    Self::DataDirectory
+                };
+            }
+            if text.contains("Desktop data directory")
+                || text.contains("data directory is not writable")
+            {
+                return Self::DataDirectory;
+            }
+            if text.contains("Desktop vault key")
+                || text.contains("credential vault")
+                || text.contains("native credential vault")
+            {
+                return Self::Vault;
+            }
+            if text.contains("Desktop runtime paths")
+                || text.contains("Desktop guardian launch")
+                || text.contains("Packaged portal files")
+                || text.contains("Invalid desktop readiness")
+            {
+                return Self::Runtime;
+            }
+            if kind == Some(std::io::ErrorKind::PermissionDenied) {
+                return Self::DataDirectory;
+            }
+            error = current.source();
+        }
+        Self::Unknown
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::AlreadyRunning => {
+                "Another Software Factory instance is already using its data directory. Close that instance and try again."
+            }
+            Self::DataDirectory => {
+                "Software Factory cannot access its data directory. Check that the folder is writable and that the operating system allows the app to use it."
+            }
+            Self::Vault => {
+                "Software Factory could not open its credential vault. Unlock the operating system's secure store for the same desktop account, then try again."
+            }
+            Self::Runtime => {
+                "The Software Factory installation is incomplete. Repair or reinstall the application, then try again."
+            }
+            Self::Unknown => {
+                "Software Factory could not start. Verify the installation and data directory, then try again."
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StartupFailure {
     Builder,
-    Setup,
+    Setup(StartupIssue),
     Run(i32),
     Runtime(i32),
 }
@@ -33,7 +103,9 @@ impl std::fmt::Display for StartupFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Builder => formatter.write_str("the desktop application could not be built"),
-            Self::Setup => formatter.write_str("desktop startup failed"),
+            Self::Setup(issue) => {
+                write!(formatter, "desktop startup failed: {}", issue.message())
+            }
             Self::Run(code) => {
                 write!(formatter, "the desktop application exited with code {code}")
             }
@@ -62,7 +134,7 @@ fn main() {
 fn finish_startup(
     result: Result<(), StartupFailure>,
     stop: impl FnOnce(),
-    show_error: impl FnOnce(),
+    show_error: impl FnOnce(StartupIssue),
 ) -> i32 {
     match result {
         Ok(()) => 0,
@@ -75,7 +147,11 @@ fn finish_startup(
             stop();
             eprintln!("Software Factory could not start: {failure}");
             if !matches!(failure, StartupFailure::Runtime(_)) {
-                show_error();
+                let issue = match failure {
+                    StartupFailure::Setup(issue) => issue,
+                    _ => StartupIssue::Unknown,
+                };
+                show_error(issue);
             }
             exit_code
         }
@@ -85,8 +161,8 @@ fn finish_startup(
 fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
     use tauri::{Manager as _, RunEvent};
 
-    let setup_failed = Arc::new(AtomicBool::new(false));
-    let setup_failed_for_hook = Arc::clone(&setup_failed);
+    let setup_failure = Arc::new(Mutex::new(None));
+    let setup_failure_for_hook = Arc::clone(&setup_failure);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::clone(&adapter));
@@ -94,9 +170,15 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
     let app = builder
         .setup(move |app| {
             if let Err(error) = start_shell(app) {
-                eprintln!("Software Factory desktop startup failed: {error}");
+                let issue = StartupIssue::from_error(error.as_ref());
+                eprintln!(
+                    "Software Factory desktop startup failed: {}",
+                    issue.message()
+                );
                 app.state::<Arc<adapter::DesktopAdapter>>().stop();
-                setup_failed_for_hook.store(true, Ordering::Release);
+                if let Ok(mut failure) = setup_failure_for_hook.lock() {
+                    *failure = Some(issue);
+                }
                 app.handle().exit(STARTUP_EXIT_CODE);
             }
             Ok(())
@@ -123,8 +205,8 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
             app.state::<Arc<adapter::DesktopAdapter>>().stop();
         }
     });
-    if setup_failed.load(Ordering::Acquire) {
-        Err(StartupFailure::Setup)
+    if let Some(issue) = setup_failure.lock().ok().and_then(|failure| *failure) {
+        Err(StartupFailure::Setup(issue))
     } else if exit_code == 0 {
         Ok(())
     } else if exit_code == RUNTIME_EXIT_CODE {
@@ -177,10 +259,10 @@ fn start_shell<R: tauri::Runtime>(
     Ok(())
 }
 
-fn show_startup_error() {
+fn show_startup_error(issue: StartupIssue) {
     let _ = rfd::MessageDialog::new()
         .set_title("Software Factory")
-        .set_description(STARTUP_ERROR_MESSAGE)
+        .set_description(issue.message())
         .set_level(rfd::MessageLevel::Error)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();

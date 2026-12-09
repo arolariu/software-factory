@@ -57,6 +57,74 @@ it('advertises readiness only after private startup and closes when the parent p
   expect(existsSync(join(dataDir, 'management-vault.key'))).toBe(false);
 });
 
+it('pairs first-run setup through the private desktop channel', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const token = Buffer.alloc(32, 7);
+  const pending = once(readiness, 'data');
+  const child = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+  control.write(Buffer.concat([token, Buffer.alloc(32, 9)]));
+  try {
+    const [frame] = await pending;
+    const port = frame.toString().trim().split(' ')[1];
+    const response = await fetch(`http://127.0.0.1:${port}/api/setup/status`, {
+      headers: {
+        'x-factory-desktop-channel': token.toString('hex'),
+        origin: 'https://factory.localhost',
+      },
+    });
+
+    expect(await response.json()).toMatchObject({
+      state: 'unclaimed',
+      paired: true,
+      signInAvailable: true,
+    });
+    expect(response.headers.get('set-cookie')).toContain('factory_session=');
+  } finally {
+    control.end();
+    await child;
+  }
+});
+
+it('keeps Copilot authorization available in the packaged sidecar', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const token = Buffer.alloc(32, 7);
+  const pending = once(readiness, 'data');
+  const child = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+  const desktopHeaders = {
+    'x-factory-desktop-channel': token.toString('hex'),
+    origin: 'https://factory.localhost',
+  };
+  control.write(Buffer.concat([token, Buffer.alloc(32, 9)]));
+  try {
+    const [frame] = await pending;
+    const base = `http://127.0.0.1:${frame.toString().trim().split(' ')[1]}`;
+    const setup = await fetch(`${base}/api/setup/status`, { headers: desktopHeaders });
+    const cookie = setup.headers.get('set-cookie')?.split(';')[0];
+    if (!cookie) throw new Error('Expected a desktop setup session');
+    const csrf = await fetch(`${base}/api/auth/csrf`, {
+      headers: { ...desktopHeaders, cookie },
+    }).then((response) => response.json() as Promise<{ csrfToken: string }>);
+    const response = await fetch(`${base}/api/authorization/flows`, {
+      method: 'POST',
+      headers: {
+        ...desktopHeaders,
+        cookie,
+        'content-type': 'application/json',
+        'x-csrf-token': csrf.csrfToken,
+      },
+      body: JSON.stringify({ intent: 'link_copilot', hostId: 'github.com' }),
+    });
+
+    await expect(response.json()).resolves.toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(response.status).toBe(401);
+  } finally {
+    control.end();
+    await child;
+  }
+});
+
 it('does not expose a production route for smoke readiness', async () => {
   const control = new PassThrough();
   const readiness = new PassThrough();
