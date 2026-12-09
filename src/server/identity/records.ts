@@ -27,7 +27,7 @@ export interface Connection {
 }
 export interface Person {
   id: string; user_id: string; issuer: string; subject: string;
-  provider: IdentityProvider; display_name: string; avatar_url: string | null;
+  provider: IdentityProvider; display_name: string; avatar_url: string | null; login: string | null;
 }
 export interface Session {
   user_id: string | null; identity_id: string | null; csrf_token: string;

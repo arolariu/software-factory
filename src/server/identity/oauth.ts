@@ -8,6 +8,7 @@ export interface VerifiedRepository { id: string; host: string; scope: string; n
 export interface VerifiedAuthorization {
   subject: string;
   label: string;
+  login?: string | null;
   avatarUrl: string | null;
   tokens: Tokens;
   repo?: VerifiedRepository;
@@ -41,6 +42,10 @@ export function authorizationUrl(registration: Registration, callback: string, s
 function string(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) throw new ApiFailure('PROVIDER_ERROR');
   return value;
+}
+
+function optionalLogin(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
 function subject(value: unknown): string {
@@ -174,6 +179,7 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
    const headers = bearerHeaders(tokens.accessToken);
    const person = await request(registration.profileUrl, { headers });
    const label = registration.provider === 'github' ? person['name'] || person['login'] : person['displayName'];
+   const login = registration.provider === 'github' ? optionalLogin(person['login']) : null;
    const account = subject(person['id']);
    const repo = target && await repository(registration, target, headers).catch((error: unknown) => {
      if (error instanceof ApiFailure && (error.code === 'ACCESS_DENIED' || error.code === 'NOT_FOUND')) {
@@ -181,11 +187,23 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
      }
      throw error;
    });
-   return { subject: account, label: string(label), avatarUrl: publicHttpsUrl(person['avatar_url']), tokens, ...(repo && { repo }) };
+   return { subject: account, label: string(label), login, avatarUrl: publicHttpsUrl(person['avatar_url']), tokens, ...(repo && { repo }) };
  }
+
+  async function fetchProfileLogin(registration: Registration, accessToken: string): Promise<{ login: string | null }> {
+    let person: Record<string, unknown>;
+    try {
+      person = await request(registration.profileUrl, { headers: bearerHeaders(accessToken) });
+    } catch (error) {
+      if (error instanceof ApiFailure && error.code === 'NOT_FOUND') throw new ApiFailure('PROVIDER_ERROR');
+      throw error;
+    }
+    return { login: registration.provider === 'github' ? optionalLogin(person['login']) : null };
+  }
 
   return {
     verifyIdentity,
+    fetchProfileLogin,
     verifyRepository(registration: Registration, target: RepoTarget, accessToken: string) {
       return repository(registration, target, bearerHeaders(accessToken));
     },

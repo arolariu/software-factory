@@ -37,6 +37,7 @@ const migrations: readonly Migration[] = [
   { version: 26, sql: readMigration('./20261208140000-runs-insights-window.sql') },
   { version: 27, sql: readMigration('./20261209083000-runs-insights-scope.sql') },
   { version: 28, sql: readMigration('./20261206205700-attachment-effects.sql') },
+  { version: 29, sql: readMigration('./20261209170000-identity-login.sql') },
 ];
 
 const requiredTables = [
