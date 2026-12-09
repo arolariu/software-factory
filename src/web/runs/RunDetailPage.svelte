@@ -90,7 +90,8 @@
     'This run could not be loaded. It may have been removed or access may have changed.',
   );
 
-  async function send<T>(work: () => Promise<T>, okMessage: string | ((result: T) => string), describeError = reasonText) {
+  async function send<T>(work: () => Promise<T>, okMessage: string | ((result: T) => string), describeError = reasonText,
+    unknownError = "The request wasn't confirmed. Refresh and check the run before retrying.") {
     busy = true;
     notice = '';
     problem = '';
@@ -108,7 +109,7 @@
       if (accessProblem(error) === 'AUTH_REQUIRED') { loader.markSignedOut(); return; }
       const code = problemCode(error);
       if (confirming === 'merge') { confirming = null; confirmMergeSha = ''; }
-      problem = code ? describeError(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
+      problem = code ? describeError(code) : unknownError;
       if (code === 'GRANT_REAUTH_REQUIRED') void loader.load();
     } finally {
       busy = false;
@@ -197,7 +198,15 @@
   }
 
   function checkGitHubNow() {
-    void send(() => refreshRun(runId, loader.signal), 'Checked GitHub status.');
+    const before = loader.data;
+    const state = (detail: RunDetail | null) => detail && JSON.stringify({
+      state: detail.run.state, conflictStage: detail.conflictStage, attention: detail.attention,
+      pull: detail.pull, actions: detail.actions,
+    });
+    const previous = state(before);
+    void send(() => refreshRun(runId, loader.signal), (detail) =>
+      state(detail) === previous ? 'GitHub status checked. No changes found.' : 'GitHub status checked. Run updated.',
+    reasonText, 'GitHub status could not be checked. Try again.');
   }
 
   function openMergeConfirm(headSha: string) {

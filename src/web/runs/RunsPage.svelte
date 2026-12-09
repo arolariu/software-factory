@@ -15,7 +15,7 @@
   import { createPageLoader } from './page-loader.svelte.js';
   import { plural, scopeContextLabel } from '../work/scope-sync.js';
   import PiecesBar from './PiecesBar.svelte';
-  import { stopRun } from './run-api.js';
+  import { refreshRun, stopRun } from './run-api.js';
 
   type SortKey = 'progress' | 'updated' | 'credits' | 'newest';
   const shell = useShell();
@@ -34,6 +34,9 @@
   let confirmingStop = $state(false);
   let stopping = $state(false);
   let bulkNote = $state('');
+  let refreshing = $state(false);
+  let refreshNote = $state('');
+  let refreshFailed = $state(false);
 
   const loader = createPageLoader<RunsOverview>(
     async (signal) => ({ data: await readRunsOverview('30d', signal) }),
@@ -135,6 +138,46 @@
     return conflict === null ? base : { family: base.family, label: `${base.label} · ${conflict}` };
   }
 
+  async function refreshDisplayed() {
+    if (refreshing) return;
+    refreshing = true;
+    refreshNote = '';
+    refreshFailed = false;
+    const targets = loader.data
+      ? filterAndSort(scopeOverview(loader.data, shell.scope).runs).filter((run) =>
+        run.state === 'needs_attention' && run.conflictStage?.outcome === 'failed'
+        && run.attention?.code.startsWith('CONFLICT_'))
+      : [];
+    let next = 0;
+    let recovered = 0;
+    let unchanged = 0;
+    const failed: string[] = [];
+    async function worker() {
+      while (next < targets.length && !loader.signal.aborted) {
+        const run = targets[next++]!;
+        try {
+          const detail = await refreshRun(run.runId, loader.signal);
+          if (detail.run.state === 'ready_for_review') recovered += 1;
+          else unchanged += 1;
+        } catch {
+          failed.push(`#${run.workItemKey}`);
+        }
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()));
+      if (loader.signal.aborted) return;
+      await loader.load();
+      refreshFailed = failed.length > 0;
+      if (targets.length > 0) {
+        refreshNote = `${recovered} recovered, ${unchanged} unchanged, ${failed.length} could not be checked${failed.length ? ` (${failed.join(', ')})` : ''}.`;
+      }
+      shell.refreshSummary?.();
+    } finally {
+      refreshing = false;
+    }
+  }
+
   async function stopSelected() {
     const targets = [...selectedIds];
     if (targets.length === 0 || stopping) return;
@@ -164,7 +207,7 @@
 <div class="runs-page">
   <PageHeader title="Runs" {context}>
     {#snippet actions()}
-      <button type="button" onclick={() => void loader.load()} disabled={loader.loading}>Refresh</button>
+      <button type="button" onclick={() => void refreshDisplayed()} disabled={loader.loading || refreshing}>Refresh</button>
       <a class="primary" href="/issues">Start a run</a>
     {/snippet}
   </PageHeader>
@@ -200,6 +243,9 @@
     {/if}
     {#if bulkNote}
       <p class="notice" role="status">{bulkNote}</p>
+    {/if}
+    {#if refreshNote}
+      <p class="notice" role={refreshFailed ? 'alert' : 'status'}>{refreshNote}</p>
     {/if}
           {#if scoped.otherNeedsYouRuns > 0}
             <p class="notice cross-scope">

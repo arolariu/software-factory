@@ -119,6 +119,61 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+it('reports unchanged, failed and recovered conflict refreshes without offering merge early', async () => {
+  const held: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention' },
+    conflictStage: {
+      outcome: 'failed', attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+      startedAt: '2026-12-03T11:30:00.000Z', deadlineAt: '2026-12-03T12:00:00.000Z',
+      problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    },
+    attention: { code: 'CONFLICT_RESOLUTION_TIMEOUT', note: null },
+    pendingItems: [],
+    actions: { ...sampleDetail.actions, merge: off, retryConflicts: ok },
+  };
+  const ready: RunDetail = {
+    ...held, run: { ...held.run, state: 'ready_for_review' }, attention: null,
+    conflictStage: { ...held.conflictStage!, outcome: 'resolved', problemCode: null },
+    pendingItems: [{
+      id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #84',
+      pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Review & merge', externalUrl: null,
+    }],
+    actions: { ...held.actions, merge: ok, retryConflicts: off },
+  };
+  let detail = held;
+  let calls = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({ pull: {
+      headSha: 'head', title: 'Pull', headRef: 'branch', baseRef: 'main',
+      additions: null, deletions: null, changedFiles: 0, files: [],
+      checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
+      documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
+    } });
+    if (init?.method === 'POST' && url.endsWith('/refresh')) {
+      calls += 1;
+      if (calls === 2) return new Response(null, { status: 503 });
+      if (calls === 3) detail = ready;
+      return Response.json(detail);
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Merge pull request' }).query()).toBeNull();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('status').filter({ hasText: 'No changes found' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('GitHub status could not be checked. Try again.');
+  expect(page.getByRole('button', { name: 'Merge pull request' }).query()).toBeNull();
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByRole('status').filter({ hasText: 'Run updated' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Merge pull request' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Re-launch with instructions' }).query()).toBeNull();
+});
+
 it('links the current pull request beside the unchanged issue action only when a PR exists', async () => {
   let detail = sampleDetail;
   const replacementUrl = 'https://github.com/contoso/catalog-api/pull/85';

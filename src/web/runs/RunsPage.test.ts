@@ -62,6 +62,57 @@ const overview: RunsOverview = {
   },
 };
 
+it('refreshes only displayed conflict-held runs with bounded concurrency and reports partial failures', async () => {
+  const stage = {
+    outcome: 'failed' as const, attempts: 1, maxAttempts: 3, expectedBaseSha: 'base', expectedHeadSha: 'head',
+    startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z',
+    problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  };
+  const held = Array.from({ length: 6 }, (_, index) => ({
+    ...overview.runs[0]!, runId: `held-${index}`, workItemKey: `${index}`, title: `Conflict ${index}`,
+    state: 'needs_attention' as const, stage: 'held' as const, conflictStage: stage,
+    attention: { code: 'CONFLICT_RESOLUTION_TIMEOUT', note: null }, pendingItems: [],
+  }));
+  const hidden = { ...held[0]!, runId: 'hidden', repoId: 'r2', title: 'Hidden conflict' };
+  let rows = [...held, hidden, overview.runs[0]!];
+  const posts: string[] = [];
+  let active = 0;
+  let maxActive = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (init?.method === 'POST' && url.endsWith('/refresh')) {
+      posts.push(url);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await gate;
+      active -= 1;
+      if (url.includes('held-1')) return new Response(null, { status: 503 });
+      if (url.includes('held-0')) {
+        rows = rows.map((row) => row.runId === 'held-0'
+          ? { ...row, state: 'ready_for_review', stage: 'merge', attention: null,
+            conflictStage: { ...stage, outcome: 'resolved', problemCode: null } } : row);
+        return Response.json({ run: { state: 'ready_for_review' } });
+      }
+      return Response.json({ run: { state: 'needs_attention' } });
+    }
+    return Response.json({ ...overview, runs: rows });
+  }));
+  instance = mount(RunsPage, { target, context: shellContext({ scope: 'r1' }) });
+  await expect.element(page.getByText('Conflict 0')).toBeVisible();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(4));
+  expect(maxActive).toBe(4);
+  release();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('1 recovered, 4 unchanged, 1 could not be checked (#1).');
+  expect(posts).toHaveLength(6);
+  expect(posts.some((url) => url.includes('hidden'))).toBe(false);
+  await expect.element(page.getByText('Conflict 1')).toBeVisible();
+  const recovered = target.querySelector<HTMLAnchorElement>('a[href="/runs/held-0"]')?.closest('section');
+  expect(recovered?.querySelector('h2')?.textContent).toBe('Ready for review');
+});
+
 it('groups runs, filters by search/facets/stages, toggles recently finished, and supports bulk stop', async () => {
   const posts: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
