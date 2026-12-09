@@ -2733,3 +2733,40 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     window.removeEventListener('unhandledrejection', onRejection);
   }
 });
+
+it('generates and undoes title and description fields with AI and rejects invalid field responses', async () => {
+  let titleAttempts = 0;
+  let descAttempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    if (url.endsWith('/draft-field') && init?.method === 'POST') {
+      const { field } = JSON.parse(String(init.body)) as { field: string };
+      if (field === 'title') {
+        titleAttempts++;
+        return titleAttempts === 1 ? Response.json({ field: 'title', value: '' }) : Response.json({ field: 'title', value: 'AI Title' });
+      }
+      descAttempts++;
+      return descAttempts === 1 ? Response.json({ field: 'description', value: 123 }) : Response.json({ field: 'description', value: 'AI Description' });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: '✨ New work item' }).click();
+  await page.getByLabelText('Title').fill('My title');
+  await page.getByLabelText('Description (Markdown)').fill('My body');
+
+  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Retry title' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('AI Title');
+  await page.getByRole('button', { name: 'Undo title AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('My title');
+
+  await page.getByRole('button', { name: '✨ Generate description with AI' }).click();
+  await page.getByRole('button', { name: 'Retry description' }).click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('AI Description');
+  await page.getByRole('button', { name: 'Undo description AI edit' }).click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('My body');
+});

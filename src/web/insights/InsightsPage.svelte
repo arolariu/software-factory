@@ -224,13 +224,13 @@
       <div class="notice" role="status">Insights may be out of date. Refresh insights when you are ready to start a new drill.</div>
     {/if}
     {#if loader.errorText && !deferredRefresh}
-      <div class="notice" role="status">Showing stale insights. {loader.errorText} <button type="button" onclick={() => void loader.load()}>Retry</button></div>
+      <div class="notice" role="status">{`Showing stale insights. ${loader.errorText} `}<button type="button" onclick={() => void loader.load()}>Retry</button></div>
     {/if}
     <section class="sheet section" aria-labelledby={`${uid}-summary`}>
       <h2 id={`${uid}-summary`}>Run costs</h2>
       {#if summary.totals.runs === 0}<p>No runs recorded in this period.</p>{/if}
-      <p>{summary.totals.runs} runs · {summary.totals.measuredRuns} measured · {credits(summary.totals.credits, summary.totals.unmeasuredSessions)} credits</p>
-      <p>{summary.totals.unmeasuredRuns} runs and {summary.totals.unmeasuredSessions} sessions have unmeasured costs. Partly measured totals are lower bounds.</p>
+      <p>{`${summary.totals.runs} runs · ${summary.totals.measuredRuns} measured · ${credits(summary.totals.credits, summary.totals.unmeasuredSessions)} credits`}</p>
+      <p>{`${summary.totals.unmeasuredRuns} runs and ${summary.totals.unmeasuredSessions} sessions have unmeasured costs. Partly measured totals are lower bounds.`}</p>
       <p class="muted">A run can appear in multiple models or stages; their run counts need not add up.</p>
     </section>
 
@@ -279,7 +279,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="table-wrap" tabindex="0" role="region" aria-label="Models by stage table"><table><thead><tr><th scope="col">Model and stage</th>{@render headings()}</tr></thead><tbody>
           {#each summary.modelStages as row (`${row.model}:${row.stage}`)}
-            <tr><th scope="row"><button type="button" aria-label={`Drill into ${row.model}, ${stageNames[row.stage]}`} onclick={() => selectFilter({ model: row.model, stage: row.stage })}>{row.model} · {stageNames[row.stage]}</button></th>{@render metrics(row)}</tr>
+            <tr><th scope="row"><button type="button" aria-label={`Drill into ${row.model}, ${stageNames[row.stage]}`} onclick={() => selectFilter({ model: row.model, stage: row.stage })}>{`${row.model} · ${stageNames[row.stage]}`}</button></th>{@render metrics(row)}</tr>
           {/each}
         </tbody></table></div>
       {/if}
@@ -298,13 +298,13 @@
       {@const selected = filter}
       <section class="sheet section" aria-labelledby={`${uid}-runs`}>
         <h2 id={`${uid}-runs`}>Matching runs</h2>
-        <p>Filters: {filter.model ?? 'All models'} · {filter.stage ? stageNames[filter.stage] : 'All stages'} · {summary.costBuckets.find((bucket) => bucket.id === filter?.bucket)?.label ?? 'All costs'}</p>
+        <p>{`Filters: ${filter.model ?? 'All models'} · ${filter.stage ? stageNames[filter.stage] : 'All stages'} · ${summary.costBuckets.find((bucket) => bucket.id === filter?.bucket)?.label ?? 'All costs'}`}</p>
         <div class="filters">
           <div class="filter">
             <label for={`${uid}-model-filter`}>Filter model</label>
             <select id={`${uid}-model-filter`} value={filter.model ?? ''} onchange={(event) => changeDimension('model', event)}>
               <option value="">All models</option>
-              {#each summary.models as row (row.model)}<option value={row.model}>{row.model}</option>{/each}
+              {#each summary.models as row (row.model)}<option>{row.model}</option>{/each}
             </select>
           </div>
           <div class="filter">
@@ -336,7 +336,7 @@
               <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
               <div class="table-wrap" tabindex="0" role="region" aria-label="Selected model and stage breakdown table"><table><thead><tr><th scope="col">Model and stage</th>{@render headings()}</tr></thead><tbody>
                 {#each breakdown as row (`${row.model}:${row.stage}`)}
-                  <tr><th scope="row"><button type="button" aria-label={`Show runs for ${row.model}, ${stageNames[row.stage]}`} onclick={() => selectFilter({ model: row.model, stage: row.stage })}>{row.model} · {stageNames[row.stage]}</button></th>{@render metrics(row)}</tr>
+                  <tr><th scope="row"><button type="button" aria-label={`Show runs for ${row.model}, ${stageNames[row.stage]}`} onclick={() => selectFilter({ model: row.model, stage: row.stage })}>{`${row.model} · ${stageNames[row.stage]}`}</button></th>{@render metrics(row)}</tr>
                 {/each}
               </tbody></table></div>
             {/if}
