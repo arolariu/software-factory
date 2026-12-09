@@ -19,6 +19,7 @@ export interface Command {
 const pageKeywords: Partial<Record<RailId, string>> = {
   runs: 'active sessions',
   insights: 'statistics',
+  jobs: 'scheduled cron recurring sessions',
   settings: 'setup connections copilot account',
 };
 

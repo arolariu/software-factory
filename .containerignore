@@ -450,6 +450,12 @@ src/web/information/**
 !src/web/information/runtime-information.ts
 !src/web/information/InformationPage.svelte
 !src/web/information/InformationPage.test.ts
+!src/web/jobs/
+src/web/jobs/**
+!src/web/jobs/jobs-model.ts
+!src/web/jobs/jobs-model.test.ts
+!src/web/jobs/JobsPage.svelte
+!src/web/jobs/JobsPage.test.ts
 !scripts/
 scripts/**
 !scripts/build-artifacts.sh
