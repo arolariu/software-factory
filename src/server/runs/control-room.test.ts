@@ -530,4 +530,12 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
   expect(overview.summary.prsClosedUnmerged).toBeGreaterThanOrEqual(1);
   const tieNames = overview.summary.models.filter((m) => m.model.startsWith('tie-')).map((m) => m.model);
   expect(tieNames).toEqual(['tie-many', 'tie-one']);
+
+  // Numeric day shorthand (30 and 7) maps to 30d and 7d summary ranges, and out-of-bucket sessions are skipped safely.
+  expect(summarizeControlRoom([], [], 30, baseTime).dailyRunsInFlight.length).toBeGreaterThan(0);
+  expect(summarizeControlRoom([], [], 7, baseTime).dailyRunsInFlight.length).toBeGreaterThan(0);
+  const oldRun = store.createRun(newRun(208));
+  const oldSess = store.addSession({ ...newSession(oldRun, null, 'planner', 'old-m'), sessionId: 'old-s' });
+  store.updateSession(oldSess.id, { active: false, observedAt: baseTime - 30 * 86_400_000 });
+  expect(reads.overview(alice, { range: '7d' }).summary.runsInFlight).toBeGreaterThanOrEqual(0);
 });

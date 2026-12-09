@@ -801,4 +801,9 @@ it('omits obsolete checks from cached pull requests written before the schema ch
     findUpdatedWorkItem.mockResolvedValueOnce({ ...row('1'), title: 'RaceUnc2', revision: 'rev-10' });
     expect(await api.updateIssue(requester, 'conn', '1', { requestId: 'r-race-unc2', expectedRevision: 'rev-1', changes: { title: 'RaceUnc2' } }))
       .toMatchObject({ issue: { title: 'RaceUnc2' } });
+
+    // A failed sync row with NULL problem_code reads cleanly as failed.
+    const op = api.sync(requester, 'conn');
+    db.prepare("UPDATE repository_sync SET state='failed', problem_code=NULL WHERE id=?").run(op.operationId);
+    expect(api.read(requester, op.operationId).state).toBe('failed');
   });

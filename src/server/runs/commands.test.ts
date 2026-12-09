@@ -750,4 +750,19 @@ it('reserves the next visual-evidence retry subject idempotently and rejects con
   effects.abandon(uncertainEff.id, 'PROVIDER_ERROR');
   commands.act(alice, runId, { requestId: 've-retry-4', action: 'retry_visual_evidence' });
   expect(store.activeSession(runId, 'resolver', null)?.pendingTurnId).toBe('mention:visual-evidence:43:3');
+
+  // retry_conflicts releases a prior failed conflict-resolution mention effect before creating the next attempt.
+  const cRunId = store.createRun({ ...newRun(43), workMode: 'github_managed' });
+  store.setPull(cRunId, { number: 44, url: 'https://github.com/org/repo/pull/44', headSha: 'head-2' });
+  store.startConflictStage(cRunId, 'head-2');
+  store.transition(cRunId, ['planning'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_FAILED', attentionNote: 'Failed.',
+  });
+  const failedConflict = effects.reserve({
+    runId: cRunId, pieceId: null, kind: 'post_comment', subject: 'mention:resolve-conflicts:44:1', generation: 1,
+  });
+  effects.begin(failedConflict.id);
+  effects.fail(failedConflict.id, 'PROVIDER_ERROR');
+  commands.act(alice, cRunId, { requestId: 'cf-retry-1', action: 'retry_conflicts' });
+  expect(effects.find(cRunId, 'post_comment', 'mention:resolve-conflicts:44:1')?.state).toBe('reserved');
 });

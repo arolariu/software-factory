@@ -2527,6 +2527,18 @@ it('automatically triggers one bounded @copilot visual-evidence pass, handles fa
   });
   expect(store.run(gh.id)).toMatchObject({ state: 'working', attentionCode: null });
 
+  // 6b. Unconfirmed reserved retry when valid screenshots are already present resumes immediately without posting.
+  store.transition(gh.id, ['working'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Recheck.',
+  });
+  store.addSession({
+    runId: gh.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
+    reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `mention:visual-evidence:${pullNumber}:5`,
+  });
+  await engine.refreshRun(gh.id);
+  expect(visualComments()).toHaveLength(4);
+  expect(store.run(gh.id)).toMatchObject({ state: 'working', attentionCode: null });
+
   // 7. Refused createComment on automatic pass retires cleanly and parks with a note;
   //    rate-limited createComment preserves Retry-After (finding #4);
   //    uncertain createComment does NOT invoke progressOf (finding #2);

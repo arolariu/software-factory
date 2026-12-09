@@ -440,7 +440,16 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
     expect(() => reads.insightsRuns({ id: 'owner' }, { range: '7d', cursor: page1.nextCursor! }))
       .toThrow('SNAPSHOT_CHANGED');
 
-    // Mid-scan revision drift throws SNAPSHOT_CHANGED (line 91 of insights-reads.ts).
+    // Mid-scan revision drift throws SNAPSHOT_CHANGED (line 91 of insights-reads.ts) + default now() and repoId filter.
+    const defaultNowReads = createInsightsReads({
+      store,
+      connections: () => ({ items: activeConnections }),
+      access: () => 'valid',
+      cursorKey: Buffer.from('secret-key'),
+    });
+    expect(defaultNowReads.insights({ id: 'owner' }, { range: '10y', repoId: 'repo' }).range).toBe('10y');
+    expect(defaultNowReads.insightsRuns({ id: 'owner' }, { range: '10y', repoId: 'repo' }).items).toBeInstanceOf(Array);
+
     let revCount = 0;
     const driftingReads = createInsightsReads({
       store: {
@@ -461,17 +470,18 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
       insightsMaterials: () => [
         // 1. Material with zero sessions in window -> rows.length === 0 continue
         { run: baseRun, sessions: [{ ...baseSession, observedAt: start - 50_000, updatedAt: start - 50_000 }], costs: [] },
-        // 2. Multi-source session + unknown checkpoint stage + null source + unmapped role + null known remainder
+        // 2. Multi-source session + unknown checkpoint stage + null source + unmapped role with usage + null known remainder
         {
           run: baseRun,
           sessions: [
-            { ...baseSession, id: 'syn-null-src', sessionId: null, observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 3, premiumRequests: null } },
-            { ...baseSession, id: 'syn-multi', sessionId: 'src-a', observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 8, premiumRequests: 2 } },
+            { ...baseSession, id: 'syn-null-src', role: 'unknown_role' as unknown as typeof baseSession.role, sessionId: 'src-unmapped', observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 3, premiumRequests: null } },
+            { ...baseSession, id: 'syn-multi', sessionId: 'src-different', observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 8, premiumRequests: 2 } },
+            { ...baseSession, id: 'syn-share', sessionId: 'src-a', observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 8, premiumRequests: 2 } },
             { ...baseSession, id: 'syn-unmapped', role: 'unknown_role' as unknown as typeof baseSession.role, sessionId: null, observedAt: now, usageSource: null, usage: null },
           ],
           costs: [
-            { id: 1, runId: run, stage: 'weird_stage' as unknown as 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-a', aiCredits: null, premiumRequests: 1, sourceAiCredits: 8, sourcePremiumRequests: 2, observationMarker: now, createdAt: now },
-            { id: 2, runId: run, stage: 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-b', aiCredits: 2, premiumRequests: null, sourceAiCredits: 2, sourcePremiumRequests: null, observationMarker: now, createdAt: now },
+            { id: 1, runId: run, stage: 'weird_stage' as unknown as 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-a', usage: { aiCredits: null, premiumRequests: 1 }, sourceCoverage: { aiCredits: 8, premiumRequests: 2 }, observationMarker: now, createdAt: now },
+            { id: 2, runId: run, stage: 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-b', usage: { aiCredits: 2, premiumRequests: null }, sourceCoverage: { aiCredits: 2, premiumRequests: null }, observationMarker: now, createdAt: now },
           ],
         },
       ],

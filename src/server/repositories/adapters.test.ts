@@ -408,6 +408,26 @@ it('updates and verifies GitHub work items across valid, invalid, closed, and mi
   }));
   const fullDetail = await pagedClient.issue('99', 5, '2');
   expect(fullDetail.comments.nextCursor).toBe('3');
+
+  // Direct editWorkItem on GitHub and Azure DevOps + unknown label rejection.
+  expect(await adapter([Response.json(ghIssue), Response.json([]), Response.json([])]).client.editWorkItem!('99'))
+    .toMatchObject({ available: true });
+  await expect(adapter([Response.json(ghIssue), Response.json([]), Response.json([])]).client.updateWorkItem!('99', date, { labels: ['nope'] }))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  const adoOpen = { ...workItem, fields: { ...workItem.fields, 'System.State': 'Started' } };
+  expect(await adapter([
+    Response.json(adoOpen), Response.json({ value: [{ name: 'Started', category: 'InProgress' }] }),
+  ], ado).client.editWorkItem!('221')).toMatchObject({ available: true });
+  await expect(adapter([
+    Response.json(adoOpen), Response.json({ value: [{ name: 'Started', category: 'InProgress' }] }),
+    new Response(null, { status: 409 }),
+  ], ado).client.updateWorkItem!('221', '9', { title: 'Conflict' })).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+  await expect(adapter([
+    Response.json(adoOpen), Response.json({ value: [{ name: 'Started', category: 'InProgress' }] }),
+    new Response(null, { status: 412 }),
+  ], ado).client.updateWorkItem!('221', '9', { title: 'Precondition' })).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+  await expect(adapter([Response.json([{ ...ghIssue, title: '' }])]).client.issues())
+    .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
 it('updates and verifies Azure Boards work items across revision drift, unsupported fields, and mismatches', async () => {

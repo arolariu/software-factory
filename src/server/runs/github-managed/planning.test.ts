@@ -878,4 +878,52 @@ it('falls back to planner_replan when a pre-existing pendingFeedback is whitespa
       customInstructions: null,
     })}\n\n${marker(reserved.run.id, 'mention:revise:2')}`,
   ]);
+
+  // Oversized rendered instruction spec fails cleanly both with an active planner session and without one.
+  const oversize = fixture();
+  await oversize.planned();
+  oversize.requestChanges('Revise plan.');
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({ ok: false, reason: 'EXCEEDS_MAX_CHARS' } as ReturnType<typeof renderGitHubInstruction>);
+  await oversize.tick();
+  expect(oversize.store.run(oversize.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+
+  const oversizeActive = fixture();
+  await oversizeActive.planned();
+  oversizeActive.requestChanges('Revise plan.');
+  oversizeActive.store.addSession({
+    runId: oversizeActive.run.id, pieceId: null, role: 'planner', workMode: 'github_managed',
+    model: oversizeActive.run.planner.model, reasoningEffort: null, sessionId: null,
+    headSha: oversizeActive.head(), pendingTurnId: 'mention:revise:2',
+  });
+  vi.spyOn(ghInstructions, 'renderGitHubInstruction').mockReturnValueOnce({ ok: false, reason: 'EXCEEDS_MAX_CHARS' } as ReturnType<typeof renderGitHubInstruction>);
+  await oversizeActive.tick();
+  expect(oversizeActive.store.run(oversizeActive.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+
+  // Incomplete compare response does not hold back an updated plan revision.
+  const incompleteCmp = fixture();
+  await incompleteCmp.planned();
+  incompleteCmp.requestChanges('Revise plan.');
+  await incompleteCmp.tick();
+  incompleteCmp.clock.now += 10_000;
+  const revTask = incompleteCmp.ports.copilot.newTask(43, 'completed');
+  incompleteCmp.ports.copilot.commit(43, { 'src/other.ts': 'export const x = 1;' });
+  vi.spyOn(incompleteCmp.ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: false });
+  await incompleteCmp.tick();
+  expect(revTask).toBeTruthy();
+  expect(incompleteCmp.store.run(incompleteCmp.run.id)?.state).toBe('awaiting_approval');
+
+  // Renamed plan.md (matching previousPath) also counts as a changed plan.
+  const renamedCmp = fixture();
+  await renamedCmp.planned();
+  renamedCmp.requestChanges('Revise plan.');
+  await renamedCmp.tick();
+  renamedCmp.clock.now += 10_000;
+  renamedCmp.ports.copilot.newTask(43, 'completed');
+  renamedCmp.ports.copilot.commit(43, { 'src/other.ts': 'export const y = 2;' });
+  vi.spyOn(renamedCmp.ports.github, 'compare').mockResolvedValueOnce({
+    files: [{ path: 'docs/plans/issue-42/plan-new.md', previousPath: 'docs/plans/issue-42/plan.md' }],
+    complete: true,
+  });
+  await renamedCmp.tick();
+  expect(renamedCmp.store.run(renamedCmp.run.id)?.state).toBe('awaiting_approval');
 });

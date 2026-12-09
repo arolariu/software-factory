@@ -110,3 +110,15 @@ it.each([
   const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ...proof, sessions }));
   expect(await readCloudTaskStatus(target, 'ghu_fixture', fetcher)).toEqual({ state: 'waiting_for_user' });
 });
+
+it('accepts terminal timestamps with millisecond precision', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+    ...proof,
+    state: 'completed',
+    sessions: [{ ...linked, state: 'completed', completed_at: '2026-12-09T10:00:00.250Z' }],
+  }));
+  expect(await readCloudTaskEvidence(target, 'ghu_fixture', fetcher)).toMatchObject({
+    status: { state: 'completed' },
+    outcome: { state: 'completed', terminalAt: Date.parse('2026-12-09T10:00:00.250Z') },
+  });
+});

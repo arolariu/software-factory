@@ -417,4 +417,10 @@ it('handles pre-aborted signals, oversized source IDs, sibling checkpoints, and 
     random: () => 0,
   });
   expect(store.costCheckpoints(runId).some((c) => c.runSessionId === sdkRow.id)).toBe(false);
+
+  // captureCost ignores invalid inputs and missing/mismatched sessions cleanly.
+  captureCost(store, sdkRow, 'tasks_api', '', { aiCredits: 1, premiumRequests: null }, 100);
+  captureCost(store, sdkRow, 'tasks_api', 'src-1', { aiCredits: 1, premiumRequests: null }, -1);
+  captureCost(store, { ...sdkRow, id: 'nonexistent' }, 'tasks_api', 'src-1', { aiCredits: 1, premiumRequests: null }, 100);
+  expect(store.costCheckpoints(runId).some((c) => c.runSessionId === sdkRow.id)).toBe(false);
 });
