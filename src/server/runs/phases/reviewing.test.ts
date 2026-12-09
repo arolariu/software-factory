@@ -27,6 +27,8 @@ const findings: Finding[] = [
 ];
 const approved: Verdict = { verdict: 'approve', findings: [] };
 const changes: Verdict = { verdict: 'changes_requested', findings };
+const normalizedFindings: Finding[] = findings.map((finding) => ({ ...finding, status: 'unknown' }));
+const normalizedChanges: Verdict = { ...changes, findings: normalizedFindings };
 const reply = (verdict: Verdict) => `I reviewed the pull request.\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\``;
 const lint: CheckRun = { name: 'lint', status: 'completed', conclusion: 'failure', url: 'https://github.com/org/repo/runs/5' };
 const testing: CheckRun = { name: 'test', status: 'in_progress', conclusion: null, url: null };
@@ -401,7 +403,7 @@ it('posts findings once after an ambiguous comment', async () => {
   answer(reply(changes));
   ports.fault('github.createComment', 'lose');
   await tick();
-  expect(rounds()).toEqual([expect.objectContaining({ state: 'reviewing', verdict: changes, commentId: null })]);
+  expect(rounds()).toEqual([expect.objectContaining({ state: 'reviewing', verdict: normalizedChanges, commentId: null })]);
 
   // The saved verdict waits on the comment's outcome: it is neither read nor posted again.
   const calls = ports.calls.length;
@@ -411,7 +413,7 @@ it('posts findings once after an ambiguous comment', async () => {
   await settleLater();
   await tick();
   const body = findingsComment({
-    attempt: 1, headSha: 'sha-1', verdict: changes, reviewerModel: 'claude-sonnet-4', marker: marker(run.id, 'findings:p1:1'),
+    attempt: 1, headSha: 'sha-1', verdict: normalizedChanges, reviewerModel: 'claude-sonnet-4', marker: marker(run.id, 'findings:p1:1'),
   });
   expect(ports.state.comments).toEqual([{ id: '9001', issueNumber: 61, authorLogin: 'alice', body }]);
   expect(rounds()).toEqual([expect.objectContaining({ state: 'followed_up', commentId: '9001' })]);
@@ -430,7 +432,7 @@ it('discards a verdict when the head moves before the follow-up', async () => {
   await tick();
   expect(followUps).toEqual([]);
   expect(rounds()).toEqual([expect.objectContaining({
-    attempt: 1, headSha: 'sha-1', state: 'discarded', counted: false, verdict: changes, commentId: '9001',
+    attempt: 1, headSha: 'sha-1', state: 'discarded', counted: false, verdict: normalizedChanges, commentId: '9001',
   })]);
   expect(piece()).toMatchObject({ state: 'in_review', roundsUsed: 0 });
 
@@ -589,13 +591,14 @@ it('marks the piece ready when the reviewer approves and the checks pass', async
   const { ports, run, piece, rounds, followUps, review } = fixture();
   ports.state.checkRuns.set('sha-1', [{ name: 'test', status: 'completed', conclusion: 'success', url: null }]);
   const nit: Verdict = { verdict: 'approve', findings: [findings[1]!] };
+  const normalizedNit: Verdict = { ...nit, findings: [normalizedFindings[1]!] };
   await review(nit);
   expect(piece()).toMatchObject({
     state: 'ready', checks: 'passed', checksPassed: 1, checksTotal: 1, openFindings: 0, roundsUsed: 0, blocker: null,
   });
-  expect(rounds()).toEqual([expect.objectContaining({ state: 'concluded', counted: false, verdict: nit, commentId: '9001' })]);
+  expect(rounds()).toEqual([expect.objectContaining({ state: 'concluded', counted: false, verdict: normalizedNit, commentId: '9001' })]);
   const body = findingsComment({
-    attempt: 1, headSha: 'sha-1', verdict: nit, reviewerModel: 'claude-sonnet-4', marker: marker(run.id, 'findings:p1:1'),
+    attempt: 1, headSha: 'sha-1', verdict: normalizedNit, reviewerModel: 'claude-sonnet-4', marker: marker(run.id, 'findings:p1:1'),
   });
   expect(ports.state.comments.map(({ issueNumber, body: posted }) => [issueNumber, posted])).toEqual([[61, body]]);
   expect(followUps).toEqual([]);
@@ -625,7 +628,7 @@ it('follows up factory-managed work by resuming the implementer session', async 
   ports.state.checkRuns.set('sha-1', [lint]);
   await review(changes);
   const subject = 'mention:p1:1';
-  const text = followUp({ workMode: 'factory_managed', findings, failingChecks, marker: marker(run.id, subject) });
+  const text = followUp({ workMode: 'factory_managed', findings: normalizedFindings, failingChecks, marker: marker(run.id, subject) });
   expect(followUps).toEqual([{ pieceId: 'p1', subject, text }]);
   expect(text.startsWith('@copilot ')).toBe(false);
   expect(text.endsWith(marker(run.id, subject))).toBe(false);
@@ -669,7 +672,7 @@ it('blocks with implementer_failed when the follow-up fails', async () => {
   outcomes.push('failed');
   await review(changes);
   expect(piece()).toMatchObject({ state: 'in_review', blocker: 'implementer_failed', roundsUsed: 0 });
-  expect(rounds()).toEqual([expect.objectContaining({ state: 'failed', counted: false, verdict: changes })]);
+  expect(rounds()).toEqual([expect.objectContaining({ state: 'failed', counted: false, verdict: normalizedChanges })]);
   const calls = ports.calls.length;
   await tick();
   expect(ports.calls).toHaveLength(calls);
@@ -891,7 +894,7 @@ it("blocks with reviewer_failed when the findings can't be posted", async () => 
   const { ports, piece, rounds, followUps, notes, review } = fixture();
   ports.fault('github.createComment', 'refuse');
   await review(changes);
-  expect(rounds()).toEqual([expect.objectContaining({ state: 'failed', verdict: changes, commentId: null })]);
+  expect(rounds()).toEqual([expect.objectContaining({ state: 'failed', verdict: normalizedChanges, commentId: null })]);
   expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
   expect(notes()).toEqual([['Refused: post comment for piece p1 (ACCESS_DENIED)', 'p1']]);
   expect(followUps).toEqual([]);

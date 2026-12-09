@@ -50,7 +50,9 @@ it("reads a review's verdict at a commit", async () => {
   const valid = commit(path, `Rows are still buffered.\n\n${fence}json\n${JSON.stringify(verdict)}\n${fence}\n`);
   expect(await readVerdict(ctx, path, first)).toEqual({ ok: false, problem: 'REVIEW_FILE_MISSING' });
   expect(await readVerdict(ctx, path, invalid)).toEqual({ ok: false, problem: 'VERDICT_SCHEMA_INVALID' });
-  expect(await readVerdict(ctx, path, valid)).toEqual({ ok: true, verdict });
+  expect(await readVerdict(ctx, path, valid)).toEqual({
+    ok: true, verdict: { ...verdict, findings: verdict.findings.map((finding) => ({ ...finding, status: 'unknown' })) },
+  });
   expect(await readVerdict(ctx, reviewPath(42, 'p1', 2), valid)).toEqual({ ok: false, problem: 'REVIEW_FILE_MISSING' });
 });
 

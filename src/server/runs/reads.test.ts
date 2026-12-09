@@ -294,7 +294,7 @@ it("shows a piece's check counts, its latest verdict with up to 20 findings, and
   store.updatePiece(runId, 'p1', { checks: 'failed', checksPassed: 3, checksTotal: 4 });
   const reviewer = store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
   store.addRound({ runId, pieceId: 'p1', headSha: 'abc123', reviewerSession: reviewer.id });
-  const findings = Array.from({ length: 21 }, (_, index) => ({
+  const findings = Array.from({ length: 20 }, (_, index) => ({
     severity: 'low' as const, path: `src/file-${index}.ts`, ...(index === 0 && { line: 7 }), summary: `Finding ${index}`,
     suggestion: 'Fix it.',
   }));

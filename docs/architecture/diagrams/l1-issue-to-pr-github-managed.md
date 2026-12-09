@@ -56,7 +56,9 @@ flowchart TB
   c13 -->|"findings and a fix round left"| f14 --> c15
   c13 -->|"findings and no fix round left"| checks
   c13 -->|"clean or skipped after bounded wait"| checks["Existing checks"]
-  checks -->|"passed, timed out, or no fix round left"| fHidden --> f16
+  checks -->|"passed, timed out, or no fix round left"| pieces{"All pieces ready?"}
+  pieces -->|"no: next movable piece"| f7
+  pieces -->|"yes"| fHidden --> f16
   checks -->|"failed and a fix round is left"| f14
   c15 -->|"new head returns to mention review"| f11
   f16 --> f17 --> o18
@@ -85,7 +87,7 @@ flowchart TB
 - Every factory step that writes to GitHub (2, 7, 10, 11, 12, 14, 16 and the reject path) is an effect in the ledger, reserved first and confirmed by GitHub's reference; every comment carries a hidden marker.
 - Step 9 can follow any push by Copilot, plan commits included, and the run doesn't wait for checks. The factory never approves a held run when the pull request changes `.github/workflows/` or `copilot-setup-steps`, a deployment review, a moved head or an incomplete file list.
 - A review round starts with step 11. Copilot performs that mention review and changes only its verdict file. Step 12 runs only after an explicit clean verdict and is idempotent per head SHA. Native review waits at most 30 minutes; a terminal skip warns and continues, while findings go through step 14 and return to step 11 on the new head. Both review sources share at most 2 fix rounds.
-- The hidden pass follows ordinary review and precedes conflict resolution. It records no-op or a single submitted/completed/failed recovery per eligible review and continues even on failure; it is not a new review round, station or owner action.
+- After all pieces are ready, the hidden pass follows ordinary review and precedes conflict resolution. It records no-op or a single submitted/completed/failed recovery per eligible review and continues even on failure; it is not a new review round, station or owner action.
 - Not drawn: questions and steering (both `@copilot` comments, see [S5](s5-github-managed-run.md)), Stop, and the `needs_attention` paths (see [M2](m2-github-agent-task-states.md)).
 - Step 18: merge is owner-initiated through ADR 0026; the owner's merge action runs `mark_ready` first while the pull request is still draft. Where approving reviews are required, someone other than the owner must approve because Copilot's pull request is attributed to the owner; the factory never merges automatically.
 
