@@ -105,4 +105,64 @@ describe('jobs-model', () => {
     expect(loadJobsState().map((j) => j.name)).toEqual(['nightly-ci-triage-2']);
     localStorage.removeItem(JOBS_STORAGE_KEY);
   });
+
+  it('formats run tones, labels, credits, dates, metrics, and health summaries', async () => {
+    const mod = await import('./jobs-model.js');
+    const baseRun = { number: 3, startedAt: '2026-12-09T07:30:00Z', durationSec: 90, credits: null, version: 2, outcome: 'running' as const, summary: 'Working' };
+    expect(mod.runTileTone('needs_decision')).toBe('decision');
+    expect(mod.runTileTone('failed')).toBe('failed');
+    expect(mod.runTileTone('running')).toBe('working');
+    expect(mod.runTileTone('succeeded')).toBe('ready');
+    expect(mod.outcomeLabel('needs_decision')).toBe('Needs publish');
+    expect(mod.outcomeLabel('failed')).toBe('Failed');
+    expect(mod.outcomeLabel('running')).toBe('Running');
+    expect(mod.outcomeLabel('succeeded')).toBe('Succeeded');
+    expect(mod.formatRunCredits(baseRun, true)).toBe('live');
+    expect(mod.formatRunCredits(baseRun, false)).toBe('running');
+    expect(mod.formatRunCredits({ ...baseRun, outcome: 'succeeded' }, true)).toBe('—');
+    expect(mod.formatRunCredits({ ...baseRun, outcome: 'succeeded' }, false)).toBe('unmeasured');
+    expect(mod.formatRunCredits({ ...baseRun, credits: 1.5 }, true)).toBe('1.5cr');
+    expect(mod.formatRunCredits({ ...baseRun, credits: 1.5 }, false)).toBe('1.5 cr');
+    expect(mod.formatShortDate('not-a-date')).toBe('not-a-date');
+    expect(mod.formatShortDate('2026-12-09T07:30:00Z')).toContain('UTC');
+    expect(mod.runTileMetric({ ...baseRun, outcome: 'needs_decision', drafts: [{ id: 'a', kind: 'pr', title: 't', summary: 's', repository: 'r', status: 'pending' }] })).toBe('1 draft');
+    expect(mod.runTileMetric({ ...baseRun, outcome: 'needs_decision' })).toBe('1 draft');
+    expect(mod.runTileMetric({ ...baseRun, outcome: 'failed' })).toBe('failed');
+    expect(mod.runTileMetric(baseRun)).toBe('live');
+    expect(mod.jobMetricsText(makeJob())).toBe('Not run yet');
+    expect(mod.jobMetricsText(makeJob({ executions: [{ ...baseRun, outcome: 'succeeded', credits: null }] }))).toBe('100% ok');
+    expect(mod.jobMetricsText(makeJob({ executions: [{ ...baseRun, outcome: 'succeeded', credits: 1.2 }] }))).toBe('100% ok · 1.2 cr avg');
+    expect(mod.healthMetaText(makeJob(), 'Thu 07:30')).toBe('Next fire: Thu 07:30');
+    expect(mod.healthMetaText(makeJob({ status: 'paused' }), 'Thu 07:30')).toBe('Schedule paused');
+    expect(mod.healthMetaText(makeJob(), undefined)).toBe('Check cron syntax');
+    expect(mod.runSummaryHeading(baseRun)).toContain('Run #3');
+    expect(mod.runAriaLabel(baseRun)).toContain('Execution #3');
+
+    // loadFactoryCatalogs handles missing/needs_auth accounts, null models, and live catalogs.
+    const ac = new AbortController();
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (url) => {
+        const href = String(url);
+        if (href.includes('/api/connections')) return Response.json({ items: [{ name: 'org/a' }, { name: '' }] });
+        if (href.includes('/api/settings/skills')) return Response.json({});
+        if (href.includes('/api/settings/mcp-servers')) return new Response(null, { status: 500 });
+        return Response.json({ items: [{ id: 'a1', state: 'connected' }] });
+      };
+      const loaded = await mod.loadFactoryCatalogs(async () => ({
+        models: [{ id: 'm1', policy: 'enabled' }, { id: 'm2', policy: 'disabled' }],
+      }), ac.signal);
+      expect(loaded).toEqual({ repos: [FACTORY_WIDE_REPO, 'org/a'], models: ['m1'], skills: [], mcpServers: [] });
+
+      globalThis.fetch = async () => Response.json({ items: [{ id: 'a1', state: 'needs_auth' }] });
+      const needsAuth = await mod.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
+      expect(needsAuth.models).toEqual([]);
+
+      globalThis.fetch = async () => Response.json({});
+      const emptyAccounts = await mod.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
+      expect(emptyAccounts.models).toEqual([]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

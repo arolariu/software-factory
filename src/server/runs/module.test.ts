@@ -620,5 +620,12 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
 
   // hydrateCosts runs with the provided signalScope.
   await runs.hydrateCosts(new AbortController().signal, (_sig, work) => work());
+
+  // Omitted optional identity.connections falls back cleanly to empty connections, and defaults returns empty defaults for a new user.
+  const noConns = fixture();
+  expect((await noConns.runs.port.insights!({ id: 'nobody' }, { range: '7d' })).totals.runs).toBe(0);
+  expect(await noConns.runs.port.defaults!({ id: 'nobody' })).toEqual({
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
+  });
   vi.restoreAllMocks();
 });

@@ -1,7 +1,7 @@
 import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { Value } from 'typebox/value';
-import { ApiSchemas } from '../../shared/api/schemas.js';
+import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunStore, insightsMaterialSql, type NewRun } from '../persistence/run-store.js';
 import { summarizeInsights } from './insights.js';
@@ -385,5 +385,109 @@ it('does not execute a window scan when no connections are accessible', () => {
     statements.length = 0;
     expect(summarizeInsights(store, { ...scope, connectionIds: [] }).totals.runs).toBe(0);
     expect(statements).toEqual([]);
+  } finally { db.close(); }
+});
+
+it('rejects malformed or stale Insights cursors and handles unknown stages and non-increasing checkpoint deltas', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const run = store.createRun(runInput(1));
+    // Session with non-increasing source delta + second session with unmapped role.
+    session(run, 's1', { source: 'src-1', model: 'm1', usageSource: 'tasks_api', credits: 10 });
+    cost(run, 's1', { stage: 'planning', sourceId: 'src-1', credits: 10, coverage: 10, marker: start - 10 });
+    cost(run, 's1', { stage: 'implementation', sourceId: 'src-1', credits: 5, coverage: 5, marker: now });
+    db.prepare(`INSERT INTO run_sessions
+      (id,run_id,role,work_mode,model,session_id,observed_at,active,usage_source,ai_credits,premium_requests,created_at,updated_at)
+      VALUES ('s2',?,'resolver','github_managed','m2','src-2',?,0,null,null,null,?,?)`)
+      .run(run, now, now, now);
+
+    // Session with null session_id (no source) and run with no sessions inside window.
+    session(run, 's-nosrc', { source: null, model: 'm1', usageSource: 'tasks_api', credits: 3 });
+    const emptyRun = store.createRun(runInput(9));
+    session(emptyRun, 's-old', { source: 'src-old', model: 'm1', observed: start - 10_000, created: start - 20_000, updated: start - 10_000 });
+    cost(emptyRun, 's-old', { stage: 'planning', sourceId: 'src-old', credits: 4, coverage: 4, marker: start - 10_000 });
+
+    const summary = summarizeInsights(store, { requesterId: 'owner', connectionIds: ['connection'], range: '1h', now });
+    expect(summary.stages.some((s) => s.stage === 'merge_conflict_solving')).toBe(true);
+
+    let activeConnections: ApiDto<'connections'>['items'] = [{
+      id: 'connection', repoId: 'repo', name: 'org/repo', provider: 'github', host: 'github.com',
+      repositoryUrl: 'https://github.com/org/repo', accountLabel: 'owner', state: 'connected', access: 'checked',
+    }];
+    const reads = createInsightsReads({
+      store,
+      connections: () => ({ items: activeConnections }),
+      access: () => 'valid',
+      cursorKey: Buffer.from('secret-key'),
+      now: () => now,
+    });
+    const first = reads.insightsRuns({ id: 'owner' }, { range: '7d', limit: '1' });
+    expect(first.items).toHaveLength(1);
+    expect(() => reads.insightsRuns({ id: 'owner' }, { range: '7d', cursor: 'bad.cursor.extra' }))
+      .toThrow('INVALID_REQUEST');
+    expect(() => reads.insightsRuns({ id: 'owner' }, { range: '7d', cursor: 'not-valid' }))
+      .toThrow('INVALID_REQUEST');
+
+    // Changing accessible connections invalidates previously issued cursors.
+    const run2 = store.createRun(runInput(2));
+    session(run2, 's3', { source: 'src-3', model: 'm1', usageSource: 'tasks_api', credits: 2 });
+    const page1 = reads.insightsRuns({ id: 'owner' }, { range: '7d', limit: '1' });
+    expect(page1.nextCursor).not.toBeNull();
+    activeConnections = [
+      ...activeConnections,
+      { ...activeConnections[0]!, id: 'connection-2', name: 'org/repo-2' },
+    ];
+    expect(() => reads.insightsRuns({ id: 'owner' }, { range: '7d', cursor: page1.nextCursor! }))
+      .toThrow('SNAPSHOT_CHANGED');
+
+    // Mid-scan revision drift throws SNAPSHOT_CHANGED (line 91 of insights-reads.ts) + default now() and repoId filter.
+    const defaultNowReads = createInsightsReads({
+      store,
+      connections: () => ({ items: activeConnections }),
+      access: () => 'valid',
+      cursorKey: Buffer.from('secret-key'),
+    });
+    expect(defaultNowReads.insights({ id: 'owner' }, { range: '10y', repoId: 'repo' }).range).toBe('10y');
+    expect(defaultNowReads.insightsRuns({ id: 'owner' }, { range: '10y', repoId: 'repo' }).items).toBeInstanceOf(Array);
+
+    let revCount = 0;
+    const driftingReads = createInsightsReads({
+      store: {
+        insightsMaterials: store.insightsMaterials.bind(store),
+        insightsRevision: () => String(++revCount),
+      },
+      connections: () => ({ items: activeConnections }),
+      access: () => 'valid',
+      cursorKey: Buffer.from('secret-key'),
+      now: () => now,
+    });
+    expect(() => driftingReads.insightsRuns({ id: 'owner' }, { range: '7d' })).toThrow('SNAPSHOT_CHANGED');
+
+    // Direct synthetic material exercises all defensive fallback branches in summarizeInsights (insights.ts).
+    const baseRun = store.run(run)!;
+    const baseSession = store.sessions(run)[0]!;
+    const synthetic = summarizeInsights({
+      insightsMaterials: function* () {
+        // 1. Material with zero sessions in window -> rows.length === 0 continue
+        yield { run: baseRun, sessions: [{ ...baseSession, observedAt: start - 50_000, updatedAt: start - 50_000 }], costs: [] };
+        // 2. Multi-source session + unknown checkpoint stage + null source + unmapped role with usage + null known remainder
+        yield {
+          run: baseRun,
+          sessions: [
+            { ...baseSession, id: 'syn-null-src', role: 'unknown_role' as unknown as typeof baseSession.role, sessionId: 'src-unmapped', observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 3, premiumRequests: null } },
+            { ...baseSession, id: 'syn-multi', sessionId: 'src-different', observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 8, premiumRequests: 2 } },
+            { ...baseSession, id: 'syn-share', sessionId: 'src-a', observedAt: now, usageSource: 'tasks_api', usage: { aiCredits: 8, premiumRequests: 2 } },
+            { ...baseSession, id: 'syn-unmapped', role: 'unknown_role' as unknown as typeof baseSession.role, sessionId: null, observedAt: now, usageSource: null, usage: null },
+          ],
+          costs: [
+            { id: 1, runId: run, stage: 'weird_stage' as unknown as 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-a', usage: { aiCredits: null, premiumRequests: 1 }, sourceCoverage: { aiCredits: 8, premiumRequests: 2 }, observationMarker: now, createdAt: now, updatedAt: now },
+            { id: 2, runId: run, stage: 'planning', runSessionId: 'syn-multi', source: 'tasks_api', sourceId: 'src-b', usage: { aiCredits: 2, premiumRequests: null }, sourceCoverage: { aiCredits: 2, premiumRequests: null }, observationMarker: now, createdAt: now, updatedAt: now },
+          ],
+        };
+      },
+    }, { requesterId: 'owner', connectionIds: ['connection'], range: '1h', now });
+    expect(synthetic.totals.runs).toBe(1);
+    expect(synthetic.models.some((m) => m.model === 'Unknown')).toBe(true);
+    expect(synthetic.stages.some((s) => s.stage === 'unknown')).toBe(true);
   } finally { db.close(); }
 });

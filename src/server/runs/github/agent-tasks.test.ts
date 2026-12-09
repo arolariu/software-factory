@@ -212,4 +212,10 @@ it('extracts normalized model and marks hasSessionDetail from single-task sessio
     model: 'claude-sonnet-5.5',
     usage: { aiCredits: 18.1427, premiumRequests: null },
   });
+
+  // Pull artifacts missing both global_id and numeric id resolve to no pull numbers cleanly.
+  const { tasks: noIdTasks } = agentTasks(
+    Response.json({ ...task, artifacts: [{ type: 'pull', data: {} }] }),
+  );
+  expect(await noIdTasks.task('task-noid')).toMatchObject({ pullNumbers: [] });
 });

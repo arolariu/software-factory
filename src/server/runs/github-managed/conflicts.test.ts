@@ -2409,4 +2409,31 @@ it('prepares attempt 1 when a PR becomes conflicted after clean revalidation wit
     expect(body).toContain('Resolve the merge conflict');
     expect(body).toContain(`Attempt: 1 of ${runLimits.maxConflictAttempts}`);
   }
+
+  // enterConflictStage with clean PR + manualRecheck + attempts > 0 hits validateClean and awaiting_approval check hold.
+  {
+    const world = fixture(true);
+    const { store, run, ports, pull, ctx } = world;
+    store.transition(run.id, ['working'], 'resolving_conflicts');
+    store.startConflictStage(run.id, pull.headSha);
+    store.updateConflictStage(run.id, {
+      outcome: 'running', attempts: 1, manualRecheck: true,
+      expectedHeadSha: pull.headSha, expectedBaseSha: fakeBaseMainSha,
+    });
+    ports.state.checkRuns.set(pull.headSha, [{ name: 'ci', status: 'completed', conclusion: 'action_required', url: null }]);
+    await enterConflictStage(ctx(), pull);
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  }
+
+  // enterConflictStage with clean PR + attempts > 0 + null expectedBaseSha fails when base branch is missing.
+  {
+    const world = fixture(true);
+    const { store, run, ports, pull, ctx } = world;
+    store.transition(run.id, ['working'], 'resolving_conflicts');
+    store.startConflictStage(run.id, pull.headSha);
+    store.updateConflictStage(run.id, { outcome: 'running', attempts: 1, expectedHeadSha: pull.headSha, expectedBaseSha: null });
+    vi.spyOn(ports.github, 'branch').mockResolvedValueOnce(null);
+    await enterConflictStage(ctx(), pull);
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_BASE_NOT_CONTAINED' });
+  }
 });

@@ -2190,4 +2190,31 @@ it('rebinds a deferred unattempted review reservation to the live head while pre
   expect(attempted.row('reviewer')?.id).toBe(reservedRow?.id);
   expect(attempted.row('reviewer')?.headSha).toBe(attemptedHead);
   expect(attempted.rounds().at(-1)?.headSha).toBe(attemptedHead);
+
+  // Skipped sibling piece appears as 'skipped' in pieceProgress, and missing approved piece in v2 plan holds as PLAN_INCOMPATIBLE.
+  const skipped = fixture();
+  skipped.store.updatePiece(skipped.run.id, 'a', { state: 'skipped' });
+  await skipped.tick();
+  expect(skipped.posted('mention:implement:b:1')[0]).toContain('skipped');
+
+  const mismatch = fixture();
+  databases.at(-1)!.prepare('INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+    .run(mismatch.run.id, 'extra', 3, 'Extra', 'Outside plan', '[]', '[]', 'pending', mismatch.clock.now);
+  mismatch.store.updatePiece(mismatch.run.id, 'a', { state: 'ready' });
+  mismatch.store.updatePiece(mismatch.run.id, 'b', { state: 'ready' });
+  await mismatch.tick();
+  expect(mismatch.store.run(mismatch.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+
+  // Absent observed Copilot API review returns early without advancing past reviewing state.
+  const absent = fixture();
+  await absent.implemented();
+  await absent.reviewed({ verdict: 'approve', findings: [] });
+  absent.store.updateRound(absent.run.id, 'a', 1, {
+    apiReviewStatus: 'pending', apiReviewProviderRef: 'RR_absent', apiReviewRequestedAt: absent.clock.now,
+  });
+  vi.spyOn(absent.ports.github, 'observeCopilotReview').mockResolvedValueOnce({
+    status: 'absent', headSha: absent.head(), providerRef: 'RR_absent',
+  });
+  await absent.tick();
+  expect(absent.store.rounds(absent.run.id, 'a').at(-1)?.apiReviewStatus).toBe('pending');
 });

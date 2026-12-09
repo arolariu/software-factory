@@ -24,10 +24,19 @@ native_target() {
 }
 
 if [[ $mode == package ]]; then
-  [[ $# == 2 ]] ||
-    fail 'Usage: package-desktop-sidecar.sh [--stage|--dev] [target] | <target> <output>'
-  target=$1
-  output=$2
+  case $# in
+    0)
+      target=$(native_target)
+      output="$repo/src-tauri/target/desktop-package"
+      ;;
+    2)
+      target=$1
+      output=$2
+      ;;
+    *)
+      fail 'Usage: package-desktop-sidecar.sh [--stage|--dev] [target] | <target> <output>'
+      ;;
+  esac
 else
   [[ $# -le 1 ]] ||
     fail 'Usage: package-desktop-sidecar.sh [--stage|--dev] [target]'

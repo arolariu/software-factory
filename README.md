@@ -263,7 +263,13 @@ Run the application from a native development host:
 npm run desktop:dev
 ```
 
-Build one target package with:
+Build the native host's package in `src-tauri/target/desktop-package` with:
+
+```bash
+npm run desktop:package
+```
+
+CI and cross-target packaging pass an explicit target and output:
 
 ```bash
 npm run desktop:package -- <target> /path/to/new-output

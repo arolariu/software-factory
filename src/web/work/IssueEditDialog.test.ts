@@ -264,3 +264,132 @@ it('converts generated markdown to safe HTML for HTML descriptions', async () =>
   await page.getByRole('button', { name: 'Undo description AI edit' }).click();
   await expect.element(page.getByLabelText('Description (html)')).toHaveValue('<p>Original</p>');
 });
+
+it('recovers from load errors and shows unavailable editing state', async () => {
+  let attempts = 0;
+  start(async () => {
+    attempts++;
+    if (attempts === 1) return new Response(null, { status: 503 });
+    return json({ ...detail, edit: { available: false, reasonCode: 'READ_ONLY' } });
+  });
+  await expect.element(page.getByText('Could not load the work item. Try again.')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry loading' }).click();
+  await expect.element(page.getByText('Editing is unavailable (READ_ONLY).')).toBeVisible();
+});
+
+it('handles AI failures, label field generation/undo, description saves, >10 labels note, Keep editing, and backdrop close', async () => {
+  const updates: Record<string, unknown>[] = [];
+  let draftAttempts = 0;
+  let fieldAttempts = 0;
+  const manyLabels = Array.from({ length: 12 }, (_, i) => `lbl-${i}`);
+  const { onClose } = start(async (input, init) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (url.endsWith('/draft')) {
+      draftAttempts++;
+      if (draftAttempts === 1) return json({ title: '', body: '', labels: [] });
+      return json({ title: 'Better', body: 'Better body', labels: ['lbl-0'] });
+    }
+    if (url.endsWith('/draft-field')) {
+      fieldAttempts++;
+      if (fieldAttempts === 1) return json({ field: 'wrong', value: 'bad' });
+      if (fieldAttempts === 2) return json({ field: 'labels', value: 'not-an-array' });
+      return json({ field: 'labels', value: ['lbl-1'] });
+    }
+    if (init?.method === 'PATCH') {
+      updates.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return json({ issue: { ...detail.issue, revision: 'r2' } });
+    }
+    return json({
+      ...detail,
+      edit: {
+        available: true,
+        revision: 'r1',
+        fields: [
+          { name: 'title', required: true, generation: 'available', value: 'Original' },
+          { name: 'description', required: true, generation: 'available', value: { format: 'markdown', content: 'Original body' } },
+          { name: 'labels', required: true, generation: 'available', value: manyLabels.slice(0, 11), options: manyLabels },
+        ],
+      },
+    });
+  });
+
+  await expect.element(page.getByText(/Whole-draft AI considers the first 10 labels/)).toBeVisible();
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByText('Could not generate a draft. Your edits are preserved; try again.')).toBeVisible();
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByRole('region', { name: 'Review AI draft' })).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(page.getByRole('region', { name: 'Review AI draft' })).not.toBeInTheDocument();
+
+  // Field generation error paths, then valid labels generation and undo.
+  await page.getByRole('button', { name: '✨ Generate labels with AI' }).click();
+  await page.getByRole('button', { name: 'Retry labels' }).click();
+  await page.getByRole('button', { name: 'Retry labels' }).click();
+  await expect.element(page.getByRole('button', { name: 'Undo labels AI edit' })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo labels AI edit' }).click();
+
+  // Edit description, save changes, wait for save completion, then close via backdrop click.
+  await page.getByLabelText('Description (markdown)').fill('Updated body text');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(updates).toHaveLength(1));
+  await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+  expect(updates[0]?.['changes']).toEqual({ body: 'Updated body text' });
+  const dialog = target.querySelector('dialog')!;
+  dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await expect.element(page.getByRole('button', { name: 'Discard edits' })).toBeVisible();
+  await page.getByRole('button', { name: 'Discard edits' }).click();
+  expect(onClose).toHaveBeenCalled();
+});
+
+it('validates required labels and assignees, generates assignees with AI, passes custom prompts, and supports clean reload', async () => {
+  let loads = 0;
+  let titleAttempts = 0;
+  start(async (input, init) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return json({ csrfToken: 'test' });
+    if (url.endsWith('/draft')) return json({ title: 'Prompted', body: 'Body', labels: ['bug'] });
+    if (url.endsWith('/draft-field')) {
+      const { field } = JSON.parse(String(init?.body)) as { field: string };
+      if (field === 'title') {
+        titleAttempts++;
+        return titleAttempts === 1 ? json({ field: 'title', value: '   ' }) : json({ field: 'title', value: 'Valid' });
+      }
+      return json({ field: 'assignees', value: ['u1'] });
+    }
+    loads++;
+    return json({
+      ...detail,
+      edit: {
+        available: true,
+        revision: `r${loads}`,
+        fields: [
+          { name: 'title', required: true, generation: 'available', value: 'Original' },
+          { name: 'labels', required: true, generation: 'available', value: ['bug'], options: ['bug'] },
+          {
+            name: 'assignees', required: true, generation: 'available',
+            value: [{ id: 'u1', displayName: 'Alice' }],
+            options: [{ id: 'u1', displayName: 'Alice' }],
+          },
+        ],
+      },
+    });
+  });
+
+  // Uncheck required label and assignee to trigger required alerts.
+  await page.getByRole('checkbox', { name: 'bug', exact: true }).click();
+  await expect.element(page.getByText('Select at least one label.')).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Alice', exact: true }).click();
+  await expect.element(page.getByText('Select at least one assignee.')).toBeVisible();
+
+  // Generate assignees with AI, pass custom prompt into whole draft, and handle empty title field response.
+  await page.getByRole('button', { name: '✨ Generate assignees with AI' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'Alice', exact: true })).toBeChecked();
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Tighten scope');
+  await page.getByRole('button', { name: '✨ Enhance with AI' }).click();
+  await expect.element(page.getByRole('region', { name: 'Review AI draft' })).toBeVisible();
+  await page.getByRole('button', { name: 'Apply reviewed draft' }).click();
+  await page.getByRole('button', { name: '✨ Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Retry title' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Valid');
+});

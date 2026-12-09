@@ -748,14 +748,17 @@ it('handles malformed, pending-without-ref, skipped, and run-wide expired Copilo
 
   const observeSpy = vi.spyOn(ports.github, 'observeCopilotReview')
     .mockResolvedValueOnce({ status: 'pending', headSha: 'abc', providerRef: null })
+    .mockResolvedValueOnce({ status: 'retry', reason: 'RATE_LIMITED', retryAfter: 10 })
     .mockResolvedValueOnce({ status: 'skipped', reason: 'UNAVAILABLE' });
 
   clock.now += reconcileDelayMs;
-  const remaining = await runner.settle(ctx);
+  await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
   expect(observeSpy).toHaveBeenCalledTimes(2);
   expect(find('request_copilot_review', pendingSubject)).toMatchObject({ state: 'confirmed', providerRef: 'pending' });
-  expect(remaining.map((row) => row.subject)).toEqual(['bad:0:', skippedSubject]);
 
+  clock.now += reconcileDelayMs;
+  const remaining = await runner.settle(ctx);
+  expect(remaining.map((row) => row.subject)).toEqual(['bad:0:', skippedSubject]);
   clock.now += 1_800_000;
   await expect(runner.settle(ctx)).resolves.toEqual([]);
   expect(find('request_copilot_review', 'bad:0:')).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });

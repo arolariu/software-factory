@@ -364,6 +364,109 @@ export function formatDuration(seconds: number): string {
   return s === 0 ? `${m}m` : `${m}m ${s}s`;
 }
 
+export function runTileTone(outcome: JobExecution['outcome']): 'ready' | 'failed' | 'decision' | 'working' {
+  if (outcome === 'needs_decision') return 'decision';
+  if (outcome === 'failed') return 'failed';
+  if (outcome === 'running') return 'working';
+  return 'ready';
+}
+
+export function outcomeLabel(outcome: JobExecution['outcome']): string {
+  if (outcome === 'needs_decision') return 'Needs publish';
+  if (outcome === 'failed') return 'Failed';
+  if (outcome === 'running') return 'Running';
+  return 'Succeeded';
+}
+
+export function formatRunCredits(run: JobExecution, compact = false): string {
+  if (run.credits !== null) return compact ? `${run.credits}cr` : `${run.credits} cr`;
+  return run.outcome === 'running' ? (compact ? 'live' : 'running') : (compact ? '—' : 'unmeasured');
+}
+
+export function formatShortDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })} UTC`;
+}
+
+export function runTileMetric(run: JobExecution): string {
+  if (run.outcome === 'needs_decision') {
+    const count = run.drafts?.filter((d) => d.status === 'pending').length ?? 1;
+    return `${count} ${count === 1 ? 'draft' : 'drafts'}`;
+  }
+  if (run.outcome === 'failed') return 'failed';
+  return formatRunCredits(run, true);
+}
+
+export function jobMetricsText(job: ScheduledJob): string {
+  const rate = passRate(job.executions);
+  if (rate === null) return 'Not run yet';
+  const avg = averageCredits(job.executions);
+  return avg !== null ? `${rate}% ok · ${avg} cr avg` : `${rate}% ok`;
+}
+
+export function healthMetaText(job: ScheduledJob, nextFire: string | undefined): string {
+  const lead = nextFire && job.status === 'active'
+    ? `Next fire: ${nextFire}`
+    : job.status === 'paused' ? 'Schedule paused' : 'Check cron syntax';
+  const rate = passRate(job.executions);
+  const avg = averageCredits(job.executions);
+  return `${lead}${rate !== null ? ` · ${rate}% passed` : ''}${avg !== null ? ` · Avg ${avg} cr/run` : ''}`;
+}
+
+export function runSummaryHeading(run: JobExecution): string {
+  return `Run #${run.number} (${formatShortDate(run.startedAt)} · ${formatDuration(run.durationSec)} · ${formatRunCredits(run)} · v${run.version}):`;
+}
+
+export function runAriaLabel(run: JobExecution): string {
+  return `Execution #${run.number}, ${run.outcome.replace('_', ' ')}, ${formatRunCredits(run)}`;
+}
+
+export interface FactoryCatalogs {
+  repos: string[];
+  models: string[];
+  skills: string[];
+  mcpServers: string[];
+}
+
+async function readNamedItems(url: string, signal: AbortSignal): Promise<string[] | null> {
+  const res = await fetch(url, { signal });
+  if (!res.ok) return null;
+  const body = await res.json() as { items?: Array<{ name?: string }> };
+  const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
+  return [...new Set(names)];
+}
+
+export async function loadFactoryCatalogs(
+  readModels: (accountId: string, signal: AbortSignal) => Promise<{ models: Array<{ id: string; policy: string }> | null }>,
+  signal: AbortSignal,
+): Promise<FactoryCatalogs> {
+  const result: FactoryCatalogs = { repos: [FACTORY_WIDE_REPO], models: [], skills: [], mcpServers: [] };
+  await Promise.allSettled([
+    readNamedItems('/api/connections', signal).then((names) => {
+      if (names) result.repos = [FACTORY_WIDE_REPO, ...names];
+    }),
+    readNamedItems('/api/settings/skills', signal).then((names) => {
+      if (names) result.skills = names;
+    }),
+    readNamedItems('/api/settings/mcp-servers', signal).then((names) => {
+      if (names) result.mcpServers = names;
+    }),
+    fetch('/api/copilot/accounts', { signal }).then(async (res) => {
+      if (!res.ok) return;
+      const accounts = await res.json() as { defaultAccountId?: string | null; items?: Array<{ id: string; state: string }> };
+      const items = accounts.items ?? [];
+      const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
+      if (!account || account.state === 'needs_auth') return;
+      const catalog = await readModels(account.id, signal);
+      if (catalog.models) {
+        result.models = [...new Set(catalog.models.filter((m) => m.policy !== 'disabled').map((m) => m.id))];
+      }
+    }),
+  ]);
+  return result;
+}
+
 export function createJobFromTemplate(
   template: JobTemplate,
   existingNames: readonly string[],

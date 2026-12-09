@@ -55,30 +55,25 @@ function allocations(material: InsightsMaterial, start: number, end: number): Al
     return at >= start && at <= end;
   };
   const sourcesInWindow = new Map<string, boolean>();
-  for (const { session, checkpoint } of rows) {
-    const source = checkpoint?.sourceId ?? session.sessionId;
-    if (source !== null) sourcesInWindow.set(source, (sourcesInWindow.get(source) ?? true) && inWindow(session));
+  for (const { session, sourceId } of rows) {
+    sourcesInWindow.set(sourceId, (sourcesInWindow.get(sourceId) ?? true) && inWindow(session));
   }
   const sourcesBySession = new Map<string, Set<string>>();
-  for (const { session, checkpoint } of rows) {
-    const source = checkpoint?.sourceId ?? session.sessionId;
-    if (source !== null) {
-      if (!sourcesBySession.has(session.id)) sourcesBySession.set(session.id, new Set());
-      sourcesBySession.get(session.id)!.add(source);
-    }
+  for (const { session, sourceId } of rows) {
+    if (!sourcesBySession.has(session.id)) sourcesBySession.set(session.id, new Set());
+    sourcesBySession.get(session.id)!.add(sourceId);
   }
   for (const row of rows) {
-    const { session, usage, aggregateUsage, checkpoint } = row;
+    const { session, usage, aggregateUsage, checkpoint, sourceId } = row;
     if (!inWindow(session)) continue;
-    const source = checkpoint?.sourceId ?? session.sessionId;
-    const model = (sourcesBySession.get(session.id)?.size ?? 0) > 1 ||
+    const model = sourcesBySession.get(session.id)!.size > 1 ||
       (checkpoint && checkpoint.sourceId !== session.sessionId)
       ? 'Unknown' : sessionModel(session);
     const stage = checkpoint
       ? (insightsStages.includes(checkpoint.stage) ? checkpoint.stage : 'unknown')
       : (stages[session.role] ?? 'unknown');
     const base = (value: SessionUsage | null, unit: keyof SessionUsage) => value?.[unit] ?? null;
-    const total = source !== null && sourcesInWindow.get(source) ? aggregateUsage : usage;
+    const total = sourcesInWindow.get(sourceId) ? aggregateUsage : usage;
     result.push({ sessionId: session.id, model, stage, credits: base(usage, 'aiCredits'),
       premiumRequests: base(usage, 'premiumRequests'), unmeasured: base(usage, 'aiCredits') === null });
     const remainder = (unit: keyof SessionUsage) => {

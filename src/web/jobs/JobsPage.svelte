@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { ApiDto } from '../../shared/api/schemas.js';
   import { readCopilotCatalog } from '../portal-read.js';
   import { lineDiff } from '../settings/line-diff.js';
   import PageHeader from '../shell/PageHeader.svelte';
@@ -8,8 +7,9 @@
   import { pageTitles } from '../shell/routes.js';
   import StatusChip from '../status/StatusChip.svelte';
   import {
-    availableTimezones, averageCredits, createJobFromTemplate, describeCron, FACTORY_WIDE_REPO, formatDuration,
-    jobAttention, loadJobsState, nextScheduledRuns, outputPolicyLabels, passRate, pendingDraftCount, runtimeLabels,
+    availableTimezones, createJobFromTemplate, describeCron, FACTORY_WIDE_REPO, formatDuration, formatShortDate,
+    healthMetaText, jobAttention, jobMetricsText, loadFactoryCatalogs, loadJobsState, nextScheduledRuns, outcomeLabel,
+    outputPolicyLabels, pendingDraftCount, runAriaLabel, runSummaryHeading, runtimeLabels, runTileMetric, runTileTone,
     saveJobsState, schedulePresets, starterTemplates,
     type JobContract, type JobExecution, type JobRuntime, type JobTemplate, type OutputPolicy, type ReasoningEffort,
     type ScheduledJob,
@@ -93,19 +93,13 @@
   });
 
   const selectedJob = $derived(jobs.find((job) => job.id === selectedJobId) ?? null);
-  const selectedTemplate = $derived<JobTemplate>(
-    starterTemplates.find((tpl) => tpl.id === selectedTemplateId) ?? starterTemplates[0]!,
-  );
+  const selectedTemplate = $derived<JobTemplate>(starterTemplates.find((tpl) => tpl.id === selectedTemplateId)!);
 
   const currentVersion = $derived(selectedJob ? selectedJob.versions.at(-1)! : null);
   const latestExecutions = $derived(selectedJob ? selectedJob.executions.slice(-10) : []);
   const selectedRun = $derived.by<JobExecution | null>(() => {
     if (!selectedJob || selectedJob.executions.length === 0) return null;
-    if (selectedRunNumber !== null) {
-      const found = selectedJob.executions.find((run) => run.number === selectedRunNumber);
-      if (found) return found;
-    }
-    return selectedJob.executions.at(-1) ?? null;
+    return selectedJob.executions.find((run) => run.number === selectedRunNumber) ?? selectedJob.executions.at(-1)!;
   });
   const selectedRunPendingDrafts = $derived(
     selectedRun?.drafts?.filter((draft) => draft.status === 'pending').length ?? 0,
@@ -198,53 +192,47 @@
     persist(jobs.map((job) => (job.id === id ? mutate(job) : job)));
   }
 
-  function saveContract() {
-    if (!selectedJob || !draftContract || !cronState.valid) return;
-    const saved = { ...draftContract, skills: [...draftContract.skills], mcpServers: [...draftContract.mcpServers] };
+  function saveContract(job: ScheduledJob, contract: JobContract) {
+    const saved = { ...contract, skills: [...contract.skills], mcpServers: [...contract.mcpServers] };
     if (saved.runtime !== 'byoc') {
       saved.skills = [];
       saved.mcpServers = [];
     }
-    updateJob(selectedJob.id, (job) => ({ ...job, ...saved }));
-    statusNotice = `Saved execution contract for ${selectedJob.name}.`;
+    updateJob(job.id, (current) => ({ ...current, ...saved }));
+    statusNotice = `Saved execution contract for ${job.name}.`;
   }
 
-  function revertContract() {
-    if (!selectedJob) return;
-    syncDraftFromJob(selectedJob);
+  function revertContract(job: ScheduledJob) {
+    syncDraftFromJob(job);
     statusNotice = 'Reverted unsaved contract changes.';
   }
 
-  function toggleLoadoutItem(kind: 'skills' | 'mcpServers', item: string) {
-    if (!draftContract || draftContract.runtime !== 'byoc') return;
-    const list = draftContract[kind];
-    draftContract[kind] = list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
+  function toggleLoadoutItem(contract: JobContract, kind: 'skills' | 'mcpServers', item: string) {
+    const list = contract[kind];
+    contract[kind] = list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
   }
 
-  function selectVersion(version: number) {
-    if (!selectedJob) return;
-    const entry = selectedJob.versions.find((v) => v.version === version);
-    if (!entry) return;
+  function selectVersion(job: ScheduledJob, version: number) {
+    const entry = job.versions.find((v) => v.version === version)!;
     inspectedVersion = version;
     draftInstructions = entry.body;
-    if (version < selectedJob.versions.at(-1)!.version) diffBaseVersion = version;
+    if (version < job.versions.at(-1)!.version) diffBaseVersion = version;
   }
 
-  function saveNewVersion() {
-    if (!selectedJob || !currentVersion || !draftInstructions.trim()) return;
-    const nextNum = currentVersion.version + 1;
+  function saveNewVersion(job: ScheduledJob, latestVersion: number) {
+    const nextNum = latestVersion + 1;
     const note = changeNote.trim() || `Updated instructions (v${nextNum})`;
-    updateJob(selectedJob.id, (job) => ({
-      ...job,
+    updateJob(job.id, (current) => ({
+      ...current,
       versions: [
-        ...job.versions,
+        ...current.versions,
         { version: nextNum, savedAt: new Date().toISOString(), note, body: draftInstructions },
       ],
     }));
     inspectedVersion = nextNum;
-    diffBaseVersion = currentVersion.version;
+    diffBaseVersion = latestVersion;
     changeNote = '';
-    statusNotice = `Saved ${selectedJob.name} instructions as v${nextNum}.`;
+    statusNotice = `Saved ${job.name} instructions as v${nextNum}.`;
   }
 
   const modelOptions = $derived.by(() => {
@@ -259,25 +247,23 @@
   });
   const skillOptions = $derived.by(() => {
     const set = new Set(skillCatalog);
-    for (const s of draftContract?.skills ?? []) set.add(s);
+    if (draftContract) for (const s of draftContract.skills) set.add(s);
     return [...set];
   });
   const mcpOptions = $derived.by(() => {
     const set = new Set(mcpCatalog);
-    for (const m of draftContract?.mcpServers ?? []) set.add(m);
+    if (draftContract) for (const m of draftContract.mcpServers) set.add(m);
     return [...set];
   });
 
-  function togglePause() {
-    if (!selectedJob) return;
-    const nextStatus = selectedJob.status === 'active' ? 'paused' : 'active';
-    updateJob(selectedJob.id, (job) => ({ ...job, status: nextStatus }));
-    statusNotice = nextStatus === 'paused' ? `Paused ${selectedJob.name}.` : `Resumed ${selectedJob.name}.`;
+  function togglePause(job: ScheduledJob) {
+    const nextStatus = job.status === 'active' ? 'paused' : 'active';
+    updateJob(job.id, (current) => ({ ...current, status: nextStatus }));
+    statusNotice = nextStatus === 'paused' ? `Paused ${job.name}.` : `Resumed ${job.name}.`;
   }
 
-  function resolveDraft(runNumber: number, draftId: string, resolution: 'published' | 'discarded') {
-    if (!selectedJob) return;
-    updateJob(selectedJob.id, (job) => ({
+  function resolveDraft(jobId: string, runNumber: number, draftId: string, resolution: 'published' | 'discarded') {
+    updateJob(jobId, (job) => ({
       ...job,
       executions: job.executions.map((run) => {
         if (run.number !== runNumber || !run.drafts) return run;
@@ -294,14 +280,12 @@
     statusNotice = resolution === 'published' ? 'Draft published to target repository.' : 'Draft discarded.';
   }
 
-  function deleteSelectedJob() {
-    if (!selectedJob) return;
-    const removedName = selectedJob.name;
-    const remaining = jobs.filter((job) => job.id !== selectedJob.id);
+  function deleteSelectedJob(job: ScheduledJob) {
+    const remaining = jobs.filter((item) => item.id !== job.id);
     persist(remaining);
     selectedJobId = remaining[0]?.id ?? null;
     confirmingDelete = false;
-    statusNotice = `Deleted job ${removedName}.`;
+    statusNotice = `Deleted job ${job.name}.`;
   }
 
   function cloneTemplate(template: JobTemplate) {
@@ -372,25 +356,6 @@
     statusNotice = `Created scheduled job ${created.name} (v1).`;
   }
 
-  function runTileTone(outcome: JobExecution['outcome']): 'ready' | 'failed' | 'decision' | 'working' {
-    if (outcome === 'needs_decision') return 'decision';
-    if (outcome === 'failed') return 'failed';
-    if (outcome === 'running') return 'working';
-    return 'ready';
-  }
-
-  function outcomeLabel(outcome: JobExecution['outcome']): string {
-    if (outcome === 'needs_decision') return 'Needs publish';
-    if (outcome === 'failed') return 'Failed';
-    if (outcome === 'running') return 'Running';
-    return 'Succeeded';
-  }
-
-  function formatRunCredits(run: JobExecution, compact = false): string {
-    if (run.credits !== null) return compact ? `${run.credits}cr` : `${run.credits} cr`;
-    return run.outcome === 'running' ? (compact ? 'live' : 'running') : (compact ? '—' : 'unmeasured');
-  }
-
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape') return;
     if (confirmingDelete) confirmingDelete = false;
@@ -398,55 +363,17 @@
     else if (editorExpanded) editorExpanded = false;
   }
 
-  function formatShortDate(iso: string): string {
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return iso;
-    return date.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }) + ' UTC';
-  }
-
   onMount(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void Promise.allSettled([
-      fetch('/api/connections', { signal })
-        .then(async (res) => {
-          if (!res.ok) return;
-          const body = await res.json() as { items?: Array<{ name?: string }> };
-          const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
-          if (!signal.aborted) {
-            repoCatalog = [FACTORY_WIDE_REPO, ...new Set(names)];
-          }
-        }),
-      fetch('/api/settings/skills', { signal })
-        .then(async (res) => {
-          if (!res.ok) return;
-          const body = await res.json() as { items?: Array<{ name?: string }> };
-          const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
-          if (!signal.aborted) skillCatalog = [...new Set(names)];
-        }),
-      fetch('/api/settings/mcp-servers', { signal })
-        .then(async (res) => {
-          if (!res.ok) return;
-          const body = await res.json() as { items?: Array<{ name?: string }> };
-          const names = (body.items ?? []).map((item) => item.name).filter((n): n is string => typeof n === 'string' && n.length > 0);
-          if (!signal.aborted) mcpCatalog = [...new Set(names)];
-        }),
-      fetch('/api/copilot/accounts', { signal })
-        .then(async (res) => {
-          if (!res.ok) return;
-          const accounts = await res.json() as Partial<ApiDto<'copilotAccounts'>>;
-          const items = Array.isArray(accounts.items) ? accounts.items : [];
-          const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
-          if (!account || account.state === 'needs_auth' || signal.aborted) return;
-          const catalog = await readCopilotCatalog(account.id, signal);
-          if (!signal.aborted && Array.isArray(catalog.models)) {
-            const ids = catalog.models.filter((m) => m.policy !== 'disabled').map((m) => m.id);
-            modelCatalog = [...new Set(ids)];
-            if (!newModel && modelCatalog[0]) newModel = modelCatalog[0];
-          }
-        }),
-    ]).finally(() => {
-      if (!signal.aborted) catalogsLoaded = true;
+    void loadFactoryCatalogs(readCopilotCatalog, signal).then((loaded) => {
+      if (signal.aborted) return;
+      repoCatalog = loaded.repos;
+      skillCatalog = loaded.skills;
+      mcpCatalog = loaded.mcpServers;
+      modelCatalog = loaded.models;
+      if (!newModel && loaded.models[0]) newModel = loaded.models[0];
+      catalogsLoaded = true;
     });
     return () => controller.abort();
   });
@@ -487,7 +414,7 @@
           class:active={railMode === 'jobs'}
           onclick={() => { railMode = 'jobs'; }}
         >
-          My Jobs <span class="tab-count" data-numeric>({jobs.length})</span>
+          {`My Jobs (${jobs.length})`}
         </button>
         <button
           type="button"
@@ -497,7 +424,7 @@
           class:active={railMode === 'templates'}
           onclick={() => { railMode = 'templates'; creating = false; }}
         >
-          Starter Templates <span class="tab-count" data-numeric>({starterTemplates.length})</span>
+          {`Starter Templates (${starterTemplates.length})`}
         </button>
       </div>
 
@@ -512,10 +439,10 @@
           />
           <label class="sr-only" for={`${uid}-status`}>Status filter</label>
           <select id={`${uid}-status`} bind:value={filterStatus}>
-            <option value="all">All ({jobs.length})</option>
-            <option value="decision">Needs publish ({decisionCount})</option>
-            <option value="active">Active ({activeCount})</option>
-            <option value="paused">Paused ({pausedCount})</option>
+            <option value="all">{`All (${jobs.length})`}</option>
+            <option value="decision">{`Needs publish (${decisionCount})`}</option>
+            <option value="active">{`Active (${activeCount})`}</option>
+            <option value="paused">{`Paused (${pausedCount})`}</option>
             <option value="failed">Failed</option>
           </select>
         </div>
@@ -539,8 +466,6 @@
           <ul class="job-list">
             {#each filteredJobs as job (job.id)}
               {@const attn = jobAttention(job)}
-              {@const rate = passRate(job.executions)}
-              {@const avg = averageCredits(job.executions)}
               {@const current = !creating && selectedJobId === job.id}
               <li>
                 <button
@@ -556,17 +481,11 @@
                   </div>
                   <div class="row-meta">
                     <span>{describeCron(job.cron).text}</span>
-                    <span>{runtimeLabels[job.runtime]}{job.model ? ` · ${job.model}` : ''}</span>
+                    <span>{`${runtimeLabels[job.runtime]}${job.model ? ` · ${job.model}` : ''}`}</span>
                   </div>
                   <div class="row-meta">
-                    <span><span class="mono">v{job.versions.at(-1)?.version ?? 1}</span> · {outputPolicyLabels[job.outputPolicy]}</span>
-                    <span data-numeric>
-                      {#if rate !== null}
-                        {rate}% ok{#if avg !== null} · {avg} cr avg{/if}
-                      {:else}
-                        Not run yet
-                      {/if}
-                    </span>
+                    <span><span class="mono">{`v${job.versions.at(-1)!.version}`}</span>{` · ${outputPolicyLabels[job.outputPolicy]}`}</span>
+                    <span data-numeric>{jobMetricsText(job)}</span>
                   </div>
                 </button>
               </li>
@@ -575,7 +494,7 @@
         {/if}
 
         <div class="register-foot" data-numeric>
-          <span>{activeCount} active · {pausedCount} paused</span>
+          <span>{`${activeCount} active · ${pausedCount} paused`}</span>
           <span>{totalMeasuredCredits > 0 ? `${totalMeasuredCredits} credits measured` : 'No measured runs'}</span>
         </div>
       {:else}
@@ -626,13 +545,13 @@
         <div class="template-meta-strip">
           <div class="meta-cell">
             <span class="meta-label">Schedule</span>
-            <strong>{describeCron(selectedTemplate.cron).text} ({selectedTemplate.timezone})</strong>
+            <strong>{`${describeCron(selectedTemplate.cron).text} (${selectedTemplate.timezone})`}</strong>
             <span class="mono">{selectedTemplate.cron}</span>
           </div>
           <div class="meta-cell">
             <span class="meta-label">Model &amp; effort</span>
             <strong>{modelCatalog[0] ?? 'Selected on job'}</strong>
-            <span class="muted">Reasoning: {selectedTemplate.reasoningEffort}</span>
+            <span class="muted">{`Reasoning: ${selectedTemplate.reasoningEffort}`}</span>
           </div>
           <div class="meta-cell">
             <span class="meta-label">Runtime &amp; loadout</span>
@@ -693,7 +612,7 @@
                 <div class="field-pair">
                   <input id={`${uid}-new-cron`} class="mono-input" type="text" bind:value={newCron} />
                   <select aria-label="New job timezone" bind:value={newTimezone}>
-                    {#each availableTimezones as tz (tz)}<option value={tz}>{tz}</option>{/each}
+                    {#each availableTimezones as tz (tz)}<option>{tz}</option>{/each}
                   </select>
                 </div>
                 <div class="preset-row">
@@ -702,7 +621,7 @@
                   {/each}
                 </div>
                 <p class="field-hint" class:error={!newCronState.valid}>
-                  {newCronState.text}{#if newUpcomingRuns.length > 0} · Next: {newUpcomingRuns.join(', ')}{/if}
+                  {`${newCronState.text}${newUpcomingRuns.length > 0 ? ` · Next: ${newUpcomingRuns.join(', ')}` : ''}`}
                 </p>
               </div>
               <div class="field">
@@ -712,11 +631,11 @@
                     {#if modelCatalog.length === 0}
                       <option value="">{catalogsLoaded ? 'No Copilot models loaded' : 'Loading models…'}</option>
                     {:else}
-                      {#each modelCatalog as model (model)}<option value={model}>{model}</option>{/each}
+                      {#each modelCatalog as model (model)}<option>{model}</option>{/each}
                     {/if}
                   </select>
                   <select aria-label="New job reasoning effort" bind:value={newEffort}>
-                    {#each efforts as effort (effort)}<option value={effort}>{effort}</option>{/each}
+                    {#each efforts as effort (effort)}<option>{effort}</option>{/each}
                   </select>
                 </div>
                 {#if catalogsLoaded && modelCatalog.length === 0}
@@ -735,7 +654,7 @@
                 <label for={`${uid}-new-repo`}>Target repository &amp; branch</label>
                 <div class="field-pair">
                   <select id={`${uid}-new-repo`} bind:value={newRepo}>
-                    {#each repoCatalog as repo (repo)}<option value={repo}>{repo}</option>{/each}
+                    {#each repoCatalog as repo (repo)}<option>{repo}</option>{/each}
                   </select>
                   <input aria-label="New job target branch" class="mono-input" type="text" bind:value={newBranch} />
                 </div>
@@ -765,22 +684,23 @@
           </div>
         </form>
       {:else if selectedJob && draftContract && currentVersion}
-        {@const avg = averageCredits(selectedJob.executions)}
-        {@const rate = passRate(selectedJob.executions)}
+        {@const job = selectedJob}
+        {@const contract = draftContract}
+        {@const latest = currentVersion}
         <div class="inspector-head">
           <div class="title-block">
             <div class="title-line">
-              <h2>{selectedJob.name}</h2>
-              <span class="chip mono">v{currentVersion.version}</span>
-              <StatusChip status={{ family: selectedJob.status === 'active' ? 'ready' : 'waiting', label: selectedJob.status === 'active' ? 'Active' : 'Paused' }} />
+              <h2>{job.name}</h2>
+              <span class="chip mono">{`v${latest.version}`}</span>
+              <StatusChip status={{ family: job.status === 'active' ? 'ready' : 'waiting', label: job.status === 'active' ? 'Active' : 'Paused' }} />
             </div>
-            <p class="muted">{selectedJob.description}</p>
+            <p class="muted">{job.description}</p>
           </div>
           <div class="head-actions">
             <button type="button" disabled title="Scheduled job execution backend is not connected yet">Run now</button>
-            <button type="button" onclick={togglePause}>{selectedJob.status === 'active' ? 'Pause' : 'Resume'}</button>
+            <button type="button" onclick={() => togglePause(job)}>{job.status === 'active' ? 'Pause' : 'Resume'}</button>
             {#if confirmingDelete}
-              <button type="button" class="confirm-delete" onclick={deleteSelectedJob}>Confirm delete</button>
+              <button type="button" class="confirm-delete" onclick={() => deleteSelectedJob(job)}>Confirm delete</button>
               <button type="button" onclick={() => { confirmingDelete = false; }}>Cancel</button>
             {:else}
               <button type="button" class="danger-action" onclick={() => { confirmingDelete = true; }}>Delete</button>
@@ -790,72 +710,49 @@
 
         <div class="health-header" aria-label="Recent execution history">
           <div class="health-top">
-            <strong>Last {latestExecutions.length > 0 ? latestExecutions.length : 10} executions</strong>
-            <span class="health-meta" data-numeric>
-              {#if upcomingRuns[0] && selectedJob.status === 'active'}
-                Next fire: {upcomingRuns[0]}
-              {:else if selectedJob.status === 'paused'}
-                Schedule paused
-              {:else}
-                Check cron syntax
-              {/if}
-              {#if rate !== null} · {rate}% passed{/if}
-              {#if avg !== null} · Avg {avg} cr/run{/if}
-            </span>
+            <strong>{`Last ${latestExecutions.length > 0 ? latestExecutions.length : 10} executions`}</strong>
+            <span class="health-meta" data-numeric>{healthMetaText(job, upcomingRuns[0])}</span>
           </div>
 
           {#if latestExecutions.length > 0}
             <div class="health-bars" role="group" aria-label="Execution runs">
               {#each latestExecutions as run (run.number)}
                 {@const isSelected = selectedRun?.number === run.number}
-                {@const tone = runTileTone(run.outcome)}
                 <button
                   type="button"
                   class="run-tile"
                   class:selected={isSelected}
-                  data-tone={tone}
+                  data-tone={runTileTone(run.outcome)}
                   aria-pressed={isSelected}
-                  aria-label={`Execution #${run.number}, ${run.outcome.replace('_', ' ')}, ${run.credits !== null ? `${run.credits} credits` : 'in progress'}`}
+                  aria-label={runAriaLabel(run)}
                   onclick={() => { selectedRunNumber = run.number; }}
                 >
-                  <span class="mono">#{run.number}</span>
-                  <span class="tile-metric" data-numeric>
-                    {#if run.outcome === 'needs_decision'}
-                      {@const count = run.drafts?.filter((d) => d.status === 'pending').length ?? 1}
-                      {count} {count === 1 ? 'draft' : 'drafts'}
-                    {:else if run.outcome === 'failed'}
-                      failed
-                    {:else}
-                      {formatRunCredits(run, true)}
-                    {/if}
-                  </span>
+                  <span class="mono">{`#${run.number}`}</span>
+                  <span class="tile-metric" data-numeric>{runTileMetric(run)}</span>
                 </button>
               {/each}
             </div>
 
-            {#if selectedRun}
-              <div
-                class="run-summary-bar"
-                data-decision={selectedRunPendingDrafts > 0 ? 'true' : undefined}
-                data-failed={selectedRun.outcome === 'failed' ? 'true' : undefined}
-              >
-                <div class="run-summary-copy">
-                  <strong data-numeric>
-                    Run #{selectedRun.number} ({formatShortDate(selectedRun.startedAt)} · {formatDuration(selectedRun.durationSec)} · {formatRunCredits(selectedRun)} · v{selectedRun.version}):
-                  </strong>
-                  <span>{selectedRun.summary}</span>
-                </div>
-                <div class="run-summary-actions">
-                  {#if selectedRunPendingDrafts > 0}
-                    <button type="button" class="primary" onclick={() => { studioTab = 'output'; }}>
-                      Review {selectedRunPendingDrafts} {selectedRunPendingDrafts === 1 ? 'draft' : 'drafts'}
-                    </button>
-                  {:else}
-                    <button type="button" onclick={() => { studioTab = 'output'; }}>Inspect output</button>
-                  {/if}
-                </div>
+            {@const activeRun = selectedRun!}
+            <div
+              class="run-summary-bar"
+              data-decision={selectedRunPendingDrafts > 0 ? 'true' : undefined}
+              data-failed={activeRun.outcome === 'failed' ? 'true' : undefined}
+            >
+              <div class="run-summary-copy">
+                <strong data-numeric>{runSummaryHeading(activeRun)}</strong>
+                <span>{activeRun.summary}</span>
               </div>
-            {/if}
+              <div class="run-summary-actions">
+                {#if selectedRunPendingDrafts > 0}
+                  <button type="button" class="primary" onclick={() => { studioTab = 'output'; }}>
+                    {`Review ${selectedRunPendingDrafts} ${selectedRunPendingDrafts === 1 ? 'draft' : 'drafts'}`}
+                  </button>
+                {:else}
+                  <button type="button" onclick={() => { studioTab = 'output'; }}>Inspect output</button>
+                {/if}
+              </div>
+            </div>
           {:else}
             <div class="run-summary-bar">
               <span>No executions recorded yet. Recent runs, credits, and staged outputs will appear here once the job scheduler backend runs this job.</span>
@@ -872,9 +769,9 @@
                   <span class="muted">{cronState.valid ? cronState.text : 'Invalid cron'}</span>
                 </div>
                 <div class="field-pair">
-                  <input id={`${uid}-cron`} class="mono-input" type="text" bind:value={draftContract.cron} />
-                  <select aria-label="Timezone" bind:value={draftContract.timezone}>
-                    {#each availableTimezones as tz (tz)}<option value={tz}>{tz}</option>{/each}
+                  <input id={`${uid}-cron`} class="mono-input" type="text" bind:value={contract.cron} />
+                  <select aria-label="Timezone" bind:value={contract.timezone}>
+                    {#each availableTimezones as tz (tz)}<option>{tz}</option>{/each}
                   </select>
                 </div>
                 <div class="preset-row">
@@ -882,21 +779,21 @@
                     <button
                       type="button"
                       class="preset-btn"
-                      class:active={draftContract.cron.trim() === preset.cron}
-                      onclick={() => { if (draftContract) draftContract.cron = preset.cron; }}
+                      class:active={contract.cron.trim() === preset.cron}
+                      onclick={() => { contract.cron = preset.cron; }}
                     >
                       {preset.label}
                     </button>
                   {/each}
                 </div>
-                {#if cronState.valid && upcomingRuns.length > 0}
+                {#if upcomingRuns.length > 0}
                   <div class="next-runs" data-numeric>
                     <span class="muted">Next:</span>
                     {#each upcomingRuns as fire, idx (idx)}
                       <span class="chip mono">{fire}</span>
                     {/each}
                   </div>
-                {:else if !cronState.valid}
+                {:else}
                   <p class="field-hint error">{cronState.text}</p>
                 {/if}
               </div>
@@ -906,12 +803,12 @@
                   <label for={`${uid}-model`}>Model &amp; reasoning effort</label>
                   <span class="muted">Copilot model</span>
                 </div>
-                <select id={`${uid}-model`} bind:value={draftContract.model} disabled={modelOptions.length === 0}>
+                <select id={`${uid}-model`} bind:value={contract.model} disabled={modelOptions.length === 0}>
                   {#if modelOptions.length === 0}
                     <option value="">{catalogsLoaded ? 'No Copilot models loaded' : 'Loading models…'}</option>
                   {:else}
-                    {#if !draftContract.model}<option value="">Select a model…</option>{/if}
-                    {#each modelOptions as model (model)}<option value={model}>{model}</option>{/each}
+                    {#if !contract.model}<option value="">Select a model…</option>{/if}
+                    {#each modelOptions as model (model)}<option>{model}</option>{/each}
                   {/if}
                 </select>
                 {#if catalogsLoaded && modelOptions.length === 0}
@@ -921,8 +818,8 @@
                   {#each efforts as effort (effort)}
                     <button
                       type="button"
-                      class:on={draftContract.reasoningEffort === effort}
-                      onclick={() => { if (draftContract) draftContract.reasoningEffort = effort; }}
+                      class:on={contract.reasoningEffort === effort}
+                      onclick={() => { contract.reasoningEffort = effort; }}
                     >
                       {effort.charAt(0).toUpperCase() + effort.slice(1)}
                     </button>
@@ -933,32 +830,32 @@
               <div class="field">
                 <div class="field-top">
                   <span class="field-label">Runtime &amp; BYOC loadout</span>
-                  <span class="muted">{draftContract.runtime === 'byoc' ? 'Runner receives skills & MCP' : 'No skills or MCP'}</span>
+                  <span class="muted">{contract.runtime === 'byoc' ? 'Runner receives skills & MCP' : 'No skills or MCP'}</span>
                 </div>
                 <div class="segmented" role="group" aria-label="Execution runtime">
                   {#each runtimes as rt (rt)}
                     <button
                       type="button"
-                      class:on={draftContract.runtime === rt}
-                      onclick={() => { if (draftContract) draftContract.runtime = rt; }}
+                      class:on={contract.runtime === rt}
+                      onclick={() => { contract.runtime = rt; }}
                     >
                       {rt === 'byoc' ? 'BYOC' : rt === 'factory_managed' ? 'Factory' : 'GitHub'}
                     </button>
                   {/each}
                 </div>
-                {#if draftContract.runtime === 'byoc'}
+                {#if contract.runtime === 'byoc'}
                   <div class="loadout-group">
                     <span class="muted sub-label">Skills</span>
                     {#if skillOptions.length > 0}
                       <div class="chip-grid">
                         {#each skillOptions as skill (skill)}
-                          {@const attached = draftContract.skills.includes(skill)}
+                          {@const attached = contract.skills.includes(skill)}
                           <button
                             type="button"
                             class="toggle-chip mono"
                             class:on={attached}
                             aria-pressed={attached}
-                            onclick={() => toggleLoadoutItem('skills', skill)}
+                            onclick={() => toggleLoadoutItem(contract, 'skills', skill)}
                           >
                             {skill}
                           </button>
@@ -973,13 +870,13 @@
                     {#if mcpOptions.length > 0}
                       <div class="chip-grid">
                         {#each mcpOptions as server (server)}
-                          {@const attached = draftContract.mcpServers.includes(server)}
+                          {@const attached = contract.mcpServers.includes(server)}
                           <button
                             type="button"
                             class="toggle-chip mono"
                             class:on={attached}
                             aria-pressed={attached}
-                            onclick={() => toggleLoadoutItem('mcpServers', server)}
+                            onclick={() => toggleLoadoutItem(contract, 'mcpServers', server)}
                           >
                             {server}
                           </button>
@@ -1000,17 +897,17 @@
                   <span class="muted">Owner-gated writes</span>
                 </div>
                 <div class="field-pair">
-                  <select id={`${uid}-repo`} bind:value={draftContract.targetRepo}>
-                    {#each repoOptions as repo (repo)}<option value={repo}>{repo}</option>{/each}
+                  <select id={`${uid}-repo`} bind:value={contract.targetRepo}>
+                    {#each repoOptions as repo (repo)}<option>{repo}</option>{/each}
                   </select>
-                  <input aria-label="Target branch" class="mono-input" type="text" bind:value={draftContract.targetBranch} />
+                  <input aria-label="Target branch" class="mono-input" type="text" bind:value={contract.targetBranch} />
                 </div>
                 <div class="segmented" role="group" aria-label="Output policy">
                   {#each policies as pol (pol)}
                     <button
                       type="button"
-                      class:on={draftContract.outputPolicy === pol}
-                      onclick={() => { if (draftContract) draftContract.outputPolicy = pol; }}
+                      class:on={contract.outputPolicy === pol}
+                      onclick={() => { contract.outputPolicy = pol; }}
                     >
                       {outputPolicyLabels[pol]}
                     </button>
@@ -1022,9 +919,9 @@
                 <span class="muted">{contractDirty ? 'Unsaved contract changes' : 'Contract synced'}</span>
                 <div class="foot-actions">
                   {#if contractDirty}
-                    <button type="button" onclick={revertContract}>Revert</button>
+                    <button type="button" onclick={() => revertContract(job)}>Revert</button>
                   {/if}
-                  <button type="button" class="primary" disabled={!contractDirty || !cronState.valid} onclick={saveContract}>
+                  <button type="button" class="primary" disabled={!contractDirty || !cronState.valid} onclick={() => saveContract(job, contract)}>
                     Save contract
                   </button>
                 </div>
@@ -1042,7 +939,7 @@
                 class:on={studioTab === 'instructions'}
                 onclick={() => { studioTab = 'instructions'; }}
               >
-                Instructions (v{currentVersion.version})
+                {`Instructions (v${latest.version})`}
               </button>
               <button
                 type="button"
@@ -1050,10 +947,10 @@
                 aria-selected={studioTab === 'diff'}
                 class="studio-tab"
                 class:on={studioTab === 'diff'}
-                disabled={selectedJob.versions.length < 2}
+                disabled={job.versions.length < 2}
                 onclick={() => { studioTab = 'diff'; }}
               >
-                Diff{activeDiff ? ` v${activeDiff.from} → v${activeDiff.to}` : ''}
+                {`Diff${activeDiff ? ` v${activeDiff.from} → v${activeDiff.to}` : ''}`}
               </button>
               <button
                 type="button"
@@ -1081,23 +978,23 @@
               <div class="studio-body">
                 <div class="version-bar" aria-label="Instruction versions">
                   <span class="muted">History:</span>
-                  {#each [...selectedJob.versions].reverse() as ver (ver.version)}
+                  {#each [...job.versions].reverse() as ver (ver.version)}
                     <button
                       type="button"
                       class="version-pill mono"
                       class:current={inspectedVersion === ver.version}
                       title={ver.note}
-                      onclick={() => selectVersion(ver.version)}
+                      onclick={() => selectVersion(job, ver.version)}
                     >
-                      v{ver.version}
+                      {`v${ver.version}`}
                     </button>
                   {/each}
-                  <span class="muted char-count" data-numeric>{draftInstructions.length} chars</span>
+                  <span class="muted char-count" data-numeric>{`${draftInstructions.length} chars`}</span>
                 </div>
 
-                {#if inspectedVersion !== null && inspectedVersion < currentVersion.version}
+                {#if inspectedVersion !== null && inspectedVersion < latest.version}
                   <p class="notice" role="status">
-                    Viewing historical version v{inspectedVersion}. Editing and saving will create v{currentVersion.version + 1} from this text.
+                    {`Viewing historical version v${inspectedVersion}. Editing and saving will create v${latest.version + 1} from this text.`}
                   </p>
                 {/if}
 
@@ -1119,57 +1016,51 @@
                   />
                   <div class="foot-actions">
                     {#if instructionsDirty}
-                      <button type="button" onclick={() => { draftInstructions = currentVersion.body; changeNote = ''; }}>Discard</button>
+                      <button type="button" onclick={() => { draftInstructions = latest.body; changeNote = ''; }}>Discard</button>
                     {/if}
                     <button
                       type="button"
                       class="primary"
-                      disabled={!draftInstructions.trim() || (inspectedVersion === currentVersion.version && !instructionsDirty)}
-                      onclick={saveNewVersion}
+                      disabled={!draftInstructions.trim() || (inspectedVersion === latest.version && !instructionsDirty)}
+                      onclick={() => saveNewVersion(job, latest.version)}
                     >
-                      Save as v{currentVersion.version + 1}
+                      {`Save as v${latest.version + 1}`}
                     </button>
                   </div>
                 </div>
               </div>
             {:else if studioTab === 'diff'}
+              {@const diff = activeDiff!}
               <div class="studio-body">
-                {#if activeDiff && activeDiff.lines}
-                  <div class="diff-head">
-                    <label for={`${uid}-diff-base`}>Compare against:</label>
-                    <select
-                      id={`${uid}-diff-base`}
-                      value={activeDiff.from}
-                      onchange={(event) => { diffBaseVersion = Number(event.currentTarget.value); }}
-                    >
-                      {#each selectedJob.versions.slice(0, -1) as ver (ver.version)}
-                        <option value={ver.version}>v{ver.version} — {ver.note}</option>
-                      {/each}
-                    </select>
-                    <span class="mono muted">→ v{activeDiff.to} (current)</span>
-                  </div>
-                  <div class="diff-view" role="region" aria-label="Instruction line diff">
-                    {#each activeDiff.lines as line, idx (idx)}
-                      <div class="diff-line" data-kind={line.kind}>
-                        <span class="diff-sign" aria-hidden="true">{line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' '}</span>
-                        <span>{line.text || ' '}</span>
-                      </div>
+                <div class="diff-head">
+                  <label for={`${uid}-diff-base`}>Compare against:</label>
+                  <select
+                    id={`${uid}-diff-base`}
+                    value={diff.from}
+                    onchange={(event) => { diffBaseVersion = Number(event.currentTarget.value); }}
+                  >
+                    {#each job.versions.slice(0, -1) as ver (ver.version)}
+                      <option value={ver.version}>{`v${ver.version} — ${ver.note}`}</option>
                     {/each}
-                  </div>
-                {:else}
-                  <div class="state-panel">
-                    <p class="state-heading">No earlier version to compare</p>
-                    <p class="muted">Save an instruction edit to create v2 and unlock line-by-line diffs.</p>
-                  </div>
-                {/if}
+                  </select>
+                  <span class="mono muted">{`→ v${diff.to} (current)`}</span>
+                </div>
+                <div class="diff-view" role="region" aria-label="Instruction line diff">
+                  {#each diff.lines ?? [] as line, idx (idx)}
+                    <div class="diff-line" data-kind={line.kind}>
+                      <span class="diff-sign" aria-hidden="true">{line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' '}</span>
+                      <span>{line.text || ' '}</span>
+                    </div>
+                  {/each}
+                </div>
               </div>
             {:else}
               <div class="studio-body roomy">
                 {#if selectedRun}
                   <div class="output-meta">
                     <div>
-                      <strong>Execution #{selectedRun.number}</strong>
-                      <span class="muted"> · {formatShortDate(selectedRun.startedAt)} · {formatDuration(selectedRun.durationSec)} · v{selectedRun.version}</span>
+                      <strong>{`Execution #${selectedRun.number}`}</strong>
+                      <span class="muted">{` · ${formatShortDate(selectedRun.startedAt)} · ${formatDuration(selectedRun.durationSec)} · v${selectedRun.version}`}</span>
                     </div>
                     <StatusChip
                       status={{
@@ -1195,10 +1086,10 @@
                             <span class="mono muted">{draft.repository}</span>
                             {#if draft.status === 'pending'}
                               <div class="foot-actions">
-                                <button type="button" class="primary" onclick={() => resolveDraft(selectedRun.number, draft.id, 'published')}>
+                                <button type="button" class="primary" onclick={() => resolveDraft(job.id, selectedRun.number, draft.id, 'published')}>
                                   Publish to GitHub
                                 </button>
-                                <button type="button" onclick={() => resolveDraft(selectedRun.number, draft.id, 'discarded')}>
+                                <button type="button" onclick={() => resolveDraft(job.id, selectedRun.number, draft.id, 'discarded')}>
                                   Discard
                                 </button>
                               </div>
@@ -1220,7 +1111,7 @@
                 {:else}
                   <div class="state-panel">
                     <p class="state-heading">No run output yet</p>
-                    <p class="muted">Run this job once to inspect measured credits, summaries, and staged drafts here.</p>
+                    <p class="muted">Executions, measured credits, summaries, and staged drafts will appear here once this job runs.</p>
                   </div>
                 {/if}
               </div>
@@ -1291,7 +1182,6 @@
     color: var(--action-hover);
     border-block-end-color: var(--action);
   }
-  .tab-count { font-weight: 500; }
   .filter-bar {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
