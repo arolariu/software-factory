@@ -66,6 +66,7 @@ src/server/persistence/**
 !src/server/persistence/20261206010000-runs-model-source.sql
 !src/server/persistence/20261205230210-runs-cost-checkpoints.sql
 !src/server/persistence/20261206085000-runs-conflict-attempts.sql
+!src/server/persistence/20261207090000-repositories-issue-updates.sql
 !src/server/persistence/20261207110000-management-visual-evidence.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
@@ -154,6 +155,8 @@ src/server/repositories/**
 !src/server/repositories/client.ts
 !src/server/repositories/cursors.ts
 !src/server/repositories/github.ts
+!src/server/repositories/issue-updates.ts
+!src/server/repositories/issue-updates.test.ts
 !src/server/repositories/sync.ts
 !src/server/repositories/sync.test.ts
 !src/server/identity/
@@ -437,6 +440,11 @@ src/web/overview/**
 src/web/work/**
 !src/web/work/scope-sync.ts
 !src/web/work/IssuesPage.svelte
+!src/web/work/IssueEditDialog.svelte
+!src/web/work/IssueEditDialog.test.ts
+!src/web/work/AiAssistance.svelte
+!src/web/work/ChoicePicker.svelte
+!src/web/work/AiAssistance.test.ts
 !src/web/work/PullRequestsPage.svelte
 !src/web/work/WorkPages.test.ts
 !src/web/work/CustomRunDialog.svelte

@@ -5,7 +5,9 @@ import { ApiSchemas, type ApiDto, type OperationView } from '../../shared/api/sc
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createCursorCodec } from './cursors.js';
+import { createIssueUpdates, issueUpdateFingerprint } from './issue-updates.js';
 import { classifyIssueView, type IssueRow, type PullRequestRow, type RepositoryAccess, type RepositoryProvider } from './provider.js';
+import type { IssueChanges, IssueEdit } from './provider.js';
 
 interface Access {
   resolve(id: string, requester: Requester): RepositoryAccess | undefined;
@@ -44,6 +46,73 @@ export const defaultRepositoryAutoSyncPolicy: Readonly<RepositoryAutoSyncPolicy>
 const errorCode = (error: unknown) => error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
 const pageLimit = (input: { limit?: string }) => Number(input.limit ?? '50');
 const automaticReason = 'unavailable';
+const refusedUpdateCodes = new Set<ApiFailure['code']>([
+  'ACCESS_DENIED', 'ACCESS_UNVERIFIED', 'AUTH_REQUIRED', 'CAPABILITY_UNAVAILABLE', 'INVALID_REQUEST',
+  'ISSUE_CHANGED', 'NOT_FOUND', 'RATE_LIMITED', 'REQUEST_ID_REUSED',
+]);
+function failedIssueUpdate(code: ApiFailure['code']) {
+  const failure = new ApiFailure(code);
+  failure.effectFailed = true;
+  return failure;
+}
+
+function sameValues(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && new Set(left).size === left.length && left.every((value) => right.includes(value));
+}
+
+export function validateIssueChanges(edit: IssueEdit, expectedRevision: string, changes: IssueChanges): IssueChanges {
+  if (!edit.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [
+    { field: 'issue', code: edit.reasonCode },
+  ]);
+  if (edit.revision !== expectedRevision) throw new ApiFailure('ISSUE_CHANGED');
+  if (Object.keys(changes).length === 0) {
+    throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'changes', code: 'NO_CHANGES' }]);
+  }
+  const patch: IssueChanges = {};
+  const fieldFailure = (field: string, code: string): never => {
+    throw new ApiFailure('INVALID_REQUEST', undefined, [{ field, code }]);
+  };
+  for (const [key, requested] of Object.entries(changes)) {
+    const name = key === 'body' ? 'description' : key;
+    const field = edit.fields.find((candidate) => candidate.name === name);
+    if (!field) return fieldFailure(key, 'FIELD_UNAVAILABLE');
+    switch (field.name) {
+      case 'title':
+        if (typeof requested !== 'string') return fieldFailure(key, 'INVALID_VALUE');
+        if (!requested.trim()) return fieldFailure(key, 'REQUIRED');
+        if (requested.trim() === field.value) return fieldFailure(key, 'NO_CHANGES');
+        patch.title = requested.trim();
+        break;
+      case 'description':
+        if (typeof requested !== 'string') return fieldFailure(key, 'INVALID_VALUE');
+        if (requested === field.value.content) return fieldFailure(key, 'NO_CHANGES');
+        patch.body = requested;
+        break;
+      case 'labels':
+        if (!Array.isArray(requested) || requested.some((item) => typeof item !== 'string')) {
+          return fieldFailure(key, 'INVALID_VALUE');
+        }
+        if (new Set(requested).size !== requested.length || requested.some((item) => !field.options.includes(item))) {
+          return fieldFailure(key, 'UNKNOWN_OPTION');
+        }
+        if (sameValues(requested, field.value)) return fieldFailure(key, 'NO_CHANGES');
+        patch.labels = [...requested];
+        break;
+      case 'assignees':
+        if (!Array.isArray(requested) || requested.some((item) => typeof item !== 'string')) {
+          return fieldFailure(key, 'INVALID_VALUE');
+        }
+        const ids = field.options.map(({ id }) => id);
+        if (new Set(requested).size !== requested.length || requested.some((item) => !ids.includes(item))) {
+          return fieldFailure(key, 'UNKNOWN_OPTION');
+        }
+        if (sameValues(requested, field.value.map(({ id }) => id))) return fieldFailure(key, 'NO_CHANGES');
+        patch.assignees = [...requested];
+        break;
+    }
+  }
+  return patch;
+}
 
 export function parseRepositoryAutoSyncPolicy(env: Partial<Pick<NodeJS.ProcessEnv,
   'FACTORY_REPOSITORY_AUTO_SYNC' | 'FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS'>>): RepositoryAutoSyncPolicy {
@@ -81,6 +150,7 @@ export function createRepositoryService({
   const followUpSyncs = new Set<string>();
   const automaticJobs = new Set<string>();
   const automaticTriggers = new Map<string, number>();
+  const issueUpdates = createIssueUpdates(db, now);
 
   function connection(id: string, requester: Requester, cached = false) {
     const found = access.resolve(id, requester);
@@ -202,12 +272,14 @@ export function createRepositoryService({
     return true;
   }
 
-  async function live<T>(requester: Requester, id: string, call: (client: RepositoryProvider, repo: RepositoryAccess) => Promise<T>): Promise<T> {
+  async function live<T>(requester: Requester, id: string,
+    call: (client: RepositoryProvider, repo: RepositoryAccess) => Promise<T>,
+    effectConfirmed: () => boolean = () => false): Promise<T> {
     const { found, grant } = connection(id, requester);
     try {
       if (grant === 'unverified') await access.verify(found, requester);
       const result = await call(await provider(found, requester), found);
-      if (!current(found, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
+      if (!effectConfirmed() && !current(found, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
       if (grant === 'unverified') access.recordVerification(id, requester, found.generation);
       return result;
     } catch (error) {
@@ -294,6 +366,77 @@ export function createRepositoryService({
         return { ...detail, comments: { ...detail.comments, nextCursor: next === null ? null : cursor(scope, 'comments', next) } };
       });
     },
+    async updateIssue(requester: Requester, id: string, key: string, input: ApiDto<'updateIssue'>):
+    Promise<ApiDto<'issueUpdated'>> {
+      const { found } = connection(id, requester);
+      const fingerprint = issueUpdateFingerprint({
+        connectionId: id, workItemKey: key, input,
+      });
+      let confirmed = false;
+      return live(requester, id, async (client) => {
+        if (!client.editWorkItem || !client.normalizeWorkItemChanges || !client.updateWorkItem ||
+          !client.findUpdatedWorkItem) {
+          throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        }
+        const existing = issueUpdates.existing(requester, input.requestId, fingerprint);
+        if (existing) {
+          if (existing.result.state === 'confirmed') {
+            confirmed = true;
+            return existing.result.result;
+          }
+          if (existing.result.state === 'failed') throw failedIssueUpdate(existing.result.code);
+          if (existing.result.state === 'pending') throw new ApiFailure('ISSUE_UPDATE_PENDING');
+          if (existing.result.state === 'uncertain') {
+            const verified = await client.findUpdatedWorkItem(key, input.changes);
+            if (!verified) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+            const result = { issue: verified };
+            issueUpdates.confirm(existing.id, `${id}:${key}:${verified.revision ?? 'updated'}`, result);
+            confirmed = true;
+            try { queueSync(requester, id); } catch { /* The reconciled update is already confirmed. */ }
+            return result;
+          }
+        }
+        const edit = await client.editWorkItem(key);
+        const patch = validateIssueChanges(
+          edit, input.expectedRevision, client.normalizeWorkItemChanges(input.changes),
+        );
+        const started = issueUpdates.begin(requester, {
+          connectionId: id, connectionGeneration: found.generation, workItemKey: key,
+          requestId: input.requestId, fingerprint,
+        });
+        if (started.state === 'confirmed') {
+          confirmed = true;
+          return started.result;
+        }
+        if (started.state === 'failed') throw failedIssueUpdate(started.code);
+        if (started.state === 'pending') throw new ApiFailure('ISSUE_UPDATE_PENDING');
+        if (started.state === 'uncertain') {
+          const verified = await client.findUpdatedWorkItem(key, input.changes);
+          if (!verified) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+          const result = { issue: verified };
+          issueUpdates.confirm(
+            issueUpdates.existing(requester, input.requestId, fingerprint)!.id,
+            `${id}:${key}:${verified.revision ?? 'updated'}`, result,
+          );
+          confirmed = true;
+          try { queueSync(requester, id); } catch { /* The reconciled update is already confirmed. */ }
+          return result;
+        }
+        try {
+          const issue = await client.updateWorkItem(key, input.expectedRevision, patch);
+          const result = { issue };
+          issueUpdates.confirm(started.id, `${id}:${key}:${issue.revision ?? 'updated'}`, result);
+          confirmed = true;
+          try { queueSync(requester, id); } catch { /* The authoritative update is already confirmed. */ }
+          return result;
+        } catch (error) {
+          const code = errorCode(error) as ApiFailure['code'];
+          if (refusedUpdateCodes.has(code)) issueUpdates.fail(started.id, code);
+          else issueUpdates.uncertain(started.id, code);
+          throw error instanceof ApiFailure ? error : new ApiFailure(code);
+        }
+      }, () => confirmed);
+    },
     sync(requester: Requester, id: string) {
       return { operationId: queueSync(requester, id).operationId };
     },
@@ -307,6 +450,7 @@ export function createRepositoryService({
     },
     recoverInterrupted() {
       db.prepare("UPDATE repository_sync SET state='queued' WHERE state='running'").run();
+      issueUpdates.recoverInterrupted();
     },
     async runNextOperation(signal?: AbortSignal): Promise<boolean> {
       if (signal?.aborted) return false;

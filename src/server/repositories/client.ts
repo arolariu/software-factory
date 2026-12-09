@@ -50,12 +50,17 @@ interface GetOptions {
 }
 
 export function createProviderClient(origin: string, token: string, fetcher: typeof fetch) {
-  async function get(path: string, { query }: GetOptions = {}) {
+  async function request(path: string, {
+    method = 'GET', body, headers = {}, conflictIsChanged = false,
+  }: {
+    method?: string; body?: unknown; headers?: Record<string, string>; conflictIsChanged?: boolean;
+  } = {}) {
     let response: Response;
     try {
       response = await fetcher(`${origin}${path}`, {
-        headers: { ...bearerHeaders(token), ...(query !== undefined && { 'Content-Type': 'application/json' }) },
-        ...(query !== undefined && { method: 'POST', body: JSON.stringify({ query }) }),
+        method,
+        headers: { ...bearerHeaders(token), ...(body !== undefined && { 'Content-Type': 'application/json' }), ...headers },
+        ...(body !== undefined && { body: JSON.stringify(body) }),
         redirect: 'error', signal: AbortSignal.timeout(10_000),
       });
     } catch {
@@ -67,12 +72,21 @@ export function createProviderClient(origin: string, token: string, fetcher: typ
       throw new ApiFailure('ACCESS_DENIED');
     }
     if (response.status === 404) throw new ApiFailure('NOT_FOUND');
+    if (conflictIsChanged && (response.status === 409 || response.status === 412)) {
+      throw new ApiFailure('ISSUE_CHANGED');
+    }
     if (!response.ok) throw invalid();
     try {
       return { data: await response.json() as unknown, next: /\brel="next"/.test(response.headers.get('link') ?? '') };
     } catch {
       throw invalid();
     }
+  }
+
+  function get(path: string, { query }: GetOptions = {}) {
+    return request(path, {
+      ...(query !== undefined && { method: 'POST', body: { query } }),
+    });
   }
 
   async function pages(path: (page: number) => string, read: (data: unknown) => RecordValue[],
@@ -87,5 +101,5 @@ export function createProviderClient(origin: string, token: string, fetcher: typ
     throw new ApiFailure('ACCESS_UNVERIFIED');
   }
 
-  return { get, pages };
+  return { get, pages, request };
 }

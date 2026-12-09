@@ -34,6 +34,10 @@ const recordVerification = vi.fn(() => { grant = 'valid'; });
 const issues = vi.fn<RepositoryProvider['issues']>();
 const pullRequests = vi.fn<RepositoryProvider['pullRequests']>();
 const issue = vi.fn<RepositoryProvider['issue']>();
+const editWorkItem = vi.fn<NonNullable<RepositoryProvider['editWorkItem']>>();
+const normalizeWorkItemChanges = vi.fn<NonNullable<RepositoryProvider['normalizeWorkItemChanges']>>();
+const updateWorkItem = vi.fn<NonNullable<RepositoryProvider['updateWorkItem']>>();
+const findUpdatedWorkItem = vi.fn<NonNullable<RepositoryProvider['findUpdatedWorkItem']>>();
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'factory-sync-'));
@@ -50,10 +54,159 @@ beforeEach(() => {
   issues.mockReset().mockResolvedValue([row('1'), row('2')]);
   pullRequests.mockReset().mockResolvedValue([]);
   issue.mockReset();
+  editWorkItem.mockReset();
+  normalizeWorkItemChanges.mockReset().mockImplementation((changes) => changes);
+  updateWorkItem.mockReset();
+  findUpdatedWorkItem.mockReset();
 });
 afterEach(() => { db.close(); rmSync(root, { recursive: true }); });
 
-function service(provider = () => ({ issues, pullRequests, issue }),
+it('updates one issue through a sparse revision-checked effect and replays a confirmed request id', async () => {
+  const editable = {
+    available: true as const,
+    revision: 'rev-1',
+    fields: [
+      { name: 'title' as const, required: true, generation: 'available' as const, value: 'Old title' },
+      {
+        name: 'description' as const, required: false, generation: 'available' as const,
+        value: { format: 'markdown' as const, content: 'Old body' },
+      },
+      {
+        name: 'labels' as const, required: false, generation: 'available' as const,
+        value: ['bug'], options: ['bug', 'frontend'],
+      },
+      {
+        name: 'assignees' as const, required: false, generation: 'unavailable' as const, value: [],
+        options: [{ id: 'u1', displayName: 'Alice' }],
+      },
+    ],
+  };
+  const updated = { ...row('1'), title: 'New title', revision: 'rev-2', assignees: [{ id: 'u1', displayName: 'Alice' }] };
+  editWorkItem.mockResolvedValue(editable);
+  updateWorkItem.mockResolvedValue(updated);
+  const api = service();
+  const input = {
+    requestId: 'update-1', expectedRevision: 'rev-1',
+    changes: { title: 'New title', labels: ['frontend'], assignees: ['u1'] },
+  };
+
+  await expect(api.updateIssue(requester, 'conn', '1', input)).resolves.toEqual({ issue: updated });
+  expect(updateWorkItem).toHaveBeenCalledExactlyOnceWith('1', 'rev-1', input.changes);
+  expect(db.prepare(`SELECT state,provider_ref,problem_code FROM repository_issue_updates
+    WHERE requester_id=? AND request_id=?`).get('user', 'update-1')).toEqual({
+    state: 'confirmed', provider_ref: 'conn:1:rev-2', problem_code: null,
+  });
+  expect(db.prepare("SELECT count(*) AS n FROM repository_sync WHERE connection_id='conn'").get()).toEqual({ n: 1 });
+
+  await expect(api.updateIssue(requester, 'conn', '1', input)).resolves.toEqual({ issue: updated });
+  expect(updateWorkItem).toHaveBeenCalledTimes(1);
+  await expect(api.updateIssue(requester, 'conn', '1', { ...input, changes: { title: 'Other' } }))
+    .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+});
+
+it('marks only a recorded failed issue update as terminal on replay', async () => {
+  editWorkItem.mockResolvedValue({
+    available: true, revision: 'rev-1',
+    fields: [{ name: 'title', required: true, generation: 'available', value: 'Old title' }],
+  });
+  updateWorkItem.mockRejectedValue(new ApiFailure('RATE_LIMITED'));
+  const api = service();
+  const input = { requestId: 'update-failed', expectedRevision: 'rev-1', changes: { title: 'New title' } };
+  await expect(api.updateIssue(requester, 'conn', '1', input))
+    .rejects.toMatchObject({ code: 'RATE_LIMITED', effectFailed: false });
+  await expect(api.updateIssue(requester, 'conn', '1', input))
+    .rejects.toMatchObject({ code: 'RATE_LIMITED', effectFailed: true });
+  expect(updateWorkItem).toHaveBeenCalledTimes(1);
+});
+
+it('rejects stale, unsupported, unknown, and no-op issue changes before the provider write', async () => {
+  editWorkItem.mockResolvedValue({
+    available: true,
+    revision: 'rev-1',
+    fields: [
+      { name: 'title', required: true, generation: 'available', value: 'Old title' },
+      { name: 'labels', required: false, generation: 'available', value: ['bug'], options: ['bug'] },
+    ],
+  });
+  const api = service();
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'stale', expectedRevision: 'old', changes: { title: 'New' },
+  })).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'empty', expectedRevision: 'rev-1', changes: { title: '   ' },
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'unknown', expectedRevision: 'rev-1', changes: { labels: ['invented'] },
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'no-op', expectedRevision: 'rev-1', changes: { title: 'Old title' },
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'mixed-no-op', expectedRevision: 'rev-1', changes: { title: 'Old title', labels: [] },
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  normalizeWorkItemChanges.mockImplementationOnce((changes) => ({
+    ...changes, title: 'Old title',
+  }));
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'canonical-no-op', expectedRevision: 'rev-1', changes: { title: 'Unnormalized title' },
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  normalizeWorkItemChanges.mockImplementationOnce(() => ({}));
+  await expect(api.updateIssue(requester, 'conn', '1', {
+    requestId: 'empty-canonical', expectedRevision: 'rev-1', changes: { title: 'New title' },
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(updateWorkItem).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT count(*) AS n FROM repository_issue_updates').get()).toEqual({ n: 0 });
+});
+
+it('returns and replays a confirmed update when the connection generation changes during the write', async () => {
+  editWorkItem.mockResolvedValue({
+    available: true, revision: 'rev-1',
+    fields: [{ name: 'title', required: true, generation: 'available', value: 'Old title' }],
+  });
+  const updated = { ...row('1'), title: 'New title', revision: 'rev-2' };
+  updateWorkItem.mockImplementationOnce(async () => {
+    current = { ...current, generation: 2 };
+    return updated;
+  });
+  const api = service();
+  const input = { requestId: 'generation-race', expectedRevision: 'rev-1', changes: { title: 'New title' } };
+
+  await expect(api.updateIssue(requester, 'conn', '1', input)).resolves.toEqual({ issue: updated });
+  await expect(api.updateIssue(requester, 'conn', '1', input)).resolves.toEqual({ issue: updated });
+  expect(updateWorkItem).toHaveBeenCalledTimes(1);
+  expect(db.prepare(`SELECT state,connection_generation FROM repository_issue_updates
+    WHERE requester_id=? AND request_id=?`).get('user', 'generation-race')).toEqual({
+    state: 'confirmed', connection_generation: 1,
+  });
+});
+
+it('never blindly retries an uncertain issue update and confirms it by provider reconciliation', async () => {
+  editWorkItem.mockResolvedValue({
+    available: true, revision: 'rev-1',
+    fields: [{ name: 'title', required: true, generation: 'available', value: 'Old title' }],
+  });
+  updateWorkItem.mockRejectedValue(new Error('response lost'));
+  findUpdatedWorkItem.mockResolvedValueOnce(null).mockResolvedValueOnce({
+    ...row('1'), title: 'New title', revision: 'rev-2',
+  });
+  const api = service();
+  const input = { requestId: 'uncertain-1', expectedRevision: 'rev-1', changes: { title: 'New title' } } as const;
+
+  await expect(api.updateIssue(requester, 'conn', '1', input)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(api.updateIssue(requester, 'conn', '1', input)).rejects.toMatchObject({ code: 'ISSUE_UPDATE_UNCERTAIN' });
+  expect(updateWorkItem).toHaveBeenCalledTimes(1);
+  await expect(api.updateIssue(requester, 'conn', '1', input)).resolves.toMatchObject({
+    issue: { title: 'New title', revision: 'rev-2' },
+  });
+  expect(updateWorkItem).toHaveBeenCalledTimes(1);
+  expect(findUpdatedWorkItem).toHaveBeenCalledTimes(2);
+  expect(db.prepare(`SELECT state FROM repository_issue_updates
+    WHERE requester_id=? AND request_id=?`).get('user', 'uncertain-1')).toEqual({ state: 'confirmed' });
+});
+
+function service(provider = () => ({
+  issues, pullRequests, issue, editWorkItem, normalizeWorkItemChanges, updateWorkItem, findUpdatedWorkItem,
+}),
   automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy) {
   return createRepositoryService({
     db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync,
@@ -307,7 +460,9 @@ it.each([false, true])('marks both sources failed when Sync setup fails (previou
   let failProvider = false;
   const api = service(() => {
     if (failProvider) throw new ApiFailure('PROVIDER_ERROR');
-    return { issues, pullRequests, issue };
+    return {
+      issues, pullRequests, issue, editWorkItem, normalizeWorkItemChanges, updateWorkItem, findUpdatedWorkItem,
+    };
   });
   if (previous) {
     api.sync(requester, 'conn');
@@ -384,7 +539,8 @@ it('does not publish delayed pages or renew verification after the connection ge
   it('only resolves the selected issue, uses scoped comment cursors and re-verifies expired access', async () => {
     const api = service();
     const detail = {
-      issue: row('1'), description: { format: 'text' as const, content: '' }, fields: [], related: [],
+      issue: row('1'), description: { format: 'text' as const, content: '' },
+      edit: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' }, fields: [], related: [],
       comments: { items: [], nextCursor: 'second-page' },
     };
     issue.mockResolvedValueOnce(detail).mockResolvedValueOnce({ ...detail, comments: { items: [], nextCursor: null } });
@@ -488,7 +644,8 @@ it('omits obsolete checks from cached pull requests written before the schema ch
     issue.mockImplementationOnce(async () => {
       current = { ...current, generation: 2 };
       return {
-        issue: row('1'), description: { format: 'text' as const, content: '' }, fields: [], related: [],
+        issue: row('1'), description: { format: 'text' as const, content: '' },
+        edit: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' }, fields: [], related: [],
         comments: { items: [], nextCursor: null },
       };
     });

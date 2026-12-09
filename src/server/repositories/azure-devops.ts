@@ -1,13 +1,29 @@
 import { ApiFailure } from '../http/problems.js';
 import { record } from '../provider-http.js';
+import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
   createProviderClient, disabled, encoded, id, invalid, list, maxPages, numeric, optionalText, person, pullOrigin, text,
   type RecordValue,
 } from './client.js';
 import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
+import type { IssueChanges, IssueEdit } from './provider.js';
 
 const version = 'api-version=7.1';
 const pageSize = 100;
+const safeHtml = (value: string) => value
+  .replace(/&(?!amp;|lt;|gt;|quot;|#39;)/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;')
+  .replace(/@(?!\u200b)/g, '@\u200b');
+
+const normalizeAzureChanges = (changes: IssueChanges): IssueChanges => ({
+  ...(changes.title !== undefined && { title: neutralizeGitHubText(changes.title.trim()) }),
+  ...(changes.body !== undefined && { body: safeHtml(changes.body) }),
+  ...(changes.labels !== undefined && { labels: [...changes.labels] }),
+  ...(changes.assignees !== undefined && { assignees: [...changes.assignees] }),
+});
 
 function commentFormat(value: unknown): 'markdown' | 'html' | 'text' {
   if (value === 'markdown' || value === 'html') return value;
@@ -48,6 +64,30 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       author: person(fields['System.CreatedBy']), createdAt: text(fields['System.CreatedDate']),
       assignees: assigned ? [assigned] : [], revision: id(data['rev']), taskId: null, linkedPr: null, launch: disabled,
     };
+  }
+
+  async function issueEditFrom(data: RecordValue): Promise<IssueEdit> {
+    const issue = await issueRow(data);
+    if (issue.state !== 'open') return { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' };
+    return {
+      available: true,
+      revision: issue.revision as string,
+      fields: [
+        { name: 'title', required: true, generation: 'available', value: issue.title },
+        {
+          name: 'description', required: false, generation: 'available',
+          value: { format: 'html', content: optionalText(record(data['fields'])['System.Description']) },
+        },
+      ],
+    };
+  }
+
+  function matches(changes: IssueChanges, data: RecordValue): boolean {
+    const canonical = normalizeAzureChanges(changes);
+    const fields = record(data['fields']);
+    if (canonical.title !== undefined && canonical.title !== fields['System.Title']) return false;
+    if (canonical.body !== undefined && canonical.body !== optionalText(fields['System.Description'])) return false;
+    return true;
   }
 
   function pullRow(data: RecordValue): PullRequestRow {
@@ -103,6 +143,7 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
       const comments = record((await client.get(`${path}/comments?api-version=7.1-preview.4&$top=${limit}${continuation}`)).data);
       return {
         issue, description: { format: 'html', content: optionalText(record(data['fields'])['System.Description']) },
+        edit: await issueEditFrom(data),
         fields: [], related: [],
         comments: {
           items: list(comments['comments']).map((row) => ({
@@ -112,6 +153,46 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
           nextCursor: optionalText(comments['continuationToken']) || null,
         },
       };
+    },
+    async editWorkItem(key) {
+      numeric(key);
+      return issueEditFrom(record((await client.get(`${projectPath}/wit/workitems/${key}?${version}`)).data));
+    },
+    normalizeWorkItemChanges: normalizeAzureChanges,
+    async updateWorkItem(key, expectedRevision, changes) {
+      numeric(key);
+      const canonical = normalizeAzureChanges(changes);
+      const path = `${projectPath}/wit/workitems/${key}`;
+      const current = record((await client.get(`${path}?${version}`)).data);
+      const row = await issueRow(current);
+      if (row.state !== 'open' || row.revision !== expectedRevision) throw new ApiFailure('ISSUE_CHANGED');
+      const operations: Record<string, unknown>[] = [
+        { op: 'test', path: '/rev', value: Number(expectedRevision) },
+      ];
+      if (canonical.title !== undefined) operations.push({
+        op: 'replace', path: '/fields/System.Title', value: canonical.title,
+      });
+      if (canonical.body !== undefined) operations.push({
+        op: 'add', path: '/fields/System.Description', value: canonical.body,
+      });
+      if (canonical.labels !== undefined || canonical.assignees !== undefined) {
+        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      }
+      const updated = record((await client.request(`${path}?${version}`, {
+        method: 'PATCH',
+        body: operations,
+        headers: { 'Content-Type': 'application/json-patch+json' },
+        conflictIsChanged: true,
+      })).data);
+      const fresh = await issueRow(updated);
+      if (fresh.state !== 'open' || !matches(canonical, updated)) throw new ApiFailure('PROVIDER_ERROR');
+      return fresh;
+    },
+    async findUpdatedWorkItem(key, changes) {
+      numeric(key);
+      const current = record((await client.get(`${projectPath}/wit/workitems/${key}?${version}`)).data);
+      const row = await issueRow(current);
+      return row.state === 'open' && matches(changes, current) ? row : null;
     },
   };
 }

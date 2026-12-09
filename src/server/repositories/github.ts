@@ -1,10 +1,12 @@
 import { ApiFailure } from '../http/problems.js';
 import { record } from '../provider-http.js';
+import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
   account, createProviderClient, disabled, encoded, id, invalid, list, numeric, optionalText, person, pullOrigin, text,
   type RecordValue,
 } from './client.js';
 import type { IssueRow, PullRequestRow, RepositoryAccess, RepositoryProvider } from './provider.js';
+import type { IssueChanges, IssueEdit } from './provider.js';
 
 function listFailure(error: unknown): never {
   if (error instanceof ApiFailure && error.code === 'NOT_FOUND') throw new ApiFailure('ACCESS_DENIED');
@@ -39,6 +41,73 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       revision: text(data['updated_at']), taskId: null, linkedPr: null, launch: disabled };
   }
 
+  function labels(data: RecordValue): string[] {
+    return list(data['labels']).map((label) => text(label['name']));
+  }
+
+  function normalizeWorkItemChanges(changes: IssueChanges): IssueChanges {
+    return {
+      ...(changes.title !== undefined && { title: neutralizeGitHubText(changes.title.trim()) }),
+      ...(changes.body !== undefined && { body: neutralizeGitHubText(changes.body) }),
+      ...(changes.labels !== undefined && { labels: [...changes.labels] }),
+      ...(changes.assignees !== undefined && { assignees: [...changes.assignees] }),
+    };
+  }
+
+  async function issueEditFrom(data: RecordValue): Promise<IssueEdit> {
+    const issue = issueRow(data);
+    if (issue.state !== 'open') return { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' };
+    const [labelPage, assigneePage] = await Promise.all([
+      client.pages(
+        (page) => `${git}/labels?per_page=100&page=${page}`, list, (length, next) => length === 100 && next,
+      ).catch(() => null),
+      client.pages(
+        (page) => `${git}/assignees?per_page=100&page=${page}`, list, (length, next) => length === 100 && next,
+      ).catch(() => null),
+    ]);
+    const fields: Extract<IssueEdit, { available: true }>['fields'] = [
+      { name: 'title', required: true, generation: 'available', value: issue.title },
+      {
+        name: 'description', required: false, generation: 'available',
+        value: { format: 'markdown', content: optionalText(data['body']) },
+      },
+    ];
+    if (labelPage) {
+      fields.push({
+        name: 'labels', required: false, generation: 'available', value: labels(data),
+        options: labelPage.map((label) => text(label['name'])),
+      });
+    }
+    if (assigneePage) {
+      fields.push({
+        name: 'assignees', required: false, generation: 'unavailable', value: issue.assignees,
+        options: assigneePage.map(account),
+      });
+    }
+    return {
+      available: true,
+      revision: issue.revision as string,
+      fields,
+    };
+  }
+
+  function matches(changes: IssueChanges, data: RecordValue): boolean {
+    const canonical = normalizeWorkItemChanges(changes);
+    const issue = issueRow(data);
+    if (issue.state !== 'open') return false;
+    if (canonical.title !== undefined && canonical.title !== issue.title) return false;
+    if (canonical.body !== undefined && canonical.body !== optionalText(data['body'])) return false;
+    if (canonical.labels !== undefined) {
+      const current = labels(data);
+      if (current.length !== canonical.labels.length || current.some((label) => !canonical.labels?.includes(label))) return false;
+    }
+    if (canonical.assignees !== undefined) {
+      const current = issue.assignees.map(({ id }) => id);
+      if (current.length !== canonical.assignees.length || current.some((id) => !canonical.assignees?.includes(id))) return false;
+    }
+    return true;
+  }
+
   function pullRow(data: RecordValue): PullRequestRow {
     const state = data['state'];
     if (state !== 'open' && state !== 'closed') throw invalid();
@@ -67,9 +136,12 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
       const path = `${git}/issues/${key}`;
       const data = record((await client.get(path)).data);
       const issue = issueRow(data);
-      const comments = await client.get(`${path}/comments?per_page=${limit}&page=${cursor === null ? 1 : numeric(cursor)}`);
+      const [comments, edit] = await Promise.all([
+        client.get(`${path}/comments?per_page=${limit}&page=${cursor === null ? 1 : numeric(cursor)}`),
+        issueEditFrom(data),
+      ]);
       return {
-        issue, description: { format: 'markdown', content: optionalText(data['body']) }, fields: [], related: [],
+        issue, description: { format: 'markdown', content: optionalText(data['body']) }, edit, fields: [], related: [],
         comments: {
           items: list(comments.data).map((row) => ({
             id: id(row['id']), author: person(row['user']), createdAt: text(row['created_at']),
@@ -78,6 +150,58 @@ export function createGitHubProvider(connection: RepositoryAccess, token: string
           nextCursor: comments.next ? String(Number(cursor ?? '1') + 1) : null,
         },
       };
+    },
+    async editWorkItem(key) {
+      numeric(key);
+      return issueEditFrom(record((await client.get(`${git}/issues/${key}`)).data));
+    },
+    normalizeWorkItemChanges,
+    async updateWorkItem(key, expectedRevision, changes) {
+      numeric(key);
+      const canonical = normalizeWorkItemChanges(changes);
+      const path = `${git}/issues/${key}`;
+      const current = record((await client.get(path)).data);
+      const currentIssue = issueRow(current);
+      if (currentIssue.state !== 'open' || currentIssue.revision !== expectedRevision) {
+        throw new ApiFailure('ISSUE_CHANGED');
+      }
+      const edit = await issueEditFrom(current);
+      if (!edit.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const labelNames = edit.fields.find((field) => field.name === 'labels');
+      const assigneeNames = edit.fields.find((field) => field.name === 'assignees');
+      const invalid = (field: string, code: string): never => {
+        throw new ApiFailure('INVALID_REQUEST', undefined, [{ field, code }]);
+      };
+      if (canonical.labels?.some((name) => labelNames?.name !== 'labels' || !labelNames.options.includes(name))) {
+        invalid('labels', 'UNKNOWN_OPTION');
+      }
+      if (canonical.assignees?.some((selected) =>
+        assigneeNames?.name !== 'assignees' || !assigneeNames.options.some(({ id }) => id === selected))) {
+        invalid('assignees', 'UNKNOWN_OPTION');
+      }
+      const body: Record<string, unknown> = {};
+      if (canonical.title !== undefined) body['title'] = canonical.title;
+      if (canonical.body !== undefined) body['body'] = canonical.body;
+      if (canonical.labels !== undefined) body['labels'] = canonical.labels;
+      if (canonical.assignees !== undefined) {
+        body['assignees'] = canonical.assignees.map((selected) => {
+          const option = assigneeNames?.name === 'assignees'
+            ? assigneeNames.options.find(({ id }) => id === selected) : undefined;
+          if (!option) return invalid('assignees', 'UNKNOWN_OPTION');
+          return option.displayName;
+        });
+      }
+      const updated = record((await client.request(path, {
+        method: 'PATCH', body, conflictIsChanged: true,
+      })).data);
+      const row = issueRow(updated);
+      if (row.state !== 'open' || !matches(canonical, updated)) throw new ApiFailure('PROVIDER_ERROR');
+      return row;
+    },
+    async findUpdatedWorkItem(key, changes) {
+      numeric(key);
+      const current = record((await client.get(`${git}/issues/${key}`)).data);
+      return matches(changes, current) ? issueRow(current) : null;
     },
   };
 }
