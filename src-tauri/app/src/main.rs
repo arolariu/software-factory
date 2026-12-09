@@ -90,17 +90,11 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::clone(&adapter));
-    #[cfg(feature = "desktop-e2e")]
-    let builder = builder
-        .plugin(tauri_plugin_wdio::init())
-        .plugin(tauri_plugin_wdio_webdriver::init());
 
     let app = builder
         .setup(move |app| {
             if let Err(error) = start_shell(app) {
-                if std::env::var_os("FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS").is_some() {
-                    eprintln!("[ERROR] Software Factory desktop startup failed: {error}");
-                }
+                eprintln!("Software Factory desktop startup failed: {error}");
                 app.state::<Arc<adapter::DesktopAdapter>>().stop();
                 setup_failed_for_hook.store(true, Ordering::Release);
                 app.handle().exit(STARTUP_EXIT_CODE);
@@ -148,11 +142,8 @@ fn start_shell<R: tauri::Runtime>(
         webview::{NewWindowResponse, WebviewWindowBuilder},
     };
 
-    let stage_dir = desktop_stage_dir(
-        app.path().resource_dir()?.join("runtime"),
-        desktop_smoke_stage_override(),
-    );
-    let data_dir = desktop_data_dir(app.path().app_data_dir()?, desktop_smoke_data_override());
+    let stage_dir = app.path().resource_dir()?.join("runtime");
+    let data_dir = app.path().app_data_dir()?;
     let github_client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
     let binding = app.state::<Arc<adapter::DesktopAdapter>>().start(
         &stage_dir,
@@ -184,53 +175,6 @@ fn start_shell<R: tauri::Runtime>(
     window.navigate(origin.as_url().clone())?;
     window.show()?;
     Ok(())
-}
-
-fn desktop_data_dir(
-    default: std::path::PathBuf,
-    smoke_override: Option<std::ffi::OsString>,
-) -> std::path::PathBuf {
-    desktop_path(default, smoke_override, cfg!(feature = "desktop-e2e"))
-}
-
-fn desktop_stage_dir(
-    default: std::path::PathBuf,
-    smoke_override: Option<std::ffi::OsString>,
-) -> std::path::PathBuf {
-    desktop_path(default, smoke_override, cfg!(feature = "desktop-e2e"))
-}
-
-fn desktop_path(
-    default: std::path::PathBuf,
-    smoke_override: Option<std::ffi::OsString>,
-    allow_smoke_override: bool,
-) -> std::path::PathBuf {
-    if !allow_smoke_override {
-        return default;
-    }
-    smoke_override
-        .map(std::path::PathBuf::from)
-        .unwrap_or(default)
-}
-
-#[cfg(feature = "desktop-e2e")]
-fn desktop_smoke_stage_override() -> Option<std::ffi::OsString> {
-    std::env::var_os("FACTORY_DESKTOP_STAGE")
-}
-
-#[cfg(not(feature = "desktop-e2e"))]
-fn desktop_smoke_stage_override() -> Option<std::ffi::OsString> {
-    None
-}
-
-#[cfg(feature = "desktop-e2e")]
-fn desktop_smoke_data_override() -> Option<std::ffi::OsString> {
-    std::env::var_os("FACTORY_DESKTOP_SMOKE_DATA_DIR")
-}
-
-#[cfg(not(feature = "desktop-e2e"))]
-fn desktop_smoke_data_override() -> Option<std::ffi::OsString> {
-    None
 }
 
 fn show_startup_error() {

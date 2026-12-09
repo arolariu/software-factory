@@ -218,13 +218,7 @@ fn node_command(options: &GuardianOptions) -> std::process::Command {
         .current_dir(&options.stage)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(
-            if env::var_os("FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS").is_some() {
-                Stdio::inherit()
-            } else {
-                Stdio::null()
-            },
-        );
+        .stderr(Stdio::null());
     command
 }
 
@@ -271,9 +265,8 @@ pub(crate) fn environment_is_allowed(name: &std::ffi::OsStr) -> bool {
             | "SSL_CERT_FILE"
             | "SSL_CERT_DIR"
             | "NODE_EXTRA_CA_CERTS"
-            | "FACTORY_DESKTOP_SMOKE_READY_FILE"
-            | "FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS"
             | "FACTORY_REPOSITORY_AUTO_SYNC"
+            | "FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS"
     )
 }
 

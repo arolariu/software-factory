@@ -57,6 +57,41 @@ it('advertises readiness only after private startup and closes when the parent p
   expect(existsSync(join(dataDir, 'management-vault.key'))).toBe(false);
 });
 
+it('does not expose a production route for smoke readiness', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const token = Buffer.alloc(32, 7);
+  const marker = join(root, 'smoke-ready');
+  const pending = once(readiness, 'data');
+  const child = runDesktopSidecar(control, readiness, {
+    dataDir,
+    artifactDir,
+    env: { FACTORY_DESKTOP_SMOKE_READY_FILE: marker },
+  });
+  control.write(Buffer.concat([token, Buffer.alloc(32, 9)]));
+  try {
+    const [frame] = await pending;
+    const url = `http://127.0.0.1:${frame.toString().trim().split(' ')[1]}`;
+    const response = await fetch(`${url}/__factory_desktop_ready`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-factory-desktop-channel': token.toString('hex'),
+        origin: 'https://factory.localhost',
+      },
+      body: JSON.stringify({
+        marker: 'factory-dom-ready',
+        origin: `${url}/`,
+      }),
+    });
+    expect(response.status).toBe(404);
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    control.end();
+    await child;
+  }
+});
+
 it.each([20, 65])('rejects a %s-byte startup frame without touching Factory data', async (size) => {
   const control = new PassThrough();
   const readiness = new PassThrough();

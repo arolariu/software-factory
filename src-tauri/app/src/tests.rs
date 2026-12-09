@@ -26,25 +26,10 @@ fn production_capability_has_no_native_permissions() {
 }
 
 #[test]
-#[cfg(feature = "desktop-e2e")]
-fn smoke_profile_selects_only_the_explicit_data_directory_override() {
-    let default = std::path::PathBuf::from("default-data");
-    let selected = crate::desktop_data_dir(
-        default.clone(),
-        Some(std::ffi::OsString::from("isolated-data")),
-    );
-    assert_eq!(selected, std::path::PathBuf::from("isolated-data"));
-    assert_eq!(crate::desktop_data_dir(default.clone(), None), default);
-}
-
-#[test]
-fn production_paths_ignore_smoke_environment_overrides() {
-    let default = std::path::PathBuf::from("default-path");
-    let override_path = Some(std::ffi::OsString::from("smoke-path"));
-    assert_eq!(
-        crate::desktop_path(default.clone(), override_path, false),
-        default
-    );
+fn production_has_no_test_driver_dependencies() {
+    let manifest = include_str!("../Cargo.toml");
+    assert!(!manifest.contains("desktop-e2e"));
+    assert!(!manifest.contains("tauri-plugin-wdio"));
 }
 
 #[cfg(unix)]
@@ -113,53 +98,9 @@ fn declares_exact_cross_platform_bundle_targets() {
 }
 
 #[test]
-fn keeps_e2e_capability_out_of_production() {
-    let config: serde_json::Value =
-        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-    assert_eq!(config["app"]["windows"], serde_json::json!([]));
-    assert_eq!(config["bundle"].get("targets"), None);
-    assert_eq!(config["bundle"].get("windows"), None);
-    assert_eq!(
-        config["app"]["security"]["capabilities"],
-        serde_json::json!(["desktop-minimal"])
-    );
-
-    let capability: serde_json::Value =
-        serde_json::from_str(include_str!("../capabilities/desktop-minimal.json")).unwrap();
-    assert_eq!(capability["permissions"], serde_json::json!([]));
-
-    let app_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let e2e_config: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(app_dir.join("tauri.e2e.conf.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        e2e_config,
-        serde_json::json!({
-            "app": {
-                "withGlobalTauri": true,
-                "security": {
-                    "capabilities": ["desktop-e2e"]
-                }
-            }
-        })
-    );
-    let e2e_capability: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(app_dir.join("capabilities/desktop-e2e.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(e2e_capability["identifier"], "desktop-e2e");
-    assert_eq!(e2e_capability["windows"], serde_json::json!(["main"]));
-    assert_eq!(
-        e2e_capability["permissions"],
-        serde_json::json!(["wdio:default"])
-    );
-    assert_eq!(
-        e2e_capability["remote"],
-        serde_json::json!({
-            "urls": ["http://127.0.0.1:*"]
-        })
-    );
+fn msi_template_renders_component_registry_keys() {
+    let template = include_str!("../windows/msi-per-user.wxs");
+    assert!(!template.contains(r#"Software\{{manufacturer}}\{{product_name}}"#));
 }
 
 fn url(value: &str) -> Url {

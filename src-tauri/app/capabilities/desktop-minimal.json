@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop-minimal",
-  "description": "No WebView-accessible native commands are exposed before the supervised desktop lifecycle is installed.",
+  "description": "The desktop shell exposes no WebView-accessible native commands.",
   "windows": ["main"],
   "permissions": []
 }

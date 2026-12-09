@@ -40,6 +40,8 @@ it amends 0014, 0018 and 0023 with draft placeholders and real PR completion evi
 
 Issue #78's [proposed drafting-context decision](../plans/issue-78/adr.md) records bounded GitHub documentation reads outside the offline session.
 
+The [issue #35 decision](../plans/issue-35/adr.md) proposes the cross-platform Tauri shell, private native proxy and supervised Node/Fastify process. Release signing and promotion are deferred.
+
 The [issue #76 decision](../plans/issue-76/adr.md) proposes guided conflict re-launch alongside ADRs 0010, 0018 and 0023; the final merge remains governed by ADR 0026. PR #81 is still under review.
 
 ## Reserved numbers

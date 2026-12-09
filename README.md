@@ -46,7 +46,7 @@ Existing hosted previews can keep `FACTORY_GITHUB_PORTAL_CLIENT_ID` as a fallbac
 
 To replace a claimed instance's public GitHub App, stop Factory and take a consistent database backup first. From a trusted interactive terminal, use the same release and data directory with `FACTORY_MANAGEMENT_MODE=1`, the existing `FACTORY_PUBLIC_ORIGIN` and `FACTORY_GITHUB_CLIENT_ID`, and set `FACTORY_GITHUB_REBIND_CLIENT_ID` to the new public ID. Run `node dist/server/main.js rebind-github-app` and approve in GitHub as the existing owner. Only an exact GitHub account match can switch the binding. After success, restart with the new `FACTORY_GITHUB_CLIENT_ID`, remove `FACTORY_GITHUB_REBIND_CLIENT_ID`, sign in again, and reconnect repositories. This procedure does not transfer ownership or change either GitHub App's installation.
 
-Setup is owner-only. The preview UI can toggle new repository authorization and connect, reconnect, or disconnect a repository locally. Disconnect does not revoke upstream authorization. Browser-managed app replacement, the Windows installer and signing, and provider staging verification are not part of this preview. Legacy configured deployments use the mode below; populated legacy data cannot be claimed in preview mode.
+Setup is owner-only. The preview UI can toggle new repository authorization and connect, reconnect, or disconnect a repository locally. Disconnect does not revoke upstream authorization. Browser-managed app replacement, public desktop signing, and provider staging verification are not part of this preview. Legacy configured deployments use the mode below; populated legacy data cannot be claimed in preview mode.
 
 #### Legacy file-configured mode
 
@@ -257,34 +257,31 @@ Desktop is the same Node/Fastify/Svelte Factory application inside a thin Tauri 
 | Windows x64 | `x86_64-pc-windows-msvc` | Per-user MSI | DPAPI |
 | Apple Silicon | `aarch64-apple-darwin` | DMG | User Keychain |
 
-Build committed `HEAD` from a native runner with:
+Run the application from a native development host:
 
 ```bash
-bash scripts/package-desktop-sidecar.sh <target> /path/to/new-output
-bash scripts/package-desktop-sidecar.sh --e2e <target> /path/to/e2e-output
+npm run desktop:dev
 ```
 
-The packager fetches the exact-pinned Node archive, builds the shared `dist`, creates an allowlisted runtime tree, checks native SQLite and licenses, and emits the target package plus resource manifests, a SHA-256 sidecar, and build evidence. It never stages plaintext credentials. Run `npm run desktop:package:test` for the cross-platform package contracts.
+Build one target package with:
+
+```bash
+npm run desktop:package -- <target> /path/to/new-output
+```
+
+The packager fetches the exact-pinned Node archive, builds the shared `dist`, installs production dependencies, keeps only the target's native modules, and writes the package plus a SHA-256 file. It accepts the current worktree, so local wrapper changes can be built and exercised without first creating a commit.
 
 The native supervisor owns one guardian and one Node child per data directory. It passes the vault key and per-launch channel token through anonymous pipes and closes the complete process tree when either the native shell or Node exits unexpectedly. The Node sidecar binds an ephemeral IPv4 loopback port; the Tauri window reaches it through a native proxy, while ordinary browsers and direct sidecar requests are rejected.
 
-Verify an installed production package and its corresponding process lifecycle with:
+Exercise the staged product and real packaged Node/SQLite path with:
 
 ```bash
-bash scripts/desktop-package-smoke.sh <target> /path/to/package [prior-package]
+npm run desktop:smoke -- <target>
 ```
 
-The optional prior package must come from the immediately previous verified desktop release. The smoke harness installs or extracts the package and covers exact resources and digest, first and second launch, portal readiness, channel rejection, normal close, forced native exit, unexpected sidecar exit, persistence, fail-closed missing-key behavior, upgrade when a prior package is supplied, cleanup, and uninstall.
+The smoke command verifies private-channel startup, SQLite loading, restart, single-instance rejection and forced process-tree cleanup without adding test hooks to the production app. [`.github/workflows/desktop-ci.yml`](.github/workflows/desktop-ci.yml) runs those checks and builds one package on each native target runner.
 
-`npm run desktop:e2e` runs the separately feature-gated WebdriverIO build. Set `FACTORY_DESKTOP_APP` to the installed application executable. The E2E build grants WebdriverIO only the random loopback origin and keeps those permissions out of production. The Windows, Linux, and macOS jobs in [`.github/workflows/desktop-ci.yml`](.github/workflows/desktop-ci.yml) execute both the native production smoke and installed-app E2E paths.
-
-Tag releases use [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml). The protected `desktop-release` environment must provide:
-
-- Linux: armored GPG private key/passphrase and the pinned public fingerprint in the repository variable `DESKTOP_RELEASE_GPG_FINGERPRINT`;
-- Windows: base64 PFX/password and the pinned certificate thumbprint in `DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT`;
-- macOS: base64 Developer ID P12/password, signing identity, the pinned Team ID in `DESKTOP_RELEASE_APPLE_TEAM_ID`, and App Store Connect notary API key/key ID/issuer.
-
-The workflow signs or notarizes first, runs native smoke against those exact bytes, runs installed-app E2E on its corresponding instrumented package, verifies provenance, and attaches only the validated packages, hashes, signatures, smoke evidence, E2E journey evidence, and process-exit proof to a draft release. Missing signing credentials or failed evidence blocks publication.
+Desktop packages are currently unsigned CI/development artifacts. Signing, notarization, release promotion, upgrade tests and auto-update are intentionally deferred.
 
 ## Verify the Linux image
 

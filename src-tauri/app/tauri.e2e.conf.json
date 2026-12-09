@@ -1,8 +1,0 @@
-{
-  "app": {
-    "withGlobalTauri": true,
-    "security": {
-      "capabilities": ["desktop-e2e"]
-    }
-  }
-}

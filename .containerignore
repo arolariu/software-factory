@@ -443,11 +443,6 @@ scripts/**
 !scripts/build-artifacts.sh
 !scripts/healthcheck.sh
 !scripts/prove-team-runs.sh
-!scripts/desktop-targets.json
-!scripts/package-desktop-sidecar.sh
-!scripts/check-desktop-resources.sh
-!scripts/desktop-resource-manifest.mjs
-!scripts/desktop-package-tests.sh
 **/.env*
 **/*.sqlite*
 **/.npmrc

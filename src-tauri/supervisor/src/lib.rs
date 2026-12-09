@@ -59,13 +59,7 @@ impl Sidecar {
             .current_dir(runtime.stage())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(
-                if std::env::var_os("FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS").is_some() {
-                    Stdio::inherit()
-                } else {
-                    Stdio::null()
-                },
-            )
+            .stderr(Stdio::null())
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
             .env_remove("NODE_TLS_REJECT_UNAUTHORIZED");

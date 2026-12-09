@@ -29,24 +29,22 @@ jobs:
           toolchain: 1.95.0
           components: rustfmt, clippy
       - run: npm install --global npm@12.2.3
-      - run: |
+      - name: Install native dependencies
+        run: |
           sudo apt-get update
           sudo apt-get install --yes \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf
-      - run: node --version && npm --version && rustc --version
       - run: npm ci
       - run: npm exec -- playwright install --with-deps chromium
       - run: npm run check
       - run: npm test -- --run
       - run: npm run coverage
-      - run: npm run desktop:package:test
-      - run: bash scripts/desktop-package-smoke.sh --static-check
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features
-      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
   package:
     name: ${{ matrix.platform }} ${{ matrix.arch }}
@@ -59,17 +57,14 @@ jobs:
             arch: x64
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            extension: AppImage
           - platform: windows
             arch: x64
             runner: windows-2025
             target: x86_64-pc-windows-msvc
-            extension: msi
           - platform: macos
             arch: arm64
             runner: macos-15
             target: aarch64-apple-darwin
-            extension: dmg
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -97,143 +92,40 @@ jobs:
             librsvg2-dev \
             patchelf \
             dbus-x11 \
-            file \
             gnome-keyring \
-            libsecret-tools \
-            lsof \
-            xdotool \
-            xvfb
-      - run: node --version && npm --version && rustc --version
-      - run: npm ci
-      - name: Test native macOS Keychain creation
+            libsecret-tools
+      - name: Test native macOS key store
         if: runner.os == 'macOS'
         run: bash scripts/desktop-test-macos-keyring.sh
-      - name: Build production package
-        run: bash scripts/package-desktop-sidecar.sh "${{ matrix.target }}" "$RUNNER_TEMP/desktop-production"
-      - name: Build installed-app E2E package
-        run: bash scripts/package-desktop-sidecar.sh --e2e "${{ matrix.target }}" "$RUNNER_TEMP/desktop-e2e"
-      - name: Select package artifacts
-        id: packages
+      - name: Build native package
         run: |
-          production=$(find "$RUNNER_TEMP/desktop-production" -maxdepth 1 -type f -name '*.${{ matrix.extension }}' -print -quit)
-          e2e=$(find "$RUNNER_TEMP/desktop-e2e" -maxdepth 1 -type f -name '*.${{ matrix.extension }}' -print -quit)
-          test -n "$production"
-          test -n "$e2e"
-          if command -v cygpath >/dev/null 2>&1; then
-            production=$(cygpath -w "$production")
-            e2e=$(cygpath -w "$e2e")
-          fi
-          printf 'production=%s\n' "$production" >> "$GITHUB_OUTPUT"
-          printf 'e2e=%s\n' "$e2e" >> "$GITHUB_OUTPUT"
-          printf 'FACTORY_DESKTOP_E2E_PACKAGE=%s\n' \
-            "$e2e" >> "$GITHUB_ENV"
-          printf 'FACTORY_DESKTOP_E2E_EVIDENCE=%s\n' \
-            "$RUNNER_TEMP/desktop-e2e.json" \
-            >> "$GITHUB_ENV"
-      - name: Download prior verified package
-        id: prior
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DESKTOP_RELEASE_GPG_FINGERPRINT: ${{ vars.DESKTOP_RELEASE_GPG_FINGERPRINT }}
-          DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ vars.DESKTOP_RELEASE_WINDOWS_CERTIFICATE_THUMBPRINT }}
-          DESKTOP_RELEASE_APPLE_TEAM_ID: ${{ vars.DESKTOP_RELEASE_APPLE_TEAM_ID }}
+          bash scripts/package-desktop-sidecar.sh \
+            "${{ matrix.target }}" \
+            "$RUNNER_TEMP/desktop-package"
+      - name: Test packaged sidecar lifecycle
         run: |
-          prior_dir="$RUNNER_TEMP/desktop-prior"
-          if prior=$(bash scripts/download-desktop-prior.sh \
-            "${{ matrix.target }}" "$prior_dir"); then
-            if command -v cygpath >/dev/null 2>&1; then
-              prior=$(cygpath -w "$prior")
-            fi
-            printf 'path=%s\n' "$prior" >> "$GITHUB_OUTPUT"
-          else
-            status=$?
-            if [[ $status != 3 ]]; then
-              exit "$status"
-            fi
-          fi
-      - name: Run native production smoke
-        env:
-          FACTORY_DESKTOP_SMOKE_EVIDENCE: ${{ runner.temp }}/desktop-smoke.json
-        run: |
-          args=(
-            "${{ matrix.target }}"
-            "${{ steps.packages.outputs.production }}"
-          )
-          if [[ -n '${{ steps.prior.outputs.path }}' ]]; then
-            args+=("${{ steps.prior.outputs.path }}")
-          fi
-          bash scripts/desktop-package-smoke.sh "${args[@]}"
-      - name: Install Windows E2E package
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $install = Join-Path $env:RUNNER_TEMP 'desktop-e2e-install'
-          $process = Start-Process msiexec.exe `
-            -ArgumentList "/i `"${{ steps.packages.outputs.e2e }}`" /qn /norestart INSTALLDIR=`"$install`" WIXUI_EXITDIALOGOPTIONALCHECKBOX=0" `
-            -PassThru -Wait
-          if ($process.ExitCode -ne 0) { throw "MSI install failed: $($process.ExitCode)" }
-          $app = Get-ChildItem -Path $install -Recurse -Filter software-factory.exe -File | Select-Object -First 1
-          if (-not $app) { throw 'Installed E2E executable is missing' }
-          Add-Content $env:GITHUB_ENV "FACTORY_DESKTOP_APP=$($app.FullName)"
-      - name: Prepare Linux E2E package
-        if: runner.os == 'Linux'
-        run: |
-          chmod +x "${{ steps.packages.outputs.e2e }}"
-          printf 'FACTORY_DESKTOP_APP=%s\n' "${{ steps.packages.outputs.e2e }}" >> "$GITHUB_ENV"
-      - name: Prepare macOS E2E package
-        if: runner.os == 'macOS'
-        run: |
-          mount="$RUNNER_TEMP/desktop-e2e-mount"
-          install="$RUNNER_TEMP/desktop-e2e-install"
-          mkdir -p "$mount" "$install"
-          hdiutil attach "${{ steps.packages.outputs.e2e }}" -nobrowse -readonly -mountpoint "$mount" >/dev/null
-          bundle=$(find "$mount" -maxdepth 2 -type d -name '*.app' -print -quit)
-          cp -R "$bundle" "$install/Software Factory.app"
-          hdiutil detach "$mount" -force >/dev/null
-          chmod -R u+w "$install/Software Factory.app"
-          xattr -dr com.apple.quarantine "$install/Software Factory.app" || true
-          codesign --force --deep --sign - "$install/Software Factory.app"
-          printf 'FACTORY_DESKTOP_APP=%s\n' \
-            "$install/Software Factory.app/Contents/MacOS/software-factory" >> "$GITHUB_ENV"
-      - name: Unlock macOS E2E keychain
-        if: runner.os == 'macOS'
-        run: |
-          keychain="$RUNNER_TEMP/desktop-e2e.keychain-db"
-          password=$(openssl rand -hex 32)
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security list-keychains -d user -s "$keychain"
-          security default-keychain -d user -s "$keychain"
-          printf 'FACTORY_DESKTOP_E2E_KEYCHAIN=%s\n' "$keychain" >> "$GITHUB_ENV"
-      - name: Run installed-app E2E
-        run: |
+          export FACTORY_TEST_DESKTOP_STAGE=\
+            "$GITHUB_WORKSPACE/src-tauri/target/desktop-resources"
           if [[ $RUNNER_OS == Linux ]]; then
-            xvfb-run -a dbus-run-session -- bash -c '
+            dbus-run-session -- bash -c '
               eval "$(gnome-keyring-daemon --start --components=secrets)"
-              npm run desktop:e2e
+              exec cargo test \
+                --locked \
+                --manifest-path src-tauri/Cargo.toml \
+                -p factory-desktop-supervisor \
+                -- \
+                --ignored
             '
           else
-            npm run desktop:e2e
+            cargo test \
+              --locked \
+              --manifest-path src-tauri/Cargo.toml \
+              -p factory-desktop-supervisor \
+              -- \
+              --ignored
           fi
-      - name: Uninstall Windows E2E package
-        if: always() && runner.os == 'Windows' && steps.packages.outputs.e2e != ''
-        shell: pwsh
-        run: |
-          Start-Process msiexec.exe `
-            -ArgumentList "/x `"${{ steps.packages.outputs.e2e }}`" /qn /norestart" `
-            -Wait | Out-Null
-      - name: Delete macOS E2E keychain
-        if: always() && runner.os == 'macOS'
-        run: security delete-keychain "$RUNNER_TEMP/desktop-e2e.keychain-db" || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/desktop-production
-            ${{ runner.temp }}/desktop-e2e
-            ${{ runner.temp }}/desktop-smoke.json
-            ${{ runner.temp }}/desktop-e2e.json
+          path: ${{ runner.temp }}/desktop-package
           if-no-files-found: error
-

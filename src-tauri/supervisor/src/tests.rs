@@ -78,7 +78,7 @@ fn node_environment_does_not_inherit_unrelated_credentials() {
         "HOME",
         "APPDATA",
         "DBUS_SESSION_BUS_ADDRESS",
-        "FACTORY_DESKTOP_SMOKE_READY_FILE",
+        "FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS",
     ] {
         assert!(environment_is_allowed(std::ffi::OsStr::new(allowed)));
     }
@@ -87,6 +87,8 @@ fn node_environment_does_not_inherit_unrelated_credentials() {
         "GITHUB_TOKEN",
         "DESKTOP_RELEASE_GPG_PRIVATE_KEY",
         "DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD",
+        "FACTORY_DESKTOP_SMOKE_READY_FILE",
+        "FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS",
         "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
         "AWS_SECRET_ACCESS_KEY",
         "NODE_OPTIONS",

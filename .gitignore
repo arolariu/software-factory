@@ -3,6 +3,8 @@
 /src-tauri/vault-key/target/
 /src-tauri/supervisor/target/
 /src-tauri/target/
+/src-tauri/app/gen/
+/.factory-desktop-package.*/
 /src-byoc/target/
 /src-byoc/proofs/receipts/*.addr.json
 /test-results/

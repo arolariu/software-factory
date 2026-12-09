@@ -9,9 +9,6 @@ publish.workspace = true
 name = "software-factory"
 path = "src/main.rs"
 
-[features]
-desktop-e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
-
 [dependencies]
 bytes.workspace = true
 cookie.workspace = true
@@ -25,8 +22,6 @@ rfd.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-opener.workspace = true
-tauri-plugin-wdio = { workspace = true, optional = true }
-tauri-plugin-wdio-webdriver = { workspace = true, optional = true }
 tokio.workspace = true
 url.workspace = true
 zeroize.workspace = true

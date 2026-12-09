@@ -102,3 +102,10 @@ it('pins_one_exact_runtime_and_bundle_per_supported_target', () => {
     )).toThrow(`Duplicate desktop ${field}`);
   }
 });
+
+it('keeps the desktop packager compatible with the macOS system Bash', () => {
+  const scriptPath = fileURLToPath(new URL('../../../scripts/package-desktop-sidecar.sh', import.meta.url));
+  const script = readFileSync(scriptPath, 'utf8');
+
+  expect(script).not.toContain('mapfile ');
+});

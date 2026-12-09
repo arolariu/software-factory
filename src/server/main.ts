@@ -24,7 +24,7 @@ interface StartupOptions {
   logger?: boolean;
   identity?: IdentityFiles;
   management?: ManagementOptions;
-  desktop?: { channelToken: string; readyFile?: string };
+  desktop?: { channelToken: string };
   cloudTrial?: TrialTarget;
 }
 
@@ -137,7 +137,6 @@ export async function startServer(options: StartupOptions) {
       ...(portal && { portal }),
       ...(management && { management }),
       ...(allowRequest && { allowRequest }),
-      ...(desktop?.readyFile && { desktopReadyFile: desktop.readyFile }),
     });
     const address = await app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port });
     auth?.start();

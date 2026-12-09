@@ -43,9 +43,6 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
         port: 0,
         desktop: {
           channelToken: frame.toString('hex', 0, 32),
-          ...(env['FACTORY_DESKTOP_SMOKE_READY_FILE']
-            ? { readyFile: env['FACTORY_DESKTOP_SMOKE_READY_FILE'] }
-            : {}),
         },
         management: {
           publicOrigin: desktopOrigin,
