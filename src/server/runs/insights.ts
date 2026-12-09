@@ -21,6 +21,9 @@ const modelName = (model: string | null | undefined): string => {
   const name = model?.trim();
   return !name || name.toLowerCase() === 'auto' ? 'Unknown' : name;
 };
+const sessionModel = (session: SessionRecord): string =>
+  session.workMode === 'github_managed' && session.role !== 'planner' && session.modelSource !== 'provider'
+    ? 'Unknown' : modelName(session.model);
 const empty = (): Aggregate => ({ runs: 0, measuredRuns: 0, sessions: 0, credits: null,
   averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 });
 const local = (): Local => ({ sessions: new Set(), unmeasured: new Set(), credits: null, premiumRequests: null });
@@ -68,8 +71,9 @@ function allocations(material: InsightsMaterial, start: number, end: number): Al
     const { session, usage, aggregateUsage, checkpoint } = row;
     if (!inWindow(session)) continue;
     const source = checkpoint?.sourceId ?? session.sessionId;
-    const model = (sourcesBySession.get(session.id)?.size ?? 0) > 1 || (checkpoint && checkpoint.sourceId !== session.sessionId)
-      ? 'Unknown' : modelName(session.model);
+    const model = (sourcesBySession.get(session.id)?.size ?? 0) > 1 ||
+      (checkpoint && checkpoint.sourceId !== session.sessionId)
+      ? 'Unknown' : sessionModel(session);
     const stage = checkpoint
       ? (insightsStages.includes(checkpoint.stage) ? checkpoint.stage : 'unknown')
       : (stages[session.role] ?? 'unknown');
@@ -92,7 +96,7 @@ function allocations(material: InsightsMaterial, start: number, end: number): Al
   }
   for (const session of material.sessions) {
     if (!present.has(session.id) && inWindow(session)) {
-      result.push({ sessionId: session.id, model: modelName(session.model), stage: stages[session.role] ?? 'unknown',
+      result.push({ sessionId: session.id, model: sessionModel(session), stage: stages[session.role] ?? 'unknown',
         credits: null, premiumRequests: null, unmeasured: true });
     }
   }

@@ -102,9 +102,11 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
     ctx.store.updateSession(row.id, {
       sessionId: task.id, sessionUrl, providerState: task.state, observedAt: ctx.now(),
       ...(resolvedModel !== undefined && { model: resolvedModel }),
-      ...(row.role === 'resolver' && resolvedModel !== undefined && { modelSource: 'provider' as const }),
+      ...(providerPicked && resolvedModel !== undefined && { modelSource: 'provider' as const }),
       ...(row.role === 'resolver' && switchedTask && resolvedModel === undefined &&
         { model: ctx.run.merger.model, modelSource: 'configured' as const }),
+      ...(row.role !== 'resolver' && providerPicked && switchedTask && resolvedModel === undefined &&
+        { modelSource: 'configured' as const }),
       ...usagePatch, ...patch,
     });
     if (measured && costEligible) {

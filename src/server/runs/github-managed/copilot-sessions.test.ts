@@ -560,6 +560,7 @@ it('resets a resolver row to the configured merger model when switching to a tas
     role: 'resolver', pieceId: null, subject: 'mention:resolve-conflicts:43:1', model: run.merger.model,
     headSha: (await pull()).headSha,
   });
+
   store.updateSession(resolver.id, { sessionId: oldTaskId, model: 'claude-sonnet-4', modelSource: 'provider' });
   clock.now += 30_000;
   const nextTaskId = ports.copilot.newTask(43, 'in_progress');
@@ -568,4 +569,19 @@ it('resets a resolver row to the configured merger model when switching to a tas
   expect(row(resolver.id)).toMatchObject({
     sessionId: nextTaskId, model: run.merger.model, modelSource: 'configured',
   });
+});
+
+it('clears reviewer model provenance when a new task has no provider model', async () => {
+  const { clock, ctx, ports, store, planned, pull, progress, row } = fixture();
+  const oldTaskId = await planned();
+  const reviewer = reserve(ctx(), {
+    role: 'reviewer', pieceId: 'p1', subject: 'mention:review:p1:1', model: 'auto',
+    headSha: (await pull()).headSha,
+  });
+  store.updateSession(reviewer.id, { sessionId: oldTaskId, model: 'old-model', modelSource: 'provider' });
+  clock.now += 30_000;
+  const nextTaskId = ports.copilot.newTask(43, 'in_progress');
+  ports.state.tasks.find(({ id }) => id === nextTaskId)!.model = null;
+  expect(await progress(reviewer.id)).toEqual({ kind: 'working' });
+  expect(row(reviewer.id)).toMatchObject({ sessionId: nextTaskId, model: 'old-model', modelSource: 'configured' });
 });

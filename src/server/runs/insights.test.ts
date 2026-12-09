@@ -141,6 +141,26 @@ it('does not attribute old task checkpoints or unresolved auto selection to a mo
   } finally { db.close(); }
 });
 
+it('treats provider-selected models without provenance as Unknown', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const run = store.createRun(runInput(1));
+    session(run, 'resolver', { model: 'configured-model' });
+    session(run, 'stale', { model: 'old-model', source: 'new-task' });
+    session(run, 'observed', { model: 'provider-model' });
+    db.prepare("UPDATE run_sessions SET role='resolver',model_source='configured' WHERE id='resolver'").run();
+    db.prepare("UPDATE run_sessions SET role='resolver' WHERE id='stale'").run();
+    db.prepare("UPDATE run_sessions SET role='resolver',model_source='provider' WHERE id='observed'").run();
+    cost(run, 'resolver', { credits: 2, coverage: 2 });
+    cost(run, 'stale', { sourceId: 'new-task', credits: 3, coverage: 3 });
+    cost(run, 'observed', { credits: 4, coverage: 4 });
+    const summary = summarizeInsights(store, scope);
+    expect(summary.models.find(({ model }) => model === 'Unknown')?.credits).toBe(5);
+    expect(summary.models.find(({ model }) => model === 'provider-model')?.credits).toBe(4);
+    expect(summary.totals.credits).toBe(9);
+  } finally { db.close(); }
+});
+
 it('does not pull reused historical coverage across the window boundary', () => {
   const { db, store, session, cost } = fixture();
   try {
