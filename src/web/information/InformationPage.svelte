@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import PageHeader from '../shell/PageHeader.svelte';
   import InformationReport from './InformationReport.svelte';
   import RuntimeSwitchyard from './RuntimeSwitchyard.svelte';
@@ -22,6 +23,12 @@
   function selectSection(section: InformationSectionId): void {
     selectedRecord = defaultRecordForSection(section);
   }
+
+  onMount(() => {
+    const anchor = location.hash.slice(1);
+    if (anchor !== 'runtime-switchyard' && anchor !== 'information-report') return;
+    document.getElementById(anchor)?.scrollIntoView({ block: 'start' });
+  });
 </script>
 
 <div class="information-page">
@@ -54,7 +61,7 @@
 </div>
 
 <style>
-  .information-page { display: grid; gap: var(--space-4); }
+  .information-page { display: grid; gap: var(--space-4); overflow-anchor: none; }
   .thesis {
     display: grid;
     grid-template-columns: minmax(0, 1.2fr) minmax(330px, .8fr);
@@ -65,7 +72,7 @@
   h2 {
     max-inline-size: 720px;
     margin: 0 0 var(--space-2);
-    font-size: clamp(22px, 2.1vw, 29px);
+    font-size: var(--text-figure);
     line-height: 1.08;
     letter-spacing: -.035em;
   }
@@ -114,16 +121,16 @@
     block-size: 29px;
     border: 1px solid color-mix(in srgb, var(--surface) 55%, transparent);
     border-radius: 99px;
-    font-size: 10px;
+    font-size: var(--text-label);
     font-weight: 700;
   }
-  @media (max-width: 1100px) {
+  @media (max-width: 950px) {
     .thesis { grid-template-columns: 1fr; }
     .evidence-chain { border-inline-start: 0; border-block-start: 1px solid color-mix(in srgb, var(--surface) 28%, transparent); }
   }
   @media (max-width: 520px) {
     .thesis-copy { padding: var(--space-4); }
-    h2 { font-size: 22px; }
+    h2 { font-size: var(--text-title); }
     .evidence-chain {
       grid-template-columns: repeat(5, minmax(58px, 1fr));
       overflow-x: auto;

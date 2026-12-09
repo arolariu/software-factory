@@ -6,8 +6,10 @@ import '../portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
+let entryUrl: string;
 
 beforeEach(() => {
+  entryUrl = location.href;
   target = document.createElement('div');
   document.body.append(target);
 });
@@ -18,6 +20,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   await page.viewport(1280, 720);
   target.remove();
+  history.replaceState(null, '', entryUrl);
 });
 
 it('renders the field report from local data without changing product state', async () => {
@@ -98,12 +101,18 @@ it('reflows the report and keeps the wide switchyard in a local scroll region', 
   expect(scroll).not.toBeNull();
 
   await page.viewport(1080, 720);
+  target.style.inlineSize = '836px';
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+  expect(target.querySelector<HTMLElement>('.report-headers')!.getBoundingClientRect().bottom)
+    .toBeLessThan(window.innerHeight - 44);
+  expect(target.querySelector<HTMLElement>('[data-report-panel][data-open="true"]')!.getBoundingClientRect().top)
+    .toBeLessThan(window.innerHeight - 44);
   for (const name of ['The factory', 'The runtimes', 'Production path']) {
     await expect.element(page.getByRole('button', { name })).toBeVisible();
   }
 
   await page.viewport(767, 900);
+  target.style.removeProperty('inline-size');
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
   expect(getComputedStyle(scroll!).overflowX).toBe('auto');
 
@@ -112,4 +121,18 @@ it('reflows the report and keeps the wide switchyard in a local scroll region', 
   expect(scroll!.scrollWidth).toBeGreaterThan(scroll!.clientWidth);
   expect(getComputedStyle(scroll!).overflowX).toBe('auto');
   expect(target.querySelectorAll('input, select, textarea')).toHaveLength(0);
+});
+
+it('honors read-only anchors for the switchyard and evidence report', async () => {
+  history.replaceState(null, '', '/information#information-report');
+  vi.stubGlobal('fetch', vi.fn());
+  let scrolled: Element | null = null;
+  vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+    scrolled = this;
+  });
+
+  app = mount(InformationPage, { target });
+
+  await vi.waitFor(() => expect(scrolled?.id).toBe('information-report'));
+  expect(location.hash).toBe('#information-report');
 });

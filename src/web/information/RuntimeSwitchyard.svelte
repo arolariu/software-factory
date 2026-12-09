@@ -31,7 +31,7 @@
   }
 </script>
 
-<section class="sheet switchyard" aria-label="Software Factory runtime switchyard">
+<section id="runtime-switchyard" class="sheet switchyard" aria-label="Software Factory runtime switchyard">
   <header class="switchyard-header">
     <div>
       <h2>The runtime switchyard</h2>
@@ -51,22 +51,20 @@
       <span class="route-note contract-note">Runtime contract</span>
       <span class="route-note evidence-note">Platform evidence</span>
 
-      {#key selectedRuntime}
-        <svg class="routes" viewBox="0 0 1200 300" preserveAspectRatio="none" aria-hidden="true"
-          data-focused={selectedRuntime !== null}>
-          {#each routeDefinitions as route (route.id)}
-            <path
-              class={`route route-${route.id}`}
-              data-runtime-route={route.id}
-              data-active={selectedRuntime === route.id ? 'true' : 'false'}
-              pathLength="100"
-              d={route.path}
-            >
-              <title>{route.label}</title>
-            </path>
-          {/each}
-        </svg>
-      {/key}
+      <svg class="routes" viewBox="0 0 1200 300" preserveAspectRatio="none" aria-hidden="true"
+        data-focused={selectedRuntime !== null}>
+        {#each routeDefinitions as route (route.id)}
+          <path
+            class={`route route-${route.id}`}
+            data-runtime-route={route.id}
+            data-active={selectedRuntime === route.id ? 'true' : 'false'}
+            pathLength="100"
+            d={route.path}
+          >
+            <title>{route.label}</title>
+          </path>
+        {/each}
+      </svg>
 
       {#each informationMapNodes as node (node.id)}
         <button
@@ -91,6 +89,7 @@
 
 <style>
   .switchyard { overflow: hidden; }
+  .switchyard { scroll-margin-block-start: 0; }
   .switchyard-header {
     display: flex;
     align-items: center;
@@ -132,12 +131,17 @@
     stroke-dasharray: 100;
     stroke-dashoffset: 0;
     transition: opacity 220ms ease-out;
+    animation: sf-route-entry 780ms cubic-bezier(.16, 1, .3, 1) both;
   }
   .route-github { stroke: var(--action); }
   .route-factory { stroke: #7c74d6; }
   .route-byoc { stroke: var(--blue-mark); }
   .routes[data-focused='true'] .route[data-active='false'] { opacity: .13; }
   .route[data-active='true'] { animation: sf-route-trace 780ms cubic-bezier(.16, 1, .3, 1) both; }
+  @keyframes sf-route-entry {
+    from { stroke-dashoffset: 100; }
+    to { stroke-dashoffset: 0; }
+  }
   @keyframes sf-route-trace {
     from { stroke-dashoffset: 100; }
     to { stroke-dashoffset: 0; }
@@ -146,7 +150,7 @@
     position: absolute;
     z-index: 1;
     color: var(--muted);
-    font-size: 10px;
+    font-size: var(--text-label);
     letter-spacing: .035em;
     text-transform: uppercase;
   }
@@ -179,7 +183,7 @@
     border: 2px solid var(--action);
     border-radius: var(--radius);
     background: var(--surface);
-    font-size: 10px;
+    font-size: var(--text-label);
     font-weight: 650;
     text-align: center;
   }
@@ -203,7 +207,7 @@
     background: var(--rail);
     color: var(--action-hover);
     box-shadow: inset 0 0 0 8px var(--selection), 0 0 0 6px var(--surface);
-    font-size: 11px;
+    font-size: var(--text-label);
     font-weight: 750;
     text-align: center;
   }
@@ -220,7 +224,7 @@
     transform: translate(-50%, -50%);
     gap: 5px;
     background: transparent;
-    font-size: 9px;
+    font-size: var(--text-label);
     font-weight: 500;
     text-align: center;
   }
@@ -242,26 +246,29 @@
   .node-stage .node-label { padding: 2px 5px; border-radius: var(--radius); background: var(--surface); color: var(--muted); }
   .map-node:not(.selected):hover {
     transform: translate(-50%, calc(-50% - 2px));
-    box-shadow: 0 6px 14px color-mix(in srgb, var(--ink) 14%, transparent);
   }
   .node-stage:not(.selected):hover .node-mark { background: var(--selection); transform: scale(1.12); }
   .map-node.selected {
     background: var(--selection);
     color: var(--action-hover);
-    box-shadow: 0 5px 14px color-mix(in srgb, var(--action) 18%, transparent);
   }
   .node-destination.selected { background: var(--action-hover); color: var(--surface); }
   .node-stage.selected { background: transparent; box-shadow: none; }
   .node-stage.selected .node-label { background: var(--selection); color: var(--action-hover); }
-  .node-stage.selected .node-mark { background: var(--selection); box-shadow: 0 0 0 3px var(--surface); }
+  .node-stage.selected .node-mark { background: var(--selection); }
+  @media (max-width: 1200px) {
+    .map { block-size: 240px; }
+    .boundary-note { display: none; }
+  }
   @media (max-width: 767.98px) {
     .switchyard-header { align-items: flex-start; }
     .route-legend { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .route, .map-node, .node-stage .node-mark { animation: none; transition: none; }
+    .route { animation: none !important; transition: none; }
+    .map-node, .node-stage .node-mark { animation: none; transition: none; }
     .route { stroke-dashoffset: 0; }
-    .map-node:not(.selected):hover { transform: translate(-50%, -50%); box-shadow: none; }
+    .map-node:not(.selected):hover { transform: translate(-50%, -50%); }
     .node-stage:not(.selected):hover .node-mark { transform: none; }
   }
 </style>

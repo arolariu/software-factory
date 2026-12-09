@@ -136,10 +136,12 @@ it('opens Information as a read-only page with active navigation', async () => {
   expect(location.pathname).toBe('/information');
   expect(current()).toEqual(['Information']);
   expect(document.title).toBe('Information · Software Factory');
+  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
   for (const name of ['GitHub-managed', 'Factory-managed', 'BYOC (Bring-Your-Own-Compute)']) {
-    await expect.element(page.getByRole('heading', { name, exact: true, level: 2 })).toBeVisible();
+    await expect.element(page.getByRole('rowheader', { name, exact: true })).toBeVisible();
   }
-  expect(main()?.querySelectorAll('input, select, textarea, button')).toHaveLength(0);
+  expect(main()?.querySelectorAll('button')).toHaveLength(18);
+  expect(main()?.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
 });
 
 it("follows the workbench's own view links", async () => {
