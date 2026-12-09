@@ -18,6 +18,7 @@ import { githubWatch } from './github-managed/pull.js';
 import { marker, plannerPrompt, plannerRevisionPrompt } from './instructions.js';
 import type { Phase, WorkModeStrategy } from './phase.js';
 import { planning } from './phases/planning.js';
+import { runActions } from './states.js';
 import {
   RunAccessLost, type AgentTask, type EffectKind, type PieceState, type Plan, type RunAccess, type RunRecord, type WorkMode,
 } from './types.js';
@@ -1576,6 +1577,303 @@ it('expires conflict resolution locally before opening provider access', async (
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
   });
+});
+
+function timedOutGithubRun(world: ReturnType<typeof fixture>) {
+  const { db, clock, store, ports, run: factory } = world;
+  store.transition(factory.id, ['planning'], 'stopped');
+  const run = seedRun(db, store, { workMode: 'github_managed' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'merged\n' } });
+  const pull = ports.state.pulls[0]!;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(run.id, ['planning'], 'working');
+  store.startConflictStage(run.id, pull.headSha);
+  const deadlineAt = clock.now + 1;
+  store.updateConflictStage(run.id, {
+    outcome: 'failed', attempts: 1, expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+    problemCode: 'CONFLICT_RESOLUTION_TIMEOUT', deadlineAt,
+  });
+  const attempt = store.addConflictAttempt({
+    runId: run.id, trigger: 'automatic', guidance: null, mergerModel: run.merger.model,
+    expectedBaseSha: 'base-main', expectedHeadSha: pull.headSha,
+  });
+  store.updateConflictAttempt(run.id, attempt.attempt, {
+    state: 'completed', outcome: 'resolved', problemCode: null, problemNote: null,
+  });
+  store.transition(run.id, ['working'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    attentionNote: 'Automatic conflict resolution timed out before the stage completed.',
+  });
+  clock.now = deadlineAt + 1;
+  return { run, pull, attempt };
+}
+
+it('reconciles a timed-out conflict from a clean pull on explicit refresh and enables merge once', async () => {
+  const world = fixture();
+  const { clock, store, effects, engine } = world;
+  const { run, pull, attempt } = timedOutGithubRun(world);
+
+  await engine.refreshRun(run.id);
+
+  expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', attentionCode: null, attentionNote: null });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'resolved', attempts: 1, expectedHeadSha: pull.headSha, problemCode: null, deadlineAt: clock.now - 1,
+  });
+  expect(store.conflictAttempts(run.id)).toHaveLength(1);
+  expect(store.conflictAttempts(run.id)[0]).toMatchObject({
+    attempt: attempt.attempt, state: 'completed', outcome: 'resolved', expectedHeadSha: pull.headSha,
+    problemCode: null, problemNote: null,
+  });
+  expect(runActions({
+    run: store.run(run.id)!, revisions: [], pieces: [],
+  }).merge).toEqual({ available: true });
+  expect(effects.unsettled(run.id)).toEqual([]);
+
+  await engine.refreshRun(run.id);
+
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(store.conflictAttempts(run.id)).toHaveLength(1);
+  await expect(engine.mergeRun('alice', run.id, {
+    requestId: 'merge-reconciled-timeout', method: 'squash', expectedHeadSha: pull.headSha,
+  })).resolves.toEqual({ status: 'merged' });
+  expect(store.run(run.id)?.state).toBe('completed');
+});
+
+it('keeps a timed-out conflict held and aligns a resolved attempt when the pull is still conflicted', async () => {
+  const world = fixture();
+  const { store, engine } = world;
+  const { run, pull } = timedOutGithubRun(world);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+
+  await engine.refreshRun(run.id);
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+    attentionNote: 'The pull request is still conflicted during refresh.',
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED', expectedHeadSha: pull.headSha,
+  });
+  expect(store.conflictAttempts(run.id)[0]).toMatchObject({
+    state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED',
+    problemNote: 'The pull request is still conflicted during refresh.', expectedHeadSha: pull.headSha,
+  });
+  expect(runActions({
+    run: store.run(run.id)!, revisions: [], pieces: [],
+  }).retryConflicts).toEqual({ available: true });
+});
+
+it('leaves an indeterminate timed-out conflict unchanged when its attempt is already failed', async () => {
+  const world = fixture();
+  const { store, engine } = world;
+  const { run, pull, attempt } = timedOutGithubRun(world);
+  Object.assign(pull, { mergeable: null, mergeableState: 'unknown' });
+  store.updateConflictAttempt(run.id, attempt.attempt, {
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    problemNote: 'Automatic conflict resolution timed out before the stage completed.',
+  });
+  const before = {
+    stage: store.conflictStage(run.id),
+    attempt: store.conflictAttempts(run.id)[0],
+  };
+
+  await engine.refreshRun(run.id);
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    attentionNote: 'Automatic conflict resolution timed out before the stage completed.',
+  });
+  expect(store.conflictStage(run.id)).toEqual(before.stage);
+  expect(store.conflictAttempts(run.id)[0]).toEqual(before.attempt);
+});
+
+it('does not approve workflows while reconciling a timed-out conflict', async () => {
+  const world = fixture();
+  const { store, ports, engine } = world;
+  const { run, pull, attempt } = timedOutGithubRun(world);
+  store.updateConflictAttempt(run.id, attempt.attempt, {
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+    problemNote: 'Automatic conflict resolution timed out before the stage completed.',
+  });
+  ports.state.workflowRuns.push({
+    id: 'held-refresh', status: 'completed', conclusion: 'action_required', event: 'push',
+    headSha: pull.headSha, pullNumbers: [pull.number], url: null,
+  });
+  const approve = vi.spyOn(ports.github, 'approveWorkflowRun');
+
+  await engine.refreshRun(run.id);
+
+  expect(approve).not.toHaveBeenCalled();
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  });
+});
+
+it('preserves timed-out conflict evidence when explicit refresh cannot read GitHub', async () => {
+  const world = fixture();
+  const { store, ports, engine } = world;
+  const { run } = timedOutGithubRun(world);
+  const before = {
+    stage: store.conflictStage(run.id),
+    attempt: store.conflictAttempts(run.id)[0],
+  };
+  const readPull = ports.github.pull;
+  let reads = 0;
+  ports.github.pull = async (number) => {
+    if (++reads === 2) throw new ApiFailure('PROVIDER_ERROR');
+    return readPull(number);
+  };
+
+  await expect(engine.refreshRun(run.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  });
+  expect(store.conflictStage(run.id)).toEqual(before.stage);
+  expect(store.conflictAttempts(run.id)[0]).toEqual(before.attempt);
+  expect(store.activity(run.id, 2)[0]?.label).toBe('GitHub status check failed (PROVIDER_ERROR); retrying automatically');
+});
+
+it('preserves timed-out conflict evidence when visual-evidence file reads fail', async () => {
+  const world = fixture();
+  const { store, ports, engine } = world;
+  const { run } = timedOutGithubRun(world);
+  const before = {
+    stage: store.conflictStage(run.id),
+    attempt: store.conflictAttempts(run.id)[0],
+  };
+  const readFiles = ports.github.pullFiles;
+  let reads = 0;
+  ports.github.pullFiles = async (number) => {
+    if (++reads === 2) throw new ApiFailure('PROVIDER_ERROR');
+    return readFiles(number);
+  };
+
+  await expect(engine.refreshRun(run.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  });
+  expect(store.conflictStage(run.id)).toEqual(before.stage);
+  expect(store.conflictAttempts(run.id)[0]).toEqual(before.attempt);
+});
+
+it('does not reconcile timed-out conflict state after Stop wins during refresh', async () => {
+  const world = fixture();
+  const { store, ports, engine } = world;
+  const { run } = timedOutGithubRun(world);
+  const before = {
+    stage: store.conflictStage(run.id),
+    attempt: store.conflictAttempts(run.id)[0],
+  };
+  const readPull = ports.github.pull;
+  let reads = 0;
+  ports.github.pull = async (number) => {
+    const pull = await readPull(number);
+    if (++reads === 2) store.transition(run.id, ['needs_attention'], 'stopping');
+    return pull;
+  };
+
+  await engine.refreshRun(run.id);
+
+  expect(store.run(run.id)?.state).toBe('stopping');
+  expect(store.conflictStage(run.id)).toEqual(before.stage);
+  expect(store.conflictAttempts(run.id)[0]).toEqual(before.attempt);
+});
+
+it.each([
+  ['merged', true, 'completed'],
+  ['closed', false, 'needs_attention'],
+] as const)('observes a pull that became %s while conflict resolution was timed out',
+  async (_label, merged, state) => {
+    const world = fixture();
+    const { store, engine } = world;
+    const { run, pull } = timedOutGithubRun(world);
+    Object.assign(pull, { state: 'closed', merged });
+
+    await engine.refreshRun(run.id);
+
+    expect(store.run(run.id)?.state).toBe(state);
+    expect(store.conflictStage(run.id)?.outcome).toBe(merged ? 'resolved' : 'failed');
+    expect(store.conflictAttempts(run.id)[0]?.outcome).toBe(merged ? 'resolved' : 'failed');
+    if (!merged) expect(store.run(run.id)?.attentionCode).toBe('PULL_CLOSED');
+  });
+
+it('completes when the pull merges during clean conflict reconciliation', async () => {
+  const world = fixture();
+  const { store, ports, engine } = world;
+  const { run, pull } = timedOutGithubRun(world);
+  const readPull = ports.github.pull;
+  let reads = 0;
+  ports.github.pull = async (number) => {
+    const current = await readPull(number);
+    if (++reads === 2) {
+      Object.assign(pull, { state: 'closed', merged: true });
+      return structuredClone(pull);
+    }
+    return current;
+  };
+
+  await engine.refreshRun(run.id);
+
+  expect(store.run(run.id)?.state).toBe('completed');
+  expect(store.conflictStage(run.id)?.outcome).toBe('resolved');
+  expect(store.conflictAttempts(run.id)[0]?.outcome).toBe('resolved');
+});
+
+it('rechecks mergeability after visual validation before enabling merge', async () => {
+  const world = fixture();
+  const { store, ports, engine } = world;
+  const { run } = timedOutGithubRun(world);
+  const readPull = ports.github.pull;
+  let reads = 0;
+  ports.github.pull = async (number) => {
+    const current = await readPull(number);
+    if (++reads === 4) {
+      return { ...current!, mergeable: false, mergeableState: 'dirty' };
+    }
+    return current;
+  };
+
+  await engine.refreshRun(run.id);
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+  });
+  expect(store.conflictStage(run.id)).toMatchObject({
+    outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED',
+  });
+  expect(runActions({
+    run: store.run(run.id)!, revisions: [], pieces: [],
+  }).merge.available).toBe(false);
+});
+
+it('preserves timeout evidence when a settled pull cannot be reread', async () => {
+  const world = fixture();
+  const { store, ports, engine } = world;
+  const { run, pull } = timedOutGithubRun(world);
+  Object.assign(pull, { state: 'closed', merged: false });
+  const before = {
+    stage: store.conflictStage(run.id),
+    attempt: store.conflictAttempts(run.id)[0],
+  };
+  const readPull = ports.github.pull;
+  let reads = 0;
+  ports.github.pull = async (number) => {
+    if (++reads === 2) throw new ApiFailure('PROVIDER_ERROR');
+    return readPull(number);
+  };
+
+  await expect(engine.refreshRun(run.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
+  });
+  expect(store.conflictStage(run.id)).toEqual(before.stage);
+  expect(store.conflictAttempts(run.id)[0]).toEqual(before.attempt);
 });
 
 it('retires the resolver row when conflict resolution expires', async () => {

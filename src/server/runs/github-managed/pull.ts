@@ -13,7 +13,8 @@ const watchedStates: readonly RunState[] = runStates.filter((state) => !isTermin
 // Reads the run's pull request. A merged one completes the run. One closed without merging, or one that GitHub no longer
 // returns, holds the run in needs_attention (PULL_CLOSED), where only Stop is left; a run already held so is left as it is.
 // The run's requests end with its pull request, so its active rows are retired in the same step as the run moves.
-export async function watchPull(ctx: PhaseContext): Promise<Watched> {
+export async function watchPull(ctx: PhaseContext,
+  onSettled?: (pull: PullInfo | null, merged: boolean) => void): Promise<Watched> {
   const { run, store, ports: { github } } = ctx;
   if (run.pull === null) return { status: 'none' };
   const pull = await github.pull(run.pull.number);
@@ -36,7 +37,10 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
       ? store.transition(run.id, watchedStates, 'completed', { attentionCode: null, attentionNote: null })
       : !isPullClosed(store.run(run.id) as RunRecord) &&
         store.transition(run.id, watchedStates, 'needs_attention', { attentionCode: 'PULL_CLOSED', attentionNote: null });
-    if (moved) for (const row of store.sessions(run.id).filter(({ active }) => active)) retire(ctx, row);
+    if (moved) {
+      onSettled?.(pull, pull?.merged === true);
+      for (const row of store.sessions(run.id).filter(({ active }) => active)) retire(ctx, row);
+    }
   });
   return { status: 'settled', merged: pull?.merged === true };
 }

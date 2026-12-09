@@ -47,12 +47,48 @@ function currentAttempt(ctx: PhaseContext) {
   return ctx.store.conflictAttempts(ctx.run.id).findLast(({ state }) => state !== 'completed');
 }
 
+function latestAttempt(ctx: PhaseContext) {
+  return ctx.store.conflictAttempts(ctx.run.id).at(-1);
+}
+
 function concludeAttempt(ctx: PhaseContext, outcome: 'resolved' | 'failed', problemCode: string | null = null,
   problemNote: string | null = null): void {
   const attempt = currentAttempt(ctx);
   if (!attempt) return;
   ctx.store.updateConflictAttempt(ctx.run.id, attempt.attempt, {
     state: 'completed', outcome, problemCode, problemNote,
+  });
+}
+
+function concludeLatestAttempt(ctx: PhaseContext, outcome: 'resolved' | 'failed', pull: PullInfo,
+  problemCode: string | null = null, problemNote: string | null = null): void {
+  const attempt = latestAttempt(ctx);
+  if (!attempt) return;
+  ctx.store.updateConflictAttempt(ctx.run.id, attempt.attempt, {
+    state: 'completed', outcome, expectedHeadSha: pull.headSha, problemCode, problemNote,
+  });
+}
+
+function reconcileFailedAttempt(ctx: PhaseContext, pull: PullInfo, code: string, note: string): void {
+  const stage = stageOf(ctx);
+  const attempt = latestAttempt(ctx);
+  if (attempt?.outcome === 'failed' && attempt.problemCode === code && attempt.problemNote === note &&
+    attempt.expectedHeadSha === pull.headSha && stage.problemCode === code &&
+    ctx.run.attentionCode === code && ctx.run.attentionNote === note) return;
+  ctx.store.atomic(() => {
+    const current = ctx.store.run(ctx.run.id);
+    const currentStage = ctx.store.conflictStage(ctx.run.id);
+    if (current?.state !== 'needs_attention' || current.attentionCode !== codes.timeout ||
+      currentStage?.outcome !== 'failed' || currentStage.problemCode !== codes.timeout) return;
+    concludeLatestAttempt(ctx, 'failed', pull, code, note);
+    ctx.store.updateConflictStage(ctx.run.id, {
+      outcome: 'failed', expectedHeadSha: pull.headSha, problemCode: code, manualRecheck: false,
+    });
+    ctx.store.transition(ctx.run.id, ['needs_attention'], 'needs_attention',
+      { attentionCode: code, attentionNote: note });
+    if (ctx.run.attentionCode !== code || ctx.run.attentionNote !== note) {
+      ctx.store.addActivity(ctx.run.id, 'note', note);
+    }
   });
 }
 
@@ -241,12 +277,15 @@ function hasUncoveredPending(required: readonly { context: string; appId: number
     statuses.some((status) => status.state === 'pending' && !pendingRequired(status.context, undefined, true));
 }
 
-async function checksReady(ctx: PhaseContext, pull: PullInfo): Promise<CheckValidation> {
-  const stage = stageOf(ctx);
+async function checksReady(ctx: PhaseContext, pull: PullInfo, deadlineAt = stageOf(ctx).deadlineAt,
+  observeOnly = false): Promise<CheckValidation> {
   const runs = await ctx.ports.github.workflowRuns(pull.headSha);
   const held = heldRunsFor(runs, pull.headSha);
   const gated = gatedRunsFor(runs, pull.headSha);
-  const approval = await approveHeldRuns(ctx, null, pull, held, gated, () => ctx.now() < stage.deadlineAt);
+  if (observeOnly && (held.length > 0 || gated.length > 0)) {
+    return { state: held.length > 0 ? 'pending' : 'blocked', testMerge: null };
+  }
+  const approval = await approveHeldRuns(ctx, null, pull, held, gated, () => ctx.now() < deadlineAt);
   if (approval.gate !== null) return { state: 'blocked', testMerge: null };
   if (approval.pending) return { state: 'pending', testMerge: null };
   const checkRuns = await ctx.ports.github.checkRuns(pull.headSha);
@@ -382,88 +421,139 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
   return 'settled';
 }
 
-async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: SessionRecord | undefined): Promise<Validation> {
+async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: SessionRecord | undefined,
+  reconciliation = false): Promise<Validation> {
   const { run, store } = ctx;
   const stage = stageOf(ctx);
-  if (ctx.now() >= stage.deadlineAt) {
+  const deadlineAt = reconciliation ? Number.POSITIVE_INFINITY : stage.deadlineAt;
+  const reject = (code: string, note: string, retry = true): Validation => {
+    if (reconciliation) {
+      reconcileFailedAttempt(ctx, pull, code, note);
+      return 'settled';
+    }
+    if (retry) return retryOrFail(ctx, pull, code, note);
+    fail(ctx, pull, code, note);
+    return 'settled';
+  };
+  if (ctx.now() >= deadlineAt) {
     fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
     return 'settled';
   }
   if (!supportedTarget(ctx, pull)) {
-    fail(ctx, pull, codes.targetUnsupported, unsupportedTargetNote(ctx, pull));
-    return 'settled';
+    return reject(codes.targetUnsupported, unsupportedTargetNote(ctx, pull), false);
   }
   for (const expectedHead of resolverHeads(ctx, stage, resolver)) {
     const ancestry = await ctx.ports.github.compareAncestry(expectedHead, pull.headSha);
     if (ancestry !== 'ahead' && ancestry !== 'identical') {
-      return retryOrFail(ctx, pull, codes.base,
-        'The resolved pull request does not preserve the reviewed pull-request heads.');
+      return reject(codes.base, 'The resolved pull request does not preserve the reviewed pull-request heads.');
     }
   }
   if (stage.expectedBaseSha === null) {
-    return retryOrFail(ctx, pull, codes.base, 'The expected default-branch commit is missing for validation.');
+    return reject(codes.base, 'The expected default-branch commit is missing for validation.');
   }
   const ancestry = await ctx.ports.github.compareAncestry(stage.expectedBaseSha as string, pull.headSha);
   if (ancestry !== 'ahead' && ancestry !== 'identical') {
-    return retryOrFail(ctx, pull, codes.base, 'The resolved pull request does not contain the expected default-branch commit.');
+    return reject(codes.base, 'The resolved pull request does not contain the expected default-branch commit.');
   }
-  const checks = await checksReady(ctx, pull);
-  if (ctx.now() >= stage.deadlineAt) {
+  const checks = await checksReady(ctx, pull, deadlineAt, reconciliation);
+  if (ctx.now() >= deadlineAt) {
     fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
     return 'settled';
   }
   if (checks.state === 'pending') return 'pending';
   if (checks.state === 'base_missing') {
-    fail(ctx, pull, codes.base, 'The pull request base branch could not be read while validating required checks.');
-    return 'settled';
+    return reject(codes.base, 'The pull request base branch could not be read while validating required checks.', false);
   }
   if (checks.state === 'blocked') {
-    fail(ctx, pull, codes.checksBlocked, 'Required checks are blocked on an approval. Resolve the approval on GitHub.');
-    return 'settled';
+    return reject(codes.checksBlocked,
+      'Required checks are blocked on an approval. Resolve the approval on GitHub.', false);
   }
   if (checks.state === 'failed') {
-    return retryOrFail(ctx, pull, codes.checks, 'Checks failed after automatic conflict resolution.');
+    return reject(codes.checks, 'Checks failed after automatic conflict resolution.');
   }
-  const markers = await scanMarkers(ctx, pull, stage.deadlineAt);
+  const markers = await scanMarkers(ctx, pull, deadlineAt);
   if (markers === 'expired') {
     fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
     return 'settled';
   }
-  if (ctx.now() >= stage.deadlineAt) {
+  if (ctx.now() >= deadlineAt) {
     fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
     return 'settled';
   }
   if (markers === 'incomplete') {
-    fail(ctx, pull, codes.scan, 'Conflict-marker validation was incomplete. Verify every changed file on GitHub.');
-    return 'settled';
+    return reject(codes.scan,
+      'Conflict-marker validation was incomplete. Verify every changed file on GitHub.', false);
   }
   if (markers === 'present') {
-    return retryOrFail(ctx, pull, codes.markers, 'Conflict resolution left unresolved conflict markers.');
+    return reject(codes.markers, 'Conflict resolution left unresolved conflict markers.');
   }
   if (markers === 'pending') return 'pending';
   const fresh = await ctx.ports.github.pull(pull.number);
-  if (ctx.now() >= stage.deadlineAt) {
+  if (ctx.now() >= deadlineAt) {
     fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
     return 'settled';
   }
   if (!fresh || fresh.headSha !== pull.headSha) return 'pending';
+  if (reconciliation && fresh.state !== 'open') {
+    await watchSettledRefresh(ctx);
+    return 'settled';
+  }
   if (!checkEvidenceCurrent(fresh, checks)) return 'pending';
   if (!supportedTarget(ctx, fresh)) {
-    fail(ctx, fresh, codes.targetUnsupported, unsupportedTargetNote(ctx, fresh));
-    return 'settled';
+    return reject(codes.targetUnsupported, unsupportedTargetNote(ctx, fresh), false);
   }
   const mergeability = classifyMergeability(fresh);
   if (mergeability === 'indeterminate') return 'pending';
   if (mergeability === 'conflicted') {
-    return retryOrFail(ctx, fresh, codes.failed,
-      'The pull request is still conflicted after automatic resolution. Automatic resolution will retry within the limit.');
+    return reject(codes.failed,
+      reconciliation
+        ? 'The pull request is still conflicted during refresh.'
+        : 'The pull request is still conflicted after automatic resolution. Automatic resolution will retry within the limit.');
   }
-  if (!(await visualReady(ctx, fresh))) return 'settled';
+  let validatedPull = fresh;
+  if (reconciliation) {
+    const files = await ctx.ports.github.pullFiles(fresh.number);
+    const problem = await visualEvidenceProblem({
+      ...ctx,
+      ports: {
+        ...ctx.ports,
+        github: {
+          ...ctx.ports.github,
+          pullFiles: async () => files,
+        },
+      },
+    }, fresh);
+    const current = await ctx.ports.github.pull(fresh.number);
+    if (!current || current.headSha !== fresh.headSha) return 'pending';
+    if (current.state !== 'open') {
+      await watchSettledRefresh(ctx);
+      return 'settled';
+    }
+    if (!checkEvidenceCurrent(current, checks)) return 'pending';
+    if (!supportedTarget(ctx, current)) {
+      return reject(codes.targetUnsupported, unsupportedTargetNote(ctx, current), false);
+    }
+    const currentMergeability = classifyMergeability(current);
+    if (currentMergeability === 'indeterminate') return 'pending';
+    if (currentMergeability === 'conflicted') {
+      return reject(codes.failed, 'The pull request is still conflicted during refresh.');
+    }
+    if (problem !== null) {
+      reconcileFailedAttempt(ctx, current, 'VISUAL_EVIDENCE_INVALID', problem);
+      return 'settled';
+    }
+    validatedPull = current;
+  } else if (!(await visualReady(ctx, fresh))) return 'settled';
   store.atomic(() => {
-    concludeAttempt(ctx, 'resolved');
-    recordHead(ctx, fresh);
+    const current = store.run(run.id);
+    const currentStage = store.conflictStage(run.id);
+    if (reconciliation && (current?.state !== 'needs_attention' || current.attentionCode !== codes.timeout ||
+      currentStage?.outcome !== 'failed' || currentStage.problemCode !== codes.timeout)) return;
+    if (reconciliation) concludeLatestAttempt(ctx, 'resolved', validatedPull);
+    else concludeAttempt(ctx, 'resolved');
+    recordHead(ctx, validatedPull);
     store.updateConflictStage(run.id, {
-      outcome: 'resolved', expectedHeadSha: fresh.headSha,
+      outcome: 'resolved', expectedHeadSha: validatedPull.headSha,
       testMergeBaseSha: checks.testMerge?.baseSha ?? null, testMergeSha: checks.testMerge?.sha ?? null,
       problemCode: null, manualRecheck: false,
     });
@@ -472,6 +562,51 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
     store.addActivity(run.id, 'note', 'Merge conflicts resolved and validated');
   });
   return 'settled';
+}
+
+async function watchSettledRefresh(ctx: PhaseContext): Promise<void> {
+  const { store, run } = ctx;
+  await watchPull(ctx, (settledPull, merged) => {
+    const currentStage = store.conflictStage(run.id);
+    if (currentStage?.outcome !== 'failed' || currentStage.problemCode !== codes.timeout) return;
+    const attempt = latestAttempt(ctx);
+    if (attempt) {
+      store.updateConflictAttempt(run.id, attempt.attempt, {
+        state: 'completed', outcome: merged ? 'resolved' : 'failed',
+        ...(settledPull && { expectedHeadSha: settledPull.headSha }),
+        problemCode: merged ? null : 'PULL_CLOSED',
+        problemNote: merged ? null : 'The pull request is no longer open.',
+      });
+    }
+    store.updateConflictStage(run.id, {
+      outcome: merged ? 'resolved' : 'failed',
+      ...(settledPull && { expectedHeadSha: settledPull.headSha }),
+      problemCode: merged ? null : 'PULL_CLOSED', manualRecheck: false,
+    });
+  });
+}
+
+export async function reconcileConflictTimeout(ctx: PhaseContext): Promise<boolean> {
+  const { run, store } = ctx;
+  const stage = store.conflictStage(run.id);
+  if (run.workMode !== 'github_managed' || run.state !== 'needs_attention' ||
+    run.attentionCode !== codes.timeout || stage?.outcome !== 'failed' ||
+    stage.problemCode !== codes.timeout || !run.pull) return false;
+
+  const pull = await ctx.ports.github.pull(run.pull.number);
+  if (!pull || pull.state !== 'open') {
+    await watchSettledRefresh(ctx);
+    return true;
+  }
+  const mergeability = classifyMergeability(pull);
+  if (mergeability === 'indeterminate') return true;
+  if (mergeability === 'conflicted') {
+    reconcileFailedAttempt(ctx, pull, codes.failed, 'The pull request is still conflicted during refresh.');
+    return true;
+  }
+
+  await validateResolved(ctx, pull, undefined, true);
+  return true;
 }
 
 async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: string): Promise<void> {

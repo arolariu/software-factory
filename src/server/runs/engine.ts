@@ -6,7 +6,7 @@ import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
 import { githubPieces, isApiFixSubject } from './github-managed/pieces.js';
-import { githubConflicts } from './github-managed/conflicts.js';
+import { githubConflicts, reconcileConflictTimeout } from './github-managed/conflicts.js';
 import { holdVisualEvidence, visualEvidenceAttention, visualEvidenceProblem } from './pull-checks.js';
 import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
@@ -438,11 +438,12 @@ export function createRunEngine(deps: {
     }
   }
 
-  async function dispatch(ctx: PhaseContext) {
+  async function dispatch(ctx: PhaseContext, reconcileRefresh = false) {
     const { run, ports } = ctx;
     if (run.state === 'stopping') return stop(ctx);
     if (visualWaiting(run) && !(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
     if (visualWaiting(run)) return recoverVisual(ctx);
+    if (reconcileRefresh && await reconcileConflictTimeout(ctx)) return;
     const phase = run.workMode === 'github_managed'
       ? (parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state])
       : (parked(run) ? work : plannerWaiting(run) ? phases.planning : phaseFor[run.state]);
@@ -516,7 +517,8 @@ export function createRunEngine(deps: {
     return true;
   }
 
-  async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
+  async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false,
+    reconcileRefresh = false) {
     if (expireConflict(due.id)) return;
     schedule(due.id, now() + cadence(due));
     try {
@@ -527,7 +529,7 @@ export function createRunEngine(deps: {
       if (expireConflict(due.id)) return;
       // The run as it is now: a stop may have landed while the tick awaited the provider.
       const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
-      if (opened.settled || await settled(current())) await dispatch(current());
+      if (opened.settled || await settled(current())) await dispatch(current(), reconcileRefresh);
     } catch (error) {
       recover(due.id, error, signal);
       if (propagateErrors && !(error instanceof RunStopping) && !signal?.aborted) {
@@ -737,7 +739,7 @@ export function createRunEngine(deps: {
         const run = store.run(runId);
         if (!run || isTerminal(run.state)) return;
         store.schedule(runId, now());
-        await advanceOne(store.run(runId) as RunRecord, signal, true);
+        await advanceOne(store.run(runId) as RunRecord, signal, true, true);
       });
     },
     mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
