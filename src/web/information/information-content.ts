@@ -194,6 +194,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
       { label: 'Compute', value: 'GitHub-hosted compute.' },
       { label: 'Best fit', value: 'GitHub work the cloud agent can own end to end.' },
       { label: 'Session model', value: 'A cloud-agent workflow on one draft pull request.' },
+      { label: 'Session creation', value: 'Uses @copilot and the GitHub API to schedule Copilot agentic sessions.' },
       { label: 'Output', value: 'One pull request per run.' },
     ],
     evidence: [
@@ -215,6 +216,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
       { label: 'Compute', value: 'The Software Factory host.' },
       { label: 'Best fit', value: 'Small repository changes and all work-item drafting.' },
       { label: 'Session model', value: 'One local Copilot session with file tools.' },
+      { label: 'Session creation', value: 'Creates Copilot agentic sessions with the Copilot SDK on that host platform.' },
       { label: 'Output', value: 'One pull request per run.' },
     ],
     evidence: [
@@ -236,6 +238,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
       { label: 'Compute', value: 'A paired owner runner and its container engine.' },
       { label: 'Best fit', value: 'Larger or multi-part work and Azure DevOps.' },
       { label: 'Session model', value: 'Planner, implementers and reviewer.' },
+      { label: 'Session creation', value: 'An installable Rust-based worker creates, hosts, maintains, and orchestrates Copilot sessions.' },
       { label: 'Output', value: 'One draft pull request per approved piece.' },
     ],
     evidence: [
