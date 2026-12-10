@@ -2900,5 +2900,45 @@ it('runs pre-write ownership guard before runNext, refreshRun, and mergeRun muta
   }, controller.signal)).rejects.toThrow('cancelled');
   expect(openRepository).not.toHaveBeenCalled();
   expect(abortPull.merged).toBe(false);
+
+  // 8. Final Review Fix #7: pre-write ownership guard runs BEFORE expireConflict so a stepped-down run
+  //    never mutates local conflict state or bumps snapshot_version.
+  store.transition(failOpenRun.id, ['planning'], 'stopped');
+  store.transition(abortTarget.id, ['ready_for_review'], 'stopped');
+  const expiringRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 46, workItemKey: '46' });
+  store.transition(expiringRun.id, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(expiringRun.id, 'head-expiring');
+  const expiredDeadline = clock.now + 1_000;
+  store.updateConflictStage(expiringRun.id, { deadlineAt: expiredDeadline });
+  store.schedule(expiringRun.id, expiredDeadline);
+  clock.now = expiredDeadline;
+  const versionBefore = store.run(expiringRun.id)!.snapshotVersion;
+
+  open.mockClear();
+  onRunChanged.mockClear();
+  verifyOwnershipBeforeWrite.mockClear();
+  verifyOwnershipBeforeWrite.mockImplementationOnce(async (run) => {
+    db.prepare("UPDATE runs SET sync_mode = 'mirrored', ownership_epoch = 2 WHERE id = ?").run(run.id);
+    return 'stepped_down';
+  });
+
+  await engine.runNext();
+
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: expiringRun.id }),
+    undefined,
+  );
+  expect(open).not.toHaveBeenCalled();
+  expect(onRunChanged).not.toHaveBeenCalled();
+  expect(store.run(expiringRun.id)).toMatchObject({
+    syncMode: 'mirrored',
+    state: 'resolving_conflicts',
+    attentionCode: null,
+    snapshotVersion: versionBefore,
+  });
+  expect(store.conflictStage(expiringRun.id)).toMatchObject({
+    outcome: 'running',
+    problemCode: null,
+  });
 });
 

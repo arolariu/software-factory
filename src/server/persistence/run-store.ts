@@ -835,11 +835,14 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     let nextAttentionCode: string | null = current.attentionCode;
     let nextAttentionNote: string | null = current.attentionNote;
 
+    if (current.workMode === 'factory_managed') {
+      deactivateFactoryManagedSessions.run(at, runId);
+    }
+
     if (patch.intent === 'stop') {
       nextState = 'stopping';
       nextResumeState = null;
     } else if (patch.factoryManagedTransfer) {
-      deactivateFactoryManagedSessions.run(at, runId);
       nextState = 'needs_attention';
       nextAttentionCode = 'LOCAL_SESSION_TRANSFERRED';
       nextAttentionNote = null;

@@ -620,16 +620,17 @@ export function createRunEngine(deps: {
     const before = deps.onRunChanged ? captureFingerprint(due.id) : null;
     let steppedDown = false;
     try {
-      if (expireConflict(due.id)) return;
-      schedule(due.id, now() + cadence(due));
       try {
-        const opened = await open(due, signal);
-        if (!opened) return;
-        if ((await ensureOwnedBeforeWrite(store.run(due.id) ?? due, signal)) === 'stepped_down') {
+        if ((await ensureOwnedBeforeWrite(due, signal)) === 'stepped_down') {
           steppedDown = true;
           return;
         }
-        if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
+        if (expireConflict(due.id)) return;
+        const active = store.run(due.id) as RunRecord;
+        schedule(due.id, now() + cadence(active));
+        const opened = await open(active, signal);
+        if (!opened) return;
+        if (active.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
         if (!offer(due.id)) return;
         if (expireConflict(due.id)) return;
         // The run as it is now: a stop may have landed while the tick awaited the provider.

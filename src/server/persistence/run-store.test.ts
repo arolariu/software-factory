@@ -1306,6 +1306,27 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
   });
   expect(store.sessions('takeover-fm').every((s) => !s.active)).toBe(true);
 
+  // 3b. intent='stop' on a factory_managed run ALSO deactivates active local-SDK sessions while transitioning to 'stopping'
+  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-fm-stop', {
+    workItemKey: '64', workMode: 'factory_managed', state: 'working', ownershipEpoch: 1, snapshotVersion: 2,
+  }))).toBe('inserted');
+  expect(store.sessions('takeover-fm-stop').some((s) => s.active)).toBe(true);
+  clock.now = 7_500;
+  const stoppedFm = store.claimTakeover('takeover-fm-stop', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 3,
+    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('7'),
+    intent: 'stop',
+  });
+  expect(stoppedFm).toMatchObject({
+    id: 'takeover-fm-stop',
+    syncMode: 'owned',
+    state: 'stopping',
+    attentionCode: null,
+    resumeState: null,
+    ownershipEpoch: 2,
+  });
+  expect(store.sessions('takeover-fm-stop').every((s) => !s.active)).toBe(true);
+
   // 4. factoryManagedTransfer preserves prior resumeState when run was already blocked (needs_auth) and clears stale attentionNote
   const blockedBundle = makeHydratedBundle('takeover-fm-blocked', {
     workItemKey: '62', workMode: 'factory_managed', ownershipEpoch: 1, snapshotVersion: 2, includeChildren: false,

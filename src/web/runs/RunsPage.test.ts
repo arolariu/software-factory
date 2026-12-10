@@ -294,6 +294,64 @@ it('renders Active on <deviceName> badge and disables bulk selection for active 
   await expect.element(page.getByRole('checkbox', { name: 'Select run #102' })).toBeDisabled();
 });
 
+it('prunes selectedIds when a selected run becomes mirrored or terminal on reload', async () => {
+  const twoOwned: RunsOverview = {
+    ...overview,
+    runs: [
+      overview.runs[0]!,
+      {
+        ...overview.runs[0]!,
+        runId: 'run-3',
+        workItemKey: '99',
+        title: 'Second active run',
+      },
+    ],
+  };
+  const afterRefresh: RunsOverview = {
+    ...overview,
+    runs: [
+      {
+        ...overview.runs[0]!,
+        ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+      },
+      {
+        ...overview.runs[0]!,
+        runId: 'run-3',
+        workItemKey: '99',
+        title: 'Second active run',
+        state: 'stopped',
+        stage: 'done',
+        pendingItems: [],
+      },
+    ],
+  };
+  let refreshed = false;
+  const stops: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/stop') && init?.method === 'POST') {
+      stops.push(url);
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(refreshed ? afterRefresh : twoOwned);
+  }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+
+  await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Select run #42' }).click();
+  await page.getByRole('checkbox', { name: 'Select run #99' }).click();
+  await page.getByRole('button', { name: 'Stop runs' }).click();
+  await expect.element(page.getByRole('button', { name: 'Confirm stop (2)' })).toBeVisible();
+
+  refreshed = true;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('checkbox', { name: 'Select run #42' })).toBeDisabled();
+  expect(target.querySelector('tr.selected-row')).toBeNull();
+  expect(stops).toEqual([]);
+});
+
 it('shows signed-out panel on 401 and retry panel on load error', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
   instance = mount(RunsPage, { target, context: shellContext({}) });

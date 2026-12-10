@@ -3299,6 +3299,7 @@ it('displays a Created in Factory badge and filters issues created in Software F
 
 it('displays a duplicate-run collision banner offering Stop local run and Stop remote run', async () => {
   const posts: { url: string; body: unknown }[] = [];
+  let issueListLoads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
@@ -3309,6 +3310,7 @@ it('displays a duplicate-run collision banner offering Stop local run and Stop r
       });
     }
     if (url.includes('/issues?')) {
+      issueListLoads += 1;
       return Response.json({
         freshness: 'current',
         fetchedAt: '2026-12-10T10:00:00.000Z',
@@ -3372,7 +3374,10 @@ it('displays a duplicate-run collision banner offering Stop local run and Stop r
 
   await page.getByRole('button', { name: 'Stop remote run' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-remote-1/takeover' && (p.body as { intent?: string }).intent === 'stop')).toBe(true));
+  await vi.waitFor(() => expect(issueListLoads).toBeGreaterThanOrEqual(2));
 
+  const loadsBeforeLocalStop = issueListLoads;
   await page.getByRole('button', { name: 'Stop local run' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-local-2/stop')).toBe(true));
+  await vi.waitFor(() => expect(issueListLoads).toBeGreaterThan(loadsBeforeLocalStop));
 });

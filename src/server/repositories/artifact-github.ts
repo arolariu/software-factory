@@ -42,6 +42,7 @@ export interface ArtifactGitHubOptions {
   effects: ArtifactEffectStore;
   resolve(requester: Requester, connectionId: string): Promise<{ connection: RepositoryAccess; token: string }>;
   resolveOwnerAlias(requester: Requester): Promise<{ ownerAlias: string }>;
+  onFastForwardCommitted?: (requester: Requester, connectionId: string, headSha: string) => void;
   fetcher?: typeof fetch;
   now?: () => number;
 }
@@ -321,6 +322,7 @@ export function createArtifactGitHubService({
   effects,
   resolve,
   resolveOwnerAlias,
+  onFastForwardCommitted,
   fetcher = fetch,
   now = Date.now,
 }: ArtifactGitHubOptions): ArtifactGitHubService {
@@ -848,9 +850,17 @@ export function createArtifactGitHubService({
     commitSha: string,
     expected: { ownerAlias: string; repositoryId: string },
   ): Promise<{ blobSha: string; digest: string; manifest: ArtifactManifest } | null> {
-    const entry = await api.pathBlob(ARTIFACT_MANIFEST_PATH, commitSha);
-    if (!entry || entry.kind !== 'file') return null;
-    const data = object(await api.request(`/git/blobs/${entry.sha}`));
+    let entry: { kind: 'file'; sha: string } | { kind: 'other' } | null;
+    let data: Record<string, unknown>;
+    try {
+      entry = await api.pathBlob(ARTIFACT_MANIFEST_PATH, commitSha);
+      if (!entry || entry.kind !== 'file') return null;
+      data = object(await api.request(`/git/blobs/${entry.sha}`));
+    } catch (error) {
+      if (error instanceof ResponseTooLargeError) return null;
+      if (error instanceof ProviderFailure && error.status === 404) return null;
+      throw error;
+    }
     const bytes = decodeVerifiedBlob(data, entry.sha, MANIFEST_MAX_BYTES);
     if (!bytes) return null;
     const parsed = parseArtifactManifest(bytes.toString('utf8'), {
@@ -930,7 +940,7 @@ export function createArtifactGitHubService({
       || diff.totalCommits < 1
       || diff.totalCommits > MAX_COMPARE_COMMITS
       || diff.files.length < 1
-      || diff.files.length > MAX_COMPARE_FILES
+      || diff.files.length >= MAX_COMPARE_FILES
     ) {
       return { kind: 'drifted', etag };
     }
@@ -1952,8 +1962,11 @@ export function createArtifactGitHubService({
       }
       const contentDigest = digest(input.bytes);
       const expectedBlobSha = gitBlob(input.bytes);
+      let fastForwardedHeadSha: string | null = null;
+      let committedHeadSha: string | null = null;
 
-      return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
+      try {
+        return await withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
         const existingSelf = effects.findByKey(
           requester.id,
           connectionId,
@@ -2098,6 +2111,7 @@ export function createArtifactGitHubService({
                     etag: ff.etag,
                     manifestVersion: ff.manifestVersion,
                   });
+                  fastForwardedHeadSha = remote.sha;
                   currentBaseSha = remote.sha;
                   if (input.namespace === 'attachments') {
                     const existing = await api.pathBlob(effect.repositoryPath, currentBaseSha);
@@ -2136,6 +2150,7 @@ export function createArtifactGitHubService({
               commitSha,
               etag: refCheck && refCheck !== 'not_modified' ? normalizeEtag(refCheck.etag) : null,
             })!;
+            committedHeadSha = commitSha;
 
             return { effect: confirmed, branch: updatedBranch, connection };
           }
@@ -2184,7 +2199,12 @@ export function createArtifactGitHubService({
           effects.uncertain(effect.id, evidence(null, branchName, 'provider_unavailable'));
           throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
         }
-      });
+        });
+      } finally {
+        if (fastForwardedHeadSha !== null) {
+          onFastForwardCommitted?.(requester, connectionId, committedHeadSha ?? fastForwardedHeadSha);
+        }
+      }
     },
 
     async putMetadataBatch(requester, connectionId, input) {
@@ -2510,6 +2530,7 @@ export function createArtifactGitHubService({
         const api = client(connection, token, requester, connectionId, responseLimit(MANIFEST_MAX_BYTES));
         let commits: unknown[] | null;
         try {
+          await api.verifyRepository();
           commits = await api.listFileCommits(record.branchName, repositoryPath);
         } catch {
           return { verified: false, reason: 'provider_error', commitSha: null, authorLogin: null };
@@ -2524,11 +2545,17 @@ export function createArtifactGitHubService({
         const authorLogin = typeof author['login'] === 'string' && author['login'].length > 0
           ? author['login']
           : null;
+        const committer = object(latest['committer']);
+        const committerId = committer['id'] !== undefined && committer['id'] !== null ? String(committer['id']) : null;
+        const committerLogin = typeof committer['login'] === 'string' && committer['login'].length > 0
+          ? committer['login']
+          : null;
         const verification = object(object(latest['commit'])['verification']);
         if (verification['verified'] !== true) {
           return { verified: false, reason: 'unsigned_commit', commitSha, authorLogin };
         }
-        if (authorId !== ownerGithubId) {
+        const committerMatches = committerId === ownerGithubId || committerLogin === 'web-flow';
+        if (authorId !== ownerGithubId || !committerMatches) {
           return { verified: false, reason: 'different_author', commitSha, authorLogin };
         }
         return { verified: true, reason: 'verified_owner', commitSha, authorLogin };

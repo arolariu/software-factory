@@ -111,9 +111,11 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   open locally if the branch is unavailable or drifted). Clicking **Take over
   on this device** calls `GET /api/runs/:id/takeover-preview`, which lazily
   inspects the latest commit touching `runs/<run-id>.json`
-  (`GET /repos/{owner}/{repo}/commits?path=runs/<run-id>.json&per_page=1`),
-  verifying `commit.verification.verified === true` and
-  `String(author.id) === ownerGithubId`, warns on unsigned commits, foreign
+  (`GET /repos/{owner}/{repo}/commits?sha=<branch>&path=runs/<run-id>.json&per_page=1`)
+  after verifying the target repository identity, verifying
+  `commit.verification.verified === true`, `String(author.id) === ownerGithubId`,
+  and that `committer` matches either `String(committer.id) === ownerGithubId`
+  or GitHub's signing identity (`committer.login === 'web-flow'`), warns on unsigned commits, foreign
   authors or a live-device heartbeat (< 5 min), and displays all pending
   instructions/feedback with an explicit option to clear them before the owner
   confirms `POST /api/runs/:id/takeover`.

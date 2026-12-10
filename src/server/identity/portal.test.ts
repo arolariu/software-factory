@@ -3368,6 +3368,7 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
         return Response.json([{
           sha: headSha,
           author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
           commit: { verification: { verified: commitVerified, reason: commitVerified ? 'valid' : 'unsigned' } },
         }]);
       }
@@ -3738,6 +3739,224 @@ it('handles GraphQL 422 onFastForward conflict without deadlocking and rejects T
       ownerDeviceId: 'device-remote-d',
       ownerDeviceName: 'Concurrent-Device',
     });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('hydrates intervening remote run takeovers after putArtifact fast-forwards so ETag checks never miss step-downs', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, transport, data, principal: requester } = world;
+    const runStore = createRunStore(data);
+    const ownedRunId = world.seed(71);
+    expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
+
+    const image = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const nowIso = new Date().toISOString();
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: nowIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+    const remoteTakeoverBytes = Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId: ownedRunId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-laptop',
+        deviceName: 'Remote-Laptop',
+        epoch: 2,
+        claimedAt: nowIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 3,
+      updatedAt: nowIso,
+      createdAt: nowIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: '71',
+        parentIssueNumber: 71,
+        title: 'Taken over while uploading screenshot',
+        issueUrl: 'https://github.com/me/disposable/issues/71',
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'working',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: null,
+      },
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      reviewRounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+    }), 'utf8');
+    const remoteTakeoverBlobSha = gitBlobSha(remoteTakeoverBytes);
+
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+    const head3 = '3'.repeat(40);
+    const tree1 = 'a'.repeat(40);
+    const tree2 = 'b'.repeat(40);
+    const tree3 = 'c'.repeat(40);
+    let remoteHead = head1;
+    let remoteEtag = '"etag-1"';
+    let updateRefsCalls = 0;
+    let uploadedPath = '';
+    let uploadedBlobSha = '';
+
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [remoteTakeoverBlobSha, remoteTakeoverBytes],
+    ]);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, node_id: 'R_kgDO91', private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: remoteHead } }, { headers: { etag: remoteEtag } });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/contents/') && method === 'GET') {
+        const relPath = decodeURIComponent(url.pathname.slice('/repos/me/disposable/contents/'.length));
+        const ref = url.searchParams.get('ref');
+        if (relPath === 'manifest.json') return Response.json({ type: 'file', sha: manifestBlobSha });
+        if (relPath === uploadedPath && ref === head3) return Response.json({ type: 'file', sha: uploadedBlobSha });
+        return new Response('', { status: 404 });
+      }
+      if (url.pathname === '/repos/me/disposable/git/blobs' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { content: string };
+        const buf = Buffer.from(body.content, 'base64');
+        const sha = gitBlobSha(buf);
+        blobs.set(sha, buf);
+        uploadedBlobSha = sha;
+        return Response.json({ sha }, { status: 201 });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/') && method === 'GET') {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/repos/me/disposable/git/trees' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { tree: Array<{ path: string }> };
+        uploadedPath = body.tree[0]!.path;
+        return Response.json({ sha: tree3 }, { status: 201 });
+      }
+      if (url.pathname === '/repos/me/disposable/git/commits' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { parents: string[] };
+        const commitSha = body.parents[0] === head2 ? head3 : '4'.repeat(40);
+        return Response.json({ sha: commitSha }, { status: 201 });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        updateRefsCalls += 1;
+        if (updateRefsCalls === 1) {
+          // Intervening remote device took over ownedRunId at head2!
+          remoteHead = head2;
+          remoteEtag = '"etag-2"';
+          return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'beforeOid mismatch' }] });
+        }
+        remoteHead = head3;
+        remoteEtag = '"etag-3"';
+        return Response.json({ data: { updateRefs: { clientMutationId: null } } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${head2}` && method === 'GET') {
+        return Response.json({ sha: head2, tree: { sha: tree2 }, parents: [{ sha: head1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${tree2}` && method === 'GET') {
+        return Response.json({
+          sha: tree2,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha },
+            { path: 'runs', type: 'tree', sha: 'd'.repeat(40) },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${head1}...${head2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead',
+          base_commit: { sha: head1 },
+          total_commits: 1,
+          commits: [{ sha: head2, parents: [{ sha: head1 }] }],
+          files: [{ filename: `runs/${ownedRunId}.json`, status: 'added', sha: remoteTakeoverBlobSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${head3}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: tree3,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: `runs/${ownedRunId}.json`, type: 'blob', sha: remoteTakeoverBlobSha, size: remoteTakeoverBytes.length },
+            { path: uploadedPath, type: 'blob', sha: uploadedBlobSha, size: image.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${tree1}` && method === 'GET') {
+        return Response.json({ sha: tree1, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const upload = await server.inject({
+      method: 'POST',
+      url: `/api/connections/${connection.id}/attachments`,
+      headers,
+      payload: {
+        requestId: 'req-ff-stepdown',
+        batchId: 'batch-ff-stepdown',
+        displayName: 'shot.png',
+        mimeType: 'image/png',
+        contentBase64: image.toString('base64'),
+      },
+    });
+    expect(upload.statusCode).toBe(201);
+    expect(updateRefsCalls).toBe(2);
+
+    // Background hydration triggered after putArtifact released its lock MUST step ownedRunId down to mirrored!
+    await vi.waitFor(() => {
+      expect(runStore.run(ownedRunId)).toMatchObject({
+        syncMode: 'mirrored',
+        ownershipEpoch: 2,
+        ownerDeviceId: 'device-remote-laptop',
+        ownerDeviceName: 'Remote-Laptop',
+      });
+    }, { timeout: 3000 });
   } finally {
     await world.close();
   }

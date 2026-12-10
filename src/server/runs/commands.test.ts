@@ -930,7 +930,7 @@ it('executes takeover with CAS commit, idempotent replay, stale epoch check, cle
       }],
       sessions: [{
         id: `${id}-sess`, runId: id, pieceId: 'p1', role: 'implementer', workMode,
-        model: 'gpt-5', reasoningEffort: null, sessionId: 'local-sdk-1', sessionUrl: null, headSha: null,
+        model: 'gpt-5', reasoningEffort: null, sessionId: `local-sdk-${id}`, sessionUrl: null, headSha: null,
         pendingTurnId: null, providerState: 'in_progress', observedAt: clock.now, readMarker: null, turnEndedAt: null, active: true,
         usageSource: null, usage: null, createdAt: clock.now, updatedAt: clock.now,
       }],
@@ -1069,6 +1069,26 @@ it('executes takeover with CAS commit, idempotent replay, stale epoch check, cle
   expect(store.run(mirroredId)).toMatchObject({
     syncMode: 'owned', state: 'needs_attention',
   });
+
+  // Final Review Fix #5: intent: 'stop' on a factory_managed mirrored run deactivates active local-SDK sessions
+  // in both the committed snapshot and local SQLite while transitioning to 'stopping' (NOT LOCAL_SESSION_TRANSFERRED).
+  const fmStopId = 'run-fm-remote-stop';
+  hydrateMirroredRun(fmStopId, 'factory_managed', 1);
+  snapshots.set(fmStopId, makeSnapshot({ runId: fmStopId, epoch: 1, workMode: 'factory_managed' }));
+  await commands.takeover(alice, fmStopId, {
+    requestId: 'req-fm-stop', expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'stop',
+  });
+  expect(commits).toHaveLength(3);
+  expect(commits[2]!.snapshot).toMatchObject({
+    runId: fmStopId,
+    ownership: { deviceId: 'device-local', deviceName: 'Home-PC', epoch: 2 },
+    status: { state: 'stopping', resumeState: null, attentionCode: null },
+  });
+  expect(commits[2]!.snapshot.sessions.every((s) => !s.active)).toBe(true);
+  expect(store.run(fmStopId)).toMatchObject({
+    syncMode: 'owned', state: 'stopping', resumeState: null, attentionCode: null, ownershipEpoch: 2,
+  });
+  expect(store.sessions(fmStopId).every((s) => !s.active)).toBe(true);
 });
 
 it('rechecks from validated stage evidence when the stored pull head is malformed', () => {

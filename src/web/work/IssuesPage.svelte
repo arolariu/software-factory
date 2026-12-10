@@ -356,6 +356,7 @@
         collisionNotice = 'Stopping remote run.';
       }
       loadOverviewRuns(loader.signal);
+      void loader.load();
       shell.refreshSummary?.();
     } catch (error) {
       const code = problemCode(error);

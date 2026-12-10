@@ -42,6 +42,23 @@
     { pollMs: 30_000 },
   );
 
+  function pruneSelection(overview: RunsOverview | null) {
+    if (!overview || selectedIds.size === 0) return;
+    const selectable = new Set(
+      overview.runs
+        .filter((run) => !isRunTerminal(run.state) && !isMirroredRun(run.ownership, run.state))
+        .map((run) => run.runId),
+    );
+    for (const id of [...selectedIds]) {
+      if (!selectable.has(id)) selectedIds.delete(id);
+    }
+    if (selectedIds.size === 0) confirmingStop = false;
+  }
+
+  $effect(() => {
+    pruneSelection(loader.data);
+  });
+
   const context = $derived.by(() => {
     const uncheckedCount = loader.data ? loader.data.unchecked.length : 0;
     const checkedCount = loader.data ? loader.data.repositories.length : 0;
@@ -137,6 +154,7 @@
   }
 
   async function stopSelected() {
+    pruneSelection(loader.data);
     const targets = [...selectedIds];
     if (targets.length === 0 || stopping) return;
     stopping = true;

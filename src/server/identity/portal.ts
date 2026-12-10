@@ -120,6 +120,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     branches: artifactBranches,
     effects: artifactEffects,
     resolveOwnerAlias: identity.resolveOwnerAlias,
+    onFastForwardCommitted: (requester, connectionId, headSha) => {
+      scheduleMetadataHydration(requester, connectionId, headSha);
+    },
     fetcher: request,
     async resolve(requester, connectionId) {
       const connection = identity.repositoryContext(connectionId, requester);

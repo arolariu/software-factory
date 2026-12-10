@@ -210,6 +210,9 @@ export function createRuns(deps: {
       if (!current || current.state !== 'ready') return null;
       const delta = await artifacts.inspectBranchWithDelta(requester, run.connectionId);
       if (delta.status.state !== 'ready' || !delta.headSha) return null;
+      if (delta.headChanged) {
+        await metadataSync?.hydrateConnection?.(requester, run.connectionId, delta.headSha).catch(() => {});
+      }
       const path = runSnapshotPath(run.id);
       const entries = await artifacts.listMetadataTree(requester, run.connectionId, delta.headSha);
       const entry = entries.find((item) => item.repositoryPath === path);
@@ -239,7 +242,8 @@ export function createRuns(deps: {
     },
     async commitSnapshot(requester, run, { bytes, commitMessage, expectedHeadSha }) {
       const path = runSnapshotPath(run.id);
-      let conflictHeadSha: string | null = null;
+      let fastForwardedHeadSha: string | null = null;
+      let committedHeadSha: string | null = null;
       let result: PutMetadataBatchResult;
       try {
         result = await artifacts.putMetadataBatch(requester, run.connectionId, {
@@ -248,26 +252,24 @@ export function createRuns(deps: {
           expectedHeadSha,
           upgradeManifestIfV1: true,
           onFastForward: async (delta) => {
+            fastForwardedHeadSha = delta.newHeadSha;
             if (delta.changedPaths.includes(path)) {
-              conflictHeadSha = delta.newHeadSha;
               throw new ApiFailure('RUN_STATE_CHANGED');
             }
             return [{ repositoryPath: path, bytes }];
           },
         });
+        committedHeadSha = result.commitSha;
       } catch (error) {
-        if (conflictHeadSha !== null) {
-          await metadataSync?.hydrateConnection?.(requester, run.connectionId, conflictHeadSha).catch(() => {});
-          throw new ApiFailure('RUN_STATE_CHANGED');
-        }
-        if (error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED') {
-          const latestHeadSha = artifacts.getBranchStatus(requester, run.connectionId)?.lastFactoryCommitSha;
-          if (latestHeadSha) {
-            await metadataSync?.hydrateConnection?.(requester, run.connectionId, latestHeadSha).catch(() => {});
-          }
-          throw error;
+        if (fastForwardedHeadSha === null && error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED') {
+          fastForwardedHeadSha = artifacts.getBranchStatus(requester, run.connectionId)?.lastFactoryCommitSha ?? null;
         }
         throw error;
+      } finally {
+        if (fastForwardedHeadSha !== null) {
+          await metadataSync?.hydrateConnection?.(requester, run.connectionId, committedHeadSha ?? fastForwardedHeadSha)
+            .catch(() => {});
+        }
       }
       const blobSha = result.blobs.find((item) => item.repositoryPath === path)?.blobSha
         ?? createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');

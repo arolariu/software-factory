@@ -1433,5 +1433,167 @@ it('fails closed when connection.subject is missing on takeoverPreview and hydra
   expect(events).toEqual([`put:enter:${head1}`, 'put:exit', `hydrate:${head3}`]);
 });
 
+it('hydrates remote metadata when readRemoteSnapshot detects headChanged or commitSnapshot retries after an unrelated fast-forward', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const runId = 'run-mirrored-ff-hydrate';
+  const head1 = '1'.repeat(40);
+  const head2 = '2'.repeat(40);
+  const head3 = '3'.repeat(40);
+  const head4 = '4'.repeat(40);
+  const nowIso = new Date(clock.now).toISOString();
+  const snapBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    kind: 'software-factory-run',
+    runId,
+    provider: 'github',
+    repository: { repositoryId: '7', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    ownership: { deviceId: 'device-remote', deviceName: 'Work-Laptop', epoch: 1, claimedAt: nowIso, lastHeartbeatAt: nowIso },
+    snapshotVersion: 2,
+    updatedAt: nowIso,
+    createdAt: nowIso,
+    requester: { login: 'alice', githubId: '14' },
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Hydrate on ff', issueUrl: 'https://github.com/org/repo/issues/42' },
+    config: {
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  }), 'utf8');
+  const blobSha = createHash('sha1').update(`blob ${snapBytes.length}\0`).update(snapBytes).digest('hex');
+
+  store.hydrateMirroredRun({
+    run: {
+      id: runId, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+      defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42',
+      parentIssueNumber: 42, title: 'Hydrate on ff', issueUrl: 'https://github.com/org/repo/issues/42',
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+      ownerDeviceId: 'device-remote', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+      snapshotVersion: 2, remoteBlobSha: blobSha,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+
+  const events: string[] = [];
+  let headChanged = true;
+  let inspectedHead = head2;
+  const hydrateConnection = vi.fn(async (_req: unknown, _connId: string, headSha: string) => {
+    events.push(`hydrate:${headSha}`);
+    return { workItemsHydrated: 0, runsHydrated: 1, skippedInvalid: 0 };
+  });
+  const putMetadataBatch = vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+    events.push(`put:enter:${input.expectedHeadSha}`);
+    try {
+      // Simulate an unrelated run changing remotely between readRemoteSnapshot and commitSnapshot
+      const nextFiles = await input.onFastForward?.({
+        previousHeadSha: head2,
+        newHeadSha: head3,
+        etag: '"etag-3"',
+        changedPaths: ['runs/unrelated-owned-run.json'],
+        manifestVersion: 2,
+      });
+      expect(nextFiles).toHaveLength(1);
+      return {
+        commitSha: head4,
+        headEtag: '"etag-4"',
+        blobs: nextFiles!.map((file) => ({
+          repositoryPath: file.repositoryPath,
+          blobSha: createHash('sha1').update(`blob ${file.bytes.length}\0`).update(file.bytes).digest('hex'),
+        })),
+      };
+    } finally {
+      events.push('put:exit');
+    }
+  });
+
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(5),
+    identity: {
+      repositoryContext: (connectionId: string) => connectionId === 'conn' ? { ...connection, subject: '14' } : undefined,
+      readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: (_req, id) => id === 'copilot' ? { id: 'copilot', identityId: 'identity', host: 'github.com' } : undefined,
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    artifacts: {
+      getBranchStatus: () => ({
+        connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+        state: 'ready', reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: inspectedHead,
+        observedHeadSha: inspectedHead, lastVerifiedAt: nowIso,
+      }),
+      inspectBranchWithDelta: async () => ({
+        status: {
+          connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+          state: 'ready', reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: inspectedHead,
+          observedHeadSha: inspectedHead, lastVerifiedAt: nowIso,
+        },
+        headChanged, fastForwarded: headChanged, headSha: inspectedHead,
+      }),
+      listMetadataTree: async () => {
+        events.push(`list:${inspectedHead}`);
+        return [{ repositoryPath: `runs/${runId}.json`, blobSha, size: snapBytes.length }];
+      },
+      readBlobBySha: async () => snapBytes,
+      inspectFileCommitProvenance: async () => ({
+        verified: true, reason: 'verified_owner', commitSha: inspectedHead, authorLogin: 'alice',
+      }),
+      putMetadataBatch,
+    },
+    metadataSync: {
+      enqueueRunSnapshot: vi.fn(),
+      recordCreatedWorkItem: vi.fn(),
+      notifyWorkItemRunChanged: vi.fn(),
+      hydrateConnection,
+    },
+    now: () => clock.now,
+  });
+
+  // 2a: takeoverPreview triggers readRemoteSnapshot; headChanged === true hydrates head2 before listing tree
+  await runs.port.takeoverPreview!(alice, runId);
+  expect(events).toEqual([`hydrate:${head2}`, `list:${head2}`]);
+
+  // 2b: takeover with unrelated fast-forward during putMetadataBatch succeeds AND hydrates committed head4 AFTER putMetadataBatch exits
+  events.length = 0;
+  headChanged = false;
+  await runs.port.takeover!(alice, runId, {
+    requestId: 'req-unrelated-ff', expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'resume',
+  });
+  expect(events).toEqual([`list:${head2}`, `put:enter:${head2}`, 'put:exit', `hydrate:${head4}`]);
+  expect(store.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
+});
+
 
 

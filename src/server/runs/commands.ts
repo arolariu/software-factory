@@ -540,7 +540,7 @@ export function createRunCommands(deps: {
         pieces: clearGuidance
           ? remote.snapshot.pieces.map((piece) => ({ ...piece, retryGuidance: null }))
           : remote.snapshot.pieces,
-        sessions: factoryManagedTransfer
+        sessions: remote.snapshot.config.workMode === 'factory_managed'
           ? remote.snapshot.sessions.map((session) => (
             session.workMode === 'factory_managed' && session.active
               ? { ...session, active: false, updatedAt: isoNow }
