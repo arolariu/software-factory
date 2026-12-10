@@ -17,7 +17,9 @@ const RUNNER_2 = '22222222-2222-4222-8222-222222222222';
 const RUNNER_3 = '33333333-3333-4333-8333-333333333333';
 const RUNNER_4 = '44444444-4444-4444-8444-444444444444';
 const PAIRING_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const PAIRING_2 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const FLOW_1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const FLOW_2 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 
 const readyGateway: GatewayStatusDto = {
   state: 'ready',
@@ -720,5 +722,241 @@ describe('RunnersPage', () => {
     }))));
     mountPage();
     await expect.element(page.getByText(/factory-gateway is not running on this host/)).toBeVisible();
+  });
+
+  it('handles clipboard rejection and missing navigator.clipboard without unhandled rejections', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const now = Date.now();
+    const ticket = 'sf-pair-1.clip';
+    const writeText = vi.fn(async () => {
+      throw new DOMException('Permission denied', 'NotAllowedError');
+    });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-clip' });
+      if (url === '/api/runners') return Response.json(makePayload());
+      if (url === '/api/runners/pairings' && init?.method === 'POST') {
+        return Response.json({ pairingId: PAIRING_1, ticket, expiresAt: now + 60_000 }, { status: 201 });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && !init?.method) {
+        return Response.json({ pairingId: PAIRING_1, state: 'waiting', expiresAt: now + 60_000, runnerId: null });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await expect.element(page.getByText(ticket, { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Copy ticket', exact: true }).click();
+    expect(writeText).toHaveBeenCalledWith(ticket);
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Could not copy to clipboard. Copy the text manually.');
+    await expect.element(page.getByRole('button', { name: 'Copy ticket', exact: true })).toBeVisible();
+
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    await page.getByRole('button', { name: 'Copy command', exact: true }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Could not copy to clipboard. Copy the text manually.');
+    await expect.element(page.getByRole('button', { name: 'Copy command', exact: true })).toBeVisible();
+  });
+
+  it('keeps pairing polling and countdown alive when cancel fails transiently', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const now = Date.now();
+    let pollCalls = 0;
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-cancel-fail' });
+      if (url === '/api/runners') return Response.json(makePayload());
+      if (url === '/api/runners/pairings' && init?.method === 'POST') {
+        return Response.json({ pairingId: PAIRING_1, ticket: 'sf-pair-1.keepalive', expiresAt: now + 60_000 }, { status: 201 });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && init?.method === 'DELETE') {
+        return new Response(JSON.stringify({
+          type: 'about:blank', title: 'Temporary server error', status: 503, code: 'INTERNAL_ERROR', requestId: 'r-503',
+        }), { status: 503 });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && !init?.method) {
+        pollCalls += 1;
+        return Response.json({
+          pairingId: PAIRING_1,
+          state: pollCalls >= 2 ? 'paired' : 'waiting',
+          expiresAt: now + 60_000,
+          runnerId: pollCalls >= 2 ? RUNNER_1 : null,
+        });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await expect.element(page.getByText('Waiting for runner to connect…')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Temporary server error');
+    await expect.element(page.getByText('Waiting for runner to connect…')).toBeVisible();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pollCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pollCalls).toBe(2);
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith('Runner paired.'));
+    await expect.element(page.getByText('Waiting for runner to connect…')).not.toBeInTheDocument();
+  });
+
+  it('prevents overlapping pairing polls and ignores stale in-flight pairing responses and errors after cancel/restart', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const now = Date.now();
+    let createCount = 0;
+    let pairing1PollCalls = 0;
+    let pairing2PollCalls = 0;
+    const pairing1Poll = Promise.withResolvers<Response>();
+    const pairing2Poll = Promise.withResolvers<Response>();
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-race' });
+      if (url === '/api/runners') return Response.json(makePayload());
+      if (url === '/api/runners/pairings' && init?.method === 'POST') {
+        createCount += 1;
+        if (createCount === 1) {
+          return Response.json({ pairingId: PAIRING_1, ticket: 'sf-pair-1.first', expiresAt: now + 60_000 }, { status: 201 });
+        }
+        return Response.json({ pairingId: PAIRING_2, ticket: 'sf-pair-1.second', expiresAt: now + 60_000 }, { status: 201 });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && !init?.method) {
+        pairing1PollCalls += 1;
+        return pairing1Poll.promise;
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_2}` && !init?.method) {
+        pairing2PollCalls += 1;
+        if (pairing2PollCalls === 1) return pairing2Poll.promise;
+        return Response.json({ pairingId: PAIRING_2, state: 'waiting', expiresAt: now + 60_000, runnerId: null });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_2}` && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    // Start PAIRING_1 and trigger first poll; a second tick while in flight must NOT overlap
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await expect.element(page.getByText('sf-pair-1.first', { exact: true })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pairing1PollCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(pairing1PollCalls).toBe(1);
+
+    // Cancel PAIRING_1 and start PAIRING_2 while PAIRING_1's poll is still in flight
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await expect.element(page.getByText('sf-pair-1.second', { exact: true })).toBeVisible();
+
+    // Now PAIRING_1's stale poll resolves as 'paired' -> must be ignored completely
+    pairing1Poll.resolve(Response.json({ pairingId: PAIRING_1, state: 'paired', expiresAt: now + 60_000, runnerId: RUNNER_1 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(showToast).not.toHaveBeenCalled();
+    await expect.element(page.getByText('sf-pair-1.second', { exact: true })).toBeVisible();
+
+    // Trigger PAIRING_2 poll, cancel PAIRING_2, then reject its stale poll -> must NOT show stale error
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pairing2PollCalls).toBe(1);
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    pairing2Poll.reject(new Error('stale network failure'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(target.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('prevents overlapping Copilot polls and ignores stale in-flight Copilot responses and errors after cancel/restart', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const now = Date.now();
+    let startCount = 0;
+    let flow1PollCalls = 0;
+    let flow2PollCalls = 0;
+    let completeCalls = 0;
+    const flow1Poll = Promise.withResolvers<Response>();
+    const flow2Poll = Promise.withResolvers<Response>();
+
+    const flow1: FlowStart = {
+      flowId: FLOW_1,
+      expiresAt: now + 300_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'OLD1-1111' },
+    };
+    const flow2: FlowStart = {
+      flowId: FLOW_2,
+      expiresAt: now + 300_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'NEW2-2222' },
+    };
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-cp-race' });
+      if (url === '/api/runners') {
+        return Response.json(makePayload({
+          runners: [makeRunner({ id: RUNNER_2, name: 'race-runner', state: 'needs_copilot', isDefault: false, copilotGrantState: null })],
+        }));
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant` && init?.method === 'POST') {
+        startCount += 1;
+        return Response.json(startCount === 1 ? flow1 : flow2);
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}` && !init?.method) {
+        flow1PollCalls += 1;
+        return flow1Poll.promise;
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}` && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_2}` && !init?.method) {
+        flow2PollCalls += 1;
+        return flow2Poll.promise;
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_2}` && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/complete') && init?.method === 'POST') {
+        completeCalls += 1;
+        return Response.json(makeRunner({ id: RUNNER_2, name: 'race-runner', state: 'paired' }));
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    // Start FLOW_1 and fire one poll; further ticks while in flight must NOT overlap
+    await page.getByRole('button', { name: 'Approve Copilot', exact: true }).click();
+    await expect.element(page.getByText('OLD1-1111', { exact: true })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(flow1PollCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(flow1PollCalls).toBe(1);
+
+    // Cancel FLOW_1 and start FLOW_2 while FLOW_1's poll is still in flight
+    await page.getByRole('button', { name: 'Cancel approval', exact: true }).click();
+    await page.getByRole('button', { name: 'Approve Copilot', exact: true }).click();
+    await expect.element(page.getByText('NEW2-2222', { exact: true })).toBeVisible();
+
+    // Stale FLOW_1 poll resolves as 'ready' -> must be ignored (no complete call, FLOW_2 remains visible)
+    flow1Poll.resolve(Response.json({ state: 'ready' }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(completeCalls).toBe(0);
+    await expect.element(page.getByText('NEW2-2222', { exact: true })).toBeVisible();
+
+    // Start FLOW_2 poll, cancel FLOW_2, then reject its stale poll -> must NOT show stale error
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(flow2PollCalls).toBe(1);
+    await page.getByRole('button', { name: 'Cancel approval', exact: true }).click();
+    flow2Poll.reject(new Error('stale copilot error'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(target.querySelector('[role="alert"]')).toBeNull();
   });
 });

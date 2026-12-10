@@ -115,7 +115,8 @@
   let pairingTimer: ReturnType<typeof setInterval> | undefined;
   let countdownTimer: ReturnType<typeof setInterval> | undefined;
   const copilotTimers = new Map<string, ReturnType<typeof setInterval>>();
-  const completingFlows = new Set<string>();
+  const pairingPollsInFlight = new Set<string>();
+  const copilotPollsInFlight = new Set<string>();
 
   async function guarded(action: () => Promise<void>, onError?: (error: unknown) => void) {
     try {
@@ -199,34 +200,37 @@
   }
 
   async function pollCopilotFlow(runnerId: string, flowId: string) {
-    if (document.hidden || completingFlows.has(runnerId)) return;
-    await guarded(async () => {
-      const status = await readRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
-      if (status.state === 'ready') {
-        completingFlows.add(runnerId);
-        clearInterval(copilotTimers.get(runnerId));
-        copilotTimers.delete(runnerId);
-        try {
+    const pollKey = `${runnerId}:${flowId}`;
+    if (document.hidden || copilotPollsInFlight.has(pollKey)) return;
+    copilotPollsInFlight.add(pollKey);
+    try {
+      await guarded(async () => {
+        const status = await readRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
+        if (copilotFlows[runnerId]?.flowId !== flowId) return;
+        if (status.state === 'ready') {
+          clearInterval(copilotTimers.get(runnerId));
+          copilotTimers.delete(runnerId);
           await completeRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
           removeCopilotFlow(runnerId);
           clearCopilotError(runnerId);
           await refreshRunners();
           shell.refreshSession?.();
           shell.showToast('Copilot approved for runner.');
-        } finally {
-          completingFlows.delete(runnerId);
+        } else if (status.state === 'complete') {
+          removeCopilotFlow(runnerId);
+          await refreshRunners();
+        } else if (status.state !== 'pending') {
+          removeCopilotFlow(runnerId);
+          setCopilotError(runnerId, `Copilot approval ${status.state}. Try again.`);
         }
-      } else if (status.state === 'complete') {
+      }, (error) => {
+        if (copilotFlows[runnerId]?.flowId !== flowId) return;
         removeCopilotFlow(runnerId);
-        await refreshRunners();
-      } else if (status.state !== 'pending') {
-        removeCopilotFlow(runnerId);
-        setCopilotError(runnerId, `Copilot approval ${status.state}. Try again.`);
-      }
-    }, (error) => {
-      removeCopilotFlow(runnerId);
-      setCopilotError(runnerId, messageFor(error, 'Copilot approval could not be completed.'));
-    });
+        setCopilotError(runnerId, messageFor(error, 'Copilot approval could not be completed.'));
+      });
+    } finally {
+      copilotPollsInFlight.delete(pollKey);
+    }
   }
 
   async function beginCopilotGrant(runnerId: string) {
@@ -254,27 +258,34 @@
   }
 
   async function pollPairing(pairingId: string) {
-    if (document.hidden) return;
-    await guarded(async () => {
-      const status = await readRunnerPairing(pairingId, lifetime.signal);
-      if (status.state === 'waiting') return;
-      stopPairingTimers();
-      if (status.state === 'expired') {
-        if (activePairing) activePairing = { ...activePairing, expired: true };
-        return;
-      }
-      activePairing = null;
-      await refreshRunners();
-      if (status.state === 'needs_copilot' && status.runnerId) {
-        await beginCopilotGrant(status.runnerId);
-      } else {
-        shell.refreshSession?.();
-        shell.showToast('Runner paired.');
-      }
-    }, (error) => {
-      stopPairingTimers();
-      pairingError = messageFor(error, 'Pairing status could not be checked.');
-    });
+    if (document.hidden || pairingPollsInFlight.has(pairingId)) return;
+    pairingPollsInFlight.add(pairingId);
+    try {
+      await guarded(async () => {
+        const status = await readRunnerPairing(pairingId, lifetime.signal);
+        if (activePairing?.pairingId !== pairingId) return;
+        if (status.state === 'waiting') return;
+        stopPairingTimers();
+        if (status.state === 'expired') {
+          activePairing = { ...activePairing, expired: true };
+          return;
+        }
+        activePairing = null;
+        await refreshRunners();
+        if (status.state === 'needs_copilot' && status.runnerId) {
+          await beginCopilotGrant(status.runnerId);
+        } else {
+          shell.refreshSession?.();
+          shell.showToast('Runner paired.');
+        }
+      }, (error) => {
+        if (activePairing?.pairingId !== pairingId) return;
+        stopPairingTimers();
+        pairingError = messageFor(error, 'Pairing status could not be checked.');
+      });
+    } finally {
+      pairingPollsInFlight.delete(pairingId);
+    }
   }
 
   async function startPairing() {
@@ -307,12 +318,12 @@
   }
 
   async function handleCancelPairing(current: ActivePairing) {
-    stopPairingTimers();
     pairingBusy = true;
     pairingError = '';
     try {
       await guarded(async () => {
         if (!current.expired) await cancelRunnerPairing(current.pairingId, lifetime.signal);
+        stopPairingTimers();
         activePairing = null;
       }, (error) => {
         pairingError = messageFor(error, 'Could not cancel the pairing ticket.');
@@ -323,8 +334,15 @@
   }
 
   async function copyText(text: string, kind: 'ticket' | 'command') {
-    await navigator.clipboard.writeText(text);
-    copied = kind;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      pairingError = '';
+      copied = kind;
+    } catch {
+      copied = null;
+      pairingError = 'Could not copy to clipboard. Copy the text manually.';
+    }
   }
 
   async function saveSettings(event: SubmitEvent, current: ByocSettingsDto) {
