@@ -71,3 +71,11 @@ CREATE TABLE runner_copilot_flows (
 
 CREATE UNIQUE INDEX one_active_copilot_flow_per_runner
   ON runner_copilot_flows(runner_id) WHERE state IN ('pending', 'ready');
+
+CREATE TABLE runner_artifact_publications (
+  runner_id TEXT NOT NULL REFERENCES runners(id),
+  connection_id TEXT NOT NULL REFERENCES repo_connections(id),
+  published_revision INTEGER NOT NULL DEFAULT 0 CHECK (published_revision >= 0),
+  updated_at INTEGER NOT NULL CHECK (updated_at >= 0),
+  PRIMARY KEY (runner_id, connection_id)
+) STRICT;

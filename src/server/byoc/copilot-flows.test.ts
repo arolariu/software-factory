@@ -344,6 +344,182 @@ describe('createRunnerCopilotFlows', () => {
     await expect(flows.start(owner, 'sess-1', runner.id)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   });
 
+  it('rejects active paired-runner grants, allows needs_reauth, and lets another session replace an inaccessible active flow', async () => {
+    const runner = h.claimRunner('pub-3');
+    let codeSeq = 0;
+    const tokens1: Tokens = { accessToken: 'ghu_paired_1', refreshToken: 'ghr_paired_1', expiresAt: h.now() + 3_600_000 };
+    const tokens2: Tokens = { accessToken: 'ghu_reauth_2', refreshToken: 'ghr_reauth_2', expiresAt: h.now() + 3_600_000 };
+    let nextTokens = tokens1;
+
+    const device: ReturnType<typeof createGitHubDeviceFlow> = {
+      start: vi.fn(async () => {
+        codeSeq += 1;
+        return {
+          deviceCode: `dev-code-seq-${codeSeq}`,
+          userCode: `CODE-000${codeSeq}`,
+          expiresAt: h.now() + 900_000,
+          intervalMs: 5_000,
+        };
+      }),
+      poll: vi.fn(async () => ({ kind: 'authorized' as const, tokens: nextTokens })),
+    };
+
+    const flows = createRunnerCopilotFlows({
+      store: h.store,
+      setup: h.setup,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device,
+      verifyIdentity: async () => ({ subject: '42' }),
+      resolveIdentityId: () => 'ident-owner',
+      now: h.now,
+    });
+
+    // Session 1 starts a flow
+    const flow1 = await flows.start(owner, 'sess-1', runner.id);
+    expect(flow1.browserInstructions.userCode).toBe('CODE-0001');
+
+    // Same session is still blocked with AUTH_FLOW_ACTIVE
+    await expect(flows.start(owner, 'sess-1', runner.id)).rejects.toMatchObject({ code: 'AUTH_FLOW_ACTIVE' });
+
+    // A different session replaces the inaccessible flow without exposing the prior userCode
+    const flow2 = await flows.start(owner, 'sess-2', runner.id);
+    expect(flow2.flowId).not.toBe(flow1.flowId);
+    expect(flow2.browserInstructions.userCode).toBe('CODE-0002');
+    expect(flows.status(owner, 'sess-1', runner.id, flow1.flowId)).toEqual({ state: 'cancelled' });
+
+    // Complete flow2 -> runner is now paired with active grant
+    h.advance(5_000);
+    await flows.pollNext();
+    const paired = flows.complete(owner, 'sess-2', runner.id, flow2.flowId);
+    expect(paired.state).toBe('paired');
+    expect(paired.copilotGrantState).toBe('active');
+
+    // Starting another flow while grant is active throws ACTION_UNAVAILABLE without calling device.start
+    const startCallsBefore = vi.mocked(device.start).mock.calls.length;
+    await expect(flows.start(owner, 'sess-2', runner.id)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+    expect(vi.mocked(device.start).mock.calls.length).toBe(startCallsBefore);
+
+    // Once grant transitions to needs_reauth, starting a new flow is allowed
+    h.db.prepare("UPDATE runner_copilot_grants SET state = 'needs_reauth' WHERE runner_id = ?").run(runner.id);
+    nextTokens = tokens2;
+    const reauthFlow = await flows.start(owner, 'sess-2', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    const reauthed = flows.complete(owner, 'sess-2', runner.id, reauthFlow.flowId);
+    expect(reauthed.state).toBe('paired');
+    expect(reauthed.copilotGrantState).toBe('active');
+  });
+
+  it('checkpoints issued tokens before verifyIdentity so RATE_LIMITED retries verification without re-polling device.poll', async () => {
+    const runner = h.claimRunner('pub-4');
+    const tokens: Tokens = {
+      accessToken: 'ghu_checkpoint_token',
+      refreshToken: 'ghr_checkpoint_refresh',
+      expiresAt: h.now() + 3_600_000,
+    };
+
+    const device: ReturnType<typeof createGitHubDeviceFlow> = {
+      start: vi.fn(async () => ({
+        deviceCode: 'dev-code-once',
+        userCode: 'CHKP-1234',
+        expiresAt: h.now() + 900_000,
+        intervalMs: 5_000,
+      })),
+      poll: vi.fn(async () => ({ kind: 'authorized' as const, tokens })),
+    };
+
+    let verifyCalls = 0;
+    const verifyIdentity = vi.fn(async (t: Tokens) => {
+      verifyCalls += 1;
+      if (verifyCalls === 1) {
+        // Confirm tokens were already checkpointed before verifyIdentity was invoked
+        const stored = h.store.getCopilotFlow(owner.id, runner.id, flow.flowId)!;
+        expect(stored.state).toBe('pending');
+        expect(h.store.readRunnerCopilotFlowSecret(flow.flowId, stored.credentialRef!)).toEqual({
+          userCode: 'CHKP-1234',
+          tokens: t,
+        });
+        throw new ApiFailure('RATE_LIMITED');
+      }
+      return { subject: '42' };
+    });
+
+    const flows = createRunnerCopilotFlows({
+      store: h.store,
+      setup: h.setup,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device,
+      verifyIdentity,
+      resolveIdentityId: () => 'ident-owner',
+      now: h.now,
+    });
+
+    const flow = await flows.start(owner, 'sess-1', runner.id);
+
+    // Tick 1: device.poll authorizes -> tokens checkpointed -> verifyIdentity throws RATE_LIMITED -> flow stays pending with backoff
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(device.poll).toHaveBeenCalledTimes(1);
+    expect(verifyIdentity).toHaveBeenCalledTimes(1);
+    expect(flows.status(owner, 'sess-1', runner.id, flow.flowId)).toEqual({ state: 'pending' });
+
+    // Not due yet after 5s because RATE_LIMITED bumped interval to 10s
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(verifyIdentity).toHaveBeenCalledTimes(1);
+
+    // Tick 2 (10s after Tick 1): skips device.poll and retries verifyIdentity with checkpointed tokens -> ready!
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(device.poll).toHaveBeenCalledTimes(1);
+    expect(verifyIdentity).toHaveBeenCalledTimes(2);
+    expect(verifyIdentity).toHaveBeenLastCalledWith(tokens);
+    expect(flows.status(owner, 'sess-1', runner.id, flow.flowId)).toEqual({ state: 'ready' });
+
+    const paired = flows.complete(owner, 'sess-1', runner.id, flow.flowId);
+    expect(paired.state).toBe('paired');
+  });
+
+  it('aborts cleanly if flow is cancelled concurrently before checkpointCopilotFlowTokens commits', async () => {
+    const runner = h.claimRunner('pub-5');
+    const tokens: Tokens = { accessToken: 'ghu_cancelled', refreshToken: null, expiresAt: null };
+    let flowIdToCancel = '';
+
+    const device: ReturnType<typeof createGitHubDeviceFlow> = {
+      start: vi.fn(async () => ({
+        deviceCode: 'dev-code-cancel',
+        userCode: 'CNCL-1234',
+        expiresAt: h.now() + 900_000,
+        intervalMs: 5_000,
+      })),
+      poll: vi.fn(async () => {
+        h.store.finishCopilotFlow(flowIdToCancel, 'cancelled');
+        return { kind: 'authorized' as const, tokens };
+      }),
+    };
+    const verifyIdentity = vi.fn(async () => ({ subject: '42' }));
+
+    const flows = createRunnerCopilotFlows({
+      store: h.store,
+      setup: h.setup,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device,
+      verifyIdentity,
+      resolveIdentityId: () => 'ident-owner',
+      now: h.now,
+    });
+
+    const flow = await flows.start(owner, 'sess-1', runner.id);
+    flowIdToCancel = flow.flowId;
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(verifyIdentity).not.toHaveBeenCalled();
+    expect(flows.status(owner, 'sess-1', runner.id, flow.flowId)).toEqual({ state: 'cancelled' });
+  });
+
   it('rotateTokensBestEffort posts refresh_token rotation with timeout and swallows network failures without logging secrets', async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const logs: string[] = [];

@@ -341,7 +341,7 @@ describe('createByocModule', () => {
     expect(sendCommandsFor(child, 'c-auth-1')[0]).toEqual({
       jsonrpc: '2.0',
       id: 'h1',
-      result: { protocolVersion: 1, pairingState: 'needs_copilot', heartbeatIntervalSecs: 30 },
+      result: { protocolVersion: 1, runnerId, pairingState: 'needs_copilot', heartbeatIntervalSecs: 30 },
     });
 
     child.emitStdout({
@@ -1015,17 +1015,32 @@ describe('createByocModule', () => {
       });
       const runnerId = (sendCommandsFor(child, 'c-claim')[0]!['result'] as { runnerId: string }).runnerId;
 
-      // Authenticated pair.claim -> RPC_INVALID_PAIRING without closing
+      // Authenticated pair.claim with SAME committed secret recovers idempotently; with a DIFFERENT secret returns RPC_INVALID_PAIRING without closing
       child.emitStdout({ type: 'conn_opened', connId: 'c-auth-claim', remoteKey: runnerKey, path: 'direct', authenticated: true });
       child.emitStdout({
         type: 'frame',
         connId: 'c-auth-claim',
         line: JSON.stringify({
           jsonrpc: '2.0', id: 7, method: 'pair.claim',
-          params: { secret, runnerName: 'Dup', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+          params: { secret, runnerName: 'Edge Box', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
         }),
       });
-      expect(sendCommandsFor(child, 'c-auth-claim')[0]).toMatchObject({ error: { code: RPC_INVALID_PAIRING } });
+      expect(sendCommandsFor(child, 'c-auth-claim')[0]).toEqual({
+        jsonrpc: '2.0',
+        id: 7,
+        result: { instanceName: 'Software Factory', runnerId, state: 'needs_copilot' },
+      });
+      expect(closeCommandsFor(child, 'c-auth-claim')).toHaveLength(0);
+
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-auth-claim',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: '7b', method: 'pair.claim',
+          params: { secret: 'different-secret', runnerName: 'Dup', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      expect(sendCommandsFor(child, 'c-auth-claim')[1]).toMatchObject({ error: { code: RPC_INVALID_PAIRING } });
       expect(closeCommandsFor(child, 'c-auth-claim')).toHaveLength(0);
 
       // runner.unpair with mismatched runnerId -> RPC_RUNNER_MISMATCH
@@ -1034,7 +1049,7 @@ describe('createByocModule', () => {
         connId: 'c-auth-claim',
         line: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'runner.unpair', params: { runnerId: 'other-id' } }),
       });
-      expect(sendCommandsFor(child, 'c-auth-claim')[1]).toMatchObject({ error: { code: RPC_RUNNER_MISMATCH } });
+      expect(sendCommandsFor(child, 'c-auth-claim')[2]).toMatchObject({ error: { code: RPC_RUNNER_MISMATCH } });
 
       // Connect c-main via hello, then send runner.unpair from a DIFFERENT authenticated connId c-other -> closes c-main with refused: true!
       child.emitStdout({ type: 'conn_opened', connId: 'c-main', remoteKey: runnerKey, path: 'direct', authenticated: true });
@@ -1328,7 +1343,9 @@ describe('createByocModule', () => {
         addr: { id: 'gw-bad', direct: [], relay: null },
       });
       const policiesBefore = badChild.commands.filter((c) => c['type'] === 'policy').length;
-      expect(() => badHarness.module.createPairing(owner)).toThrow();
+      expect(() => badHarness.module.createPairing(owner)).toThrowError(
+        expect.objectContaining({ code: 'CAPABILITY_UNAVAILABLE' }),
+      );
       const pairingRows = badHarness.db.prepare('SELECT COUNT(*) AS count FROM runner_pairings').get() as { count: number };
       expect(pairingRows.count).toBe(0);
       expect(badChild.commands.filter((c) => c['type'] === 'policy')).toHaveLength(policiesBefore);
@@ -1337,6 +1354,144 @@ describe('createByocModule', () => {
       badHarness.vault.close();
       badHarness.db.close();
       rmSync(badHarness.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves first malformed-frame close deadline, escalates pending close on refused: true, supports empty hello runnerId, recovers pair.claim, sanitizes frame-handler throws, and resets connections before gateway restart', async () => {
+    const customHarness = createHarness({ closeDelayMs: 60 });
+    try {
+      customHarness.module.start();
+      const child = customHarness.latestChild();
+      child.emitStdout({
+        type: 'ready',
+        boundPort: 49500,
+        addr: { id: 'gw-fix', direct: ['127.0.0.1:49500'], relay: null },
+      });
+
+      // Finding #4a: repeated malformed frames must NOT reset the initial close deadline and must be ignored once pendingClose is set
+      child.emitStdout({ type: 'conn_opened', connId: 'c-flood', remoteKey: 'a'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({ type: 'frame', connId: 'c-flood', line: '{bad1' });
+      await wait(30);
+      child.emitStdout({ type: 'frame', connId: 'c-flood', line: '{bad2' });
+      child.emitStdout({ type: 'frame', connId: 'c-flood', line: '{bad3' });
+      // Only the first malformed frame produced a reply
+      expect(sendCommandsFor(child, 'c-flood')).toHaveLength(1);
+      // Original 60ms deadline expires within ~45ms more (well before 30+60ms)
+      await wait(45);
+      expect(closeCommandsFor(child, 'c-flood')).toEqual([{ type: 'close', connId: 'c-flood', refused: false }]);
+
+      // Pair a runner and test Finding #5 (unauthenticated pair.claim recovery) + Finding #6 (empty runnerId on hello returns canonical runnerId)
+      const created = customHarness.module.createPairing(owner);
+      const secret = decodePairingTicket(created.ticket).secret;
+      const runnerKey = 'b'.repeat(64);
+      child.emitStdout({ type: 'conn_opened', connId: 'c-pair-1', remoteKey: runnerKey, path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-pair-1',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'pair.claim',
+          params: { secret, runnerName: 'Recoverable', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      const runnerId = (sendCommandsFor(child, 'c-pair-1')[0]!['result'] as { runnerId: string }).runnerId;
+
+      // Retry pair.claim on an unauthenticated connection with the same key & secret -> idempotent recovery
+      child.emitStdout({ type: 'conn_opened', connId: 'c-pair-retry', remoteKey: runnerKey, path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-pair-retry',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'pair.claim',
+          params: { secret, runnerName: 'Recoverable', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      expect(sendCommandsFor(child, 'c-pair-retry')[0]).toEqual({
+        jsonrpc: '2.0',
+        id: 2,
+        result: { instanceName: 'My Factory', runnerId, state: 'needs_copilot' },
+      });
+
+      // Finding #6: authenticated hello with empty runnerId succeeds and returns canonical runnerId
+      child.emitStdout({ type: 'conn_opened', connId: 'c-empty-id', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-empty-id',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'h-empty',
+          method: 'hello',
+          params: { runnerId: '', version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 3 },
+        }),
+      });
+      expect(sendCommandsFor(child, 'c-empty-id')[0]).toEqual({
+        jsonrpc: '2.0',
+        id: 'h-empty',
+        result: { protocolVersion: 1, runnerId, pairingState: 'needs_copilot', heartbeatIntervalSecs: 30 },
+      });
+      expect(customHarness.module.list(owner).runners[0]!.online).toBe(true);
+
+      // Finding #7: unexpected throw inside frame handler is caught, logged with sanitized static message only, and schedules graceful close
+      customHarness.db.exec(`CREATE TRIGGER fail_heartbeat_update BEFORE UPDATE OF last_heartbeat_at ON runners
+        BEGIN SELECT RAISE(ABORT, 'sensitive_db_detail_xyz'); END`);
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-empty-id',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 'hb-boom', method: 'heartbeat', params: { capacity: 3 } }),
+      });
+      customHarness.db.exec('DROP TRIGGER fail_heartbeat_update');
+      expect(customHarness.logs).toContain('Failed to handle runner frame');
+      expect(customHarness.logs.join('\n')).not.toContain('sensitive_db_detail_xyz');
+      expect(customHarness.logs.join('\n')).not.toContain('hb-boom');
+
+      // Finding #4b: escalating an already-pending graceful close (c-empty-id) to refused: true cancels timer and closes immediately!
+      expect(closeCommandsFor(child, 'c-empty-id')).toHaveLength(0);
+      customHarness.module.unpairRunner(owner, runnerId);
+      expect(closeCommandsFor(child, 'c-empty-id')).toEqual([
+        { type: 'close', connId: 'c-empty-id', refused: true },
+      ]);
+
+      // Finding #8: updateSettings clears connection state BEFORE gateway.restart() resolves
+      const p2 = customHarness.module.createPairing(owner);
+      const s2 = decodePairingTicket(p2.ticket).secret;
+      const runnerKey2 = 'c'.repeat(64);
+      child.emitStdout({ type: 'conn_opened', connId: 'c-p2', remoteKey: runnerKey2, path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-p2',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 10,
+          method: 'pair.claim',
+          params: { secret: s2, runnerName: 'Restart Box', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      const runnerId2 = (sendCommandsFor(child, 'c-p2')[0]!['result'] as { runnerId: string }).runnerId;
+      child.emitStdout({ type: 'conn_opened', connId: 'c-live-2', remoteKey: runnerKey2, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-live-2',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 11,
+          method: 'hello',
+          params: { runnerId: runnerId2, version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2 },
+        }),
+      });
+      expect(customHarness.module.list(owner).runners[0]!.online).toBe(true);
+
+      // Start updateSettings that restarts gateway; BEFORE awaiting completion, runner must ALREADY show online: false
+      const restarting = customHarness.module.updateSettings(owner, { version: 0, relayMode: 'n0' });
+      expect(customHarness.module.list(owner).runners[0]!.online).toBe(false);
+      await restarting;
+    } finally {
+      await customHarness.module.close();
+      customHarness.vault.close();
+      customHarness.db.close();
+      rmSync(customHarness.dir, { recursive: true, force: true });
     }
   });
 });

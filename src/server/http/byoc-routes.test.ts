@@ -783,6 +783,15 @@ describe('BYOC runtime integration & Review Focus #5 isolation', () => {
         activeCopilotFlow: null,
       });
 
+      // Active paired runner rejects starting a replacement Copilot grant with 409 ACTION_UNAVAILABLE.
+      const activeGrantConflict = await app.inject({
+        method: 'POST',
+        url: `/api/runners/${runnerId}/copilot-grant`,
+        headers,
+      });
+      expect(activeGrantConflict.statusCode).toBe(409);
+      expect(activeGrantConflict.json().code).toBe('ACTION_UNAVAILABLE');
+
       // 5. Settings update persists and rejects stale version with 409 SETTINGS_CHANGED.
       const settingsOk = await app.inject({
         method: 'PATCH',
@@ -809,6 +818,136 @@ describe('BYOC runtime integration & Review Focus #5 isolation', () => {
 
     // Shutdown sent cleanly to gateway child before vault closed.
     expect(fixture.children[0]!.commands.some((c) => c['type'] === 'shutdown')).toBe(true);
+  });
+
+  it('allows another session to replace an inaccessible Copilot approval and returns 409 CAPABILITY_UNAVAILABLE when ticket encoding fails', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          device_code: 'runner-dev-code-s1',
+          user_code: 'SES1-1111',
+          verification_uri: 'https://github.com/login/device',
+          expires_in: 900,
+          interval: 5,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          device_code: 'runner-dev-code-s2',
+          user_code: 'SES2-2222',
+          verification_uri: 'https://github.com/login/device',
+          expires_in: 900,
+          interval: 5,
+        }),
+      );
+
+    const fixture = createRuntimeFixture({ fetcher });
+    const app = await buildApp({
+      db: fixture.db,
+      management: fixture.management,
+      portal: fixture.management.portal!,
+      staticRoot: fixture.staticRoot,
+      build: { revision: null, builtAt: null, runUrl: null },
+    });
+    const session1Headers = {
+      cookie: 'factory_session=owner-session',
+      origin: ORIGIN,
+      'x-csrf-token': 'csrf-fixture',
+    };
+    const session2Headers = {
+      cookie: 'factory_session=second-session',
+      origin: ORIGIN,
+      'x-csrf-token': 'csrf-second',
+    };
+
+    try {
+      fixture.management.start();
+      const child = fixture.children[0]!;
+
+      // Unreachable gateway address causes encodePairingTicket to fail -> mapped to 409 CAPABILITY_UNAVAILABLE
+      child.emitStdout({
+        type: 'ready',
+        addr: { id: 'gw-unreachable', direct: [], relay: null },
+        boundPort: 41235,
+      });
+      const badTicketRes = await app.inject({ method: 'POST', url: '/api/runners/pairings', headers: session1Headers });
+      expect(badTicketRes.statusCode).toBe(409);
+      expect(badTicketRes.json().code).toBe('CAPABILITY_UNAVAILABLE');
+
+      // Now advertise reachable address and pair a runner
+      child.emitStdout({
+        type: 'ready',
+        addr: { id: 'gw-reachable', direct: ['127.0.0.1:41235'], relay: null },
+        boundPort: 41235,
+      });
+      const pairingRes = await app.inject({ method: 'POST', url: '/api/runners/pairings', headers: session1Headers });
+      expect(pairingRes.statusCode).toBe(201);
+      const { pairingId, ticket } = pairingRes.json() as { pairingId: string; ticket: string };
+      const decoded = decodePairingTicket(ticket);
+
+      child.emitStdout({ type: 'conn_opened', connId: 'c-1', remoteKey: 'runner-pub-key-s2', path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-1',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'pair.claim',
+          params: {
+            secret: decoded.secret,
+            runnerName: 'Multi-Session Runner',
+            platform: 'linux',
+            arch: 'x64',
+            version: '0.1.0',
+            protocolVersions: [1],
+          },
+        }),
+      });
+      const statusRes = await app.inject({
+        method: 'GET',
+        url: `/api/runners/pairings/${pairingId}`,
+        headers: { cookie: session1Headers.cookie },
+      });
+      const runnerId = statusRes.json().runnerId as string;
+
+      // Session 1 starts a Copilot flow -> same session blocked with 409 AUTH_FLOW_ACTIVE
+      const flow1Res = await app.inject({
+        method: 'POST',
+        url: `/api/runners/${runnerId}/copilot-grant`,
+        headers: session1Headers,
+      });
+      expect(flow1Res.statusCode).toBe(200);
+      const flow1Id = flow1Res.json().flowId as string;
+
+      const sameSessionDup = await app.inject({
+        method: 'POST',
+        url: `/api/runners/${runnerId}/copilot-grant`,
+        headers: session1Headers,
+      });
+      expect(sameSessionDup.statusCode).toBe(409);
+      expect(sameSessionDup.json().code).toBe('AUTH_FLOW_ACTIVE');
+
+      // Session 2 replaces the inaccessible flow -> 200 with new code, and session 1's flow becomes cancelled
+      const flow2Res = await app.inject({
+        method: 'POST',
+        url: `/api/runners/${runnerId}/copilot-grant`,
+        headers: session2Headers,
+      });
+      expect(flow2Res.statusCode).toBe(200);
+      expect(flow2Res.json().browserInstructions.userCode).toBe('SES2-2222');
+
+      const flow1Status = await app.inject({
+        method: 'GET',
+        url: `/api/runners/${runnerId}/copilot-grant/${flow1Id}`,
+        headers: { cookie: session1Headers.cookie },
+      });
+      expect(flow1Status.statusCode).toBe(200);
+      expect(flow1Status.json()).toEqual({ state: 'cancelled' });
+    } finally {
+      await app.close();
+      await fixture.management.close();
+      fixture.db.close();
+    }
   });
 
   it('skips BYOC initialization and gateway spawn in cloudTrial mode', async () => {

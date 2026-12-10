@@ -103,7 +103,7 @@ const PairClaimParamsSchema = Type.Object({
 }, { additionalProperties: false });
 
 const HelloParamsSchema = Type.Object({
-  runnerId: Type.String({ minLength: 1, maxLength: 128 }),
+  runnerId: Type.String({ minLength: 0, maxLength: 128 }),
   runnerName: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
   version: Type.String({ minLength: 1, maxLength: 256 }),
   platform: RunnerPlatform,

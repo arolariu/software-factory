@@ -244,6 +244,33 @@ describe('parseJsonRpcMessage', () => {
       },
     });
 
+    const helloEmptyRunnerId = parseJsonRpcMessage(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'req-empty-id',
+      method: 'hello',
+      params: {
+        runnerId: '',
+        version: '0.2.0',
+        platform: 'linux',
+        arch: 'x64',
+        protocolVersions: [1],
+        capacity: 1,
+      },
+    }));
+    expect(helloEmptyRunnerId).toEqual({
+      kind: 'request',
+      id: 'req-empty-id',
+      method: 'hello',
+      params: {
+        runnerId: '',
+        version: '0.2.0',
+        platform: 'linux',
+        arch: 'x64',
+        protocolVersions: [1],
+        capacity: 1,
+      },
+    });
+
     const heartbeat = parseJsonRpcMessage(JSON.stringify({
       jsonrpc: '2.0',
       id: 4,

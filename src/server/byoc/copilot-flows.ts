@@ -72,8 +72,14 @@ export function createRunnerCopilotFlows(options: RunnerCopilotFlowsOptions): Ru
     async start(requester, sessionId, runnerId): Promise<RunnerFlowStart> {
       const runner = store.getRunner(requester.id, runnerId);
       if (!runner) throw new ApiFailure('NOT_FOUND');
-      if (runner.state === 'unpaired') throw new ApiFailure('ACTION_UNAVAILABLE');
-      if (store.getActiveCopilotFlowForRunner(runnerId)) {
+      const allowed =
+        runner.state === 'needs_copilot'
+        || (runner.state === 'paired' && runner.copilotGrantState === 'needs_reauth');
+      if (!allowed) throw new ApiFailure('ACTION_UNAVAILABLE');
+
+      const currentSessionHash = sessionHash(sessionId);
+      const active = store.getActiveCopilotFlowForRunner(runnerId);
+      if (active && active.flow.sessionHash === currentSessionHash) {
         throw new ApiFailure('AUTH_FLOW_ACTIVE');
       }
 
@@ -83,7 +89,7 @@ export function createRunnerCopilotFlows(options: RunnerCopilotFlowsOptions): Ru
         id: flowId,
         runnerId,
         userId: requester.id,
-        sessionHash: sessionHash(sessionId),
+        sessionHash: currentSessionHash,
         expiresAt: grant.expiresAt,
         nextPoll: now() + grant.intervalMs,
         intervalMs: grant.intervalMs,
@@ -153,19 +159,28 @@ export function createRunnerCopilotFlows(options: RunnerCopilotFlowsOptions): Ru
       store.bumpCopilotFlowPoll(flow.id, now() + flow.intervalMs, flow.intervalMs);
 
       try {
-        const result = await device.poll(githubClientId, secret.deviceCode);
-        if (result.kind === 'pending') return;
-        if (result.kind === 'slow_down') {
-          const nextInterval = flow.intervalMs + SLOW_DOWN_STEP_MS;
-          store.bumpCopilotFlowPoll(flow.id, now() + nextInterval, nextInterval);
-          return;
-        }
-        if (result.kind !== 'authorized') {
-          store.finishCopilotFlow(flow.id, result.kind === 'expired' ? 'expired' : 'failed');
-          return;
+        let tokens: Tokens;
+        if ('tokens' in secret) {
+          tokens = secret.tokens;
+        } else {
+          const result = await device.poll(githubClientId, secret.deviceCode);
+          if (result.kind === 'pending') return;
+          if (result.kind === 'slow_down') {
+            const nextInterval = flow.intervalMs + SLOW_DOWN_STEP_MS;
+            store.bumpCopilotFlowPoll(flow.id, now() + nextInterval, nextInterval);
+            return;
+          }
+          if (result.kind !== 'authorized') {
+            store.finishCopilotFlow(flow.id, result.kind === 'expired' ? 'expired' : 'failed');
+            return;
+          }
+          tokens = result.tokens;
+          if (!store.checkpointCopilotFlowTokens(flow.id, { userCode: secret.userCode, tokens })) {
+            return;
+          }
         }
 
-        const verified = await verifyIdentity(result.tokens);
+        const verified = await verifyIdentity(tokens);
         const owner = setup.owner();
         if (!owner || verified.subject !== owner.subject || hostId !== owner.host) {
           store.finishCopilotFlow(flow.id, 'failed');
@@ -173,7 +188,7 @@ export function createRunnerCopilotFlows(options: RunnerCopilotFlowsOptions): Ru
         }
         store.markCopilotFlowReady(flow.id, {
           userCode: secret.userCode,
-          tokens: result.tokens,
+          tokens,
           identity: { subject: verified.subject, host: hostId },
         });
       } catch (error) {

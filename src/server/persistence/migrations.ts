@@ -56,7 +56,7 @@ const requiredTables = [
   'artifact_branches', 'artifact_effects', 'attachment_batches',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
-  'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_copilot_grants',
+  'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_artifact_publications', 'runner_copilot_grants',
 ];
 const requiredIndexes = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',

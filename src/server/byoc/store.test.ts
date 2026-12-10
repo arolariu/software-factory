@@ -223,7 +223,7 @@ describe('BYOC store', () => {
     expect(h.store.getPairing('u1', p1.id)).toMatchObject({ state: 'needs_copilot', runnerId: claimed1.runner.id });
     expect(h.store.hasActivePairing()).toBe(false);
 
-    // Single-use: reusing the same ticket fails
+    // Single-use for another key: reusing the same ticket with a different public key fails
     expect(h.store.claimPairing({
       secretHash: secretHash1,
       publicKey: 'pk-runner-other',
@@ -233,6 +233,22 @@ describe('BYOC store', () => {
       version: '0.2.0',
       protocolVersion: 1,
     })).toEqual({ kind: 'invalid_or_expired' });
+
+    // Idempotent recovery: same active runner key retrying its own committed ticket returns already_claimed
+    const recovered = h.store.claimPairing({
+      secretHash: secretHash1,
+      publicKey: 'pk-runner-1',
+      name: 'Build Box',
+      platform: 'linux',
+      arch: 'x64',
+      version: '0.2.0',
+      protocolVersion: 1,
+    });
+    expect(recovered).toEqual({
+      kind: 'already_claimed',
+      runner: claimed1.runner,
+      pairingId: p1.id,
+    });
 
     // Second pairing + duplicate active key does NOT consume the ticket
     const secretHash2 = '2'.repeat(64);
@@ -493,7 +509,7 @@ describe('BYOC store', () => {
       deviceCode: 'dev-secret-1',
     });
 
-    // Cannot create a second active flow for the same runner; vault entry is compensated
+    // Cannot create a second active flow for the same runner from the SAME session; vault entry is compensated
     const vaultBeforeDup = h.vaultIds();
     expectApiFailure(
       () => h.store.createCopilotFlow({
@@ -510,13 +526,42 @@ describe('BYOC store', () => {
     );
     expect(h.vaultIds()).toEqual(vaultBeforeDup);
 
+    // A DIFFERENT session can replace the inaccessible active flow; the old flow is cancelled and its vault ref deleted post-commit
+    const flowReplaced = h.store.createCopilotFlow({
+      id: 'flow-replaced',
+      runnerId,
+      userId: 'u1',
+      sessionHash: 'sess-hash-other',
+      expiresAt: h.now() + 60_000,
+      nextPoll: h.now() + 5_000,
+      intervalMs: 5_000,
+      secret: { userCode: 'REPL-1111', deviceCode: 'dev-secret-repl' },
+    });
+    expect(h.store.getCopilotFlow('u1', runnerId, 'flow-1')).toMatchObject({ state: 'cancelled', credentialRef: null });
+    expect(h.vaultIds()).toEqual([flowReplaced.credentialRef!]);
+
+    // Switch back to sess-hash-1 to continue the rest of the lifecycle test
+    const flow1Active = h.store.createCopilotFlow({
+      id: 'flow-1b',
+      runnerId,
+      userId: 'u1',
+      sessionHash: 'sess-hash-1',
+      expiresAt: h.now() + 60_000,
+      nextPoll: h.now() + 5_000,
+      intervalMs: 5_000,
+      secret: { userCode: 'ABCD-1234', deviceCode: 'dev-secret-1' },
+    });
+    expect(h.store.getCopilotFlow('u1', runnerId, 'flow-replaced')).toMatchObject({ state: 'cancelled', credentialRef: null });
+    const vaultBeforePoll = h.vaultIds();
+    expect(vaultBeforePoll).toEqual([flow1Active.credentialRef!]);
+
     // Polling & bumpCopilotFlowPoll
     expect(h.store.listDueCopilotFlows()).toEqual([]);
     h.setNow(h.now() + 5_000);
     const due = h.store.listDueCopilotFlows();
     expect(due).toHaveLength(1);
     expect(due[0]?.secret).toEqual({ userCode: 'ABCD-1234', deviceCode: 'dev-secret-1' });
-    h.store.bumpCopilotFlowPoll('flow-1', h.now() + 10_000, 10_000);
+    h.store.bumpCopilotFlowPoll('flow-1b', h.now() + 10_000, 10_000);
     expect(h.store.listDueCopilotFlows()).toEqual([]);
 
     // Cannot complete before flow is ready; vault entry is compensated
@@ -525,7 +570,7 @@ describe('BYOC store', () => {
       () => h.store.completeCopilotGrant({
         userId: 'u1',
         runnerId,
-        flowId: 'flow-1',
+        flowId: 'flow-1b',
         identityId: 'id-1',
         hostId: 'github.com',
         registrationBinding: 'reg-1',
@@ -533,34 +578,68 @@ describe('BYOC store', () => {
       }),
       'AUTH_FLOW_NOT_READY',
     );
-    expect(h.vaultIds()).toEqual(vaultBeforeDup);
+    expect(h.vaultIds()).toEqual(vaultBeforePoll);
+
+    // checkpointCopilotFlowTokens: DB failure compensates new vault entry; success replaces deviceCode ref post-commit and keeps state = 'pending'
+    h.db.exec(`CREATE TRIGGER fail_flow_checkpoint BEFORE UPDATE OF credential_ref ON runner_copilot_flows
+      BEGIN SELECT RAISE(ABORT, 'checkpoint failed'); END`);
+    expect(() => h.store.checkpointCopilotFlowTokens('flow-1b', {
+      userCode: 'ABCD-1234',
+      tokens: tokens1,
+    })).toThrow('checkpoint failed');
+    expect(h.vaultIds()).toEqual(vaultBeforePoll);
+    h.db.exec('DROP TRIGGER fail_flow_checkpoint');
+
+    const deviceRefBeforeCheckpoint = flow1Active.credentialRef!;
+    expect(h.store.checkpointCopilotFlowTokens('flow-1b', {
+      userCode: 'ABCD-1234',
+      tokens: tokens1,
+    })).toBe(true);
+    const checkpointedFlow = h.store.getCopilotFlow('u1', runnerId, 'flow-1b')!;
+    expect(checkpointedFlow.state).toBe('pending');
+    expect(checkpointedFlow.credentialRef).toBeTruthy();
+    expect(checkpointedFlow.credentialRef).not.toBe(deviceRefBeforeCheckpoint);
+    expect(h.vaultIds()).toEqual([checkpointedFlow.credentialRef!]);
+
+    // listDueCopilotFlows returns the checkpointed tokens secret
+    h.setNow(h.now() + 10_000);
+    const dueAfterCheckpoint = h.store.listDueCopilotFlows();
+    expect(dueAfterCheckpoint).toHaveLength(1);
+    expect(dueAfterCheckpoint[0]?.secret).toEqual({ userCode: 'ABCD-1234', tokens: tokens1 });
+
+    // checkpointCopilotFlowTokens returns false and cleans up throwaway vault entry for missing/non-pending flow
+    expect(h.store.checkpointCopilotFlowTokens('nonexistent-flow', {
+      userCode: 'ABCD-1234',
+      tokens: tokens1,
+    })).toBe(false);
+    expect(h.vaultIds()).toEqual([checkpointedFlow.credentialRef!]);
 
     // DB error during markCopilotFlowReady compensates newly written vault entry
     h.db.exec(`CREATE TRIGGER fail_flow_ready BEFORE UPDATE OF state ON runner_copilot_flows
       BEGIN SELECT RAISE(ABORT, 'flow update failed'); END`);
-    expect(() => h.store.markCopilotFlowReady('flow-1', {
+    expect(() => h.store.markCopilotFlowReady('flow-1b', {
       userCode: 'ABCD-1234',
       tokens: tokens1,
       identity: { subject: '42', host: 'github.com' },
     })).toThrow('flow update failed');
-    expect(h.vaultIds()).toEqual(vaultBeforeDup);
+    expect(h.vaultIds()).toEqual([checkpointedFlow.credentialRef!]);
     h.db.exec('DROP TRIGGER fail_flow_ready');
 
-    // Mark flow ready: replaces pending vault ref with ready vault ref and deletes pending ref post-commit
-    const pendingRef = flow1.credentialRef!;
-    expect(h.store.markCopilotFlowReady('flow-1', {
+    // Mark flow ready: replaces checkpoint vault ref with ready vault ref and deletes old ref post-commit
+    const pendingRef = checkpointedFlow.credentialRef!;
+    expect(h.store.markCopilotFlowReady('flow-1b', {
       userCode: 'ABCD-1234',
       tokens: tokens1,
       identity: { subject: '42', host: 'github.com' },
     })).toBe(true);
-    const readyFlow = h.store.getCopilotFlow('u1', runnerId, 'flow-1')!;
+    const readyFlow = h.store.getCopilotFlow('u1', runnerId, 'flow-1b')!;
     expect(readyFlow.state).toBe('ready');
     expect(readyFlow.credentialRef).toBeTruthy();
     expect(readyFlow.credentialRef).not.toBe(pendingRef);
     expect(h.vaultIds()).toEqual([readyFlow.credentialRef!]);
 
     // Marking an already-ready flow returns false and cleans up the throwaway vault entry
-    expect(h.store.markCopilotFlowReady('flow-1', {
+    expect(h.store.markCopilotFlowReady('flow-1b', {
       userCode: 'ABCD-1234',
       tokens: tokens1,
       identity: { subject: '42', host: 'github.com' },
@@ -571,7 +650,7 @@ describe('BYOC store', () => {
     expect(() => h.store.completeCopilotGrant({
       userId: 'u1',
       runnerId,
-      flowId: 'flow-1',
+      flowId: 'flow-1b',
       identityId: 'missing-identity',
       hostId: 'github.com',
       registrationBinding: 'reg-1',
@@ -583,7 +662,7 @@ describe('BYOC store', () => {
     const pairedRunner = h.store.completeCopilotGrant({
       userId: 'u1',
       runnerId,
-      flowId: 'flow-1',
+      flowId: 'flow-1b',
       identityId: 'id-1',
       hostId: 'github.com',
       registrationBinding: 'reg-1',
@@ -596,13 +675,30 @@ describe('BYOC store', () => {
       copilotGrantState: 'active',
     });
     expect(h.store.getPairing('u1', p1.id)?.state).toBe('paired');
-    expect(h.store.getCopilotFlow('u1', runnerId, 'flow-1')).toMatchObject({ state: 'complete', credentialRef: null });
+    expect(h.store.getCopilotFlow('u1', runnerId, 'flow-1b')).toMatchObject({ state: 'complete', credentialRef: null });
     expect(h.store.getActiveCopilotFlowForRunner(runnerId)).toBeUndefined();
     const grant1VaultIds = h.vaultIds();
     expect(grant1VaultIds).toHaveLength(1);
     const grant1Ref = grant1VaultIds[0]!;
 
-    // Reauth flow replaces existing grant and deletes the replaced grant vault ref + flow ref post-commit
+    // Paired runner with active grant rejects starting a new Copilot flow with ACTION_UNAVAILABLE (and compensates vault)
+    expectApiFailure(
+      () => h.store.createCopilotFlow({
+        id: 'flow-active-grant-rejected',
+        runnerId,
+        userId: 'u1',
+        sessionHash: 'sess-hash-2',
+        expiresAt: h.now() + 60_000,
+        nextPoll: h.now() + 5_000,
+        intervalMs: 5_000,
+        secret: { userCode: 'DENY-0001', deviceCode: 'dev-secret-deny' },
+      }),
+      'ACTION_UNAVAILABLE',
+    );
+    expect(h.vaultIds()).toEqual(grant1VaultIds);
+
+    // Reauth flow (once grant is needs_reauth) replaces existing grant and deletes the replaced grant vault ref + flow ref post-commit
+    h.db.prepare("UPDATE runner_copilot_grants SET state = 'needs_reauth' WHERE runner_id = ?").run(runnerId);
     const flow2 = h.store.createCopilotFlow({
       id: 'flow-2',
       runnerId,
@@ -633,7 +729,8 @@ describe('BYOC store', () => {
     expect(grant2VaultIds).toHaveLength(1);
     expect(grant2VaultIds[0]).not.toBe(grant1Ref);
 
-    // Start another active flow before unpairing to verify unpair cancels flows AND cleans both grant & flow vault entries
+    // Start another active reauth flow before unpairing to verify unpair cancels flows AND cleans both grant & flow vault entries
+    h.db.prepare("UPDATE runner_copilot_grants SET state = 'needs_reauth' WHERE runner_id = ?").run(runnerId);
     h.store.createCopilotFlow({
       id: 'flow-3',
       runnerId,
@@ -839,5 +936,52 @@ describe('BYOC store', () => {
     expect(h.vaultIds()).toEqual([]);
     expect(h.store.getActiveCopilotFlowForRunner(runnerId)).toBeUndefined();
     expect(h.store.listDueCopilotFlows()).toEqual([]);
+  });
+
+  it('listAllRunnersForUser includes unpaired runners and publication revision tracking upserts monotonically', () => {
+    h.db.exec(`
+      INSERT INTO repositories (id, provider, canonical_host, provider_scope, provider_repo_id, canonical_url)
+      VALUES ('repo-1', 'github', 'github.com', 'org', '101', 'https://github.com/org/repo');
+      INSERT INTO repo_connections (id, repo_id, user_id, identity_id, connected_at)
+      VALUES ('conn-1', 'repo-1', 'u1', 'id-1', 1);
+    `);
+    const p1 = h.store.createPairing('u1', '1'.repeat(64), h.now() + 60_000);
+    const c1 = h.store.claimPairing({
+      secretHash: p1.secretHash,
+      publicKey: 'pk-pub-1',
+      name: 'Runner 1',
+      platform: 'linux',
+      arch: 'x64',
+      version: '1.0.0',
+      protocolVersion: 1,
+    });
+    h.setNow(h.now() + 10);
+    const p2 = h.store.createPairing('u1', '2'.repeat(64), h.now() + 60_000);
+    const c2 = h.store.claimPairing({
+      secretHash: p2.secretHash,
+      publicKey: 'pk-pub-2',
+      name: 'Runner 2',
+      platform: 'macos',
+      arch: 'arm64',
+      version: '1.0.0',
+      protocolVersion: 1,
+    });
+    if (c1.kind !== 'claimed' || c2.kind !== 'claimed') throw new Error('expected claimed');
+
+    h.store.unpairRunner(c1.runner.id, 'u1');
+
+    // listRunners excludes unpaired, listAllRunnersForUser includes both
+    expect(h.store.listRunners('u1').map((r) => r.id)).toEqual([c2.runner.id]);
+    expect(h.store.listAllRunnersForUser('u1').map((r) => r.id)).toEqual([c1.runner.id, c2.runner.id]);
+    expect(h.store.listAllRunnersForUser('u2')).toEqual([]);
+
+    // Published revision defaults to 0 and advances monotonically
+    expect(h.store.getPublishedRevision(c1.runner.id, 'conn-1')).toBe(0);
+    h.store.recordPublishedRevision(c1.runner.id, 'conn-1', 3);
+    expect(h.store.getPublishedRevision(c1.runner.id, 'conn-1')).toBe(3);
+    h.store.recordPublishedRevision(c1.runner.id, 'conn-1', 2);
+    expect(h.store.getPublishedRevision(c1.runner.id, 'conn-1')).toBe(3);
+    h.store.recordPublishedRevision(c1.runner.id, 'conn-1', 5);
+    expect(h.store.getPublishedRevision(c1.runner.id, 'conn-1')).toBe(5);
   });
 });

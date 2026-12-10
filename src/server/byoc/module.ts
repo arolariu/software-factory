@@ -211,8 +211,20 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     pendingCloses.clear();
   }
 
+  function resetConnections(): void {
+    clearAllPendingCloses();
+    activeConnections.clear();
+    runnerConnections.clear();
+  }
+
   function scheduleClose(connId: string, refused: boolean): void {
-    cancelPendingClose(connId);
+    if (pendingCloses.has(connId)) {
+      if (refused) {
+        cancelPendingClose(connId);
+        gateway.closeConnection(connId, true);
+      }
+      return;
+    }
     if (closeDelayMs <= 0) {
       gateway.closeConnection(connId, refused);
       return;
@@ -280,6 +292,16 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
   }
 
   function handleFrame(connId: string, line: string): void {
+    if (pendingCloses.has(connId)) return;
+    try {
+      processFrame(connId, line);
+    } catch {
+      onLog?.('error', 'Failed to handle runner frame');
+      scheduleClose(connId, false);
+    }
+  }
+
+  function processFrame(connId: string, line: string): void {
     const conn = activeConnections.get(connId);
     if (!conn) return;
 
@@ -294,10 +316,6 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
 
     switch (parsed.method) {
       case 'pair.claim': {
-        if (conn.authenticated) {
-          gateway.send(connId, jsonRpcError(parsed.id, RPC_INVALID_PAIRING, 'Already paired'));
-          return;
-        }
         if (!parsed.params.protocolVersions.includes(PROTOCOL_VERSION)) {
           gateway.send(
             connId,
@@ -317,6 +335,21 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
           version: sanitizeVersion(parsed.params.version),
           protocolVersion: PROTOCOL_VERSION,
         });
+        if (claimed.kind === 'already_claimed') {
+          gateway.send(
+            connId,
+            jsonRpcResult(parsed.id, {
+              instanceName,
+              runnerId: claimed.runner.id,
+              state: claimed.runner.state,
+            }),
+          );
+          return;
+        }
+        if (conn.authenticated) {
+          gateway.send(connId, jsonRpcError(parsed.id, RPC_INVALID_PAIRING, 'Already paired'));
+          return;
+        }
         if (claimed.kind === 'revoked_key') {
           gateway.closeConnection(connId, true);
           return;
@@ -355,7 +388,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
           gateway.closeConnection(connId, true);
           return;
         }
-        if (parsed.params.runnerId !== runner.id) {
+        if (parsed.params.runnerId !== '' && parsed.params.runnerId !== runner.id) {
           gateway.send(connId, jsonRpcError(parsed.id, RPC_RUNNER_MISMATCH, 'Runner ID mismatch'));
           scheduleClose(connId, false);
           return;
@@ -393,6 +426,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
           connId,
           jsonRpcResult(parsed.id, {
             protocolVersion: PROTOCOL_VERSION,
+            runnerId: updated.id,
             pairingState: updated.state,
             heartbeatIntervalSecs: HEARTBEAT_INTERVAL_SECS,
           }),
@@ -527,11 +561,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         runnerConnections.delete(conn.runnerId);
       }
     },
-    onReset: () => {
-      clearAllPendingCloses();
-      activeConnections.clear();
-      runnerConnections.clear();
-    },
+    onReset: resetConnections,
   });
 
   function sweepExpiredPairings(): void {
@@ -556,9 +586,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
       clearInterval(copilotPollTimer);
       copilotPollTimer = null;
     }
-    clearAllPendingCloses();
-    activeConnections.clear();
-    runnerConnections.clear();
+    resetConnections();
   }
 
   return {
@@ -613,12 +641,17 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       }
       const secret = randomBytes(32).toString('base64url');
-      const ticket = encodePairingTicket({
-        v: 1,
-        gateway: addr,
-        secret,
-        instanceName,
-      });
+      let ticket: string;
+      try {
+        ticket = encodePairingTicket({
+          v: 1,
+          gateway: addr,
+          secret,
+          instanceName,
+        });
+      } catch {
+        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      }
       const expiresAt = now() + PAIRING_TTL_MS;
       const pairing = store.createPairing(requester.id, sha256Hex(secret), expiresAt);
       pushPolicy();
@@ -710,6 +743,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         ...omitUndefined({ accountSessionLimit: input.accountSessionLimit }),
       });
       if (updated.relayMode !== before.relayMode || updated.relayUrl !== before.relayUrl) {
+        resetConnections();
         await gateway.restart();
       }
       return toSettingsDto(updated);
