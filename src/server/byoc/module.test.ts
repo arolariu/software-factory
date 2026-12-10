@@ -1,0 +1,1240 @@
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import type SQLite from 'better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Value from 'typebox/value';
+import {
+  ByocSettingsDto,
+  PairingCreatedDto,
+  PairingStatusDto,
+  RunnersResponseDto,
+  RunnerSummaryDto,
+  RunnerUnpairedDto,
+} from '../../shared/api/byoc-schemas.js';
+import { openCredentialVault, type CredentialVault, type Tokens } from '../identity/credentials.js';
+import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
+import { createSetupStore, type SetupStore } from '../management/setup.js';
+import { migrate } from '../persistence/migrations.js';
+import { openDatabase } from '../persistence/open.js';
+import type { ChildProcessLike, GatewaySpawnFn } from './gateway-supervisor.js';
+import { decodePairingTicket, RPC_INVALID_PAIRING, RPC_INVALID_REQUEST, RPC_RUNNER_MISMATCH, RPC_UNSUPPORTED_PROTOCOL } from './protocol.js';
+import { createByocModule, type ByocModule } from './module.js';
+import type { WorkerArtifactPublisher } from './worker-artifacts.js';
+
+const keyMaterial = Buffer.alloc(32, 0x55);
+const owner = { id: 'u-owner' };
+
+interface MockChild extends ChildProcessLike {
+  stdin: PassThrough;
+  stdout: PassThrough;
+  stderr: PassThrough;
+  commands: Array<Record<string, unknown>>;
+  emitStdout(event: Record<string, unknown>): void;
+  emitExit(code?: number | null): void;
+}
+
+function createMockChild(): MockChild {
+  const emitter = new EventEmitter();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const commands: Array<Record<string, unknown>> = [];
+  let buffer = '';
+  let exitCode: number | null = null;
+  let closed = false;
+
+  const emitExit = (code: number | null = 0) => {
+    if (exitCode === null) {
+      exitCode = code;
+      emitter.emit('exit', code, null);
+    }
+    if (!closed) {
+      closed = true;
+      stdout.end();
+      stderr.end();
+      emitter.emit('close', code, null);
+    }
+  };
+
+  stdin.on('data', (chunk: Buffer | string) => {
+    buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    let idx = buffer.indexOf('\n');
+    while (idx !== -1) {
+      const line = buffer.slice(0, idx).trim();
+      buffer = buffer.slice(idx + 1);
+      if (line.length > 0) {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        commands.push(parsed);
+        if (parsed['type'] === 'shutdown') {
+          queueMicrotask(() => emitExit(0));
+        }
+      }
+      idx = buffer.indexOf('\n');
+    }
+  });
+
+  return {
+    stdin,
+    stdout,
+    stderr,
+    commands,
+    get exitCode() {
+      return exitCode;
+    },
+    kill: vi.fn(() => {
+      queueMicrotask(() => emitExit(null));
+      return true;
+    }),
+    on(event, listener) {
+      emitter.on(event, listener);
+      return this;
+    },
+    emitStdout(event) {
+      stdout.write(`${JSON.stringify(event)}\n`);
+    },
+    emitExit,
+  };
+}
+
+interface Harness {
+  dir: string;
+  dbPath: string;
+  db: SQLite.Database;
+  vault: CredentialVault;
+  setup: SetupStore;
+  children: MockChild[];
+  latestChild: () => MockChild;
+  published: Array<{ runnerId: string; revision: number; state: string; name: string; gatewayId: string | null }>;
+  logs: string[];
+  rotations: Array<{ url: string; refreshToken: string | null }>;
+  now: () => number;
+  advance: (ms: number) => void;
+  device: ReturnType<typeof createGitHubDeviceFlow>;
+  module: ByocModule;
+  setPollResult: (r: { kind: 'pending' | 'slow_down' | 'expired' | 'denied' } | { kind: 'authorized'; tokens: Tokens }) => void;
+}
+
+function createHarness(options?: {
+  closeDelayMs?: number;
+  pairingSweepIntervalMs?: number;
+  copilotPollIntervalMs?: number;
+  advertiseDirectAddresses?: string[];
+  workerArtifacts?: WorkerArtifactPublisher;
+}): Harness {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-mod-'));
+  const artifactDir = join(dir, 'artifacts');
+  mkdirSync(join(artifactDir, 'bin'), { recursive: true });
+  const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
+  writeFileSync(join(artifactDir, 'bin', binName), 'stub');
+
+  const dbPath = join(dir, 'factory.sqlite');
+  const db = openDatabase(dbPath);
+  migrate(db);
+  db.exec(`
+    INSERT INTO users (id) VALUES ('u-owner');
+    INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
+    VALUES ('ident-owner', 'u-owner', 'github', 'github.com', '42', 'Owner');
+    INSERT INTO management_owner (singleton, provider, host, subject, registration_id)
+    VALUES (1, 'github', 'github.com', '42', 'reg-binding-1');
+  `);
+  const vault = openCredentialVault(join(dir, 'credentials.sqlite'), keyMaterial);
+  let clock = 1_700_000_000_000;
+  const now = () => clock;
+  const advance = (ms: number) => { clock += ms; };
+  const setup = createSetupStore(db, now);
+
+  const children: MockChild[] = [];
+  const spawn: GatewaySpawnFn = () => {
+    const child = createMockChild();
+    children.push(child);
+    return child;
+  };
+
+  let pollResult: { kind: 'pending' | 'slow_down' | 'expired' | 'denied' } | { kind: 'authorized'; tokens: Tokens } = {
+    kind: 'pending',
+  };
+  const device: ReturnType<typeof createGitHubDeviceFlow> = {
+    start: vi.fn(async () => ({
+      deviceCode: 'dev-code-canary-secret',
+      userCode: 'PAIR-1234',
+      expiresAt: now() + 900_000,
+      intervalMs: 5_000,
+    })),
+    poll: vi.fn(async () => pollResult),
+  };
+
+  const published: Harness['published'] = [];
+  const workerArtifacts: WorkerArtifactPublisher = options?.workerArtifacts ?? {
+    publishRunner: vi.fn(async (_req, runner, gatewayId) => {
+      published.push({
+        runnerId: runner.id,
+        revision: runner.metadataRevision,
+        state: runner.state,
+        name: runner.name,
+        gatewayId,
+      });
+    }),
+  };
+
+  const rotations: Harness['rotations'] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const body = init?.body instanceof URLSearchParams ? init.body : null;
+    rotations.push({ url: String(input), refreshToken: body?.get('refresh_token') ?? null });
+    return new Response(JSON.stringify({ access_token: 'ghu_rotated' }), { status: 200 });
+  };
+
+  const logs: string[] = [];
+  const mod = createByocModule({
+    db,
+    vault,
+    setup,
+    artifactDir,
+    instanceName: 'My Factory',
+    githubClientId: 'Iv1.client123',
+    registrationBinding: 'reg-binding-1',
+    device,
+    verifyIdentity: async () => ({ subject: '42' }),
+    resolveIdentityId: (userId, host, subject) =>
+      userId === owner.id && host === 'github.com' && subject === '42' ? 'ident-owner' : null,
+    workerArtifacts,
+    spawn,
+    fetcher,
+    now,
+    closeDelayMs: options?.closeDelayMs ?? 15,
+    pairingSweepIntervalMs: options?.pairingSweepIntervalMs ?? 10_000,
+    copilotPollIntervalMs: options?.copilotPollIntervalMs ?? 1_000,
+    ...(options?.advertiseDirectAddresses ? { advertiseDirectAddresses: options.advertiseDirectAddresses } : {}),
+    onLog: (_lvl, msg) => logs.push(msg),
+  });
+
+  return {
+    dir,
+    dbPath,
+    db,
+    vault,
+    setup,
+    children,
+    latestChild: () => children[children.length - 1]!,
+    published,
+    logs,
+    rotations,
+    now,
+    advance,
+    device,
+    module: mod,
+    setPollResult: (r) => { pollResult = r; },
+  };
+}
+
+function sendCommandsFor(child: MockChild, connId: string): Array<Record<string, unknown>> {
+  return child.commands
+    .filter((c) => c['type'] === 'send' && c['connId'] === connId)
+    .map((c) => JSON.parse(String(c['line'])) as Record<string, unknown>);
+}
+
+function closeCommandsFor(child: MockChild, connId: string): Array<Record<string, unknown>> {
+  return child.commands.filter((c) => c['type'] === 'close' && c['connId'] === connId);
+}
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+describe('createByocModule', () => {
+  let h: Harness;
+
+  beforeEach(() => {
+    h = createHarness();
+  });
+
+  afterEach(async () => {
+    await h.module.close();
+    h.vault.close();
+    h.db.close();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+
+  it('executes full RPC lifecycle: pair.claim -> hello -> heartbeat -> Copilot complete -> live pairing.updated { state } -> owner unpair (refused: true) + rotation', async () => {
+    // Before gateway ready -> createPairing throws CAPABILITY_UNAVAILABLE
+    expect(() => h.module.createPairing(owner)).toThrowError(
+      expect.objectContaining({ code: 'CAPABILITY_UNAVAILABLE' }),
+    );
+
+    h.module.start();
+    const child = h.latestChild();
+    child.emitStdout({
+      type: 'ready',
+      boundPort: 41234,
+      addr: { id: 'gw-id-1', direct: ['127.0.0.1:41234'], relay: null },
+    });
+
+    const created = h.module.createPairing(owner);
+    expect(Value.Check(PairingCreatedDto, created)).toBe(true);
+    const decoded = decodePairingTicket(created.ticket);
+    expect(decoded.instanceName).toBe('My Factory');
+    expect(decoded.gateway).toEqual({ id: 'gw-id-1', direct: ['127.0.0.1:41234'], relay: null });
+    expect(child.commands.at(-1)).toMatchObject({ type: 'policy', allowPairing: true });
+
+    const pairingStatus = h.module.getPairing(owner, created.pairingId);
+    expect(Value.Check(PairingStatusDto, pairingStatus)).toBe(true);
+    expect(pairingStatus.state).toBe('waiting');
+
+    // Runner opens unauthenticated pairing connection and sends pair.claim
+    const runnerKey = 'a'.repeat(64);
+    child.emitStdout({ type: 'conn_opened', connId: 'c-pair', remoteKey: runnerKey, path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-pair',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'pair.claim',
+        params: {
+          secret: decoded.secret,
+          runnerName: '  My\u0007 Runner  ',
+          platform: 'linux',
+          arch: 'x64',
+          version: '0.1.0',
+          protocolVersions: [1],
+        },
+      }),
+    });
+
+    const pairReplies = sendCommandsFor(child, 'c-pair');
+    expect(pairReplies).toHaveLength(1);
+    const runnerId = (pairReplies[0]!['result'] as Record<string, unknown>)['runnerId'] as string;
+    expect(pairReplies[0]).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: { instanceName: 'My Factory', runnerId, state: 'needs_copilot' },
+    });
+    // Policy pushed BEFORE reply includes runnerKey in allowedKeys and clears allowPairing
+    const policyAfterClaim = child.commands.filter((c) => c['type'] === 'policy').at(-1);
+    expect(policyAfterClaim).toEqual({
+      type: 'policy',
+      allowedKeys: [runnerKey],
+      revokedKeys: [],
+      allowPairing: false,
+    });
+    child.emitStdout({ type: 'conn_closed', connId: 'c-pair', reason: 'peer_closed' });
+
+    // Runner reconnects authenticated and sends hello + heartbeat
+    child.emitStdout({ type: 'conn_opened', connId: 'c-auth-1', remoteKey: runnerKey, path: 'direct', authenticated: true });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-auth-1',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'h1',
+        method: 'hello',
+        params: {
+          runnerId,
+          version: '0.1.0',
+          platform: 'linux',
+          arch: 'x64',
+          protocolVersions: [1],
+          capacity: 4,
+        },
+      }),
+    });
+    expect(sendCommandsFor(child, 'c-auth-1')[0]).toEqual({
+      jsonrpc: '2.0',
+      id: 'h1',
+      result: { protocolVersion: 1, pairingState: 'needs_copilot', heartbeatIntervalSecs: 30 },
+    });
+
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-auth-1',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'hb1',
+        method: 'heartbeat',
+        params: { capacity: 4, runningSessions: 1, parkedSessions: 0, path: 'direct' },
+      }),
+    });
+    expect(sendCommandsFor(child, 'c-auth-1')[1]).toEqual({
+      jsonrpc: '2.0',
+      id: 'hb1',
+      result: { ok: true, pairingState: 'needs_copilot' },
+    });
+
+    // list() reports online runner, valid DTO
+    const listedBefore = h.module.list(owner);
+    expect(Value.Check(RunnersResponseDto, listedBefore)).toBe(true);
+    expect(listedBefore.runners).toHaveLength(1);
+    expect(listedBefore.runners[0]).toMatchObject({
+      id: runnerId,
+      name: 'My Runner',
+      state: 'needs_copilot',
+      online: true,
+      isDefault: true,
+      capacity: 4,
+      runningSessions: 1,
+    });
+
+    // Start + poll + complete Copilot grant -> pushes live pairing.updated { state: 'paired' }
+    const flow = await h.module.startCopilotGrant(owner, 'sess-1', runnerId);
+    expect(h.module.list(owner).runners[0]!.activeCopilotFlow?.flowId).toBe(flow.flowId);
+    expect(h.module.getCopilotGrantStatus(owner, 'sess-1', runnerId, flow.flowId)).toEqual({ state: 'pending' });
+
+    h.setPollResult({
+      kind: 'authorized',
+      tokens: { accessToken: 'ghu_live_token', refreshToken: 'ghr_live_refresh', expiresAt: h.now() + 3_600_000 },
+    });
+    h.advance(5_000);
+    await h.module.pollCopilotFlows();
+    expect(h.module.getCopilotGrantStatus(owner, 'sess-1', runnerId, flow.flowId)).toEqual({ state: 'ready' });
+
+    const pairedDto = h.module.completeCopilotGrant(owner, 'sess-1', runnerId, flow.flowId);
+    expect(Value.Check(RunnerSummaryDto, pairedDto)).toBe(true);
+    expect(pairedDto.state).toBe('paired');
+    expect(pairedDto.copilotGrantState).toBe('active');
+
+    // Exact wire contract: pairing.updated notification with key `state` (NEVER `pairingState`)
+    const updatedNotif = sendCommandsFor(child, 'c-auth-1')[2];
+    expect(updatedNotif).toEqual({
+      jsonrpc: '2.0',
+      method: 'pairing.updated',
+      params: { state: 'paired' },
+    });
+    expect('pairingState' in (updatedNotif!['params'] as Record<string, unknown>)).toBe(false);
+
+    // Subsequent heartbeat sees pairingState: 'paired'
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-auth-1',
+      line: JSON.stringify({ jsonrpc: '2.0', id: 'hb2', method: 'heartbeat', params: { capacity: 4 } }),
+    });
+    expect(sendCommandsFor(child, 'c-auth-1')[3]).toEqual({
+      jsonrpc: '2.0',
+      id: 'hb2',
+      result: { ok: true, pairingState: 'paired' },
+    });
+
+    // Rename runner publishes updated metadata revision
+    const renamed = h.module.updateRunner(owner, runnerId, { name: 'Renamed Box' });
+    expect(renamed.name).toBe('Renamed Box');
+
+    // Owner unpair -> sends runner.unpaired, pushes revoked policy, schedules close(refused: true) after flush window, rotates grant
+    const unpairedDto = h.module.unpairRunner(owner, runnerId);
+    expect(Value.Check(RunnerUnpairedDto, unpairedDto)).toBe(true);
+    expect(unpairedDto).toEqual({ runnerId, state: 'unpaired' });
+
+    expect(sendCommandsFor(child, 'c-auth-1')[4]).toEqual({
+      jsonrpc: '2.0',
+      method: 'runner.unpaired',
+      params: { runnerId },
+    });
+    // Close is NOT sent synchronously before flush window
+    expect(closeCommandsFor(child, 'c-auth-1')).toHaveLength(0);
+    await wait(35);
+    expect(closeCommandsFor(child, 'c-auth-1')).toEqual([
+      { type: 'close', connId: 'c-auth-1', refused: true },
+    ]);
+
+    const policyAfterUnpair = child.commands.filter((c) => c['type'] === 'policy').at(-1);
+    expect(policyAfterUnpair).toEqual({
+      type: 'policy',
+      allowedKeys: [],
+      revokedKeys: [runnerKey],
+      allowPairing: false,
+    });
+
+    await h.module.close();
+    expect(h.rotations).toEqual([
+      { url: 'https://github.com/login/oauth/access_token', refreshToken: 'ghr_live_refresh' },
+    ]);
+    // Worker artifacts were published on claim, pair, rename, unpair
+    expect(h.published.map((p) => [p.revision, p.state])).toEqual([
+      [1, 'needs_copilot'],
+      [2, 'paired'],
+      [3, 'paired'],
+      [4, 'unpaired'],
+    ]);
+  });
+
+  it('handles runner-initiated runner.unpair with { ok: true }, revoked policy, graceful close (refused: false), and grant rotation', async () => {
+    h.module.start();
+    const child = h.latestChild();
+    child.emitStdout({
+      type: 'ready',
+      boundPort: 42000,
+      addr: { id: 'gw-id-2', direct: ['127.0.0.1:42000'], relay: null },
+    });
+
+    const created = h.module.createPairing(owner);
+    const secret = decodePairingTicket(created.ticket).secret;
+    const runnerKey = 'b'.repeat(64);
+    child.emitStdout({ type: 'conn_opened', connId: 'p1', remoteKey: runnerKey, path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'p1',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'pair.claim',
+        params: { secret, runnerName: 'Self Unpair', platform: 'macos', arch: 'arm64', version: '0.1.0', protocolVersions: [1] },
+      }),
+    });
+    const runnerId = (sendCommandsFor(child, 'p1')[0]!['result'] as { runnerId: string }).runnerId;
+
+    // Grant Copilot tokens so rotation is exercised
+    const flow = await h.module.startCopilotGrant(owner, 'sess-1', runnerId);
+    h.setPollResult({
+      kind: 'authorized',
+      tokens: { accessToken: 'ghu_self', refreshToken: 'ghr_self_rotate', expiresAt: null },
+    });
+    h.advance(5_000);
+    await h.module.pollCopilotFlows();
+    h.module.completeCopilotGrant(owner, 'sess-1', runnerId, flow.flowId);
+
+    // Connect authenticated and send runner.unpair
+    child.emitStdout({ type: 'conn_opened', connId: 'a1', remoteKey: runnerKey, path: 'direct', authenticated: true });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'a1',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'u1',
+        method: 'runner.unpair',
+        params: { runnerId },
+      }),
+    });
+
+    expect(sendCommandsFor(child, 'a1')[0]).toEqual({
+      jsonrpc: '2.0',
+      id: 'u1',
+      result: { ok: true },
+    });
+    await wait(35);
+    expect(closeCommandsFor(child, 'a1')).toEqual([
+      { type: 'close', connId: 'a1', refused: false },
+    ]);
+    expect(child.commands.filter((c) => c['type'] === 'policy').at(-1)).toEqual({
+      type: 'policy',
+      allowedKeys: [],
+      revokedKeys: [runnerKey],
+      allowPairing: false,
+    });
+    expect(h.module.list(owner).runners).toEqual([]);
+    await h.module.close();
+    expect(h.rotations).toEqual([
+      { url: 'https://github.com/login/oauth/access_token', refreshToken: 'ghr_self_rotate' },
+    ]);
+  });
+
+  it('enforces destructive-reset guardrail: protocol mismatch (-32004), bad secret (-32001), runner mismatch (-32002), and bad JSON close with refused: false; revoked key uses refused: true', async () => {
+    h.module.start();
+    const child = h.latestChild();
+    child.emitStdout({
+      type: 'ready',
+      boundPort: 43000,
+      addr: { id: 'gw-id-3', direct: ['127.0.0.1:43000'], relay: null },
+    });
+
+    // 1. Unsupported protocol on pair.claim -> -32004 with UNSUPPORTED_PROTOCOL + refused: false
+    const created = h.module.createPairing(owner);
+    const secret = decodePairingTicket(created.ticket).secret;
+    child.emitStdout({ type: 'conn_opened', connId: 'c-proto', remoteKey: 'c'.repeat(64), path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-proto',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'pair.claim',
+        params: { secret, runnerName: 'Old', platform: 'linux', arch: 'x64', version: '0.0.1', protocolVersions: [99] },
+      }),
+    });
+    expect(sendCommandsFor(child, 'c-proto')[0]).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      error: { code: RPC_UNSUPPORTED_PROTOCOL, message: expect.any(String), data: { code: 'UNSUPPORTED_PROTOCOL' } },
+    });
+
+    // 2. Bad pairing secret -> -32001 + refused: false
+    child.emitStdout({ type: 'conn_opened', connId: 'c-badsec', remoteKey: 'd'.repeat(64), path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-badsec',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'pair.claim',
+        params: { secret: 'wrong-secret', runnerName: 'Bad', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+      }),
+    });
+    expect(sendCommandsFor(child, 'c-badsec')[0]).toMatchObject({
+      jsonrpc: '2.0',
+      id: 2,
+      error: { code: RPC_INVALID_PAIRING },
+    });
+
+    // 3. Parse error on unauthenticated connection -> JSON-RPC error + refused: false
+    child.emitStdout({ type: 'conn_opened', connId: 'c-parse', remoteKey: 'e'.repeat(64), path: 'direct', authenticated: false });
+    child.emitStdout({ type: 'frame', connId: 'c-parse', line: '{not-json' });
+    expect(sendCommandsFor(child, 'c-parse')[0]).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32700 } });
+
+    // Pair a real runner so we can test hello errors and revoked key
+    const validKey = 'f'.repeat(64);
+    child.emitStdout({ type: 'conn_opened', connId: 'c-ok', remoteKey: validKey, path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-ok',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'pair.claim',
+        params: { secret, runnerName: 'Valid', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+      }),
+    });
+    const runnerId = (sendCommandsFor(child, 'c-ok')[0]!['result'] as { runnerId: string }).runnerId;
+
+    // 4. Mismatched runnerId on hello -> -32002 + refused: false
+    child.emitStdout({ type: 'conn_opened', connId: 'c-mis', remoteKey: validKey, path: 'direct', authenticated: true });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-mis',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'hello',
+        params: { runnerId: 'wrong-id', version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 1 },
+      }),
+    });
+    expect(sendCommandsFor(child, 'c-mis')[0]).toMatchObject({ jsonrpc: '2.0', id: 4, error: { code: RPC_RUNNER_MISMATCH } });
+
+    // 5. Unsupported protocol on hello -> -32004 + refused: false
+    child.emitStdout({ type: 'conn_opened', connId: 'c-hproto', remoteKey: validKey, path: 'direct', authenticated: true });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-hproto',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'hello',
+        params: { runnerId, version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [2], capacity: 1 },
+      }),
+    });
+    expect(sendCommandsFor(child, 'c-hproto')[0]).toEqual({
+      jsonrpc: '2.0',
+      id: 5,
+      error: { code: RPC_UNSUPPORTED_PROTOCOL, message: expect.any(String), data: { code: 'UNSUPPORTED_PROTOCOL' } },
+    });
+
+    // 6. Heartbeat before hello -> RPC_INVALID_REQUEST
+    child.emitStdout({ type: 'conn_opened', connId: 'c-nohello', remoteKey: validKey, path: 'direct', authenticated: true });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-nohello',
+      line: JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'heartbeat', params: { capacity: 1 } }),
+    });
+    expect(sendCommandsFor(child, 'c-nohello')[0]).toMatchObject({ jsonrpc: '2.0', id: 6, error: { code: RPC_INVALID_REQUEST } });
+
+    await wait(35);
+    for (const cid of ['c-proto', 'c-badsec', 'c-parse', 'c-mis', 'c-hproto']) {
+      expect(closeCommandsFor(child, cid)).toEqual([{ type: 'close', connId: cid, refused: false }]);
+    }
+
+    // 7. Revoked key attempting pair.claim -> immediate close(refused: true)
+    h.module.unpairRunner(owner, runnerId);
+    const created2 = h.module.createPairing(owner);
+    const secret2 = decodePairingTicket(created2.ticket).secret;
+    child.emitStdout({ type: 'conn_opened', connId: 'c-rev', remoteKey: validKey, path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-rev',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'pair.claim',
+        params: { secret: secret2, runnerName: 'Revoked', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+      }),
+    });
+    expect(closeCommandsFor(child, 'c-rev')).toEqual([{ type: 'close', connId: 'c-rev', refused: true }]);
+  });
+
+  it('Review Focus #4: second connection for same remoteKey supersedes prior connId gracefully without flipping runner offline, and delivers live pairing.updated on new connId', async () => {
+    h.module.start();
+    const child = h.latestChild();
+    child.emitStdout({
+      type: 'ready',
+      boundPort: 44000,
+      addr: { id: 'gw-id-4', direct: ['127.0.0.1:44000'], relay: null },
+    });
+
+    const created = h.module.createPairing(owner);
+    const secret = decodePairingTicket(created.ticket).secret;
+    const runnerKey = '1'.repeat(64);
+    child.emitStdout({ type: 'conn_opened', connId: 'p', remoteKey: runnerKey, path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'p',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'pair.claim',
+        params: { secret, runnerName: 'Reconnect Box', platform: 'windows', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+      }),
+    });
+    const runnerId = (sendCommandsFor(child, 'p')[0]!['result'] as { runnerId: string }).runnerId;
+
+    // First authenticated connection
+    child.emitStdout({ type: 'conn_opened', connId: 'conn-old', remoteKey: runnerKey, path: 'direct', authenticated: true });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'conn-old',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'hello',
+        params: { runnerId, version: '0.1.0', platform: 'windows', arch: 'x64', protocolVersions: [1], capacity: 2 },
+      }),
+    });
+    expect(h.module.list(owner).runners[0]!.online).toBe(true);
+
+    // Second authenticated connection arrives for the SAME runner before old closes
+    child.emitStdout({ type: 'conn_opened', connId: 'conn-new', remoteKey: runnerKey, path: 'relay', authenticated: true });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'conn-new',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'hello',
+        params: { runnerId, version: '0.1.0', platform: 'windows', arch: 'x64', protocolVersions: [1], capacity: 2 },
+      }),
+    });
+
+    // Old connection closed gracefully (refused: false), runner stays online
+    expect(closeCommandsFor(child, 'conn-old')).toEqual([{ type: 'close', connId: 'conn-old', refused: false }]);
+    expect(h.module.list(owner).runners[0]!.online).toBe(true);
+
+    // Late conn_closed event for conn-old must NOT flip runner offline!
+    child.emitStdout({ type: 'conn_closed', connId: 'conn-old', reason: 'closed' });
+    expect(h.module.list(owner).runners[0]!.online).toBe(true);
+
+    // Complete Copilot approval -> pairing.updated delivered live on conn-new (NOT conn-old)
+    const flow = await h.module.startCopilotGrant(owner, 'sess-1', runnerId);
+    h.setPollResult({ kind: 'authorized', tokens: { accessToken: 'ghu_rc', refreshToken: null, expiresAt: null } });
+    h.advance(5_000);
+    await h.module.pollCopilotFlows();
+    h.module.completeCopilotGrant(owner, 'sess-1', runnerId, flow.flowId);
+
+    expect(sendCommandsFor(child, 'conn-new').at(-1)).toEqual({
+      jsonrpc: '2.0',
+      method: 'pairing.updated',
+      params: { state: 'paired' },
+    });
+    expect(sendCommandsFor(child, 'conn-old')).toHaveLength(1); // only its initial hello reply
+  });
+
+  it('manages cancelPairing, pairing expiry sweep, and updateSettings (validating relayUrl and restarting gateway on relay change)', async () => {
+    h.module.start();
+    const child1 = h.latestChild();
+    child1.emitStdout({
+      type: 'ready',
+      boundPort: 45000,
+      addr: { id: 'gw-id-5', direct: ['127.0.0.1:45000'], relay: null },
+    });
+
+    // Cancel pairing immediately flips allowPairing -> false
+    const p1 = h.module.createPairing(owner);
+    expect(child1.commands.filter((c) => c['type'] === 'policy').at(-1)).toMatchObject({ allowPairing: true });
+    h.module.cancelPairing(owner, p1.pairingId);
+    expect(child1.commands.filter((c) => c['type'] === 'policy').at(-1)).toMatchObject({ allowPairing: false });
+    expect(() => h.module.cancelPairing(owner, p1.pairingId)).toThrowError(
+      expect.objectContaining({ code: 'NOT_FOUND' }),
+    );
+
+    // Pairing expiry sweep pushes allowPairing: false once ticket expires
+    h.module.createPairing(owner);
+    expect(child1.commands.filter((c) => c['type'] === 'policy').at(-1)).toMatchObject({ allowPairing: true });
+    h.advance(600_001);
+    h.module.sweepExpiredPairings();
+    expect(child1.commands.filter((c) => c['type'] === 'policy').at(-1)).toMatchObject({ allowPairing: false });
+
+    // updateSettings rejects relayMode: 'url' without valid https:// relayUrl
+    await expect(h.module.updateSettings(owner, { version: 0, relayMode: 'url', relayUrl: null }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await expect(h.module.updateSettings(owner, { version: 0, relayMode: 'url', relayUrl: 'http://insecure.example' }))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+    // Changing only accountSessionLimit does NOT restart gateway
+    const s1 = await h.module.updateSettings(owner, { version: 0, relayMode: 'none', accountSessionLimit: 5 });
+    expect(Value.Check(ByocSettingsDto, s1)).toBe(true);
+    expect(s1).toEqual({ version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 5 });
+    expect(h.children).toHaveLength(1);
+
+    // Changing relayMode restarts gateway
+    const s2 = await h.module.updateSettings(owner, {
+      version: 1,
+      relayMode: 'url',
+      relayUrl: 'https://relay.example.com',
+    });
+    expect(s2).toEqual({ version: 2, relayMode: 'url', relayUrl: 'https://relay.example.com', accountSessionLimit: 5 });
+    expect(h.children).toHaveLength(2);
+  });
+
+  it('secret-hygiene canary: gateway key, pairing secret, and runner Copilot tokens never appear in factory.sqlite, list() DTOs, logs, or workers/ JSON', async () => {
+    const publishedBlobs: string[] = [];
+    const canaryHarness = createHarness({
+      workerArtifacts: {
+        publishRunner: async (_req, runner, gatewayId) => {
+          // Use the real serializer shape to verify output too
+          publishedBlobs.push(JSON.stringify({
+            schemaVersion: 1,
+            revision: runner.metadataRevision,
+            runnerId: runner.id,
+            name: runner.name,
+            publicKey: runner.publicKey,
+            gatewayId,
+            platform: runner.platform,
+            arch: runner.arch,
+            version: runner.version,
+            state: runner.state,
+            pairedAt: new Date(runner.createdAt).toISOString(),
+            updatedAt: new Date(runner.updatedAt).toISOString(),
+          }));
+        },
+      },
+    });
+
+    try {
+      canaryHarness.module.start();
+      const child = canaryHarness.latestChild();
+      const initCmd = child.commands.find((c) => c['type'] === 'init')!;
+      const gatewaySecretCanary = String(initCmd['secretHex']);
+
+      child.emitStdout({
+        type: 'ready',
+        boundPort: 46000,
+        addr: { id: 'gw-canary', direct: ['192.168.1.99:46000'], relay: 'https://relay.private.local' },
+      });
+
+      const created = canaryHarness.module.createPairing(owner);
+      const pairingSecretCanary = decodePairingTicket(created.ticket).secret;
+
+      const runnerKey = '9'.repeat(64);
+      child.emitStdout({ type: 'conn_opened', connId: 'c1', remoteKey: runnerKey, path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c1',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'pair.claim',
+          params: {
+            secret: pairingSecretCanary,
+            runnerName: 'Canary Runner',
+            platform: 'linux',
+            arch: 'x64',
+            version: '0.1.0',
+            protocolVersions: [1],
+          },
+        }),
+      });
+      const runnerId = (sendCommandsFor(child, 'c1')[0]!['result'] as { runnerId: string }).runnerId;
+
+      const accessCanary = 'ghu_CANARY_RUNNER_ACCESS_TOKEN_998877';
+      const refreshCanary = 'ghr_CANARY_RUNNER_REFRESH_TOKEN_665544';
+      const flow = await canaryHarness.module.startCopilotGrant(owner, 'sess-canary', runnerId);
+      canaryHarness.setPollResult({
+        kind: 'authorized',
+        tokens: { accessToken: accessCanary, refreshToken: refreshCanary, expiresAt: canaryHarness.now() + 3_600_000 },
+      });
+      canaryHarness.advance(5_000);
+      await canaryHarness.module.pollCopilotFlows();
+      canaryHarness.module.completeCopilotGrant(owner, 'sess-canary', runnerId, flow.flowId);
+
+      // Flush SQLite WAL so raw file inspection sees all committed bytes
+      canaryHarness.db.pragma('wal_checkpoint(TRUNCATE)');
+      const rawSqlite = readFileSync(canaryHarness.dbPath).toString('latin1');
+      const listedJson = JSON.stringify(canaryHarness.module.list(owner));
+      const allLogs = canaryHarness.logs.join('\n');
+      const allWorkersJson = publishedBlobs.join('\n');
+
+      for (const canary of [gatewaySecretCanary, pairingSecretCanary, accessCanary, refreshCanary, 'dev-code-canary-secret']) {
+        expect(canary.length).toBeGreaterThan(8);
+        expect(rawSqlite).not.toContain(canary);
+        expect(listedJson).not.toContain(canary);
+        expect(allLogs).not.toContain(canary);
+        expect(allWorkersJson).not.toContain(canary);
+      }
+      expect(allWorkersJson).not.toContain('192.168.1.99');
+      expect(allWorkersJson).not.toContain('relay.private.local');
+    } finally {
+      await canaryHarness.module.close();
+      canaryHarness.vault.close();
+      canaryHarness.db.close();
+      rmSync(canaryHarness.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers RPC auth/mismatch/unpair edge cases, CRUD errors, background timers, onReset, and branches/artifacts default publisher', async () => {
+    const mockBranches = { listForUser: vi.fn(() => [{ connectionId: 'c1', state: 'ready' as const, branchName: 'b' } as never]) };
+    const mockArtifacts = { putArtifact: vi.fn(async () => { throw new Error('git fail'); }) };
+
+    const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-edge-'));
+    const artifactDir = join(dir, 'artifacts');
+    mkdirSync(join(artifactDir, 'bin'), { recursive: true });
+    const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
+    writeFileSync(join(artifactDir, 'bin', binName), 'stub');
+
+    const db = openDatabase(join(dir, 'factory.sqlite'));
+    migrate(db);
+    db.exec(`
+      INSERT INTO users (id) VALUES ('u-owner');
+      INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
+      VALUES ('ident-owner', 'u-owner', 'github', 'github.com', '42', 'Owner');
+      INSERT INTO management_owner (singleton, provider, host, subject, registration_id)
+      VALUES (1, 'github', 'github.com', '42', 'reg-binding-1');
+    `);
+    const vault = openCredentialVault(join(dir, 'credentials.sqlite'), keyMaterial);
+    let clock = 1_700_000_000_000;
+    const now = () => clock;
+    const setup = createSetupStore(db, now);
+    const children: MockChild[] = [];
+    const logs: string[] = [];
+    let pollShouldThrow = false;
+
+    const mod = createByocModule({
+      db,
+      vault,
+      setup,
+      artifactDir,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device: {
+        start: vi.fn(async () => ({
+          deviceCode: 'dc-edge',
+          userCode: 'EDGE-1234',
+          expiresAt: now() + 900_000,
+          intervalMs: 10,
+        })),
+        poll: vi.fn(async () => {
+          if (pollShouldThrow) throw new Error('unexpected poll crash');
+          return { kind: 'pending' as const };
+        }),
+      },
+      verifyIdentity: async () => ({ subject: '42' }),
+      resolveIdentityId: () => 'ident-owner',
+      branches: mockBranches,
+      artifacts: mockArtifacts,
+      spawn: () => {
+        const c = createMockChild();
+        children.push(c);
+        return c;
+      },
+      now,
+      closeDelayMs: 0,
+      pairingSweepIntervalMs: 15,
+      copilotPollIntervalMs: 15,
+      onLog: (_lvl, msg) => logs.push(msg),
+    });
+
+    try {
+      // start() is idempotent
+      mod.start();
+      mod.start();
+      const child = children[0]!;
+      child.emitStdout({
+        type: 'ready',
+        boundPort: 47000,
+        addr: { id: 'gw-edge', direct: ['127.0.0.1:47000'], relay: null },
+      });
+
+      // Unknown frame connId is ignored cleanly
+      child.emitStdout({ type: 'frame', connId: 'does-not-exist', line: '{}' });
+
+      // Unauthenticated hello / heartbeat / runner.unpair -> RPC_INVALID_REQUEST + immediate close (closeDelayMs: 0)
+      child.emitStdout({ type: 'conn_opened', connId: 'u-hello', remoteKey: '2'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'u-hello',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'hello',
+          params: { runnerId: 'r', version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 1 },
+        }),
+      });
+      expect(sendCommandsFor(child, 'u-hello')[0]).toMatchObject({ error: { code: RPC_INVALID_REQUEST } });
+      expect(closeCommandsFor(child, 'u-hello')).toEqual([{ type: 'close', connId: 'u-hello', refused: false }]);
+
+      child.emitStdout({ type: 'conn_opened', connId: 'u-hb', remoteKey: '2'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'u-hb',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'heartbeat', params: { capacity: 1 } }),
+      });
+      expect(sendCommandsFor(child, 'u-hb')[0]).toMatchObject({ error: { code: RPC_INVALID_REQUEST } });
+      expect(closeCommandsFor(child, 'u-hb')).toEqual([{ type: 'close', connId: 'u-hb', refused: false }]);
+
+      child.emitStdout({ type: 'conn_opened', connId: 'u-unpair', remoteKey: '2'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'u-unpair',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'runner.unpair', params: { runnerId: 'r' } }),
+      });
+      expect(sendCommandsFor(child, 'u-unpair')[0]).toMatchObject({ error: { code: RPC_INVALID_REQUEST } });
+      expect(closeCommandsFor(child, 'u-unpair')).toEqual([{ type: 'close', connId: 'u-unpair', refused: false }]);
+
+      // Authenticated unknown key on hello & runner.unpair -> RPC_RUNNER_MISMATCH + refused: false
+      child.emitStdout({ type: 'conn_opened', connId: 'unk-h', remoteKey: '3'.repeat(64), path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'unk-h',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 4, method: 'hello',
+          params: { runnerId: 'r', version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 1 },
+        }),
+      });
+      expect(sendCommandsFor(child, 'unk-h')[0]).toMatchObject({ error: { code: RPC_RUNNER_MISMATCH } });
+
+      child.emitStdout({ type: 'conn_opened', connId: 'unk-u', remoteKey: '3'.repeat(64), path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'unk-u',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'runner.unpair', params: { runnerId: 'r' } }),
+      });
+      expect(sendCommandsFor(child, 'unk-u')[0]).toMatchObject({ error: { code: RPC_RUNNER_MISMATCH } });
+
+      // Pair a runner (also exercises default branches/artifacts publisher error path)
+      const pairing = mod.createPairing(owner);
+      const secret = decodePairingTicket(pairing.ticket).secret;
+      const runnerKey = '4'.repeat(64);
+      child.emitStdout({ type: 'conn_opened', connId: 'c-claim', remoteKey: runnerKey, path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-claim',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 6, method: 'pair.claim',
+          params: { secret, runnerName: 'Edge Box', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      const runnerId = (sendCommandsFor(child, 'c-claim')[0]!['result'] as { runnerId: string }).runnerId;
+
+      // Authenticated pair.claim -> RPC_INVALID_PAIRING without closing
+      child.emitStdout({ type: 'conn_opened', connId: 'c-auth-claim', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-auth-claim',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 7, method: 'pair.claim',
+          params: { secret, runnerName: 'Dup', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      expect(sendCommandsFor(child, 'c-auth-claim')[0]).toMatchObject({ error: { code: RPC_INVALID_PAIRING } });
+      expect(closeCommandsFor(child, 'c-auth-claim')).toHaveLength(0);
+
+      // runner.unpair with mismatched runnerId -> RPC_RUNNER_MISMATCH
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-auth-claim',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'runner.unpair', params: { runnerId: 'other-id' } }),
+      });
+      expect(sendCommandsFor(child, 'c-auth-claim')[1]).toMatchObject({ error: { code: RPC_RUNNER_MISMATCH } });
+
+      // Connect c-main via hello, then send runner.unpair from a DIFFERENT authenticated connId c-other -> closes c-main with refused: true!
+      child.emitStdout({ type: 'conn_opened', connId: 'c-main', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-main',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 9, method: 'hello',
+          params: { runnerId, version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 1 },
+        }),
+      });
+
+      // CRUD error & no-op checks
+      expect(() => mod.getPairing(owner, 'missing-pairing')).toThrowError(expect.objectContaining({ code: 'NOT_FOUND' }));
+      expect(() => mod.updateRunner(owner, 'missing-runner', { name: 'X' })).toThrowError(expect.objectContaining({ code: 'NOT_FOUND' }));
+      expect(() => mod.updateRunner(owner, runnerId, { name: '   ' })).toThrowError(expect.objectContaining({ code: 'INVALID_REQUEST' }));
+      // isDefault-only update succeeds without incrementing metadataRevision
+      const sameRev = mod.updateRunner(owner, runnerId, { isDefault: true });
+      expect(sameRev.isDefault).toBe(true);
+      expect(() => mod.unpairRunner(owner, 'missing-runner')).toThrowError(expect.objectContaining({ code: 'NOT_FOUND' }));
+
+      // Start and cancel Copilot grant via module façade + let background timers tick
+      const flow = await mod.startCopilotGrant(owner, 'sess-edge', runnerId);
+      clock += 20;
+      await wait(45);
+      mod.cancelCopilotGrant(owner, 'sess-edge', runnerId, flow.flowId);
+      expect(mod.getCopilotGrantStatus(owner, 'sess-edge', runnerId, flow.flowId)).toEqual({ state: 'cancelled' });
+
+      // Now runner.unpair from second connection c-other closes c-main with refused: true
+      child.emitStdout({ type: 'conn_opened', connId: 'c-other', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-other',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'runner.unpair', params: { runnerId } }),
+      });
+      expect(closeCommandsFor(child, 'c-main')).toEqual([{ type: 'close', connId: 'c-main', refused: true }]);
+      expect(closeCommandsFor(child, 'c-other')).toEqual([{ type: 'close', connId: 'c-other', refused: false }]);
+
+      // Unpaired runner sending hello, heartbeat, or runner.unpair gets closed with refused: true
+      child.emitStdout({ type: 'conn_opened', connId: 'c-unp-h', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-unp-h',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 11, method: 'hello',
+          params: { runnerId, version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 1 },
+        }),
+      });
+      expect(closeCommandsFor(child, 'c-unp-h')).toEqual([{ type: 'close', connId: 'c-unp-h', refused: true }]);
+
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-main',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'heartbeat', params: { capacity: 1 } }),
+      });
+      expect(closeCommandsFor(child, 'c-main').at(-1)).toEqual({ type: 'close', connId: 'c-main', refused: true });
+
+      child.emitStdout({ type: 'conn_opened', connId: 'c-unp-u', remoteKey: runnerKey, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-unp-u',
+        line: JSON.stringify({ jsonrpc: '2.0', id: 13, method: 'runner.unpair', params: { runnerId } }),
+      });
+      expect(closeCommandsFor(child, 'c-unp-u')).toEqual([{ type: 'close', connId: 'c-unp-u', refused: true }]);
+
+      // Idempotent second unpairRunner succeeds
+      expect(mod.unpairRunner(owner, runnerId)).toEqual({ runnerId, state: 'unpaired' });
+
+      // Unexpected child crash triggers onReset cleanly
+      pollShouldThrow = true;
+      child.emitExit(1);
+      await wait(30);
+      expect(mod.list(owner).gateway.state).toBe('unavailable');
+      expect(logs.length).toBeGreaterThan(0);
+    } finally {
+      await mod.close();
+      vault.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels pending flush close when peer closes first, flips offline on active conn_closed, validates malformed https URL, and handles default options and overlapping poll close', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-defaults-'));
+    const artifactDir = join(dir, 'artifacts');
+    mkdirSync(join(artifactDir, 'bin'), { recursive: true });
+    const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
+    writeFileSync(join(artifactDir, 'bin', binName), 'stub');
+
+    const db = openDatabase(join(dir, 'factory.sqlite'));
+    migrate(db);
+    db.exec(`
+      INSERT INTO users (id) VALUES ('u-owner');
+      INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
+      VALUES ('ident-owner', 'u-owner', 'github', 'github.com', '42', 'Owner');
+      INSERT INTO management_owner (singleton, provider, host, subject, registration_id)
+      VALUES (1, 'github', 'github.com', '42', 'reg-binding-1');
+    `);
+    const vault = openCredentialVault(join(dir, 'credentials.sqlite'), keyMaterial);
+    const setup = createSetupStore(db);
+    const children: MockChild[] = [];
+
+    let releasePoll!: () => void;
+    const pollGate = new Promise<void>((resolve) => { releasePoll = resolve; });
+
+    // Minimal default options (no workerArtifacts, no branches/artifacts, default now/closeDelayMs/instanceName)
+    const mod = createByocModule({
+      db,
+      vault,
+      setup,
+      artifactDir,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device: {
+        start: vi.fn(async () => ({
+          deviceCode: 'dc-def',
+          userCode: 'DEF1-2345',
+          expiresAt: Date.now() + 900_000,
+          intervalMs: 1,
+        })),
+        poll: vi.fn(async () => {
+          await pollGate;
+          return { kind: 'pending' as const };
+        }),
+      },
+      verifyIdentity: async () => ({ subject: '42' }),
+      resolveIdentityId: () => 'ident-owner',
+      spawn: () => {
+        const c = createMockChild();
+        children.push(c);
+        return c;
+      },
+      copilotPollIntervalMs: 10,
+    });
+
+    try {
+      mod.start();
+      const child = children[0]!;
+      child.emitStdout({
+        type: 'ready',
+        boundPort: 48000,
+        addr: { id: 'gw-def', direct: ['127.0.0.1:48000'], relay: null },
+      });
+
+      // Malformed https URL matching regex fails URL.parse
+      await expect(mod.updateSettings(owner, { version: 0, relayMode: 'url', relayUrl: 'https://[bad' }))
+        .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+      // Pair a runner (no workerArtifacts -> no-op)
+      const p = mod.createPairing(owner);
+      const decoded = decodePairingTicket(p.ticket);
+      expect(decoded.instanceName).toBe('Software Factory');
+
+      // Peer closes before 50ms flush window cancels pending close timer
+      child.emitStdout({ type: 'conn_opened', connId: 'early-close', remoteKey: '5'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({ type: 'frame', connId: 'early-close', line: '{bad' });
+      child.emitStdout({ type: 'conn_closed', connId: 'early-close', reason: 'peer_closed' });
+      await wait(70);
+      expect(closeCommandsFor(child, 'early-close')).toHaveLength(0);
+
+      // Pair and connect active runner, then close active conn -> online flips false
+      const key = '6'.repeat(64);
+      child.emitStdout({ type: 'conn_opened', connId: 'c-p', remoteKey: key, path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-p',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'pair.claim',
+          params: { secret: decoded.secret, runnerName: 'Def Box', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      const runnerId = (sendCommandsFor(child, 'c-p')[0]!['result'] as { runnerId: string }).runnerId;
+      child.emitStdout({ type: 'conn_opened', connId: 'c-live', remoteKey: key, path: 'direct', authenticated: true });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-live',
+        line: JSON.stringify({
+          jsonrpc: '2.0', id: 2, method: 'hello',
+          params: { runnerId, version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 1 },
+        }),
+      });
+      expect(mod.list(owner).runners[0]!.online).toBe(true);
+      child.emitStdout({ type: 'conn_closed', connId: 'c-live', reason: 'disconnect' });
+      expect(mod.list(owner).runners[0]!.online).toBe(false);
+
+      // Pending close cleared by stop() / close() and overlapping poll timer skipped + awaited on close()
+      child.emitStdout({ type: 'conn_opened', connId: 'pending-at-stop', remoteKey: '7'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({ type: 'frame', connId: 'pending-at-stop', line: '{bad' });
+      await mod.startCopilotGrant(owner, 'sess-def', runnerId);
+      await wait(35); // triggers pollNext (blocked on pollGate) AND a second timer tick that skips while pollPending
+      const closing = mod.close();
+      releasePoll();
+      await closing;
+      expect(closeCommandsFor(child, 'pending-at-stop')).toHaveLength(0);
+    } finally {
+      releasePoll();
+      await mod.close();
+      vault.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

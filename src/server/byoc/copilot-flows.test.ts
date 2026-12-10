@@ -1,0 +1,400 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type SQLite from 'better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sha256Hex } from '../digest.js';
+import { ApiFailure } from '../http/problems.js';
+import { openCredentialVault, type CredentialVault, type Tokens } from '../identity/credentials.js';
+import { githubDeviceApproval, type createGitHubDeviceFlow } from '../identity/device-flow.js';
+import { createSetupStore, sessionHash, type SetupStore } from '../management/setup.js';
+import { migrate } from '../persistence/migrations.js';
+import { openDatabase } from '../persistence/open.js';
+import { createByocStore, type ByocStore, type RunnerRecord } from './store.js';
+import { createRunnerCopilotFlows } from './copilot-flows.js';
+
+const keyMaterial = Buffer.alloc(32, 0x33);
+const owner = { id: 'u-owner' };
+const otherUser = { id: 'u-other' };
+
+interface Harness {
+  dir: string;
+  db: SQLite.Database;
+  vault: CredentialVault;
+  store: ByocStore;
+  setup: SetupStore;
+  now: () => number;
+  advance: (ms: number) => void;
+  claimRunner: (publicKey?: string) => RunnerRecord;
+}
+
+function createHarness(): Harness {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-copilot-'));
+  const db = openDatabase(join(dir, 'factory.sqlite'));
+  migrate(db);
+  db.exec(`
+    INSERT INTO users (id) VALUES ('u-owner'), ('u-other');
+    INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
+    VALUES ('ident-owner', 'u-owner', 'github', 'github.com', '42', 'Owner');
+    INSERT INTO management_owner (singleton, provider, host, subject, registration_id)
+    VALUES (1, 'github', 'github.com', '42', 'reg-binding-1');
+  `);
+  const vault = openCredentialVault(join(dir, 'credentials.sqlite'), keyMaterial);
+  let clock = 1_700_000_000_000;
+  const now = () => clock;
+  const advance = (ms: number) => { clock += ms; };
+  const store = createByocStore(db, vault, now);
+  const setup = createSetupStore(db, now);
+
+  const claimRunner = (publicKey = 'runner-pub-1'): RunnerRecord => {
+    const secretHash = sha256Hex(`secret-${publicKey}`);
+    store.createPairing(owner.id, secretHash, now() + 600_000);
+    const res = store.claimPairing({
+      secretHash,
+      publicKey,
+      name: 'Build Box',
+      platform: 'linux',
+      arch: 'x64',
+      version: '0.1.0',
+      protocolVersion: 1,
+    });
+    if (res.kind !== 'claimed') throw new Error(`Expected claimed, got ${res.kind}`);
+    return res.runner;
+  };
+
+  return { dir, db, vault, store, setup, now, advance, claimRunner };
+}
+
+describe('createRunnerCopilotFlows', () => {
+  let h: Harness;
+
+  beforeEach(() => {
+    h = createHarness();
+  });
+
+  afterEach(() => {
+    h.vault.close();
+    h.db.close();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+
+  it('completes start -> poll (pending, slow_down, authorized) -> complete without touching delegated_grants', async () => {
+    const runner = h.claimRunner();
+    const tokens: Tokens = {
+      accessToken: 'ghu_runner_secret_token_1',
+      refreshToken: 'ghr_runner_refresh_1',
+      expiresAt: h.now() + 3_600_000,
+    };
+
+    const pollQueue = [
+      { kind: 'pending' as const },
+      { kind: 'slow_down' as const },
+      { kind: 'authorized' as const, tokens },
+    ];
+    const device: ReturnType<typeof createGitHubDeviceFlow> = {
+      start: vi.fn(async () => ({
+        deviceCode: 'dev-code-secret-1',
+        userCode: 'ABCD-1234',
+        expiresAt: h.now() + 900_000,
+        intervalMs: 5_000,
+      })),
+      poll: vi.fn(async () => pollQueue.shift()!),
+    };
+    const verifyIdentity = vi.fn(async () => ({ subject: '42' }));
+    const onPaired = vi.fn();
+
+    const flows = createRunnerCopilotFlows({
+      store: h.store,
+      setup: h.setup,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device,
+      verifyIdentity,
+      resolveIdentityId: (userId, host, subject) =>
+        userId === owner.id && host === 'github.com' && subject === '42' ? 'ident-owner' : null,
+      now: h.now,
+      onPaired,
+    });
+
+    const started = await flows.start(owner, 'sess-1', runner.id);
+    expect(started).toEqual({
+      flowId: expect.any(String),
+      expiresAt: h.now() + 900_000,
+      browserInstructions: { url: githubDeviceApproval, userCode: 'ABCD-1234' },
+    });
+
+    // Duplicate start while active -> AUTH_FLOW_ACTIVE
+    await expect(flows.start(owner, 'sess-1', runner.id)).rejects.toMatchObject({ code: 'AUTH_FLOW_ACTIVE' });
+
+    // Wrong session cannot read status or complete
+    expect(() => flows.status(owner, 'sess-other', runner.id, started.flowId)).toThrowError(ApiFailure);
+    expect(() => flows.complete(owner, 'sess-other', runner.id, started.flowId)).toThrowError(ApiFailure);
+
+    // Status is pending; completing while pending throws AUTH_FLOW_NOT_READY
+    expect(flows.status(owner, 'sess-1', runner.id, started.flowId)).toEqual({ state: 'pending' });
+    expect(() => flows.complete(owner, 'sess-1', runner.id, started.flowId)).toThrowError(ApiFailure);
+
+    // Not due yet -> pollNext is a no-op
+    await flows.pollNext();
+    expect(device.poll).not.toHaveBeenCalled();
+
+    // Advance 5s -> pending -> bumps nextPoll by 5s
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(device.poll).toHaveBeenCalledTimes(1);
+    expect(flows.status(owner, 'sess-1', runner.id, started.flowId)).toEqual({ state: 'pending' });
+
+    // Advance 5s -> slow_down -> bumps interval to 10s
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(device.poll).toHaveBeenCalledTimes(2);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(device.poll).toHaveBeenCalledTimes(2); // not due yet because slow_down added +5s
+
+    // Advance another 5s (total 10s) -> authorized -> verifyIdentity -> ready
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(device.poll).toHaveBeenCalledTimes(3);
+    expect(verifyIdentity).toHaveBeenCalledWith(tokens);
+    expect(flows.status(owner, 'sess-1', runner.id, started.flowId)).toEqual({ state: 'ready' });
+
+    // Complete -> updates runner_copilot_grants, flips runner to paired, invokes onPaired, leaves delegated_grants untouched
+    const paired = flows.complete(owner, 'sess-1', runner.id, started.flowId);
+    expect(paired.state).toBe('paired');
+    expect(paired.copilotGrantState).toBe('active');
+    expect(onPaired).toHaveBeenCalledWith(paired);
+    expect(flows.status(owner, 'sess-1', runner.id, started.flowId)).toEqual({ state: 'complete' });
+
+    const delegatedCount = h.db.prepare<[], { c: number }>('SELECT count(*) AS c FROM delegated_grants').get()!.c;
+    expect(delegatedCount).toBe(0);
+    const runnerGrant = h.db.prepare<[string], { state: string; credential_ref: string | null }>(
+      'SELECT state, credential_ref FROM runner_copilot_grants WHERE runner_id = ?',
+    ).get(runner.id);
+    expect(runnerGrant?.state).toBe('active');
+    expect(runnerGrant?.credential_ref).toBeTruthy();
+  });
+
+  it('rejects missing/unpaired runners, owner mismatch during poll and complete, and handles cancel/expired/denied/rate-limit', async () => {
+    const runner = h.claimRunner('pub-2');
+    const tokens: Tokens = { accessToken: 'ghu_other_user', refreshToken: null, expiresAt: null };
+
+    let pollResult:
+      | { kind: 'pending' | 'slow_down' | 'expired' | 'denied' }
+      | { kind: 'authorized'; tokens: Tokens } = { kind: 'authorized', tokens };
+    let pollThrows: unknown = null;
+    let verifiedSubject = '999'; // NOT owner subject '42'
+
+    const device: ReturnType<typeof createGitHubDeviceFlow> = {
+      start: vi.fn(async () => ({
+        deviceCode: 'dev-code-2',
+        userCode: 'WXYZ-9876',
+        expiresAt: h.now() + 60_000,
+        intervalMs: 5_000,
+      })),
+      poll: vi.fn(async () => {
+        if (pollThrows) throw pollThrows;
+        return pollResult;
+      }),
+    };
+
+    const logs: string[] = [];
+    const flows = createRunnerCopilotFlows({
+      store: h.store,
+      setup: h.setup,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device,
+      verifyIdentity: async () => ({ subject: verifiedSubject }),
+      resolveIdentityId: () => 'ident-owner',
+      now: h.now,
+      onLog: (_lvl, msg) => logs.push(msg),
+    });
+
+    // Unknown runner / wrong owner -> NOT_FOUND
+    await expect(flows.start(owner, 'sess-1', 'nonexistent')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(flows.start(otherUser, 'sess-1', runner.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // Owner mismatch during poll -> marks flow failed
+    const mismatchFlow = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, mismatchFlow.flowId)).toEqual({ state: 'failed' });
+
+    // Owner mismatch detected at complete() (e.g., ready flow with non-owner identity) -> marks failed and throws ACCESS_DENIED
+    const directFlow = h.store.createCopilotFlow({
+      id: '11111111-1111-4111-8111-111111111111',
+      runnerId: runner.id,
+      userId: owner.id,
+      sessionHash: sessionHash('sess-1'),
+      expiresAt: h.now() + 60_000,
+      nextPoll: h.now() + 5_000,
+      intervalMs: 5_000,
+      secret: { userCode: 'AAAA-BBBB', deviceCode: 'dc-direct' },
+    });
+    h.store.markCopilotFlowReady(directFlow.id, {
+      userCode: 'AAAA-BBBB',
+      tokens,
+      identity: { subject: '999', host: 'github.com' },
+    });
+    expect(() => flows.complete(owner, 'sess-1', runner.id, directFlow.id)).toThrowError(
+      expect.objectContaining({ code: 'ACCESS_DENIED' }),
+    );
+    expect(flows.status(owner, 'sess-1', runner.id, directFlow.id)).toEqual({ state: 'failed' });
+
+    // Denied -> failed
+    pollResult = { kind: 'denied' };
+    const deniedFlow = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, deniedFlow.flowId)).toEqual({ state: 'failed' });
+
+    // Expired from GitHub -> expired
+    pollResult = { kind: 'expired' };
+    const expFlow = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, expFlow.flowId)).toEqual({ state: 'expired' });
+
+    // Rate limit during poll -> backs off without failing; unexpected error -> marks failed without logging tokens
+    pollThrows = new ApiFailure('RATE_LIMITED');
+    const rlFlow = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, rlFlow.flowId)).toEqual({ state: 'pending' });
+    pollThrows = new Error('network boom ghu_other_user');
+    h.advance(10_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, rlFlow.flowId)).toEqual({ state: 'failed' });
+    expect(logs.join('\n')).not.toContain('ghu_other_user');
+    pollThrows = null;
+
+    // Cancel flow
+    const cancelFlow = await flows.start(owner, 'sess-1', runner.id);
+    expect(() => flows.cancel(owner, 'wrong-sess', runner.id, cancelFlow.flowId)).toThrowError(
+      expect.objectContaining({ code: 'NOT_FOUND' }),
+    );
+    flows.cancel(owner, 'sess-1', runner.id, cancelFlow.flowId);
+    expect(flows.status(owner, 'sess-1', runner.id, cancelFlow.flowId)).toEqual({ state: 'cancelled' });
+
+    // ApiFailure during poll (non-RATE_LIMITED) logs code and marks failed
+    pollThrows = new ApiFailure('PROVIDER_ERROR');
+    const apiErrFlow = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, apiErrFlow.flowId)).toEqual({ state: 'failed' });
+    expect(logs.at(-1)).toContain('PROVIDER_ERROR');
+    pollThrows = null;
+
+    // Missing vault secret during complete -> AUTH_FLOW_NOT_READY
+    const missingSecretFlow = h.store.createCopilotFlow({
+      id: '22222222-2222-4222-8222-222222222222',
+      runnerId: runner.id,
+      userId: owner.id,
+      sessionHash: sessionHash('sess-1'),
+      expiresAt: h.now() + 60_000,
+      nextPoll: h.now() + 5_000,
+      intervalMs: 5_000,
+      secret: { userCode: 'CCCC-DDDD', deviceCode: 'dc-miss' },
+    });
+    h.store.markCopilotFlowReady(missingSecretFlow.id, {
+      userCode: 'CCCC-DDDD',
+      tokens,
+      identity: { subject: '42', host: 'github.com' },
+    });
+    const credRef = h.store.getCopilotFlow(owner.id, runner.id, missingSecretFlow.id)!.credentialRef!;
+    h.vault.delete(credRef);
+    expect(() => flows.complete(owner, 'sess-1', runner.id, missingSecretFlow.id)).toThrowError(
+      expect.objectContaining({ code: 'AUTH_FLOW_NOT_READY' }),
+    );
+    flows.cancel(owner, 'sess-1', runner.id, missingSecretFlow.id);
+
+    // Unresolvable identityId during complete -> marks failed and throws ACCESS_DENIED
+    const noIdentFlows = createRunnerCopilotFlows({
+      store: h.store,
+      setup: h.setup,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device,
+      verifyIdentity: async () => ({ subject: '42' }),
+      resolveIdentityId: () => null,
+    });
+    const noIdentFlow = h.store.createCopilotFlow({
+      id: '33333333-3333-4333-8333-333333333333',
+      runnerId: runner.id,
+      userId: owner.id,
+      sessionHash: sessionHash('sess-1'),
+      expiresAt: Date.now() + 60_000,
+      nextPoll: Date.now() + 5_000,
+      intervalMs: 5_000,
+      secret: { userCode: 'EEEE-FFFF', deviceCode: 'dc-noident' },
+    });
+    h.store.markCopilotFlowReady(noIdentFlow.id, {
+      userCode: 'EEEE-FFFF',
+      tokens,
+      identity: { subject: '42', host: 'github.com' },
+    });
+    expect(() => noIdentFlows.complete(owner, 'sess-1', runner.id, noIdentFlow.id)).toThrowError(
+      expect.objectContaining({ code: 'ACCESS_DENIED' }),
+    );
+    expect(noIdentFlows.status(owner, 'sess-1', runner.id, noIdentFlow.id)).toEqual({ state: 'failed' });
+
+    // Unpaired runner -> ACTION_UNAVAILABLE
+    h.store.unpairRunner(runner.id, owner.id);
+    await expect(flows.start(owner, 'sess-1', runner.id)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  });
+
+  it('rotateTokensBestEffort posts refresh_token rotation with timeout and swallows network failures without logging secrets', async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const logs: string[] = [];
+    let shouldFail = false;
+
+    const fetcher: typeof fetch = async (input, init) => {
+      calls.push({ url: String(input), init });
+      if (shouldFail) throw new Error('ECONNREFUSED ghr_super_secret_refresh');
+      return new Response(JSON.stringify({ access_token: 'ghu_new' }), { status: 200 });
+    };
+
+    const flows = createRunnerCopilotFlows({
+      store: h.store,
+      setup: h.setup,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device: { start: vi.fn(), poll: vi.fn() },
+      verifyIdentity: async () => ({ subject: '42' }),
+      resolveIdentityId: () => 'ident-owner',
+      fetcher,
+      now: h.now,
+      onLog: (_lvl, msg) => logs.push(msg),
+    });
+
+    // No refresh token -> no-op
+    await flows.rotateTokensBestEffort({ accessToken: 'ghu_only', refreshToken: null, expiresAt: null });
+    expect(calls).toHaveLength(0);
+
+    // With refresh token -> POSTs to GitHub OAuth endpoint with form body + AbortSignal
+    await flows.rotateTokensBestEffort({
+      accessToken: 'ghu_old_secret',
+      refreshToken: 'ghr_super_secret_refresh',
+      expiresAt: null,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('https://github.com/login/oauth/access_token');
+    expect(calls[0]!.init?.method).toBe('POST');
+    expect(calls[0]!.init?.signal).toBeInstanceOf(AbortSignal);
+    const body = calls[0]!.init?.body as URLSearchParams;
+    expect(body.get('client_id')).toBe('Iv1.client123');
+    expect(body.get('grant_type')).toBe('refresh_token');
+    expect(body.get('refresh_token')).toBe('ghr_super_secret_refresh');
+
+    // Network failure -> swallowed, never throws, never logs secret
+    shouldFail = true;
+    await expect(flows.rotateTokensBestEffort({
+      accessToken: 'ghu_old_secret',
+      refreshToken: 'ghr_super_secret_refresh',
+      expiresAt: null,
+    })).resolves.toBeUndefined();
+    expect(logs.join('\n')).not.toContain('ghr_super_secret_refresh');
+    expect(logs.join('\n')).not.toContain('ghu_old_secret');
+  });
+});

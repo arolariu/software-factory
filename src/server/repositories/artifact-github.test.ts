@@ -2982,4 +2982,193 @@ describe('artifact-github', () => {
     })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
     expect(await f2.service.inspectBranch(alice, 'conn-1')).toMatchObject({ state: 'ready', reasonCode: null });
   });
+
+  it('scopes reconcilePriorUnsettled by namespace: uncertain workers/ never blocks attachments/ and auto-abandons on subsequent workers/ write', async () => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+
+    // Insert a stale uncertain workers/r1/meta-1.json effect (e.g., timed-out PATCH that never landed)
+    const workerMeta1 = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 1, runnerId: 'r1' }), 'utf8');
+    const staleWorker = f.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      operation: 'put_artifact',
+      requestId: 'runner-meta:r1:1',
+      repositoryPath: 'workers/r1/meta-1.json',
+      branchName,
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      sizeBytes: workerMeta1.length,
+      contentDigest: sha256(workerMeta1),
+      host: 'github.com',
+    });
+    f.effects.begin(staleWorker.id, branchName);
+    f.effects.uncertain(staleWorker.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: f.clock.now,
+    });
+
+    // Attachment upload must succeed without ARTIFACT_BRANCH_NEEDS_RECOVERY!
+    const attachmentRes = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-isolated',
+      namespace: 'attachments',
+      requestId: 'att-1',
+      repositoryPath: 'attachments/11111111-1111-4111-8111-111111111111.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Upload attachment',
+    });
+    expect(attachmentRes.effect.state).toBe('confirmed');
+    // Stale worker effect is untouched by attachment write
+    expect(f.effects.get(staleWorker.id)?.state).toBe('uncertain');
+
+    // Next workers/ write reconciles prior workers/ effects, auto-abandons stale uncertain one, and commits cleanly
+    const workerMeta2 = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 2, runnerId: 'r1' }), 'utf8');
+    const meta2Res = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:2',
+      repositoryPath: 'workers/r1/meta-2.json',
+      displayName: 'meta-2.json',
+      mimeType: 'application/json',
+      bytes: workerMeta2,
+      commitMessage: 'chore(byoc): record runner metadata rev 2',
+    });
+    expect(meta2Res.effect.state).toBe('confirmed');
+    expect(f.effects.get(staleWorker.id)?.state).toBe('abandoned');
+
+    // Conflicting uncertain workers/ effect (candidate blob SHA mismatch) is also auto-abandoned on next workers/ write
+    const workerMeta3 = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 3, runnerId: 'r1' }), 'utf8');
+    const conflictingWorker = f.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      operation: 'put_artifact',
+      requestId: 'runner-meta:r1:3',
+      repositoryPath: 'workers/r1/meta-2.json',
+      branchName,
+      displayName: 'meta-2.json',
+      mimeType: 'application/json',
+      sizeBytes: workerMeta3.length,
+      contentDigest: sha256(workerMeta3),
+      host: 'github.com',
+    });
+    f.effects.begin(conflictingWorker.id, branchName);
+    f.effects.recordCandidate(conflictingWorker.id, fakeSha('mismatched-blob'), meta2Res.effect.commitSha!);
+    f.effects.uncertain(conflictingWorker.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: f.clock.now,
+    });
+
+    const workerMeta4 = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 4, runnerId: 'r1' }), 'utf8');
+    const meta4Res = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:4',
+      repositoryPath: 'workers/r1/meta-4.json',
+      displayName: 'meta-4.json',
+      mimeType: 'application/json',
+      bytes: workerMeta4,
+      commitMessage: 'chore(byoc): record runner metadata rev 4',
+    });
+    expect(meta4Res.effect.state).toBe('confirmed');
+    expect(f.effects.get(conflictingWorker.id)?.state).toBe('abandoned');
+
+    // Prior uncertain workers/ effect that actually landed on GitHub is confirmed (not abandoned) on next workers/ write
+    const workerMeta5 = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 5, runnerId: 'r1' }), 'utf8');
+    f.hooks.onPatchRef = (b, body) => {
+      f.refs.set(b, String(body['sha']));
+      return new Response('timeout', { status: 504 });
+    };
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:5',
+      repositoryPath: 'workers/r1/meta-5.json',
+      displayName: 'meta-5.json',
+      mimeType: 'application/json',
+      bytes: workerMeta5,
+      commitMessage: 'rev 5',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    f.hooks.onPatchRef = undefined;
+    const landedWorker = f.effects.findByKey('alice', 'conn-1', 'runner:r1', 'put_artifact', 'runner-meta:r1:5')!;
+    expect(landedWorker.state).toBe('uncertain');
+
+    // Transient provider error while reconciling prior workers/ effect propagates (does not silently abandon)
+    f.hooks.onRepo = () => new Response('down', { status: 502 });
+    const workerMeta6 = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 6, runnerId: 'r1' }), 'utf8');
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:6',
+      repositoryPath: 'workers/r1/meta-6.json',
+      displayName: 'meta-6.json',
+      mimeType: 'application/json',
+      bytes: workerMeta6,
+      commitMessage: 'rev 6',
+    })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    f.hooks.onRepo = undefined;
+
+    // Once GitHub recovers, rev 6 reconciles & confirms rev 5 and commits rev 6 cleanly
+    const meta6Res = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:6',
+      repositoryPath: 'workers/r1/meta-6.json',
+      displayName: 'meta-6.json',
+      mimeType: 'application/json',
+      bytes: workerMeta6,
+      commitMessage: 'rev 6',
+    });
+    expect(meta6Res.effect.state).toBe('confirmed');
+    expect(f.effects.get(landedWorker.id)?.state).toBe('confirmed');
+
+    // Non-workers / non-attachments namespace ('jobs') preserves existing reconciliation behavior
+    const uncJob = f.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'job-scope',
+      namespace: 'jobs',
+      operation: 'put_artifact',
+      requestId: 'job-unc-1',
+      repositoryPath: 'jobs/stale.yaml',
+      branchName,
+      displayName: 'stale.yaml',
+      mimeType: 'application/x-yaml',
+      sizeBytes: 10,
+      contentDigest: sha256(Buffer.from('stale: 1\n\n')),
+      host: 'github.com',
+    });
+    f.effects.begin(uncJob.id, branchName);
+    f.effects.uncertain(uncJob.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: f.clock.now,
+    });
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'job-scope',
+      namespace: 'jobs',
+      requestId: 'job-next-2',
+      repositoryPath: 'jobs/next.yaml',
+      displayName: 'next.yaml',
+      mimeType: 'application/x-yaml',
+      bytes: Buffer.from('next: 2\n'),
+      commitMessage: 'Next job',
+    })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY', existingId: uncJob.id });
+  });
 });

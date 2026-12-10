@@ -18,6 +18,7 @@ import {
   ArtifactRequestIdReuseError,
   AttachmentBatchEndedError,
   type ArtifactEffect,
+  type ArtifactEffectNamespace,
   type ArtifactEffectStore,
   type ArtifactEvidence,
 } from './artifact-effects.js';
@@ -1310,12 +1311,48 @@ export function createArtifactGitHubService({
     connection: RepositoryAccess,
     token: string,
     excludeEffectId?: string,
+    targetNamespace?: ArtifactEffectNamespace,
   ): Promise<void> {
-    const prior = effects.listUnsettled(connection.id).filter((item) => item.id !== excludeEffectId);
+    const matchesNamespace = (item: ArtifactEffect): boolean => {
+      if (targetNamespace === 'attachments' || targetNamespace === 'manifest') {
+        return item.namespace === 'manifest' || item.namespace === 'attachments';
+      }
+      if (targetNamespace === 'workers') {
+        return item.namespace === 'workers';
+      }
+      return true;
+    };
+
+    const prior = effects
+      .listUnsettled(connection.id)
+      .filter((item) => item.id !== excludeEffectId && matchesNamespace(item));
+
+    if (targetNamespace === 'workers') {
+      for (const item of prior) {
+        let reconciled: ArtifactEffect = item;
+        let conflicted = false;
+        try {
+          reconciled = await reconcileEffectLocked(item, connection, token, requester);
+        } catch (error) {
+          if (error instanceof ApiFailure && error.code === 'ATTACHMENT_CONFLICT') {
+            conflicted = true;
+          } else {
+            throw error;
+          }
+        }
+        if (conflicted || reconciled.state === 'in_flight' || reconciled.state === 'uncertain') {
+          effects.abandon(item.id);
+        }
+      }
+      return;
+    }
+
     for (const item of prior) {
       await reconcileEffectLocked(item, connection, token, requester);
     }
-    const remaining = effects.listUnsettled(connection.id).filter((item) => item.id !== excludeEffectId);
+    const remaining = effects
+      .listUnsettled(connection.id)
+      .filter((item) => item.id !== excludeEffectId && matchesNamespace(item));
     if (remaining.length > 0) {
       throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY', undefined, undefined, remaining[0]!.id);
     }
@@ -1431,7 +1468,7 @@ export function createArtifactGitHubService({
           'put_artifact',
           input.requestId,
         );
-        await reconcilePriorUnsettled(requester, connection, token, existingSelf?.id);
+        await reconcilePriorUnsettled(requester, connection, token, existingSelf?.id, input.namespace);
 
         let branch = branches.getForUser(connectionId, requester.id);
         if (!branch || branch.state === 'pending') {
