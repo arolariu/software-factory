@@ -53,7 +53,7 @@ use crate::{
     settings::{Settings, SettingsError, SettingsPatch},
 };
 
-const COOKIE_NAME: &str = "sf_runner_ui";
+const COOKIE_NAME_PREFIX: &str = "sf_runner_ui";
 const TOKEN_BYTES: usize = 32;
 const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
 const SERVER_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -189,6 +189,7 @@ struct UiState {
     key_store: KeyStore,
     service: ServiceController,
     launch_token: StdMutex<Option<Zeroizing<String>>>,
+    cookie_name: String,
     session_id: Zeroizing<String>,
     csrf_token: Zeroizing<String>,
     expected_ip_host: String,
@@ -249,6 +250,7 @@ pub async fn start_ui(
         key_store,
         service,
         launch_token: StdMutex::new(Some(launch_token)),
+        cookie_name: format!("{COOKIE_NAME_PREFIX}_{}", addr.port()),
         session_id,
         csrf_token,
         expected_ip_host: format!("127.0.0.1:{}", addr.port()),
@@ -442,7 +444,8 @@ fn handle_auth(req: Request<Incoming>, state: Arc<UiState>) -> Response<Full<Byt
     }
 
     let cookie_value = format!(
-        "{COOKIE_NAME}={}; HttpOnly; SameSite=Strict; Path=/",
+        "{}={}; HttpOnly; SameSite=Strict; Path=/",
+        state.cookie_name,
         state.session_id.as_str()
     );
     let mut builder = Response::builder()
@@ -456,7 +459,7 @@ fn handle_auth(req: Request<Incoming>, state: Arc<UiState>) -> Response<Full<Byt
 }
 
 fn handle_index(req: Request<Incoming>, state: Arc<UiState>) -> Response<Full<Bytes>> {
-    if !has_valid_session_cookie(req.headers(), state.session_id.as_str()) {
+    if !has_valid_session_cookie(req.headers(), &state.cookie_name, state.session_id.as_str()) {
         return static_response(
             StatusCode::UNAUTHORIZED,
             "text/html; charset=utf-8",
@@ -472,7 +475,7 @@ async fn handle_api(
     path: &str,
     state: Arc<UiState>,
 ) -> Response<Full<Bytes>> {
-    if !has_valid_session_cookie(req.headers(), state.session_id.as_str()) {
+    if !has_valid_session_cookie(req.headers(), &state.cookie_name, state.session_id.as_str()) {
         return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
 
@@ -1044,7 +1047,11 @@ fn has_valid_csrf_token(headers: &HeaderMap, expected_csrf: &str) -> bool {
     bool::from(provided.as_bytes().ct_eq(expected_csrf.as_bytes()))
 }
 
-fn has_valid_session_cookie(headers: &HeaderMap, expected_session_id: &str) -> bool {
+fn has_valid_session_cookie(
+    headers: &HeaderMap,
+    cookie_name: &str,
+    expected_session_id: &str,
+) -> bool {
     let mut found: Option<&str> = None;
     for raw in headers.get_all(header::COOKIE) {
         let Ok(text) = raw.to_str() else {
@@ -1053,7 +1060,7 @@ fn has_valid_session_cookie(headers: &HeaderMap, expected_session_id: &str) -> b
         for pair in text.split(';') {
             let trimmed = pair.trim();
             if let Some((name, value)) = trimmed.split_once('=')
-                && name.trim() == COOKIE_NAME
+                && name.trim() == cookie_name
             {
                 if found.is_some() {
                     return false;

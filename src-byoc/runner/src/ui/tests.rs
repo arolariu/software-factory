@@ -397,7 +397,11 @@ async fn unauthenticated_api_returns_401_and_auth_token_is_single_use() {
     let set_cookie = auth_resp
         .header("set-cookie")
         .expect("Set-Cookie header present");
-    assert!(set_cookie.starts_with("sf_runner_ui="));
+    let expected_prefix = format!("sf_runner_ui_{}=", ui.addr.port());
+    assert!(
+        set_cookie.starts_with(&expected_prefix),
+        "expected port-scoped cookie prefix {expected_prefix}, got {set_cookie}"
+    );
     assert!(set_cookie.contains("HttpOnly"));
     assert!(set_cookie.contains("SameSite=Strict"));
     assert!(set_cookie.contains("Path=/"));
@@ -702,6 +706,46 @@ async fn api_state_and_pair_errors_never_expose_secrets() {
 
     ui.shutdown();
     ui.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_ui_instances_use_distinct_port_scoped_cookies() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let (ui1, _, _, _) = start_test_ui(dir1.path()).await;
+    let (ui2, _, _, _) = start_test_ui(dir2.path()).await;
+    assert_ne!(ui1.addr.port(), ui2.addr.port());
+
+    let (cookie1, _) = authenticate(&ui1).await;
+    let (cookie2, _) = authenticate(&ui2).await;
+    assert!(cookie1.starts_with(&format!("sf_runner_ui_{}=", ui1.addr.port())));
+    assert!(cookie2.starts_with(&format!("sf_runner_ui_{}=", ui2.addr.port())));
+
+    // A browser on 127.0.0.1 sends all host cookies together; both UIs remain authenticated.
+    let combined = format!("{cookie1}; {cookie2}");
+    let r1 = send_raw(
+        ui1.addr,
+        &format!(
+            "GET /api/state HTTP/1.1\r\nHost: {}\r\nCookie: {combined}\r\nConnection: close\r\n\r\n",
+            ui1.addr
+        ),
+    )
+    .await;
+    let r2 = send_raw(
+        ui2.addr,
+        &format!(
+            "GET /api/state HTTP/1.1\r\nHost: {}\r\nCookie: {combined}\r\nConnection: close\r\n\r\n",
+            ui2.addr
+        ),
+    )
+    .await;
+    assert_eq!(r1.status, 200);
+    assert_eq!(r2.status, 200);
+
+    ui1.shutdown();
+    ui2.shutdown();
+    ui1.wait().await.unwrap();
+    ui2.wait().await.unwrap();
 }
 
 #[tokio::test]
