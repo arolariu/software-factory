@@ -4468,5 +4468,66 @@ describe('artifact-github', () => {
 
       f.hooks.onGetBlob = undefined;
     });
+
+    it('Fix Round 2: failed and uncertain init_branch effects (namespace manifest) reject existing foreign manifest.json with ATTACHMENT_CONFLICT', async () => {
+      const foreignManifest = JSON.stringify({
+        schemaVersion: 1,
+        ownerAlias: 'foreign-owner',
+        provider: 'github',
+        repositoryId: '999',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }, null, 2);
+
+      // 1. Failed init_branch against a remote branch with a foreign manifest.json
+      //    must throw ATTACHMENT_CONFLICT and MUST NOT record path_absent or release to reserved.
+      const failedFix = createFixture();
+      failedFix.hooks.onPostRef = () => {
+        failedFix.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: foreignManifest });
+        return Response.json({ message: 'Reference already exists' }, { status: 422 });
+      };
+      expect(await failedFix.service.ensureBranch(alice, 'conn-1', { requestId: 'init-foreign-failed' })).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      });
+      failedFix.hooks.onPostRef = undefined;
+
+      const failedInit = failedFix.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-foreign-failed')!;
+      expect(failedInit.namespace).toBe('manifest');
+      expect(failedInit.state).toBe('failed');
+      const evidenceBefore = failedInit.evidence;
+      expect(evidenceBefore?.kind).toBe('provider_unavailable');
+
+      await expect(failedFix.service.recheckEffect(alice, 'conn-1', failedInit.id)).rejects.toMatchObject({
+        code: 'ATTACHMENT_CONFLICT',
+        existingId: failedInit.id,
+      });
+
+      const failedAfter = failedFix.effects.get(failedInit.id)!;
+      expect(failedAfter.state).toBe('failed');
+      expect(failedAfter.evidence?.kind).toBe('provider_unavailable');
+
+      // 2. Uncertain init_branch against a remote branch with a foreign manifest.json
+      //    must throw ATTACHMENT_CONFLICT instead of returning null / ATTACHMENT_UNCERTAIN.
+      const uncFix = createFixture();
+      uncFix.hooks.onPostRef = () => {
+        uncFix.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: foreignManifest });
+        return new Response('bad gateway', { status: 502 });
+      };
+      expect(await uncFix.service.ensureBranch(alice, 'conn-1', { requestId: 'init-foreign-uncertain' })).toMatchObject({
+        state: 'needs_recovery',
+        reasonCode: 'PROVISIONING_UNCERTAIN',
+      });
+      uncFix.hooks.onPostRef = undefined;
+
+      const uncInit = uncFix.effects.findByKey('alice', 'conn-1', 'conn-1', 'init_branch', 'init-foreign-uncertain')!;
+      expect(uncInit.namespace).toBe('manifest');
+      expect(uncInit.state).toBe('uncertain');
+
+      await expect(uncFix.service.recheckEffect(alice, 'conn-1', uncInit.id)).rejects.toMatchObject({
+        code: 'ATTACHMENT_CONFLICT',
+        existingId: uncInit.id,
+      });
+      expect(uncFix.effects.get(uncInit.id)?.state).toBe('uncertain');
+    });
   });
 });

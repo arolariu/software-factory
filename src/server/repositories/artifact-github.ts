@@ -998,13 +998,17 @@ export function createArtifactGitHubService({
     return { exhausted };
   }
 
+  function isImmutableNamespace(namespace: ArtifactEffect['namespace']): boolean {
+    return namespace === 'attachments' || namespace === 'manifest';
+  }
+
   async function observeEffect(
     effect: ArtifactEffect,
     api: ApiClient,
     commitSha: string,
     options?: { candidateCommit?: boolean },
   ): Promise<ArtifactEvidence | null> {
-    const allowMutableMismatch = effect.namespace !== 'attachments' && !options?.candidateCommit;
+    const allowMutableMismatch = !isImmutableNamespace(effect.namespace) && !options?.candidateCommit;
     try {
       const entry = await api.pathBlob(effect.repositoryPath, commitSha);
       if (!entry) return null;
@@ -1610,7 +1614,7 @@ export function createArtifactGitHubService({
       if (!remote || remote === 'not_modified') return effect;
 
       if (effect.state === 'failed') {
-        if (effect.namespace === 'attachments') {
+        if (isImmutableNamespace(effect.namespace)) {
           const existing = await api.pathBlob(effect.repositoryPath, remote.sha);
           if (existing) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
         } else {
