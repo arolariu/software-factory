@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-artifacts",
+  "ownerAlias": "arolariu",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "namespaces": {
+    "attachments": {
+      "path": "attachments",
+      "immutability": "append-only"
+    },
+    "jobs": {
+      "path": "jobs",
+      "immutability": "versioned-reviewed"
+    },
+    "workers": {
+      "path": "workers",
+      "immutability": "versioned-hash-pinned"
+    }
+  },
+  "createdAt": "2026-12-10T10:46:33.767Z"
+}
