@@ -1,0 +1,452 @@
+import { ApiFailure } from '../../http/problems.js';
+import { planProblemNote, validatePlanDocuments } from '../../instructions/plan-v2.js';
+import { proceed, refusal } from '../effects-runner.js';
+import { classifyChanges, documentPaths } from '../github-managed/documents.js';
+import { marker, neutralizeGitHubText } from '../instructions.js';
+import type { LocalPassKind, PullInfo, RunRecord, RunState, SessionRecord } from '../types.js';
+import {
+  commitSubject,
+  effectivePhaseCtx,
+  pullMarkerSubject,
+  pullSubject,
+  recordLocalHead,
+  resolveWorkspacePath,
+  retainOrCleanupWorkspace,
+  retireLocalSession,
+  workspaceRetentionMs,
+  type LocalPhaseContext,
+} from './context.js';
+import { renderLocalInstruction, type LocalInstructionSpec } from './instructions.js';
+import { watchLocalPull } from './watch.js';
+import { runBranchName } from './workspace.js';
+
+const planningStates: readonly RunState[] = ['planning', 'needs_attention'];
+const cleared = { attentionCode: null, attentionNote: null } as const;
+const instructionTooLarge = 'Planning instructions exceed the size limit.';
+const workspaceDivergedNote = 'The run branch diverged from the expected commit. Retry planning or stop the run.';
+const interruptedNote = 'The local planning session was interrupted before completion.';
+const missingIssueNote = 'The parent issue could not be found.';
+const missingWorkspaceNote = 'The run workspace record is missing.';
+
+const signalOpt = (signal: AbortSignal | undefined): { signal?: AbortSignal } =>
+  signal === undefined ? {} : { signal };
+
+function hold(ctx: LocalPhaseContext, code: string, note: string | null): void {
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  if (run.state === 'needs_attention' && run.attentionCode === code && run.attentionNote === note) return;
+  ctx.store.transition(run.id, planningStates, 'needs_attention', { attentionCode: code, attentionNote: note });
+}
+
+function giveUp(ctx: LocalPhaseContext, row: SessionRecord, code: string, note: string | null): void {
+  ctx.store.atomic(() => {
+    retireLocalSession(ctx, row);
+    hold(ctx, code, note);
+  });
+}
+
+function plannerCommitMessage(passKind: LocalPassKind, issueNumber: number): string {
+  switch (passKind) {
+    case 'planner_revise':
+      return `docs(plan): revise plan for issue #${issueNumber}`;
+    case 'planner_fix':
+      return `docs(plan): fix plan documents for issue #${issueNumber}`;
+    case 'planner_replan':
+      return `docs(plan): replan issue #${issueNumber}`;
+    default:
+      return `docs(plan): create plan for issue #${issueNumber}`;
+  }
+}
+
+function buildPullBody(run: RunRecord, planSummary: string, branchName: string): string {
+  const summary = neutralizeGitHubText(planSummary.trim());
+  const tag = marker(run.id, pullMarkerSubject(branchName));
+  return [
+    `Closes #${run.parentIssueNumber}`,
+    '',
+    '## Summary',
+    '',
+    summary,
+    '',
+    tag,
+  ].join('\n');
+}
+
+function launchPlannerTurn(
+  ctx: LocalPhaseContext,
+  input: {
+    passKind: 'planner_initial' | 'planner_revise' | 'planner_fix' | 'planner_replan';
+    workspacePath: string;
+    baseSha: string;
+    prompt: string;
+    retirePrevious?: SessionRecord;
+    markCorrectionUsed?: boolean;
+  },
+): void {
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  const session = ctx.store.atomic(() => {
+    if (input.retirePrevious !== undefined) {
+      retireLocalSession(ctx, input.retirePrevious);
+    }
+    if (input.markCorrectionUsed) {
+      ctx.store.transition(run.id, planningStates, 'planning', { ...cleared, planCorrectionUsed: true });
+    }
+    const created = ctx.store.addSession({
+      runId: run.id,
+      pieceId: null,
+      role: 'planner',
+      workMode: 'factory_managed',
+      model: run.planner.model,
+      modelSource: 'configured',
+      reasoningEffort: run.planner.reasoningEffort,
+      sessionId: null,
+      headSha: input.baseSha,
+      pendingTurnId: input.passKind,
+    });
+    ctx.store.addLocalTurn({
+      sessionRowId: created.id,
+      runId: run.id,
+      passKind: input.passKind,
+      baseSha: input.baseSha,
+    });
+    return created;
+  });
+
+  ctx.supervisor.enqueue({
+    runId: run.id,
+    sessionRowId: session.id,
+    pieceId: null,
+    passKind: input.passKind,
+    workspacePath: input.workspacePath,
+    model: run.planner.model,
+    reasoningEffort: run.planner.reasoningEffort,
+    prompt: input.prompt,
+    copilotToken: ctx.copilotToken,
+  });
+}
+
+async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  const branchName = runBranchName(run.parentIssueNumber, run.id);
+  const existingWs = ctx.store.workspace(run.id);
+
+  const ensured = await ctx.workspace.ensureWorkspace({
+    runId: run.id,
+    remoteUrl: ctx.remoteUrl,
+    defaultBranch: run.defaultBranch,
+    branchName,
+    expectedHeadSha: existingWs?.headSha ?? run.pull?.headSha ?? null,
+    auth: await ctx.gitAuth(),
+    ...signalOpt(ctx.signal),
+  });
+
+  if (ensured.diverged) {
+    ctx.store.upsertWorkspace({
+      runId: run.id,
+      branchName,
+      workspacePath: ensured.relativePath,
+      baseSha: ensured.baseSha,
+      headSha: ensured.headSha,
+      state: 'retained',
+      retainUntil: ctx.now() + workspaceRetentionMs,
+    });
+    hold(ctx, 'WORKSPACE_DIVERGED', workspaceDivergedNote);
+    return;
+  }
+
+  await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
+  ctx.store.upsertWorkspace({
+    runId: run.id,
+    branchName,
+    workspacePath: ensured.relativePath,
+    baseSha: ensured.baseSha,
+    headSha: ensured.headSha,
+    state: 'busy',
+    retainUntil: null,
+  });
+
+  const visualEvidence = ctx.visualEvidenceEnabled !== false;
+  let passKind: 'planner_initial' | 'planner_revise' | 'planner_replan';
+  let spec: LocalInstructionSpec;
+
+  if (run.pull === null) {
+    passKind = 'planner_initial';
+    const issue = await ctx.host.issue(run.parentIssueNumber);
+    if (issue === null) {
+      hold(ctx, 'PLANNING_FAILED', missingIssueNote);
+      await retainOrCleanupWorkspace(ctx, 'retain');
+      return;
+    }
+    const requesterComments = await ctx.host.requesterComments(run.parentIssueNumber, run.requesterLogin);
+    spec = {
+      pass: 'planner_initial',
+      issueNumber: run.parentIssueNumber,
+      baseBranch: run.defaultBranch,
+      repository: `${run.repoOwner}/${run.repoName}`,
+      issue: {
+        title: issue.title,
+        body: issue.body,
+        ...(issue.labels !== undefined && { labels: issue.labels }),
+      },
+      requesterComments,
+      visualEvidence,
+      customInstructions: run.customInstructions,
+    };
+  } else if (run.pendingFeedback?.trim()) {
+    passKind = 'planner_revise';
+    spec = {
+      pass: 'planner_revise',
+      issueNumber: run.parentIssueNumber,
+      baseBranch: run.defaultBranch,
+      feedback: run.pendingFeedback.trim(),
+      visualEvidence,
+      customInstructions: run.customInstructions,
+    };
+  } else {
+    passKind = 'planner_replan';
+    spec = {
+      pass: 'planner_replan',
+      issueNumber: run.parentIssueNumber,
+      baseBranch: run.defaultBranch,
+      visualEvidence,
+      customInstructions: run.customInstructions,
+    };
+  }
+
+  const rendered = renderLocalInstruction(spec);
+  if (!rendered.ok) {
+    hold(ctx, 'PLANNING_FAILED', instructionTooLarge);
+    await retainOrCleanupWorkspace(ctx, 'retain');
+    return;
+  }
+
+  launchPlannerTurn(ctx, {
+    passKind,
+    workspacePath: ensured.workspacePath,
+    baseSha: ensured.headSha,
+    prompt: rendered.text,
+  });
+}
+
+export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
+  if (ctx.run.pull !== null) {
+    const watched = await watchLocalPull(ctx);
+    if (watched.status !== 'open') return;
+  }
+
+  const planner = ctx.store.activeSession(ctx.run.id, 'planner', null);
+  if (planner === undefined) {
+    await startPlanningTurn(ctx);
+    return;
+  }
+
+  const turn = ctx.store.localTurn(planner.id);
+  if (turn === undefined) {
+    retireLocalSession(ctx, planner);
+    return;
+  }
+
+  if (turn.status === 'queued' || turn.status === 'running') {
+    if (ctx.supervisor.isLive(planner.id)) return;
+    ctx.store.atomic(() => {
+      ctx.store.updateLocalTurn(planner.id, {
+        status: 'failed',
+        errorCode: 'LOCAL_SESSION_INTERRUPTED',
+        errorNote: interruptedNote,
+        endedAt: ctx.now(),
+      });
+      retireLocalSession(ctx, planner);
+      hold(ctx, 'PLANNING_FAILED', interruptedNote);
+    });
+    await retainOrCleanupWorkspace(ctx, 'retain');
+    return;
+  }
+
+  if (turn.status === 'failed' || turn.status === 'timed_out' || turn.status === 'aborted') {
+    const code = turn.status === 'timed_out' || turn.errorCode === 'LOCAL_SESSION_TIMEOUT'
+      ? 'LOCAL_SESSION_TIMEOUT'
+      : 'PLANNING_FAILED';
+    giveUp(ctx, planner, code, turn.errorNote);
+    await retainOrCleanupWorkspace(ctx, 'retain');
+    return;
+  }
+
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  const ws = ctx.store.workspace(run.id);
+  if (ws === undefined) {
+    giveUp(ctx, planner, 'PLANNING_FAILED', missingWorkspaceNote);
+    return;
+  }
+
+  const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
+  const paths = documentPaths(run.parentIssueNumber);
+  let resultSha = turn.resultSha;
+
+  // Subcase B1: Validate working tree and commit locally before any remote push/PR side effects.
+  if (resultSha === null) {
+    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
+    if (!valid.ok) {
+      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
+      giveUp(ctx, planner, 'PLANNING_FAILED', `${valid.code}: ${valid.paths.join(', ')}`);
+      await retainOrCleanupWorkspace(ctx, 'retain');
+      return;
+    }
+
+    const [planText, adrText] = await Promise.all([
+      ctx.workspace.readFile(wsPath, paths.plan, undefined, ctx.signal),
+      ctx.workspace.readFile(wsPath, paths.adr, undefined, ctx.signal),
+    ]);
+    const parsed = validatePlanDocuments({
+      planText,
+      adrText,
+      expectedIssueNumber: run.parentIssueNumber,
+      planDirectory: paths.directory,
+    });
+
+    if (!parsed.ok) {
+      if (!run.planCorrectionUsed) {
+        const fixRendered = renderLocalInstruction({
+          pass: 'planner_fix',
+          issueNumber: run.parentIssueNumber,
+          baseBranch: run.defaultBranch,
+          problem: parsed.problem,
+          diagnostics: parsed.diagnostics,
+          visualEvidence: ctx.visualEvidenceEnabled !== false,
+          customInstructions: run.customInstructions,
+        });
+        if (!fixRendered.ok) {
+          await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
+          giveUp(ctx, planner, 'PLANNING_FAILED', instructionTooLarge);
+          await retainOrCleanupWorkspace(ctx, 'retain');
+          return;
+        }
+        // Keep the draft files in place so planner_fix can repair them directly (validateChanges already passed).
+        launchPlannerTurn(ctx, {
+          passKind: 'planner_fix',
+          workspacePath: wsPath,
+          baseSha: turn.baseSha,
+          prompt: fixRendered.text,
+          retirePrevious: planner,
+          markCorrectionUsed: true,
+        });
+        return;
+      }
+
+      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
+      giveUp(ctx, planner, 'PLAN_INVALID', planProblemNote(parsed.problem, parsed.diagnostics));
+      await retainOrCleanupWorkspace(ctx, 'retain');
+      return;
+    }
+
+    const committed = await ctx.workspace.commitAll({
+      workspacePath: wsPath,
+      message: plannerCommitMessage(turn.passKind, run.parentIssueNumber),
+      authorName: ctx.author.name,
+      authorEmail: ctx.author.email,
+      runId: run.id,
+      ...signalOpt(ctx.signal),
+    });
+    if (committed === null) {
+      giveUp(ctx, planner, 'PLAN_UNCHANGED', null);
+      await retainOrCleanupWorkspace(ctx, 'retain');
+      return;
+    }
+
+    ctx.store.atomic(() => {
+      ctx.store.updateLocalTurn(planner.id, { resultSha: committed.sha });
+      ctx.store.updateWorkspace(run.id, { headSha: committed.sha });
+    });
+    resultSha = committed.sha;
+  }
+
+  // Subcase B2: Local commit already persisted — push branch and open/update PR through the effect ledger.
+  const phaseCtx = effectivePhaseCtx(ctx);
+  const pushSubj = commitSubject(ws.branchName, resultSha);
+  const pushResult = await ctx.effects.perform(
+    phaseCtx,
+    { pieceId: null, kind: 'push_branch', subject: pushSubj },
+    async () => {
+      await ctx.workspace.push({
+        workspacePath: wsPath,
+        branchName: ws.branchName,
+        expectedSha: resultSha,
+        auth: await ctx.gitAuth(),
+        ...signalOpt(ctx.signal),
+      });
+      return resultSha;
+    },
+  );
+  if (pushResult.status === 'failed') {
+    giveUp(ctx, planner, 'PLANNING_FAILED', refusal({ pieceId: null, kind: 'push_branch', subject: pushSubj }, pushResult.code));
+    await retainOrCleanupWorkspace(ctx, 'retain');
+    return;
+  }
+  if (proceed(phaseCtx, pushResult) === null) return;
+
+  ctx.store.updateWorkspace(run.id, { pushedSha: resultSha, state: 'ready', retainUntil: null });
+
+  const [committedPlanText, committedAdrText] = await Promise.all([
+    ctx.workspace.readFile(wsPath, paths.plan, resultSha, ctx.signal),
+    ctx.workspace.readFile(wsPath, paths.adr, resultSha, ctx.signal),
+  ]);
+  const committedParsed = validatePlanDocuments({
+    planText: committedPlanText,
+    adrText: committedAdrText,
+    expectedIssueNumber: run.parentIssueNumber,
+    planDirectory: paths.directory,
+  });
+  if (!committedParsed.ok) {
+    giveUp(ctx, planner, 'PLAN_INVALID', planProblemNote(committedParsed.problem, committedParsed.diagnostics));
+    await retainOrCleanupWorkspace(ctx, 'retain');
+    return;
+  }
+
+  let pull: PullInfo;
+  if (run.pull === null) {
+    const pullSubj = pullSubject(ws.branchName);
+    const createResult = await ctx.effects.perform(
+      phaseCtx,
+      { pieceId: null, kind: 'create_pull', subject: pullSubj },
+      async () => {
+        const created = await ctx.host.createPull({
+          title: neutralizeGitHubText(run.title),
+          body: buildPullBody(run, committedParsed.plan.summary, ws.branchName),
+          head: ws.branchName,
+          base: run.defaultBranch,
+          draft: true,
+        });
+        return String(created.number);
+      },
+    );
+    if (createResult.status === 'failed') {
+      giveUp(ctx, planner, 'PLANNING_FAILED', refusal({ pieceId: null, kind: 'create_pull', subject: pullSubj }, createResult.code));
+      await retainOrCleanupWorkspace(ctx, 'retain');
+      return;
+    }
+    const prNumberRef = proceed(phaseCtx, createResult);
+    if (prNumberRef === null) return;
+
+    const fetched = await ctx.host.pull(Number(prNumberRef));
+    if (fetched === null) throw new ApiFailure('PROVIDER_ERROR');
+    pull = fetched;
+  } else {
+    const fetched = await ctx.host.pull(run.pull.number);
+    if (fetched === null) throw new ApiFailure('PROVIDER_ERROR');
+    pull = fetched;
+  }
+
+  const diffBaseSha = ws.baseSha ?? turn.baseSha;
+  const changedFiles = await ctx.workspace.diffFiles(wsPath, diffBaseSha, resultSha, ctx.signal);
+  const outsideFiles = classifyChanges(changedFiles, run.parentIssueNumber).other.length;
+
+  ctx.store.atomic(() => {
+    ctx.store.appendRevision(run.id, committedParsed.plan, { headSha: resultSha, outsideFiles });
+    recordLocalHead(ctx, { ...pull, headSha: resultSha });
+    retireLocalSession(ctx, planner);
+    ctx.store.transition(run.id, planningStates, 'awaiting_approval', {
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: null,
+      planCorrectionUsed: false,
+    });
+  });
+}

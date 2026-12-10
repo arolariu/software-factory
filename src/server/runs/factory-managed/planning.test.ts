@@ -1,0 +1,949 @@
+import { join, resolve } from 'node:path';
+import SQLite from 'better-sqlite3';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiFailure } from '../../http/problems.js';
+import { planProblemNote, type PlanV2 } from '../../instructions/plan-v2.js';
+import { migrate } from '../../persistence/migrations.js';
+import { createRunEffects } from '../../persistence/run-effects.js';
+import { createRunStore, type NewRun } from '../../persistence/run-store.js';
+import { createEffectsRunner } from '../effects-runner.js';
+import { createFakePorts, fakeBaseMainSha, seedRun } from '../fake-ports.js';
+import { marker } from '../instructions.js';
+import type { PhaseContext, WorkModeStrategy } from '../phase.js';
+import type { PullFile, RunPorts } from '../types.js';
+import {
+  commitSubject,
+  pullMarkerSubject,
+  pullSubject,
+  resolveWorkspacePath,
+  workspaceRetentionMs,
+  type LocalPhaseContext,
+} from './context.js';
+import { toPullRequestHostPort } from './host-port.js';
+import * as localInstructions from './instructions.js';
+import type { LocalSessionSupervisor, LocalTurnLaunch } from './local-sessions.js';
+import { factoryPlanning } from './planning.js';
+import { runBranchName, type GitWorkspacePort, type WorkspaceValidation } from './workspace.js';
+
+const databases: SQLite.Database[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const db of databases.splice(0)) db.close();
+});
+
+const fence = '```';
+const planV2: PlanV2 = {
+  schemaVersion: 2,
+  issueNumber: 42,
+  summary: 'Stream CSV rows incrementally, then expose paged API results.',
+  goal: 'Avoid timeouts on large CSV imports by streaming rows and paging responses.',
+  nonGoals: ['No portal UI changes.'],
+  constraints: ['Preserve existing API compatibility.'],
+  risks: [{ risk: 'Slow consumers stall parsing.', mitigation: 'Add backpressure tests.' }],
+  pieces: [
+    {
+      id: 'stream-rows',
+      title: 'Stream rows from the CSV parser',
+      scope: 'Yield rows incrementally instead of buffering the entire file.',
+      targetPaths: ['src/imports/parser.ts', 'src/imports/parser.test.ts'],
+      acceptanceChecks: ['100,000-row imports keep memory flat'],
+      verification: ['npx vitest run src/imports/parser.test.ts'],
+      dependsOn: [],
+      visualEvidenceRequired: false,
+    },
+  ],
+};
+
+const revisedPlanV2: PlanV2 = {
+  ...planV2,
+  summary: 'Stream CSV rows incrementally with configurable batch size.',
+};
+
+const planPath = 'docs/plans/issue-42/plan.md';
+const adrPath = 'docs/plans/issue-42/adr.md';
+const planMarkdown = (block: unknown) => [
+  '# Specification',
+  '## Problem',
+  'Large imports time out.',
+  '## Goals',
+  'Stream rows.',
+  '## Non-goals',
+  'No UI changes.',
+  '## Approach',
+  `${fence}mermaid\nflowchart LR\n  A --> B\n${fence}`,
+  '## Risks',
+  'Backpressure.',
+  '## Pieces',
+  'Pieces below.',
+  `${fence}json\n${JSON.stringify(block)}\n${fence}`,
+].join('\n\n');
+
+const adrMarkdown = [
+  '# Decision',
+  '## Context',
+  'Imports buffer all rows in memory.',
+  '## Decision',
+  'Stream rows incrementally.',
+  '## Alternatives considered',
+  'Raise heap limits.',
+  '## Consequences',
+  'Memory usage stays flat.',
+].join('\n\n');
+
+const forbiddenCall = (name: string) => () => {
+  throw new Error(`FORBIDDEN_GITHUB_CODING_AGENT_CALL: ${name}`);
+};
+
+function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPorts {
+  const host = toPullRequestHostPort(fakePorts.github);
+  return {
+    github: {
+      ...host,
+      viewer: forbiddenCall('github.viewer'),
+      repository: forbiddenCall('github.repository'),
+      createIssue: forbiddenCall('github.createIssue'),
+      findIssueByMarker: forbiddenCall('github.findIssueByMarker'),
+      addSubIssue: forbiddenCall('github.addSubIssue'),
+      subIssueIds: forbiddenCall('github.subIssueIds'),
+      addBlockedBy: forbiddenCall('github.addBlockedBy'),
+      blockedByIds: forbiddenCall('github.blockedByIds'),
+      createComment: forbiddenCall('github.createComment'),
+      findCommentByMarker: forbiddenCall('github.findCommentByMarker'),
+      assignCopilot: forbiddenCall('github.assignCopilot'),
+      unassignCopilot: forbiddenCall('github.unassignCopilot'),
+      copilotAssignable: forbiddenCall('github.copilotAssignable'),
+      requestCopilotReview: forbiddenCall('github.requestCopilotReview'),
+      observeCopilotReview: forbiddenCall('github.observeCopilotReview'),
+      closingIssueNumbers: forbiddenCall('github.closingIssueNumbers'),
+      fileAt: forbiddenCall('github.fileAt'),
+      fileForScan: forbiddenCall('github.fileForScan'),
+      compare: forbiddenCall('github.compare'),
+      installationPermissions: forbiddenCall('github.installationPermissions'),
+    },
+    tasks: {
+      task: forbiddenCall('tasks.task'),
+      tasksSince: forbiddenCall('tasks.tasksSince'),
+    },
+    sessions: {
+      start: forbiddenCall('sessions.start'),
+      send: forbiddenCall('sessions.send'),
+      readTurn: forbiddenCall('sessions.readTurn'),
+      readUsage: forbiddenCall('sessions.readUsage'),
+    },
+  };
+}
+
+const unusedWorkMode: WorkModeStrategy = {
+  start: forbiddenCall('workMode.start'),
+  observe: forbiddenCall('workMode.observe'),
+  followUp: forbiddenCall('workMode.followUp'),
+  retry: forbiddenCall('workMode.retry'),
+};
+
+function createMockWorkspace(workspacesRoot: string, fakePorts: ReturnType<typeof createFakePorts>) {
+  const workingTree = new Map<string, string>();
+  const committedTrees = new Map<string, Map<string, string>>();
+  let commitCounter = 0;
+  let diverged = false;
+  let validationOverride: WorkspaceValidation | null = null;
+  let commitReturnsNull = false;
+  let pushError: Error | null = null;
+  let pushedCount = 0;
+  let cleanedPaths: string[] = [];
+  let resetCalls: Array<{ workspacePath: string; expectedSha: string }> = [];
+  let commitCalls: Array<{ workspacePath: string; message: string; authorName: string; authorEmail: string; runId: string }> = [];
+  let pushCalls: Array<{ workspacePath: string; branchName: string; expectedSha: string }> = [];
+  let extraDiffFiles: PullFile[] = [];
+
+  committedTrees.set(fakeBaseMainSha, new Map());
+
+  const workspace: GitWorkspacePort = {
+    ensureWorkspace: vi.fn(async ({ runId, expectedHeadSha }) => ({
+      workspacePath: join(resolve(workspacesRoot), runId),
+      relativePath: runId,
+      baseSha: fakeBaseMainSha,
+      headSha: expectedHeadSha ?? fakeBaseMainSha,
+      diverged,
+    })),
+    resetToHead: vi.fn(async (workspacePath, expectedSha) => {
+      resetCalls.push({ workspacePath, expectedSha });
+      workingTree.clear();
+      const tree = committedTrees.get(expectedSha);
+      if (tree) {
+        for (const [k, v] of tree) workingTree.set(k, v);
+      }
+    }),
+    validateChanges: vi.fn(async () => {
+      if (validationOverride) return validationOverride;
+      return {
+        ok: true as const,
+        files: [...workingTree.keys()].map((path) => ({ path, previousPath: null })),
+      };
+    }),
+    diffFiles: vi.fn(async (_workspacePath, baseSha, headSha) => {
+      const base = committedTrees.get(baseSha) ?? new Map<string, string>();
+      const head = committedTrees.get(headSha) ?? new Map<string, string>();
+      const paths = new Set([...base.keys(), ...head.keys()]);
+      const diff: PullFile[] = [...paths]
+        .filter((path) => base.get(path) !== head.get(path))
+        .map((path) => ({ path, previousPath: null }));
+      return [...diff, ...extraDiffFiles];
+    }),
+    readFile: vi.fn(async (_workspacePath, relativePath, ref) => {
+      if (ref !== undefined) {
+        return committedTrees.get(ref)?.get(relativePath) ?? null;
+      }
+      return workingTree.get(relativePath) ?? null;
+    }),
+    commitAll: vi.fn(async (input) => {
+      commitCalls.push({
+        workspacePath: input.workspacePath,
+        message: input.message,
+        authorName: input.authorName,
+        authorEmail: input.authorEmail,
+        runId: input.runId,
+      });
+      if (commitReturnsNull) return null;
+      commitCounter += 1;
+      const sha = `c00000000000000000000000000000000000000${commitCounter}`;
+      committedTrees.set(sha, new Map(workingTree));
+      const files = [...workingTree.keys()].map((path) => ({ path, previousPath: null }));
+      return { sha, files };
+    }),
+    push: vi.fn(async ({ workspacePath, branchName, expectedSha }) => {
+      pushCalls.push({ workspacePath, branchName, expectedSha });
+      if (pushError) {
+        const err = pushError;
+        pushError = null;
+        throw err;
+      }
+      pushedCount += 1;
+      fakePorts.state.branchHeads.set(branchName, expectedSha);
+      const existingPull = fakePorts.state.pulls.find((p) => p.headRef === branchName);
+      if (existingPull) {
+        existingPull.headSha = expectedSha;
+      }
+      return { sha: expectedSha };
+    }),
+    syncBaseAndTestMerge: vi.fn(async () => ({
+      baseSha: fakeBaseMainSha,
+      headSha: fakeBaseMainSha,
+      behindCount: 0,
+      hasConflicts: false,
+      conflictedFiles: [],
+    })),
+    startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    abortMergeIfActive: vi.fn(async () => undefined),
+    scanConflictMarkers: vi.fn(async () => 'clean' as const),
+    isAncestor: vi.fn(async () => true),
+    cleanup: vi.fn(async (workspacePath) => {
+      cleanedPaths.push(workspacePath);
+    }),
+  };
+
+  return {
+    workspace,
+    workingTree,
+    committedTrees,
+    setDiverged: (value: boolean) => { diverged = value; },
+    setValidationOverride: (value: WorkspaceValidation | null) => { validationOverride = value; },
+    setCommitReturnsNull: (value: boolean) => { commitReturnsNull = value; },
+    setPushError: (err: Error | null) => { pushError = err; },
+    setExtraDiffFiles: (files: PullFile[]) => { extraDiffFiles = files; },
+    get pushedCount() { return pushedCount; },
+    get cleanedPaths() { return cleanedPaths; },
+    get resetCalls() { return resetCalls; },
+    get commitCalls() { return commitCalls; },
+    get pushCalls() { return pushCalls; },
+  };
+}
+
+function createMockSupervisor() {
+  const launched: LocalTurnLaunch[] = [];
+  const liveIds = new Set<string>();
+  const abortedRuns: string[] = [];
+  const supervisor: LocalSessionSupervisor = {
+    enqueue: vi.fn((input) => {
+      launched.push(input);
+      liveIds.add(input.sessionRowId);
+    }),
+    isLive: vi.fn((sessionRowId) => liveIds.has(sessionRowId)),
+    abortForRun: vi.fn(async (runId) => {
+      abortedRuns.push(runId);
+    }),
+    abortAll: vi.fn(async () => undefined),
+    recoverInterrupted: vi.fn(() => 0),
+  };
+  return { supervisor, launched, liveIds, abortedRuns };
+}
+
+function fixture(patch: Partial<NewRun> = {}, options: { visualEvidenceEnabled?: boolean; signal?: AbortSignal } = {}) {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const effects = createRunEffects(db, now);
+  const fakePorts = createFakePorts();
+  fakePorts.state.now = now;
+  const run = seedRun(db, store, { workMode: 'factory_managed', ...patch });
+  const runner = createEffectsRunner({ effects, store, now });
+  const strictPorts = createStrictPorts(fakePorts);
+  const workspacesRoot = resolve('test-workspaces-root');
+  const mockWs = createMockWorkspace(workspacesRoot, fakePorts);
+  const mockSup = createMockSupervisor();
+
+  const ctx = (): LocalPhaseContext => {
+    const latestRun = store.run(run.id)!;
+    const phaseCtx: PhaseContext = {
+      run: latestRun,
+      ports: strictPorts,
+      store,
+      effects: runner,
+      workMode: unusedWorkMode,
+      now,
+      newId: () => 'id-1',
+      signal: options.signal,
+      ...(options.visualEvidenceEnabled !== undefined && { visualEvidenceEnabled: options.visualEvidenceEnabled }),
+    };
+    return {
+      run: latestRun,
+      host: toPullRequestHostPort(fakePorts.github),
+      workspace: mockWs.workspace,
+      supervisor: mockSup.supervisor,
+      store,
+      effects: runner,
+      phaseCtx,
+      visualUploader: null,
+      workspacesRoot,
+      remoteUrl: 'https://github.com/org/repo.git',
+      gitAuth: async () => ({ username: 'x-access-token', token: 'ghs_test' }),
+      copilotToken: async () => 'ghu_copilot_test',
+      author: { name: 'Software Factory', email: 'factory@example.test' },
+      now,
+      newId: () => 'id-1',
+      ...(options.signal !== undefined && { signal: options.signal }),
+      ...(options.visualEvidenceEnabled !== undefined && { visualEvidenceEnabled: options.visualEvidenceEnabled }),
+    };
+  };
+
+  return {
+    db,
+    clock,
+    store,
+    effects,
+    fakePorts,
+    run,
+    runner,
+    workspacesRoot,
+    mockWs,
+    mockSup,
+    ctx,
+    tick: () => factoryPlanning(ctx()),
+    current: () => store.run(run.id)!,
+    planner: () => store.activeSession(run.id, 'planner', null),
+  };
+}
+
+describe('context helpers', () => {
+  it('resolves workspace paths safely and rejects escapes', () => {
+    const root = resolve('test-workspaces-root');
+    expect(resolveWorkspacePath({ workspacesRoot: root }, 'run-12345678')).toBe(join(root, 'run-12345678'));
+    expect(() => resolveWorkspacePath({ workspacesRoot: root }, '../escape')).toThrow('WORKSPACE_ESCAPE');
+    expect(() => resolveWorkspacePath({ workspacesRoot: root }, '.')).toThrow('WORKSPACE_ESCAPE');
+  });
+
+  it('formats ledger subjects and marker subjects deterministically', () => {
+    expect(commitSubject('factory/issue-42-abcd1234', 'abc1234')).toBe('push:factory/issue-42-abcd1234:abc1234');
+    expect(pullSubject('factory/issue-42-abcd1234')).toBe('pull:factory/issue-42-abcd1234');
+    expect(pullMarkerSubject('factory/issue-42-abcd1234')).toBe('pull:factory-issue-42-abcd1234');
+  });
+});
+
+describe('factoryPlanning', () => {
+  it('runs initial planning end-to-end without calling any GitHub coding agent APIs', async () => {
+    const controller = new AbortController();
+    const { clock, fakePorts, store, effects, run, mockWs, mockSup, tick, current, planner, workspacesRoot } = fixture(
+      { customInstructions: 'Prefer small testable modules.' },
+      { signal: controller.signal },
+    );
+    fakePorts.state.issues[0]!.labels = ['backend'];
+    fakePorts.state.comments.push({
+      id: 'c1',
+      issueNumber: 42,
+      authorLogin: 'alice',
+      body: 'Keep batching optional.',
+    });
+
+    // Tick 1: provisions workspace and enqueues planner_initial turn.
+    await tick();
+    const branchName = runBranchName(42, run.id);
+    const active = planner()!;
+    expect(active).toMatchObject({
+      role: 'planner',
+      workMode: 'factory_managed',
+      model: run.planner.model,
+      pendingTurnId: 'planner_initial',
+      headSha: fakeBaseMainSha,
+    });
+    expect(store.workspace(run.id)).toMatchObject({
+      branchName,
+      workspacePath: run.id,
+      baseSha: fakeBaseMainSha,
+      headSha: fakeBaseMainSha,
+      state: 'busy',
+    });
+    expect(store.localTurn(active.id)).toMatchObject({
+      passKind: 'planner_initial',
+      baseSha: fakeBaseMainSha,
+      resultSha: null,
+      status: 'queued',
+    });
+    expect(mockSup.launched).toHaveLength(1);
+    expect(mockSup.launched[0]).toMatchObject({
+      runId: run.id,
+      sessionRowId: active.id,
+      passKind: 'planner_initial',
+      workspacePath: join(workspacesRoot, run.id),
+    });
+    expect(mockSup.launched[0]!.prompt).toContain('Prefer small testable modules.');
+    expect(mockSup.launched[0]!.prompt).toContain('Keep batching optional.');
+
+    // Tick 2 while live: no-op.
+    await tick();
+    expect(mockSup.launched).toHaveLength(1);
+    expect(current().state).toBe('planning');
+
+    // Agent finishes writing plan.md, adr.md, plus one extra file.
+    mockSup.liveIds.delete(active.id);
+    mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    mockWs.workingTree.set(adrPath, adrMarkdown);
+    mockWs.setExtraDiffFiles([{ path: 'README.md', previousPath: null }]);
+    store.updateLocalTurn(active.id, { status: 'completed', endedAt: clock.now });
+
+    // Tick 3: validates, commits locally, pushes branch, opens draft PR, transitions to awaiting_approval.
+    await tick();
+    const expectedSha = 'c000000000000000000000000000000000000001';
+    expect(current()).toMatchObject({
+      state: 'awaiting_approval',
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: null,
+      planCorrectionUsed: false,
+      pull: { number: 43, headSha: expectedSha, draft: true },
+    });
+    expect(planner()).toBeUndefined();
+    expect(store.localTurn(active.id)?.resultSha).toBe(expectedSha);
+    expect(store.workspace(run.id)).toMatchObject({
+      headSha: expectedSha,
+      pushedSha: expectedSha,
+      state: 'ready',
+      retainUntil: null,
+    });
+    expect(effects.find(run.id, 'push_branch', commitSubject(branchName, expectedSha))?.state).toBe('confirmed');
+    expect(effects.find(run.id, 'create_pull', pullSubject(branchName))?.state).toBe('confirmed');
+
+    const pr = fakePorts.state.pulls[0]!;
+    expect(pr.draft).toBe(true);
+    expect(pr.headRef).toBe(branchName);
+    expect(pr.baseRef).toBe('main');
+    expect(pr.body).toContain('Closes #42');
+    expect(pr.body).toContain(planV2.summary);
+    expect(pr.body).toContain(marker(run.id, pullMarkerSubject(branchName)));
+
+    const revisions = store.revisions(run.id);
+    expect(revisions).toHaveLength(1);
+    expect(revisions[0]).toMatchObject({
+      revision: 1,
+      headSha: expectedSha,
+      outsideFiles: 1,
+    });
+
+    // Zero GitHub coding-agent API calls.
+    expect(fakePorts.calls.every((call) =>
+      !call.startsWith('tasks.') &&
+      !call.startsWith('sessions.') &&
+      call !== 'github.assignCopilot' &&
+      call !== 'github.unassignCopilot' &&
+      call !== 'github.requestCopilotReview' &&
+      call !== 'github.createComment',
+    )).toBe(true);
+  });
+
+  it('auto-fixes an invalid plan once with planner_fix, then succeeds when repaired', async () => {
+    const { clock, store, run, mockWs, mockSup, tick, current, planner } = fixture();
+    await tick();
+    const first = planner()!;
+    mockSup.liveIds.delete(first.id);
+    // Write plan.md but omit adr.md so validation fails with ADR_FILE_MISSING.
+    mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    store.updateLocalTurn(first.id, { status: 'completed', endedAt: clock.now });
+
+    await tick();
+    expect(current()).toMatchObject({ state: 'planning', planCorrectionUsed: true });
+    expect(mockWs.resetCalls).toHaveLength(1); // Only the initial ensureWorkspace reset; draft edits kept for planner_fix!
+    const fixSession = planner()!;
+    expect(fixSession.id).not.toBe(first.id);
+    expect(fixSession.pendingTurnId).toBe('planner_fix');
+    expect(store.localTurn(fixSession.id)).toMatchObject({
+      passKind: 'planner_fix',
+      baseSha: fakeBaseMainSha,
+    });
+    expect(mockSup.launched).toHaveLength(2);
+    expect(mockSup.launched[1]!.passKind).toBe('planner_fix');
+    expect(mockSup.launched[1]!.prompt).toContain('adr.md');
+
+    // Agent repairs adr.md and finishes.
+    mockSup.liveIds.delete(fixSession.id);
+    mockWs.workingTree.set(adrPath, adrMarkdown);
+    store.updateLocalTurn(fixSession.id, { status: 'completed', endedAt: clock.now });
+
+    await tick();
+    expect(current()).toMatchObject({
+      state: 'awaiting_approval',
+      planCorrectionUsed: false,
+    });
+    expect(store.revisions(run.id)).toHaveLength(1);
+  });
+
+  it('holds PLAN_INVALID and retains workspace when the second plan attempt is still invalid', async () => {
+    const { clock, store, run, mockWs, mockSup, tick, current, planner } = fixture();
+    await tick();
+    const first = planner()!;
+    mockSup.liveIds.delete(first.id);
+    mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    store.updateLocalTurn(first.id, { status: 'completed', endedAt: clock.now });
+    await tick();
+
+    const fixSession = planner()!;
+    mockSup.liveIds.delete(fixSession.id);
+    // Still missing adr.md.
+    store.updateLocalTurn(fixSession.id, { status: 'completed', endedAt: clock.now });
+
+    await tick();
+    expect(current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PLAN_INVALID',
+      attentionNote: planProblemNote('ADR_FILE_MISSING', [
+        { code: 'ADR_FILE_MISSING', path: 'adr.md', message: 'adr.md is missing or empty.' },
+      ]),
+    });
+    expect(planner()).toBeUndefined();
+    expect(mockWs.resetCalls.at(-1)?.expectedSha).toBe(fakeBaseMainSha);
+    expect(store.workspace(run.id)).toMatchObject({
+      state: 'retained',
+      retainUntil: clock.now + workspaceRetentionMs,
+    });
+  });
+
+  it('revises an existing plan on request_changes and replans when pendingFeedback is absent', async () => {
+    const { clock, fakePorts, store, run, mockWs, mockSup, tick, current, planner } = fixture();
+
+    // Initial planning completes.
+    await tick();
+    const first = planner()!;
+    mockSup.liveIds.delete(first.id);
+    mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    mockWs.workingTree.set(adrPath, adrMarkdown);
+    store.updateLocalTurn(first.id, { status: 'completed', endedAt: clock.now });
+    await tick();
+    expect(current().state).toBe('awaiting_approval');
+
+    // Owner requests changes -> planner_revise.
+    store.decideRevision(run.id, 1, 'request_changes', 'Add configurable batch size.');
+    store.transition(run.id, ['awaiting_approval'], 'planning', { pendingFeedback: 'Add configurable batch size.' });
+
+    await tick();
+    const reviseSession = planner()!;
+    expect(reviseSession.pendingTurnId).toBe('planner_revise');
+    expect(mockSup.launched.at(-1)!.passKind).toBe('planner_revise');
+    expect(mockSup.launched.at(-1)!.prompt).toContain('Add configurable batch size.');
+
+    mockSup.liveIds.delete(reviseSession.id);
+    mockWs.workingTree.set(planPath, planMarkdown(revisedPlanV2));
+    store.updateLocalTurn(reviseSession.id, { status: 'completed', endedAt: clock.now });
+
+    await tick();
+    expect(current()).toMatchObject({
+      state: 'awaiting_approval',
+      pendingFeedback: null,
+      pull: { number: 43, headSha: 'c000000000000000000000000000000000000002' },
+    });
+    expect(fakePorts.state.pulls).toHaveLength(1); // Single PR reused!
+    expect(store.revisions(run.id)).toHaveLength(2);
+
+    // Retry planning without pendingFeedback -> planner_replan, and complete it to commit revision 3.
+    store.transition(run.id, ['awaiting_approval'], 'planning', { pendingFeedback: null });
+    await tick();
+    const replanSession = planner()!;
+    expect(replanSession.pendingTurnId).toBe('planner_replan');
+    expect(mockSup.launched.at(-1)!.passKind).toBe('planner_replan');
+
+    mockSup.liveIds.delete(replanSession.id);
+    mockWs.workingTree.set(planPath, planMarkdown({ ...revisedPlanV2, summary: 'Replanned summary.' }));
+    store.updateLocalTurn(replanSession.id, { status: 'completed', endedAt: clock.now });
+    await tick();
+    expect(current().state).toBe('awaiting_approval');
+    expect(mockWs.commitCalls.at(-1)?.message).toContain('replan issue #42');
+    expect(store.revisions(run.id)).toHaveLength(3);
+  });
+
+  it('rejects forbidden path modifications, resets workspace, and retains workspace', async () => {
+    const { clock, store, run, mockWs, mockSup, tick, current, planner } = fixture();
+    await tick();
+    const active = planner()!;
+    mockSup.liveIds.delete(active.id);
+    mockWs.setValidationOverride({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.github/workflows/ci.yml'],
+    });
+    store.updateLocalTurn(active.id, { status: 'completed', endedAt: clock.now });
+
+    await tick();
+    expect(current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PLANNING_FAILED',
+    });
+    expect(current().attentionNote).toContain('FORBIDDEN_PATH_MODIFIED');
+    expect(planner()).toBeUndefined();
+    expect(mockWs.resetCalls.at(-1)?.expectedSha).toBe(fakeBaseMainSha);
+    expect(mockWs.commitCalls).toHaveLength(0);
+    expect(mockWs.pushCalls).toHaveLength(0);
+    expect(store.workspace(run.id)).toMatchObject({
+      state: 'retained',
+      retainUntil: clock.now + workspaceRetentionMs,
+    });
+  });
+
+  it('holds PLAN_UNCHANGED when commitAll returns null', async () => {
+    const { clock, store, run, mockWs, mockSup, tick, current, planner } = fixture();
+    await tick();
+    const active = planner()!;
+    mockSup.liveIds.delete(active.id);
+    mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    mockWs.workingTree.set(adrPath, adrMarkdown);
+    mockWs.setCommitReturnsNull(true);
+    store.updateLocalTurn(active.id, { status: 'completed', endedAt: clock.now });
+
+    await tick();
+    expect(current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PLAN_UNCHANGED',
+      attentionNote: null,
+    });
+    expect(planner()).toBeUndefined();
+    expect(mockWs.pushCalls).toHaveLength(0);
+    expect(store.workspace(run.id)).toMatchObject({
+      state: 'retained',
+      retainUntil: clock.now + workspaceRetentionMs,
+    });
+  });
+
+  it('Review Focus #2: resumes from committed resultSha after crash/restart without re-running LLM', async () => {
+    const { clock, store, effects, run, mockWs, mockSup, tick, current, planner, workspacesRoot } = fixture();
+    const branchName = runBranchName(42, run.id);
+    const committedSha = 'deadbeef00000000000000000000000000000001';
+
+    // Simulate state persisted right after commitAll and BEFORE push_branch/create_pull ran.
+    mockWs.committedTrees.set(committedSha, new Map([
+      [planPath, planMarkdown(planV2)],
+      [adrPath, adrMarkdown],
+    ]));
+    store.upsertWorkspace({
+      runId: run.id,
+      branchName,
+      workspacePath: run.id,
+      baseSha: fakeBaseMainSha,
+      headSha: committedSha,
+      state: 'busy',
+    });
+    const session = store.addSession({
+      runId: run.id,
+      pieceId: null,
+      role: 'planner',
+      workMode: 'factory_managed',
+      model: run.planner.model,
+      modelSource: 'configured',
+      reasoningEffort: run.planner.reasoningEffort,
+      sessionId: 'sdk-session-1',
+      headSha: fakeBaseMainSha,
+      pendingTurnId: 'planner_initial',
+    });
+    store.addLocalTurn({
+      sessionRowId: session.id,
+      runId: run.id,
+      passKind: 'planner_initial',
+      baseSha: fakeBaseMainSha,
+    });
+    store.updateLocalTurn(session.id, {
+      status: 'completed',
+      resultSha: committedSha,
+      endedAt: clock.now,
+    });
+
+    // First tick after restart hits a transient rate-limit on push; must NOT re-run LLM or retire planner.
+    mockWs.setPushError(new ApiFailure('RATE_LIMITED', 10));
+    await tick();
+    expect(mockSup.supervisor.enqueue).toHaveBeenCalledTimes(0);
+    expect(mockWs.commitCalls).toHaveLength(0);
+    expect(current().state).toBe('planning');
+    expect(planner()?.id).toBe(session.id);
+
+    // Second tick succeeds: pushes branch, opens draft PR, transitions to awaiting_approval, ZERO LLM re-runs!
+    await tick();
+    expect(mockSup.supervisor.enqueue).toHaveBeenCalledTimes(0);
+    expect(mockWs.commitCalls).toHaveLength(0);
+    expect(mockWs.pushCalls.at(-1)?.workspacePath).toBe(join(workspacesRoot, run.id));
+    expect(effects.find(run.id, 'push_branch', commitSubject(branchName, committedSha))?.state).toBe('confirmed');
+    expect(effects.find(run.id, 'create_pull', pullSubject(branchName))?.state).toBe('confirmed');
+    expect(current()).toMatchObject({
+      state: 'awaiting_approval',
+      pull: { number: 43, headSha: committedSha, draft: true },
+    });
+    expect(planner()).toBeUndefined();
+    expect(store.revisions(run.id)).toHaveLength(1);
+  });
+
+  it('handles diverged workspace, missing issue, orphaned turn, failed turn, timed out turn, and missing turn row', async () => {
+    // 1. Diverged workspace
+    const f1 = fixture();
+    f1.mockWs.setDiverged(true);
+    await f1.tick();
+    expect(f1.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'WORKSPACE_DIVERGED' });
+    expect(f1.store.workspace(f1.run.id)).toMatchObject({ state: 'retained' });
+
+    // 2. Missing parent issue
+    const f2 = fixture();
+    f2.fakePorts.state.issues.splice(0);
+    await f2.tick();
+    expect(f2.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+    expect(f2.store.workspace(f2.run.id)?.state).toBe('retained');
+
+    // 3. Orphaned queued/running turn (not live in supervisor)
+    const f3 = fixture();
+    await f3.tick();
+    const s3 = f3.planner()!;
+    f3.mockSup.liveIds.delete(s3.id);
+    await f3.tick();
+    expect(f3.store.localTurn(s3.id)).toMatchObject({ status: 'failed', errorCode: 'LOCAL_SESSION_INTERRUPTED' });
+    expect(f3.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+    expect(f3.planner()).toBeUndefined();
+    expect(f3.store.workspace(f3.run.id)?.state).toBe('retained');
+
+    // 4. Failed turn
+    const f4 = fixture();
+    await f4.tick();
+    const s4 = f4.planner()!;
+    f4.mockSup.liveIds.delete(s4.id);
+    f4.store.updateLocalTurn(s4.id, { status: 'failed', errorCode: 'LOCAL_SESSION_FAILED', errorNote: 'Boom.' });
+    await f4.tick();
+    expect(f4.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: 'Boom.' });
+    expect(f4.store.workspace(f4.run.id)?.state).toBe('retained');
+
+    // 5. Timed out turn
+    const f5 = fixture();
+    await f5.tick();
+    const s5 = f5.planner()!;
+    f5.mockSup.liveIds.delete(s5.id);
+    f5.store.updateLocalTurn(s5.id, {
+      status: 'timed_out',
+      errorCode: 'LOCAL_SESSION_TIMEOUT',
+      errorNote: 'Local Copilot session timed out.',
+    });
+    await f5.tick();
+    expect(f5.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'LOCAL_SESSION_TIMEOUT',
+      attentionNote: 'Local Copilot session timed out.',
+    });
+
+    // 6. Missing localTurn row retires orphan session cleanly
+    const f6 = fixture();
+    f6.store.addSession({
+      runId: f6.run.id,
+      pieceId: null,
+      role: 'planner',
+      workMode: 'factory_managed',
+      model: f6.run.planner.model,
+      reasoningEffort: null,
+      sessionId: null,
+      headSha: fakeBaseMainSha,
+      pendingTurnId: 'planner_initial',
+    });
+    await f6.tick();
+    expect(f6.planner()).toBeUndefined();
+    expect(f6.current().state).toBe('planning');
+  });
+
+  it('handles refused push, refused/deferred create_pull, instruction size overflow, and closed pull during planning', async () => {
+    // 1. Push refused (ACCESS_DENIED)
+    const f1 = fixture();
+    await f1.tick();
+    const s1 = f1.planner()!;
+    f1.mockSup.liveIds.delete(s1.id);
+    f1.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f1.mockWs.workingTree.set(adrPath, adrMarkdown);
+    f1.store.updateLocalTurn(s1.id, { status: 'completed', endedAt: f1.clock.now });
+    f1.mockWs.setPushError(new ApiFailure('ACCESS_DENIED'));
+    await f1.tick();
+    expect(f1.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+    expect(f1.current().attentionNote).toContain('ACCESS_DENIED');
+    expect(f1.store.workspace(f1.run.id)?.state).toBe('retained');
+
+    // 2. create_pull deferred then refused
+    const f2 = fixture();
+    await f2.tick();
+    const s2 = f2.planner()!;
+    f2.mockSup.liveIds.delete(s2.id);
+    f2.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f2.mockWs.workingTree.set(adrPath, adrMarkdown);
+    f2.store.updateLocalTurn(s2.id, { status: 'completed', endedAt: f2.clock.now });
+    f2.fakePorts.fault('github.createPull', 'rate_limit');
+    await f2.tick();
+    expect(f2.current().state).toBe('planning');
+    expect(f2.planner()?.id).toBe(s2.id);
+
+    f2.fakePorts.fault('github.createPull', 'refuse', 'ACCESS_DENIED');
+    await f2.tick();
+    expect(f2.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+    expect(f2.current().attentionNote).toContain('ACCESS_DENIED');
+    expect(f2.mockSup.launched).toHaveLength(1); // Still never re-ran LLM!
+
+    // 3. Instruction too large on initial and on planner_fix
+    const f3 = fixture();
+    vi.spyOn(localInstructions, 'renderLocalInstruction').mockReturnValueOnce({
+      ok: false,
+      reason: 'INSTRUCTION_TOO_LARGE',
+      bytes: 300_000,
+      limit: 262_144,
+    });
+    await f3.tick();
+    expect(f3.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PLANNING_FAILED',
+      attentionNote: 'Planning instructions exceed the size limit.',
+    });
+
+    const f4 = fixture();
+    await f4.tick();
+    const s4 = f4.planner()!;
+    f4.mockSup.liveIds.delete(s4.id);
+    f4.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f4.store.updateLocalTurn(s4.id, { status: 'completed', endedAt: f4.clock.now });
+    vi.spyOn(localInstructions, 'renderLocalInstruction').mockReturnValueOnce({
+      ok: false,
+      reason: 'INSTRUCTION_TOO_LARGE',
+      bytes: 300_000,
+      limit: 262_144,
+    });
+    await f4.tick();
+    expect(f4.current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PLANNING_FAILED',
+      attentionNote: 'Planning instructions exceed the size limit.',
+    });
+
+    // 4. Existing PR closed before planning tick -> watchLocalPull settles run without launching workspace.
+    const f5 = fixture();
+    f5.fakePorts.copilot.openPull({ closes: 42, files: { [planPath]: planMarkdown(planV2) } });
+    const pull = f5.fakePorts.state.pulls[0]!;
+    pull.state = 'closed';
+    f5.store.setPull(f5.run.id, { number: pull.number, url: pull.url, headSha: pull.headSha, draft: true });
+    await f5.tick();
+    expect(f5.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PULL_CLOSED' });
+    expect(f5.mockWs.workspace.ensureWorkspace).not.toHaveBeenCalled();
+
+    // 5. Missing workspace record on completed turn holds PLANNING_FAILED without throwing.
+    const f6 = fixture();
+    const s6 = f6.store.addSession({
+      runId: f6.run.id,
+      pieceId: null,
+      role: 'planner',
+      workMode: 'factory_managed',
+      model: f6.run.planner.model,
+      reasoningEffort: null,
+      sessionId: 'sdk-missing-ws',
+      headSha: fakeBaseMainSha,
+      pendingTurnId: 'planner_initial',
+    });
+    f6.store.addLocalTurn({ sessionRowId: s6.id, runId: f6.run.id, passKind: 'planner_initial', baseSha: fakeBaseMainSha });
+    f6.store.updateLocalTurn(s6.id, { status: 'completed', endedAt: f6.clock.now });
+    await f6.tick();
+    expect(f6.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+    // Calling again with same hold reason is idempotent.
+    f6.mockWs.setDiverged(true);
+    await f6.tick();
+    expect(f6.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'WORKSPACE_DIVERGED' });
+    const activityBefore = f6.store.activity(f6.run.id, 50);
+    await f6.tick();
+    expect(f6.store.activity(f6.run.id, 50)).toEqual(activityBefore);
+
+    // 6. Corrupted committed plan at resultSha holds PLAN_INVALID on resume.
+    const f7 = fixture();
+    const b7 = runBranchName(42, f7.run.id);
+    const badSha = 'bad0000000000000000000000000000000000001';
+    f7.mockWs.committedTrees.set(badSha, new Map([[planPath, '# Incomplete']]));
+    f7.store.upsertWorkspace({
+      runId: f7.run.id,
+      branchName: b7,
+      workspacePath: f7.run.id,
+      baseSha: null,
+      headSha: badSha,
+      state: 'busy',
+    });
+    const s7 = f7.store.addSession({
+      runId: f7.run.id,
+      pieceId: null,
+      role: 'planner',
+      workMode: 'factory_managed',
+      model: f7.run.planner.model,
+      reasoningEffort: null,
+      sessionId: 'sdk-bad-sha',
+      headSha: fakeBaseMainSha,
+      pendingTurnId: 'planner_initial',
+    });
+    f7.store.addLocalTurn({ sessionRowId: s7.id, runId: f7.run.id, passKind: 'planner_initial', baseSha: fakeBaseMainSha });
+    f7.store.updateLocalTurn(s7.id, { status: 'completed', resultSha: badSha, endedAt: f7.clock.now });
+    await f7.tick();
+    expect(f7.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INVALID' });
+
+    // 7. Missing pull after create_pull throws PROVIDER_ERROR so next tick retries cleanly.
+    const f8 = fixture();
+    const b8 = runBranchName(42, f8.run.id);
+    const goodSha = '900d000000000000000000000000000000000001';
+    f8.mockWs.committedTrees.set(goodSha, new Map([
+      [planPath, planMarkdown(planV2)],
+      [adrPath, adrMarkdown],
+    ]));
+    f8.store.upsertWorkspace({
+      runId: f8.run.id,
+      branchName: b8,
+      workspacePath: f8.run.id,
+      baseSha: null,
+      headSha: goodSha,
+      state: 'busy',
+    });
+    const s8 = f8.store.addSession({
+      runId: f8.run.id,
+      pieceId: null,
+      role: 'planner',
+      workMode: 'factory_managed',
+      model: f8.run.planner.model,
+      reasoningEffort: null,
+      sessionId: 'sdk-good-sha',
+      headSha: fakeBaseMainSha,
+      pendingTurnId: 'planner_initial',
+    });
+    f8.store.addLocalTurn({ sessionRowId: s8.id, runId: f8.run.id, passKind: 'planner_initial', baseSha: fakeBaseMainSha });
+    f8.store.updateLocalTurn(s8.id, { status: 'completed', resultSha: goodSha, endedAt: f8.clock.now });
+    const origPull = f8.fakePorts.github.pull;
+    vi.spyOn(f8.fakePorts.github, 'pull').mockResolvedValueOnce(null);
+    await expect(f8.tick()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    vi.spyOn(f8.fakePorts.github, 'pull').mockImplementation(origPull);
+    await f8.tick();
+    expect(f8.current().state).toBe('awaiting_approval');
+  });
+});
