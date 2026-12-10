@@ -259,10 +259,16 @@ function requestFingerprint(payload: unknown): string {
 const jobFilePath = (jobId: string) => `jobs/${jobId}/job.yaml`;
 const versionFilePath = (jobId: string, version: number) => `jobs/${jobId}/versions/v${version}.yaml`;
 
+interface IdempotencyEntry {
+  fingerprint: string;
+  timestampIso: string;
+  promise: Promise<unknown> | undefined;
+}
+
 export function createJobCrudService(deps: JobCrudDependencies): JobCrudService {
   const { artifacts, store, sync, getConnection } = deps;
   const now = deps.now ?? Date.now;
-  const idempotencyCache = new Map<string, { fingerprint: string; promise: Promise<unknown> }>();
+  const idempotencyCache = new Map<string, IdempotencyEntry>();
 
   async function resolveGitHubConnection(
     requester: Requester,
@@ -293,7 +299,7 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
     connectionId: string,
     requestId: string,
     fingerprint: string,
-    operation: () => Promise<T>,
+    operation: (timestampIso: string) => Promise<T>,
   ): Promise<T> {
     const key = `${requester.id}\0${connectionId}\0${requestId}`;
     const existing = idempotencyCache.get(key);
@@ -301,20 +307,25 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
       if (existing.fingerprint !== fingerprint) {
         throw new ApiFailure('REQUEST_ID_REUSED');
       }
-      return existing.promise as Promise<T>;
+      if (existing.promise) {
+        return existing.promise as Promise<T>;
+      }
     }
 
-    if (idempotencyCache.size >= MAX_IDEMPOTENCY_ENTRIES) {
+    const timestampIso = existing?.timestampIso ?? new Date(now()).toISOString();
+    if (!existing && idempotencyCache.size >= MAX_IDEMPOTENCY_ENTRIES) {
       idempotencyCache.delete(idempotencyCache.keys().next().value!);
     }
 
-    const promise = operation();
-    idempotencyCache.set(key, { fingerprint, promise });
+    const entry: IdempotencyEntry = existing ?? { fingerprint, timestampIso, promise: undefined };
+    const promise = operation(timestampIso);
+    entry.promise = promise;
+    idempotencyCache.set(key, entry);
     try {
       return await promise;
     } catch (error) {
-      if (idempotencyCache.get(key)?.promise === promise) {
-        idempotencyCache.delete(key);
+      if (entry.promise === promise) {
+        entry.promise = undefined;
       }
       throw error;
     }
@@ -323,15 +334,13 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
   async function commitWithCasRetry<T>(
     requester: Requester,
     connectionId: string,
-    prepare: (attempt: number, timestampIso: string) => {
+    prepare: (attempt: number) => {
       commitInput: Omit<CommitArtifactsInput, 'expectedBaseSha'>;
       applyProjection: (commitSha: string, fileShas: Record<string, string>) => T;
     },
   ): Promise<T> {
-    const timestampIso = new Date(now()).toISOString();
-
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const { commitInput, applyProjection } = prepare(attempt, timestampIso);
+      const { commitInput, applyProjection } = prepare(attempt);
       const expectedBaseSha = store.getBranchSync(connectionId)?.syncedHeadSha ?? null;
 
       try {
@@ -367,23 +376,31 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
     throw new ApiFailure('JOB_CHANGED');
   }
 
-  function requireJobForEdit(
+  function createJobEditLoader(
     requester: Requester,
     connectionId: string,
     jobId: string,
-    attempt: number,
-  ): HydratedJobRecord {
-    if (!jobIdRegex.test(jobId)) {
-      throw new ApiFailure('NOT_FOUND');
-    }
-    const existing = store.getJob(requester.id, connectionId, jobId);
-    if (!existing) {
-      if (attempt > 0 && store.hasJobSlug(connectionId, jobId)) {
+  ): (attempt: number) => HydratedJobRecord {
+    let initialBlobSha: string | null = null;
+
+    return (attempt: number) => {
+      if (!jobIdRegex.test(jobId)) {
+        throw new ApiFailure('NOT_FOUND');
+      }
+      const existing = store.getJob(requester.id, connectionId, jobId);
+      if (!existing) {
+        if (attempt > 0 && store.hasJobSlug(connectionId, jobId)) {
+          throw new ApiFailure('JOB_CHANGED');
+        }
+        throw new ApiFailure('NOT_FOUND');
+      }
+      if (attempt === 0) {
+        initialBlobSha = existing.blobSha;
+      } else if (existing.blobSha !== initialBlobSha) {
         throw new ApiFailure('JOB_CHANGED');
       }
-      throw new ApiFailure('NOT_FOUND');
-    }
-    return existing;
+      return existing;
+    };
   }
 
   return {
@@ -416,11 +433,11 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
         versionNote,
       });
 
-      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async () => {
+      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async (timestampIso) => {
         await ensureSyncedForWrite(requester, connectionId);
         const target: JobTargetRepository = { repositoryId: connection.repoId, targetRepo: connection.name };
 
-        return commitWithCasRetry(requester, connectionId, (_attempt, timestampIso) => {
+        return commitWithCasRetry(requester, connectionId, () => {
           if (store.hasJobSlug(connectionId, jobId)) {
             throw new ApiFailure('JOB_NAME_TAKEN');
           }
@@ -487,12 +504,13 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
         contract,
       });
 
-      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async () => {
+      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async (timestampIso) => {
         await ensureSyncedForWrite(requester, connectionId);
         const target: JobTargetRepository = { repositoryId: connection.repoId, targetRepo: connection.name };
+        const loadJobForEdit = createJobEditLoader(requester, connectionId, jobId);
 
-        return commitWithCasRetry(requester, connectionId, (attempt, timestampIso) => {
-          const existing = requireJobForEdit(requester, connectionId, jobId, attempt);
+        return commitWithCasRetry(requester, connectionId, (attempt) => {
+          const existing = loadJobForEdit(attempt);
           if (existing.updatedAt !== input.expectedUpdatedAt) {
             throw new ApiFailure('JOB_CHANGED');
           }
@@ -546,12 +564,13 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
         instructions,
       });
 
-      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async () => {
+      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async (timestampIso) => {
         await ensureSyncedForWrite(requester, connectionId);
         const target: JobTargetRepository = { repositoryId: connection.repoId, targetRepo: connection.name };
+        const loadJobForEdit = createJobEditLoader(requester, connectionId, jobId);
 
-        return commitWithCasRetry(requester, connectionId, (attempt, timestampIso) => {
-          const existing = requireJobForEdit(requester, connectionId, jobId, attempt);
+        return commitWithCasRetry(requester, connectionId, (attempt) => {
+          const existing = loadJobForEdit(attempt);
           if (existing.currentVersion !== input.expectedVersion) {
             throw new ApiFailure('JOB_CHANGED');
           }
@@ -627,12 +646,13 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
         status: nextStatus,
       });
 
-      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async () => {
+      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async (timestampIso) => {
         await ensureSyncedForWrite(requester, connectionId);
         const target: JobTargetRepository = { repositoryId: connection.repoId, targetRepo: connection.name };
+        const loadJobForEdit = createJobEditLoader(requester, connectionId, jobId);
 
-        return commitWithCasRetry(requester, connectionId, (attempt, timestampIso) => {
-          const existing = requireJobForEdit(requester, connectionId, jobId, attempt);
+        return commitWithCasRetry(requester, connectionId, (attempt) => {
+          const existing = loadJobForEdit(attempt);
           if (existing.updatedAt !== input.expectedUpdatedAt) {
             throw new ApiFailure('JOB_CHANGED');
           }
@@ -683,11 +703,12 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
         expectedUpdatedAt: input.expectedUpdatedAt,
       });
 
-      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async () => {
+      return withIdempotency(requester, connectionId, input.requestId, fingerprint, async (timestampIso) => {
         await ensureSyncedForWrite(requester, connectionId);
+        const loadJobForEdit = createJobEditLoader(requester, connectionId, jobId);
 
-        return commitWithCasRetry(requester, connectionId, (attempt, timestampIso) => {
-          const existing = requireJobForEdit(requester, connectionId, jobId, attempt);
+        return commitWithCasRetry(requester, connectionId, (attempt) => {
+          const existing = loadJobForEdit(attempt);
           if (existing.updatedAt !== input.expectedUpdatedAt) {
             throw new ApiFailure('JOB_CHANGED');
           }

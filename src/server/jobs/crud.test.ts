@@ -663,6 +663,144 @@ describe('createJobCrudService', () => {
     expect(commitArtifacts).toHaveBeenCalledTimes(1);
   });
 
+  it('throws 409 JOB_CHANGED when saveVersion races with a concurrent updateContract/setStatus on the same job', async () => {
+    const { store, crud, commitArtifacts, syncConnection } = setup(Date.parse('2026-12-10T11:00:00.000Z'));
+    const { doc } = seedJob(store);
+
+    // Case 1: saveVersion races with concurrent updateContract + setStatus (currentVersion stays 1, blobSha changes)
+    commitArtifacts.mockRejectedValueOnce(new ArtifactStaleHeadError('c1', sha('1'), sha('2'), 'eff-1'));
+    syncConnection.mockImplementationOnce(async () => {
+      const concurrent: JobYamlDocument = {
+        ...doc,
+        status: 'paused',
+        updatedAt: '2026-12-10T10:59:30.000Z',
+        contract: baseContract,
+      };
+      store.upsertJobRecord('c1', 'u1', gitBlobSha(serializeJobYaml(concurrent)), concurrent);
+      store.setBranchSync({
+        connectionId: 'c1',
+        userId: 'u1',
+        syncedHeadSha: sha('2'),
+        lastSyncedAt: Date.parse('2026-12-10T11:00:00.000Z'),
+        syncErrorCode: null,
+      });
+      return {
+        synced: true,
+        branch: makeBranch('c1', { lastFactoryCommitSha: sha('2'), observedHeadSha: sha('2') }),
+      };
+    });
+
+    await expect(
+      crud.saveVersion(requester, 'c1', 'nightly-ci', {
+        requestId: 'req-save-vs-contract',
+        expectedVersion: 1,
+        note: 'v2 notes',
+        instructions: '# Nightly CI v2',
+      }),
+    ).rejects.toMatchObject({ code: 'JOB_CHANGED' });
+
+    expect(syncConnection).toHaveBeenCalledTimes(1);
+    expect(commitArtifacts).toHaveBeenCalledTimes(1);
+
+    // Case 2: updateContract races with an edit to job.yaml that leaves updatedAt unchanged (only blobSha changes)
+    const current = store.getJob('u1', 'c1', 'nightly-ci')!;
+    commitArtifacts.mockRejectedValueOnce(new ArtifactStaleHeadError('c1', sha('2'), sha('3'), 'eff-2'));
+    syncConnection.mockImplementationOnce(async () => {
+      const sameTimestampEdit: JobYamlDocument = {
+        schemaVersion: 1,
+        kind: 'software-factory-job',
+        id: current.jobId,
+        name: current.name,
+        description: 'Edited externally without changing updatedAt',
+        status: current.status,
+        currentVersion: current.currentVersion,
+        createdAt: current.createdAt,
+        updatedAt: current.updatedAt,
+        deletedAt: null,
+        contract: current.contract,
+      };
+      store.upsertJobRecord('c1', 'u1', gitBlobSha(serializeJobYaml(sameTimestampEdit)), sameTimestampEdit);
+      store.setBranchSync({
+        connectionId: 'c1',
+        userId: 'u1',
+        syncedHeadSha: sha('3'),
+        lastSyncedAt: Date.parse('2026-12-10T11:00:05.000Z'),
+        syncErrorCode: null,
+      });
+      return {
+        synced: true,
+        branch: makeBranch('c1', { lastFactoryCommitSha: sha('3'), observedHeadSha: sha('3') }),
+      };
+    });
+
+    await expect(
+      crud.updateContract(requester, 'c1', 'nightly-ci', {
+        requestId: 'req-upd-same-ts',
+        expectedUpdatedAt: current.updatedAt,
+        contract: byocContract,
+      }),
+    ).rejects.toMatchObject({ code: 'JOB_CHANGED' });
+
+    expect(syncConnection).toHaveBeenCalledTimes(2);
+    expect(commitArtifacts).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves timestampIso and fingerprint across retries after ATTACHMENT_UNCERTAIN when clock advances', async () => {
+    const { store, crud, commitArtifacts, advanceClock } = setup(Date.parse('2026-12-10T12:00:00.000Z'));
+    seedJob(store);
+
+    const request = {
+      requestId: 'req-uncertain-retry',
+      expectedVersion: 1,
+      note: 'Retry after uncertain commit',
+      instructions: '# Nightly CI v2\nReconcile cleanly.',
+    };
+
+    // First attempt fails with ATTACHMENT_UNCERTAIN after artifact_effects reserved requestId with T1
+    commitArtifacts
+      .mockRejectedValueOnce(new ApiFailure('ATTACHMENT_UNCERTAIN'))
+      .mockImplementationOnce(async (_req, _connId, input: CommitArtifactsInput) =>
+        makeCommitSuccess(sha('4'), input),
+      );
+
+    await expect(crud.saveVersion(requester, 'c1', 'nightly-ci', request)).rejects.toMatchObject({
+      code: 'ATTACHMENT_UNCERTAIN',
+    });
+
+    // Clock moves forward before the client retries with the same requestId
+    advanceClock(45_000);
+
+    // Reusing the failed requestId with a different payload must be rejected as REQUEST_ID_REUSED
+    await expect(
+      crud.saveVersion(requester, 'c1', 'nightly-ci', {
+        ...request,
+        instructions: '# Different payload',
+      }),
+    ).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+    expect(commitArtifacts).toHaveBeenCalledTimes(1);
+
+    // Retrying with the exact same payload serializes byte-identical YAML (preserving T1) and succeeds
+    const reconciled = await crud.saveVersion(requester, 'c1', 'nightly-ci', request);
+    expect(reconciled.currentVersion).toBe(2);
+    expect(reconciled.updatedAt).toBe('2026-12-10T12:00:00.000Z');
+    expect(reconciled.versions[1]!.savedAt).toBe('2026-12-10T12:00:00.000Z');
+    expect(commitArtifacts).toHaveBeenCalledTimes(2);
+
+    const attempt0Files = (commitArtifacts.mock.calls[0]![2] as CommitArtifactsInput).files;
+    const attempt1Files = (commitArtifacts.mock.calls[1]![2] as CommitArtifactsInput).files;
+    expect(attempt1Files).toHaveLength(attempt0Files.length);
+    for (let i = 0; i < attempt0Files.length; i += 1) {
+      expect(attempt1Files[i]!.repositoryPath).toBe(attempt0Files[i]!.repositoryPath);
+      expect(attempt1Files[i]!.bytes.equals(attempt0Files[i]!.bytes)).toBe(true);
+    }
+
+    // Subsequent replay with the same requestId returns the cached result without committing again
+    advanceClock(15_000);
+    const replayed = await crud.saveVersion(requester, 'c1', 'nightly-ci', request);
+    expect(replayed).toEqual(reconciled);
+    expect(commitArtifacts).toHaveBeenCalledTimes(2);
+  });
+
   it('throws 409 ARTIFACT_BRANCH_DRIFTED when the competing commit caused branch drift', async () => {
     const { store, crud, commitArtifacts, syncConnection } = setup();
     seedJob(store);
