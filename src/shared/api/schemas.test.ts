@@ -569,6 +569,10 @@ it('validates cross-device ownership, createdInFactory, takeoverPreview, and tak
   expect(Value.Check(s.runDetail, detailWithOwnership)).toBe(true);
   expect(Value.Check(s.runDetail, { ...detailWithOwnership, duplicateCollisionRunId: null })).toBe(true);
   expect(Value.Check(s.runDetail, { ...detailWithOwnership, duplicateCollisionRunId: 'bad/id' })).toBe(false);
+  expect(Value.Check(s.runDetail, { ...detailWithOwnership, duplicateCollisionSyncMode: 'owned' })).toBe(true);
+  expect(Value.Check(s.runDetail, { ...detailWithOwnership, duplicateCollisionSyncMode: 'mirrored' })).toBe(true);
+  expect(Value.Check(s.runDetail, { ...detailWithOwnership, duplicateCollisionSyncMode: null })).toBe(true);
+  expect(Value.Check(s.runDetail, { ...detailWithOwnership, duplicateCollisionSyncMode: 'remote' })).toBe(false);
 
   const preview = {
     runId: 'run-1',

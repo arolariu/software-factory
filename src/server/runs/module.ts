@@ -15,7 +15,7 @@ import { createFactoryInstanceStore, type FactoryInstanceStore } from '../manage
 import type { TeamRunSettings } from '../management/settings.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
-import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
+import type { ArtifactGitHubService, PutMetadataBatchResult } from '../repositories/artifact-github.js';
 import type { MetadataStore } from '../repositories/metadata-store.js';
 import type { MetadataSyncService } from '../repositories/metadata-sync.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
@@ -226,29 +226,49 @@ export function createRuns(deps: {
     },
     async inspectProvenance(requester, run) {
       const connection = identity.repositoryContext(run.connectionId, requester);
-      const ownerGithubId = connection?.subject ?? run.requesterGithubId;
+      if (!connection?.subject) {
+        return { verified: false, reason: 'provider_error' };
+      }
       const result = await artifacts.inspectFileCommitProvenance(
         requester,
         run.connectionId,
         runSnapshotPath(run.id),
-        ownerGithubId,
+        connection.subject,
       );
       return { verified: result.verified, reason: result.reason };
     },
-    async commitSnapshot(requester, run, { bytes, commitMessage }) {
+    async commitSnapshot(requester, run, { bytes, commitMessage, expectedHeadSha }) {
       const path = runSnapshotPath(run.id);
-      const result = await artifacts.putMetadataBatch(requester, run.connectionId, {
-        files: [{ repositoryPath: path, bytes }],
-        commitMessage,
-        upgradeManifestIfV1: true,
-        onFastForward: async (delta) => {
-          if (delta.changedPaths.includes(path)) {
-            await metadataSync?.hydrateConnection?.(requester, run.connectionId, delta.newHeadSha);
-            throw new ApiFailure('RUN_STATE_CHANGED');
+      let conflictHeadSha: string | null = null;
+      let result: PutMetadataBatchResult;
+      try {
+        result = await artifacts.putMetadataBatch(requester, run.connectionId, {
+          files: [{ repositoryPath: path, bytes }],
+          commitMessage,
+          expectedHeadSha,
+          upgradeManifestIfV1: true,
+          onFastForward: async (delta) => {
+            if (delta.changedPaths.includes(path)) {
+              conflictHeadSha = delta.newHeadSha;
+              throw new ApiFailure('RUN_STATE_CHANGED');
+            }
+            return [{ repositoryPath: path, bytes }];
+          },
+        });
+      } catch (error) {
+        if (conflictHeadSha !== null) {
+          await metadataSync?.hydrateConnection?.(requester, run.connectionId, conflictHeadSha).catch(() => {});
+          throw new ApiFailure('RUN_STATE_CHANGED');
+        }
+        if (error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED') {
+          const latestHeadSha = artifacts.getBranchStatus(requester, run.connectionId)?.lastFactoryCommitSha;
+          if (latestHeadSha) {
+            await metadataSync?.hydrateConnection?.(requester, run.connectionId, latestHeadSha).catch(() => {});
           }
-          return [{ repositoryPath: path, bytes }];
-        },
-      });
+          throw error;
+        }
+        throw error;
+      }
       const blobSha = result.blobs.find((item) => item.repositoryPath === path)?.blobSha
         ?? createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
       return { commitSha: result.commitSha, blobSha };

@@ -39,6 +39,7 @@ export interface RunTakeoverPort {
       snapshot: RunBranchSnapshot;
       bytes: Buffer;
       commitMessage: string;
+      expectedHeadSha: string;
     },
   ): Promise<{ commitSha: string; blobSha: string }>;
   validateAccount(
@@ -568,6 +569,7 @@ export function createRunCommands(deps: {
         snapshot: encoded.snapshot,
         bytes: encoded.bytes,
         commitMessage,
+        expectedHeadSha: remote.headSha,
       });
 
       let applied = false;
@@ -577,6 +579,7 @@ export function createRunCommands(deps: {
         store.claimTakeover(runId, {
           ownerDeviceId: localInstance.instanceId,
           ownerDeviceName: localInstance.deviceLabel,
+          expectedEpoch: input.expectedEpoch,
           ownershipEpoch: nextEpoch,
           snapshotVersion: nextSnapshotVersion,
           copilotAccountId: input.copilotAccountId,

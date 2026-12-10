@@ -1113,6 +1113,7 @@ it('offers Take over on this device on an active mirrored run and collision reso
     ...sampleDetail,
     ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
     duplicateCollisionRunId: 'run-local-2',
+    duplicateCollisionSyncMode: 'owned',
     run: {
       ...sampleDetail.run,
       state: 'working',
@@ -1123,6 +1124,7 @@ it('offers Take over on this device on an active mirrored run and collision reso
     ...sampleDetail,
     ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Home-PC', epoch: 3 },
     duplicateCollisionRunId: null,
+    duplicateCollisionSyncMode: null,
     run: {
       ...sampleDetail.run,
       state: 'working',
@@ -1171,4 +1173,72 @@ it('offers Take over on this device on an active mirrored run and collision reso
   await page.getByRole('button', { name: 'Take over on this device' }).click();
   await page.getByRole('button', { name: 'Take over run' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/takeover' && (p.body as { intent?: string }).intent === 'resume')).toBe(true));
+});
+
+it('offers remote-stop controls for both runs when two mirrored runs collide instead of calling /stop', async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  const mirroredVsMirroredDetail: RunDetail = {
+    ...sampleDetail,
+    ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+    duplicateCollisionRunId: 'run-remote-other',
+    duplicateCollisionSyncMode: 'mirrored',
+    run: {
+      ...sampleDetail.run,
+      state: 'working',
+      ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+    },
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: null });
+    if (url === '/api/copilot/accounts') {
+      return Response.json({
+        defaultAccountId: 'acc-1',
+        items: [{ id: 'acc-1', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+      });
+    }
+    if (url === '/api/runs/run-43/takeover-preview') {
+      return Response.json({
+        runId: 'run-43', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
+        epoch: 2, liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
+        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
+      });
+    }
+    if (url === '/api/runs/run-remote-other/takeover-preview') {
+      return Response.json({
+        runId: 'run-remote-other', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Linux-Box',
+        epoch: 4, liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
+        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
+      });
+    }
+    if (init?.method === 'POST') {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      posts.push({ url, body });
+      return Response.json(mirroredVsMirroredDetail);
+    }
+    return Response.json(mirroredVsMirroredDetail);
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  await expect.element(page.getByRole('button', { name: 'Stop local run' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Stop this remote run' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Stop other remote run' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Stop this remote run' }).click();
+  await vi.waitFor(() => expect(posts.some((p) =>
+    p.url === '/api/runs/run-43/takeover' && (p.body as { intent?: string; expectedEpoch?: number }).intent === 'stop'
+    && (p.body as { expectedEpoch?: number }).expectedEpoch === 2,
+  )).toBe(true));
+
+  await page.getByRole('button', { name: 'Stop other remote run' }).click();
+  await vi.waitFor(() => expect(posts.some((p) =>
+    p.url === '/api/runs/run-remote-other/takeover' && (p.body as { intent?: string; expectedEpoch?: number }).intent === 'stop'
+    && (p.body as { expectedEpoch?: number }).expectedEpoch === 4,
+  )).toBe(true));
+
+  expect(posts.some((p) => p.url.endsWith('/stop'))).toBe(false);
 });

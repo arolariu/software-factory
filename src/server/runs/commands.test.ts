@@ -957,7 +957,7 @@ it('executes takeover with CAS commit, idempotent replay, stale epoch check, cle
   const snapshots = new Map<string, ReturnType<typeof makeSnapshot>>([
     [mirroredId, makeSnapshot({ runId: mirroredId, epoch: 1, workMode: 'factory_managed' })],
   ]);
-  const commits: Array<{ runId: string; snapshot: ReturnType<typeof makeSnapshot> }> = [];
+  const commits: Array<{ runId: string; expectedHeadSha: string; snapshot: ReturnType<typeof makeSnapshot> }> = [];
   const hydratedCalls: string[] = [];
   const committedRecords: Array<{ runId: string; stateChanged: boolean }> = [];
 
@@ -976,7 +976,11 @@ it('executes takeover with CAS commit, idempotent replay, stale epoch check, cle
       },
       inspectProvenance: async () => ({ verified: true, reason: 'verified_owner' }),
       commitSnapshot: async (_req, run, input) => {
-        commits.push({ runId: run.id, snapshot: input.snapshot as ReturnType<typeof makeSnapshot> });
+        commits.push({
+          runId: run.id,
+          expectedHeadSha: input.expectedHeadSha,
+          snapshot: input.snapshot as ReturnType<typeof makeSnapshot>,
+        });
         return { commitSha: 'e'.repeat(40), blobSha: 'f'.repeat(40) };
       },
       validateAccount: () => ({ connectionGeneration: 2 }),
@@ -999,6 +1003,7 @@ it('executes takeover with CAS commit, idempotent replay, stale epoch check, cle
   };
   await commands.takeover(alice, mirroredId, resumeInput);
   expect(commits).toHaveLength(1);
+  expect(commits[0]!.expectedHeadSha).toBe('d'.repeat(40));
   expect(commits[0]!.snapshot).toMatchObject({
     ownership: { deviceId: 'device-local', deviceName: 'Home-PC', epoch: 2 },
     snapshotVersion: 3,

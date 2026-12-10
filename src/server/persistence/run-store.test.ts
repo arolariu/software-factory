@@ -1228,6 +1228,7 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
   const taken = store.claimTakeover('takeover-1', {
     ownerDeviceId: 'dev-local',
     ownerDeviceName: 'Alex-Desktop',
+    expectedEpoch: 1,
     ownershipEpoch: 2,
     snapshotVersion: 3,
     copilotAccountId: 'copilot-local',
@@ -1268,13 +1269,13 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
   expect(store.collidingActiveRun('repo', '999', 'takeover-1')).toBeUndefined();
 
   expect(() => store.claimTakeover('takeover-collide', {
-    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 2,
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 2,
     copilotAccountId: 'copilot-local', connectionGeneration: 4, remoteBlobSha: remoteSha('f'), intent: 'resume',
   })).toThrow('RUN_ALREADY_ACTIVE');
 
   clock.now = 6_000;
   const stoppedRemote = store.claimTakeover('takeover-collide', {
-    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 2,
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 2,
     copilotAccountId: 'copilot-local', connectionGeneration: 4, remoteBlobSha: remoteSha('f'), intent: 'stop',
   });
   expect(stoppedRemote).toMatchObject({
@@ -1291,7 +1292,7 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
 
   clock.now = 7_000;
   const transferred = store.claimTakeover('takeover-fm', {
-    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 3,
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 3,
     copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('1'),
     intent: 'resume', factoryManagedTransfer: true,
   });
@@ -1315,7 +1316,7 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
   blockedBundle.run.attentionNote = 'Previous auth expired on laptop';
   expect(store.hydrateMirroredRun(blockedBundle)).toBe('inserted');
   const transferredBlocked = store.claimTakeover('takeover-fm-blocked', {
-    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 3,
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 3,
     copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('3'),
     intent: 'resume', factoryManagedTransfer: true,
   });
@@ -1327,14 +1328,28 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
     resumeState: 'filing',
   });
 
-  // 5. Missing run throws NOT_FOUND; non-UNIQUE DB constraint errors are rethrown
+  // 5. Concurrency/CAS guards: already-owned run or stale expectedEpoch throws RUN_STATE_CHANGED
+  expect(() => store.claimTakeover('takeover-fm-blocked', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 2, ownershipEpoch: 3, snapshotVersion: 4,
+    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('4'), intent: 'resume',
+  })).toThrow('RUN_STATE_CHANGED');
+
+  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-cas-guard', {
+    workItemKey: '63', ownershipEpoch: 2, snapshotVersion: 2, includeChildren: false,
+  }))).toBe('inserted');
+  expect(() => store.claimTakeover('takeover-cas-guard', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 3,
+    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('5'), intent: 'resume',
+  })).toThrow('RUN_STATE_CHANGED');
+
+  // 6. Missing run throws NOT_FOUND; non-UNIQUE DB constraint errors are rethrown
   expect(() => store.claimTakeover('missing-run', {
-    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 2,
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 2,
     copilotAccountId: 'copilot-local', connectionGeneration: 1, remoteBlobSha: remoteSha('2'), intent: 'resume',
   })).toThrow('NOT_FOUND');
-  expect(() => store.claimTakeover('takeover-fm-blocked', {
-    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 0, snapshotVersion: 3,
-    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('3'), intent: 'resume',
+  expect(() => store.claimTakeover('takeover-cas-guard', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 2, ownershipEpoch: 0, snapshotVersion: 3,
+    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('6'), intent: 'resume',
   })).toThrow('CHECK');
 });
 

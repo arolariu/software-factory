@@ -3495,3 +3495,251 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
   }
 }, 15_000);
 
+it('handles GraphQL 422 onFastForward conflict without deadlocking and rejects TOCTOU expectedHeadSha mismatch with 409 RUN_STATE_CHANGED', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const rConflictId = 'run-remote-ff-conflict';
+    const rToctouId = 'run-remote-toctou-cas';
+
+    const makeSnapBytes = (runId: string, issueNumber: number, epoch: number, deviceId: string, deviceName: string, version: number) =>
+      Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-run',
+        runId,
+        provider: 'github',
+        repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+        ownership: {
+          deviceId,
+          deviceName,
+          epoch,
+          claimedAt: recentIso,
+          lastHeartbeatAt: nowIso,
+        },
+        snapshotVersion: version,
+        updatedAt: nowIso,
+        createdAt: recentIso,
+        requester: { login: 'me', githubId: '42' },
+        workItem: {
+          key: String(issueNumber),
+          parentIssueNumber: issueNumber,
+          title: `Remote run #${issueNumber}`,
+          issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+        },
+        config: {
+          workMode: 'github_managed',
+          customInstructions: null,
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        },
+        status: {
+          state: 'working',
+          resumeState: null,
+          attentionCode: null,
+          attentionNote: null,
+          pendingFeedback: null,
+          planCorrectionUsed: false,
+          pull: null,
+        },
+        revisions: [],
+        pieces: [],
+        sessions: [],
+        reviewRounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [],
+      }), 'utf8');
+
+    const conflictV1Bytes = makeSnapBytes(rConflictId, 61, 1, 'device-remote-b', 'Work-Laptop', 1);
+    const conflictV2Bytes = makeSnapBytes(rConflictId, 61, 2, 'device-remote-c', 'Other-Device', 2);
+    const toctouV1Bytes = makeSnapBytes(rToctouId, 62, 1, 'device-remote-b', 'Work-Laptop', 1);
+    const toctouV2Bytes = makeSnapBytes(rToctouId, 62, 2, 'device-remote-d', 'Concurrent-Device', 2);
+    const conflictV1Sha = gitBlobSha(conflictV1Bytes);
+    const conflictV2Sha = gitBlobSha(conflictV2Bytes);
+    const toctouV1Sha = gitBlobSha(toctouV1Bytes);
+    const toctouV2Sha = gitBlobSha(toctouV2Bytes);
+
+    const hydrateLocal = (runId: string, issueNumber: number, blobSha: string) => {
+      runStore.hydrateMirroredRun({
+        run: {
+          id: runId, requesterId: requester.id, connectionId: connection.id, repoId: ownedRow.repo_id,
+          identityId: ownedRow.identity_id, connectionGeneration: 1, copilotAccountId: '',
+          repoOwner: 'me', repoName: 'disposable', providerRepoId: '91', defaultBranch: 'main',
+          requesterLogin: 'me', requesterGithubId: '42', workItemKey: String(issueNumber), parentIssueNumber: issueNumber,
+          title: `Remote run #${issueNumber}`, issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+          workMode: 'github_managed', customInstructions: null,
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+          state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+          pendingFeedback: null, planCorrectionUsed: false, pull: null,
+          nextPollAt: Date.now(), createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+          ownerDeviceId: 'device-remote-b', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+          snapshotVersion: 1, remoteBlobSha: blobSha,
+        },
+        revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+        conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+      });
+    };
+    hydrateLocal(rConflictId, 61, conflictV1Sha);
+    hydrateLocal(rToctouId, 62, toctouV1Sha);
+
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+    const head3 = '3'.repeat(40);
+    const treeSha = '9'.repeat(40);
+
+    let remoteHead = head1;
+    let graphqlCalls = 0;
+    let simulateToctouAdvance = false;
+
+    const treeByHead = new Map<string, Array<{ path: string; sha: string; size: number }>>([
+      [head1, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${rConflictId}.json`, sha: conflictV1Sha, size: conflictV1Bytes.length },
+        { path: `runs/${rToctouId}.json`, sha: toctouV1Sha, size: toctouV1Bytes.length },
+      ]],
+      [head2, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${rConflictId}.json`, sha: conflictV2Sha, size: conflictV2Bytes.length },
+        { path: `runs/${rToctouId}.json`, sha: toctouV1Sha, size: toctouV1Bytes.length },
+      ]],
+      [head3, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${rConflictId}.json`, sha: conflictV2Sha, size: conflictV2Bytes.length },
+        { path: `runs/${rToctouId}.json`, sha: toctouV2Sha, size: toctouV2Bytes.length },
+      ]],
+    ]);
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [conflictV1Sha, conflictV1Bytes],
+      [conflictV2Sha, conflictV2Bytes],
+      [toctouV1Sha, toctouV1Bytes],
+      [toctouV2Sha, toctouV2Bytes],
+    ]);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: remoteHead } }, { headers: { etag: `"etag-${remoteHead.slice(0, 4)}"` } });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${head2}` && method === 'GET') {
+        return Response.json({ sha: head2, tree: { sha: treeSha }, parents: [{ sha: head1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({ sha: treeSha, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${head1}...${head2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: head1 },
+          commits: [{ sha: head2, parents: [{ sha: head1 }] }],
+          files: [{ filename: `runs/${rConflictId}.json`, status: 'modified', sha: conflictV2Sha }],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && url.searchParams.get('recursive') === '1') {
+        const sha = url.pathname.split('/').at(-1)!;
+        const entries = treeByHead.get(sha);
+        if (!entries) return new Response('', { status: 404 });
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: entries.map((entry) => ({ ...entry, type: 'blob' })),
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        if (simulateToctouAdvance && sha === toctouV1Sha) {
+          // Simulate background sync / concurrent takeover advancing local artifact_branches head between readRemoteSnapshot and putMetadataBatch!
+          simulateToctouAdvance = false;
+          remoteHead = head3;
+          data.prepare(
+            'UPDATE artifact_branches SET last_factory_commit_sha = ?, observed_head_sha = ? WHERE connection_id = ?',
+          ).run(head3, head3, connection.id);
+        }
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        graphqlCalls += 1;
+        // Another device pushed commit head2 touching runs/<rConflictId>.json just before our commit!
+        remoteHead = head2;
+        return Response.json({ errors: [{ message: `Expected branch to point to ${head1}, got ${head2}` }] });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. GraphQL 422 onFastForward conflict touching runs/<rConflictId>.json -> 409 RUN_STATE_CHANGED WITHOUT DEADLOCK, hydrating remote epoch 2
+    const ffConflictRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rConflictId}/takeover`, headers,
+      payload: { requestId: 'takeover-ff-conflict', expectedEpoch: 1, copilotAccountId, intent: 'resume' },
+    });
+    expect(ffConflictRes.statusCode).toBe(409);
+    expect(ffConflictRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(graphqlCalls).toBe(1);
+    expect(runStore.run(rConflictId)).toMatchObject({
+      syncMode: 'mirrored',
+      ownershipEpoch: 2,
+      ownerDeviceId: 'device-remote-c',
+      ownerDeviceName: 'Other-Device',
+    });
+
+    // 2. TOCTOU expectedHeadSha mismatch between readRemoteSnapshot (head2) and putMetadataBatch (head3) -> 409 RUN_STATE_CHANGED with ZERO new GraphQL calls, hydrating remote epoch 2
+    simulateToctouAdvance = true;
+    const toctouRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rToctouId}/takeover`, headers,
+      payload: { requestId: 'takeover-toctou', expectedEpoch: 1, copilotAccountId, intent: 'resume' },
+    });
+    expect(toctouRes.statusCode).toBe(409);
+    expect(toctouRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(graphqlCalls).toBe(1);
+    expect(runStore.run(rToctouId)).toMatchObject({
+      syncMode: 'mirrored',
+      ownershipEpoch: 2,
+      ownerDeviceId: 'device-remote-d',
+      ownerDeviceName: 'Concurrent-Device',
+    });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+

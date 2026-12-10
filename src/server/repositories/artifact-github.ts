@@ -79,6 +79,7 @@ export interface PutMetadataFile {
 export interface PutMetadataBatchInput {
   files: PutMetadataFile[];
   commitMessage: string;
+  expectedHeadSha?: string;
   upgradeManifestIfV1?: boolean;
   onFastForward?: (delta: FastForwardDelta) => Promise<PutMetadataFile[] | null>;
 }
@@ -2190,11 +2191,17 @@ export function createArtifactGitHubService({
       if (typeof input.commitMessage !== 'string' || !input.commitMessage.trim()) {
         throw new ApiFailure('INVALID_REQUEST');
       }
+      if (input.expectedHeadSha !== undefined && !sha(input.expectedHeadSha)) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
       validateMetadataFiles(input.files);
 
       return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
         await reconcilePriorUnsettled(requester, connection, token);
         let currentBranch: ArtifactBranchRecord = await ensureReadyBranchForWrite(requester, connection, token);
+        if (input.expectedHeadSha && currentBranch.lastFactoryCommitSha !== input.expectedHeadSha) {
+          throw new ApiFailure('RUN_STATE_CHANGED');
+        }
 
         const api = client(connection, token, requester, connectionId, responseLimit(RUN_SNAPSHOT_MAX_BYTES));
         try {

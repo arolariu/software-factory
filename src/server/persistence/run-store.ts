@@ -41,6 +41,7 @@ export type HydrateRunResult = 'inserted' | 'updated' | 'stepped_down' | 'ignore
 export interface ClaimTakeoverPatch {
   ownerDeviceId: string;
   ownerDeviceName: string;
+  expectedEpoch: number;
   ownershipEpoch: number;
   snapshotVersion: number;
   copilotAccountId: string;
@@ -393,7 +394,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       copilot_account_id=?,connection_generation=?,remote_blob_sha=?,
       state=?,resume_state=?,attention_code=?,attention_note=?,
       custom_instructions=?,pending_feedback=?,next_poll_at=?,updated_at=?
-    WHERE id=?`);
+    WHERE id=? AND sync_mode='mirrored' AND ownership_epoch=?`);
   const markRunInFlightEffectsUncertain = db.prepare(
     "UPDATE run_effects SET state='uncertain',updated_at=? WHERE run_id=? AND state='in_flight'",
   );
@@ -825,6 +826,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const claimTakeoverTxn = db.transaction((runId: string, patch: ClaimTakeoverPatch): RunRecord => {
     const current = load(runId);
     if (!current) throw new ApiFailure('NOT_FOUND');
+    if (current.syncMode !== 'mirrored' || current.ownershipEpoch !== patch.expectedEpoch) {
+      throw new ApiFailure('RUN_STATE_CHANGED');
+    }
     const at = now();
     let nextState: RunState = current.state;
     let nextResumeState: RunState | null = current.resumeState;
@@ -846,13 +850,15 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const nextPendingFeedback = patch.clearGuidance ? null : current.pendingFeedback;
 
     try {
-      claimTakeoverRunStmt.run(
+      const updated = claimTakeoverRunStmt.run(
         patch.ownerDeviceId, patch.ownerDeviceName, patch.ownershipEpoch, patch.snapshotVersion,
         patch.copilotAccountId, patch.connectionGeneration, patch.remoteBlobSha,
         nextState, nextResumeState, nextAttentionCode, nextAttentionNote,
-        nextCustomInstructions, nextPendingFeedback, at, at, runId,
+        nextCustomInstructions, nextPendingFeedback, at, at, runId, patch.expectedEpoch,
       );
+      if (updated.changes !== 1) throw new ApiFailure('RUN_STATE_CHANGED');
     } catch (error) {
+      if (error instanceof ApiFailure) throw error;
       if (error instanceof Error && (error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
         throw new ApiFailure('RUN_ALREADY_ACTIVE');
       }

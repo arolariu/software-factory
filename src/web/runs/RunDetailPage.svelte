@@ -366,8 +366,7 @@
 
     {#if detail.duplicateCollisionRunId && !terminal.has(run.state) && run.state !== 'stopping'}
       {@const collisionId = detail.duplicateCollisionRunId}
-      {@const localRunId = mirrored ? collisionId : run.runId}
-      {@const remoteRunId = mirrored ? run.runId : collisionId}
+      {@const bothMirrored = mirrored && detail.duplicateCollisionSyncMode !== 'owned'}
       <div class="sheet confirm-banner collision-banner" role="alert">
         <p>
           <strong>Duplicate active run detected on this issue.</strong>
@@ -376,12 +375,23 @@
           {`) is running for #${run.workItemKey}. Stop one to resolve the collision.`}
         </p>
         <div class="inline-actions">
-          <button type="button" class="danger-action" onclick={() => stopCollisionLocal(localRunId)} disabled={busy}>
-            Stop local run
-          </button>
-          <button type="button" class="danger-action" onclick={() => stopCollisionRemote(remoteRunId)} disabled={busy}>
-            Stop remote run
-          </button>
+          {#if bothMirrored}
+            <button type="button" class="danger-action" onclick={() => stopCollisionRemote(run.runId)} disabled={busy}>
+              Stop this remote run
+            </button>
+            <button type="button" class="danger-action" onclick={() => stopCollisionRemote(collisionId)} disabled={busy}>
+              Stop other remote run
+            </button>
+          {:else}
+            {@const localRunId = mirrored ? collisionId : run.runId}
+            {@const remoteRunId = mirrored ? run.runId : collisionId}
+            <button type="button" class="danger-action" onclick={() => stopCollisionLocal(localRunId)} disabled={busy}>
+              Stop local run
+            </button>
+            <button type="button" class="danger-action" onclick={() => stopCollisionRemote(remoteRunId)} disabled={busy}>
+              Stop remote run
+            </button>
+          {/if}
         </div>
       </div>
     {/if}

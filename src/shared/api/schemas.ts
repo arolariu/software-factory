@@ -570,6 +570,7 @@ export const ApiSchemas = {
     run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
     ownership: Type.Optional(runOwnership),
     duplicateCollisionRunId: Type.Optional(nullable(id)),
+    duplicateCollisionSyncMode: Type.Optional(nullable(names('owned', 'mirrored'))),
     conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: 100 })),
     pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
     meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),

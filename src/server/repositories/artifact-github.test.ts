@@ -4280,4 +4280,69 @@ describe('artifact-github', () => {
     expect(okResult.blobs).toHaveLength(25);
     expect(f.branches.get('conn-1')?.manifestVersion).toBe(2);
   });
+
+  it('Task 10 Fix Round 1: putMetadataBatch enforces expectedHeadSha CAS guard under the lock and allows unrelated onFastForward retries', async () => {
+    const f = createFixture();
+    f.enableCompare(true);
+    const initial = await f.service.ensureBranch(alice, 'conn-1');
+    const head1 = initial.lastFactoryCommitSha!;
+    const wi1 = {
+      repositoryPath: 'work-items/1.json',
+      bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('1')), 'utf8'),
+    };
+
+    // 1. Malformed expectedHeadSha -> INVALID_REQUEST
+    await expect(f.service.putMetadataBatch(alice, 'conn-1', {
+      files: [wi1],
+      commitMessage: 'Bad expected head',
+      expectedHeadSha: 'not-a-sha',
+    })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+    // 2. Advance head locally -> stale expectedHeadSha fails with RUN_STATE_CHANGED before calling GraphQL
+    const firstCommit = await f.service.putMetadataBatch(alice, 'conn-1', {
+      files: [wi1],
+      commitMessage: 'Advance head to head2',
+      expectedHeadSha: head1,
+    });
+    const head2 = firstCommit.commitSha;
+    expect(head2).not.toBe(head1);
+
+    const gqlBeforeMismatch = f.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/graphql')).length;
+    await expect(f.service.putMetadataBatch(alice, 'conn-1', {
+      files: [{
+        repositoryPath: 'work-items/2.json',
+        bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('2')), 'utf8'),
+      }],
+      commitMessage: 'Stale expectedHeadSha must fail before GraphQL',
+      expectedHeadSha: head1,
+    })).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(f.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/graphql')).length).toBe(gqlBeforeMismatch);
+
+    // 3. Matching expectedHeadSha + concurrent remote commit on unrelated path -> onFastForward retries cleanly on attempt 2
+    const manifestBytes = f.blobs.get(f.commits.get(head2)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+    const remoteOtherHead = f.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: manifestBytes,
+      'work-items/1.json': wi1.bytes,
+      'work-items/99.json': Buffer.from(JSON.stringify(sampleWorkItemMetadata('99')), 'utf8'),
+    }, [head2]);
+    let sawFastForward: string[] = [];
+    const retried = await f.service.putMetadataBatch(alice, 'conn-1', {
+      files: [{
+        repositoryPath: 'work-items/2.json',
+        bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('2')), 'utf8'),
+      }],
+      commitMessage: 'Retry after unrelated fast-forward',
+      expectedHeadSha: head2,
+      onFastForward: async (delta) => {
+        sawFastForward = delta.changedPaths;
+        return [{
+          repositoryPath: 'work-items/2.json',
+          bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('2')), 'utf8'),
+        }];
+      },
+    });
+    expect(sawFastForward).toEqual(['work-items/99.json']);
+    expect(retried.commitSha).not.toBe(remoteOtherHead);
+    expect(f.branches.get('conn-1')?.lastFactoryCommitSha).toBe(retried.commitSha);
+  });
 });

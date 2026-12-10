@@ -231,10 +231,12 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
       const collision = isTerminal(run.state) || run.state === 'stopping'
         ? undefined
         : store.collidingActiveRun(run.repoId, run.workItemKey, run.id);
+      const visibleCollision = collision && visible(requester, collision) ? collision : undefined;
       return {
         run: row(run, pieces, sessions, checkpoints),
         ownership: ownershipView(run),
-        duplicateCollisionRunId: collision && visible(requester, collision) ? collision.id : null,
+        duplicateCollisionRunId: visibleCollision ? visibleCollision.id : null,
+        duplicateCollisionSyncMode: visibleCollision ? visibleCollision.syncMode : null,
         conflictStage: (() => {
           const stage = store.conflictStage(runId);
           return stage === undefined ? null : {

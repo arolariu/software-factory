@@ -616,12 +616,53 @@ it('surfaces hydrated mirrored runs with ownership, duplicate collision id, issu
     run: { runId: mirroredId, relation: 'parent' },
   });
 
-  // Offline duplicate active-run collision reports duplicateCollisionRunId on both runs.
+  // Offline duplicate active-run collision reports duplicateCollisionRunId and duplicateCollisionSyncMode on both runs.
   const localId = create(42, now + 100);
-  expect(reads.detail(alice, mirroredId).duplicateCollisionRunId).toBe(localId);
-  expect(reads.detail(alice, localId).duplicateCollisionRunId).toBe(mirroredId);
+  expect(reads.detail(alice, mirroredId)).toMatchObject({
+    duplicateCollisionRunId: localId,
+    duplicateCollisionSyncMode: 'owned',
+  });
+  expect(reads.detail(alice, localId)).toMatchObject({
+    duplicateCollisionRunId: mirroredId,
+    duplicateCollisionSyncMode: 'mirrored',
+  });
   store.transition(localId, ['planning'], 'stopped');
-  expect(reads.detail(alice, mirroredId).duplicateCollisionRunId).toBeNull();
+  expect(reads.detail(alice, mirroredId)).toMatchObject({
+    duplicateCollisionRunId: null,
+    duplicateCollisionSyncMode: null,
+  });
+
+  // Two mirrored active runs colliding on the same issue report duplicateCollisionSyncMode: 'mirrored'.
+  const secondMirroredId = 'run-remote-2';
+  store.hydrateMirroredRun({
+    run: {
+      id: secondMirroredId, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+      defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
+      title: 'Mirrored issue 42 from device C', issueUrl: 'https://github.com/org/repo/issues/42',
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: now, createdAt: now + 50, updatedAt: now + 50,
+      ownerDeviceId: 'device-c', ownerDeviceName: 'Linux-Box',
+      ownershipEpoch: 1, snapshotVersion: 1, remoteBlobSha: 'e'.repeat(40),
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+  expect(reads.detail(alice, mirroredId)).toMatchObject({
+    duplicateCollisionRunId: secondMirroredId,
+    duplicateCollisionSyncMode: 'mirrored',
+  });
+  expect(reads.detail(alice, secondMirroredId)).toMatchObject({
+    duplicateCollisionRunId: mirroredId,
+    duplicateCollisionSyncMode: 'mirrored',
+  });
 });
 
 it('lists a plan awaiting approval as attention', () => {
