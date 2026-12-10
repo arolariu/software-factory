@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
+import { createByocModule, type ByocModule } from '../byoc/module.js';
+import { parseAdvertiseAddresses, type GatewaySpawnFn } from '../byoc/gateway-supervisor.js';
 import { createCapabilityStores } from '../capabilities/module.js';
 import { createSkillGenerator } from '../capabilities/skill-generation.js';
 import { openCredentialVault } from '../identity/credentials.js';
@@ -48,6 +50,12 @@ export interface ManagementOptions {
   // The runtime clears the returned buffer after opening the vault.
   loadVaultKey?: (vaultExists: boolean) => Buffer;
   inspectCopilot?: CatalogInspection;
+  artifactDir?: string;
+  container?: boolean;
+  gatewayBin?: string;
+  gatewayPort?: number | null;
+  gatewayAdvertiseAddr?: string;
+  gatewaySpawn?: GatewaySpawnFn;
 }
 
 export function openManagementRuntime(db: SQLite.Database, dataDir: string, options: ManagementOptions, fetcher = fetch,
@@ -93,10 +101,42 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     const configured = githubClientId ? createConfiguredPortal(db, { origin, registry }, vault, cursorKey, fetchWhileOpen, inspectCopilot,
       trialTarget && { approvedTarget: trialTarget }, teamRuns,
       options.repositoryAutoSync ?? defaultRepositoryAutoSyncPolicy) : undefined;
+    const device = createGitHubDeviceFlow(fetchWhileOpen);
     const authorization = configured && settings ? createAuthorizationService({
-      db, vault, setup, registry, identity: configured.identity, transport: configured.transport, device: createGitHubDeviceFlow(fetchWhileOpen),
+      db, vault, setup, registry, identity: configured.identity, transport: configured.transport, device,
       repositoryAllowed: settings.repositoryAllowed, copilotEnabled,
     }) : undefined;
+    const byoc: ByocModule | undefined = configured && settings && githubClientId && !trialTarget ? (() => {
+      const portalRegistration = registry.registration('github.com', 'portal');
+      const resolveIdentity = db.prepare<[string, string, string, string, string], { id: string }>(
+        `SELECT id FROM identities
+         WHERE user_id = ? AND provider = 'github' AND issuer IN (?, ?) AND subject = ?
+         ORDER BY CASE WHEN issuer = ? THEN 0 ELSE 1 END
+         LIMIT 1`,
+      );
+      const advertiseDirectAddresses = parseAdvertiseAddresses(options.gatewayAdvertiseAddr);
+      return createByocModule({
+        db,
+        vault,
+        setup,
+        artifactDir: options.artifactDir ?? dataDir,
+        ...(!options.container && options.artifactDir ? { repoRoot: resolve(options.artifactDir, '..') } : {}),
+        ...(options.gatewayBin !== undefined ? { envBin: options.gatewayBin } : {}),
+        ...(options.container !== undefined ? { container: options.container } : {}),
+        ...(options.gatewayPort !== undefined ? { pinnedPort: options.gatewayPort } : {}),
+        ...(advertiseDirectAddresses.length > 0 ? { advertiseDirectAddresses } : {}),
+        githubClientId,
+        registrationBinding: portalRegistration.binding,
+        device,
+        verifyIdentity: (tokens) => configured.transport.verifyIdentity(portalRegistration, tokens, null),
+        resolveIdentityId: (userId, host, subject) =>
+          resolveIdentity.get(userId, host, `portal:${host}`, subject, host)?.id ?? null,
+        branches: configured.artifactBranches,
+        artifacts: configured.artifactGitHub,
+        ...(options.gatewaySpawn !== undefined ? { spawn: options.gatewaySpawn } : {}),
+        fetcher: fetchWhileOpen,
+      });
+    })() : undefined;
     const generateSkill = configured ? createSkillGenerator({
       async token(requester) {
         const account = configured.identity.copilotLaunchAccount(requester);
@@ -106,19 +146,20 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     }) : undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let pending: Promise<void> | undefined;
-    const stop = () => { clearInterval(timer); lifecycle.abort(); configured?.stop(); };
+    const stop = () => { clearInterval(timer); lifecycle.abort(); byoc?.stop(); configured?.stop(); };
     const syncConnection = configured
       ? (requester: { id: string }, connectionId: string) => {
           void Promise.resolve().then(() => configured.syncConnectionReadOnly(requester, connectionId)).catch(() => {});
         }
       : undefined;
     return {
-      origin, setup, authorization, portal: configured?.portal, settings, stores, generateSkill,
+      origin, setup, authorization, portal: configured?.portal, settings, stores, generateSkill, byoc,
       disconnectRepository: configured?.identity.disconnectRepository,
       syncConnection,
       initializeArtifactBranch: configured?.initializeArtifactBranch,
       start() {
         configured?.start();
+        byoc?.start();
         if (authorization) timer = setInterval(() => {
           if (pending) return;
           pending = authorization.pollNext().catch(() => console.error('Authorization worker failed.'))
@@ -129,6 +170,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
       async close() {
         stop();
         await pending;
+        await byoc?.close();
         if (configured) await configured.close();
         else { cursorKey.fill(0); vault.close(); }
       },

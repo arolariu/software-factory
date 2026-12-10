@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { runCli, startServer, verifyContainerData } from './main.js';
+import { parseGatewayPort, runCli, startServer, verifyContainerData } from './main.js';
 import { openDatabase } from './persistence/open.js';
 import { createSetupStore } from './management/setup.js';
 import * as ownerRebind from './management/owner-rebind.js';
@@ -451,3 +451,40 @@ it('handles CLI container defaults, rebind-github-app command, and shutdown dead
     vi.useRealTimers();
   }
 });
+
+it('validates FACTORY_GATEWAY_PORT and wires BYOC gateway env vars into CLI startup', async () => {
+  expect(parseGatewayPort(undefined)).toBeNull();
+  expect(parseGatewayPort('1')).toBe(1);
+  expect(parseGatewayPort('41234')).toBe(41234);
+  expect(parseGatewayPort('65535')).toBe(65535);
+  for (const invalid of ['', ' ', '0', '65536', '-1', 'abc', ' 41234 ']) {
+    expect(() => parseGatewayPort(invalid)).toThrow('FACTORY_GATEWAY_PORT');
+  }
+
+  const previous = process.exitCode;
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect(await runCli({
+      FACTORY_DATA_DIR: dataDir,
+      PORT: await unusedPort(),
+      FACTORY_GATEWAY_PORT: '70000',
+    }, [], artifactDir)).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    expect(report).toHaveBeenCalled();
+
+    process.exitCode = 0;
+    const server = await runCli({
+      FACTORY_DATA_DIR: dataDir,
+      PORT: await unusedPort(),
+      FACTORY_GATEWAY_PORT: '41234',
+      FACTORY_GATEWAY_BIN: join(root, 'missing-gateway'),
+      FACTORY_GATEWAY_ADVERTISE_ADDR: '127.0.0.1:41234',
+    }, [], artifactDir);
+    expect(server).toBeDefined();
+    await server?.close();
+  } finally {
+    process.exitCode = previous;
+    report.mockRestore();
+  }
+});
+
