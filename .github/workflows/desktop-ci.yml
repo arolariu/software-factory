@@ -1,0 +1,162 @@
+name: Desktop
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+      - run: npm install --global npm@12.2.3
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+      - run: npm ci --ignore-scripts --strict-peer-deps
+      - run: npm exec -- playwright install --with-deps chromium
+      - run: npm run check
+      - run: npm test -- --run
+      - run: npm run coverage
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  package:
+    name: ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - platform: windows
+            arch: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.95.0
+          targets: ${{ matrix.target }}
+      - run: npm install --global npm@12.2.3
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libfuse2 \
+            dbus-x11 \
+            gnome-keyring
+      - name: Run native Rust unit tests
+        if: runner.os != 'Linux'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
+      - name: Test native macOS key store
+        if: runner.os == 'macOS'
+        run: bash scripts/desktop-test-macos-keyring.sh
+      - name: Build native package
+        run: |
+          bash scripts/package-desktop-sidecar.sh \
+            "${{ matrix.target }}" \
+            "$RUNNER_TEMP/desktop-package"
+      - name: Test packaged sidecar lifecycle
+        run: |
+          export FACTORY_TEST_DESKTOP_STAGE="$GITHUB_WORKSPACE/src-tauri/target/desktop-resources"
+          if [[ $RUNNER_OS == Linux ]]; then
+            dbus-run-session -- bash -c '
+              set -euo pipefail
+              export XDG_RUNTIME_DIR="$RUNNER_TEMP/factory-keyring-runtime"
+              export XDG_DATA_HOME="$RUNNER_TEMP/factory-keyring-data"
+              install -d -m 700 "$XDG_RUNTIME_DIR"
+              install -d "$XDG_DATA_HOME"
+              printf "factory-ci-keyring\n" | gnome-keyring-daemon --login
+              eval "$(gnome-keyring-daemon --start --components=secrets)"
+              for attempt in $(seq 1 100); do
+                [[ -S "$XDG_RUNTIME_DIR/keyring/control" ]] && break
+                sleep 0.05
+              done
+              [[ -S "$XDG_RUNTIME_DIR/keyring/control" ]] || {
+                echo "Gnome Keyring control socket did not become available" >&2
+                exit 1
+              }
+              cargo test \
+                --locked \
+                --manifest-path src-tauri/Cargo.toml \
+                -p factory-desktop-vault-key \
+                native_keyring_creates_reloads_and_cleans_up \
+                -- \
+                --ignored
+              exec cargo test \
+                --locked \
+                --manifest-path src-tauri/Cargo.toml \
+                -p factory-desktop-supervisor \
+                -- \
+                --ignored
+            '
+          elif [[ $RUNNER_OS == macOS ]]; then
+            bash scripts/desktop-test-macos-keyring.sh \
+              cargo test \
+                --locked \
+                --manifest-path src-tauri/Cargo.toml \
+                -p factory-desktop-supervisor \
+                -- \
+                --ignored
+          else
+            cargo test \
+              --locked \
+              --manifest-path src-tauri/Cargo.toml \
+              -p factory-desktop-supervisor \
+              -- \
+              --ignored
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/desktop-package
+          if-no-files-found: error

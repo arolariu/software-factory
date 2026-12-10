@@ -10,7 +10,7 @@ import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { ApiFailure } from '../http/problems.js';
 import { createAuthorizationService } from './authorization.js';
-import { createSetupStore } from './setup.js';
+import { createSetupStore, sessionHash } from './setup.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -107,6 +107,8 @@ function fixture(options: {
 
   // Pair a default session so start() can run even before owner is claimed.
   const pair = (sessionId: string) => {
+    db.prepare('INSERT OR REPLACE INTO portal_sessions (session_hash,csrf_token,expires_at) VALUES (?,?,?)')
+      .run(sessionHash(sessionId), 'fixture-csrf', now + 900_000);
     const { code } = setup.issueCode();
     setup.pair(sessionId, code);
   };
@@ -167,6 +169,25 @@ it('reports expired state via status and enforces anonymous admission rate limit
   }
   await expect(f.service.start('anon-13', { intent: 'sign_in', hostId: 'github.com' }))
     .rejects.toMatchObject({ code: 'RATE_LIMITED' });
+});
+
+it('keeps first-run setup admission valid through the admitted device flow', async () => {
+  const f = fixture({ requesterId: null });
+  const session = f.setup.preSession();
+  if (!session.sessionId) throw new Error('Expected an anonymous setup session');
+  f.pair(session.sessionId);
+  f.setClock(f.clock() + 540_000);
+
+  const started = await f.service.start(session.sessionId, {
+    intent: 'sign_in',
+    hostId: 'github.com',
+  });
+  f.setClock(started.expiresAt - 1);
+  expect(f.setup.preSession(session.sessionId).sessionId).toBeUndefined();
+  await f.service.pollNext();
+
+  f.service.complete(session.sessionId, started.flowId);
+  expect(f.setup.status()).toEqual({ state: 'claimed' });
 });
 
 it('handles race conditions during start, active secret loss, and completion failures', async () => {

@@ -11,6 +11,9 @@
   "scripts": {
     "build": "vite build && tsc -p tsconfig.build.json && bash scripts/build-artifacts.sh",
     "check": "tsc --noEmit && tsc -p tsconfig.test.json && svelte-check --tsconfig ./tsconfig.web.json",
+    "desktop:dev": "bash scripts/package-desktop-sidecar.sh --dev",
+    "desktop:package": "bash scripts/package-desktop-sidecar.sh",
+    "desktop:smoke": "bash scripts/test-desktop-sidecar.sh",
     "test": "vitest run",
     "coverage": "vitest run --coverage && vitest run --config vitest.ui.config.ts --coverage",
     "test:browser": "node node_modules/@playwright/test/cli.js test",
@@ -30,6 +33,7 @@
   "devDependencies": {
     "@playwright/test": "1.65.1",
     "@sveltejs/vite-plugin-svelte": "7.3.1",
+    "@tauri-apps/cli": "2.12.6",
     "@types/better-sqlite3": "9.6.0",
     "@types/node": "24.19.2",
     "@vitest/browser-playwright": "5.1.1",

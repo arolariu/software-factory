@@ -10,6 +10,8 @@
 
 **Spec:** [Desktop distribution and Svelte management plane](../specs/2026-11-27-desktop-management-plane-design.md). **Evidence:** [Interactive auth research](../research/2026-11-27-interactive-management-plane.md).
 
+> **Scope update (2026-12-09):** Stage B Tasks 4–6 are superseded by [the issue #35 wrapper plan](../../plans/issue-35/plan.md) and its [proposed ADR](../../plans/issue-35/adr.md). Do not execute the Windows-only NSIS/release steps below; desktop now uses the three-target Tauri package path and defers signing.
+
 ## Global Constraints
 
 - No bundled tokens, app secrets, pairing codes, vault keys or signing credentials. The UI writes optional secrets; safe readers never return their values. Keep three purpose-bound grants and no ambient credential fallback.

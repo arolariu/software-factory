@@ -11,7 +11,7 @@ Read this before you design or review a change that moves data, a token or text 
 | Asset | Where it lives | Harm if leaked or misused |
 |---|---|---|
 | Grants: the owner grant, runners' BYOC grants, Azure DevOps organization grants | Vault; access tokens in memory while in use, in a session container for its lease, on a runner for one push ([ADR 0022][a0022]) | Acting as the owner wherever the App is installed; on Azure DevOps, for about an hour per token |
-| The vault key | A key file in the data directory (hosted); DPAPI, unwrapped by the supervisor (desktop) ([ADR 0004][a0004]) | Every grant and MCP secret |
+| The vault key | A key file in the data directory (hosted); Secret Service, DPAPI, or Keychain, unwrapped by the supervisor (desktop) ([ADR 0004][a0004]) | Every grant and MCP secret |
 | MCP secrets | Vault; memory and a local server's environment while in use ([ADR 0017][a0017]) | The third-party accounts behind MCP servers |
 | Portal session, setup code, pairing tickets, runner and gateway keys | The browser's cookie; `factory.sqlite`; runners' local state | Control of the factory; posing as a runner or as the instance |
 | Repositories and work items | GitHub, Azure DevOps | Writes in the owner's name; unreviewed code merged |
@@ -112,6 +112,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B1.3 | I | A remote image in platform text reports when the owner reads | `img-src 'self' data:`; such images show as links | Rule 17 | Proposed |
 | B1.4 | E | A page frames the portal to win a click on Approve | `frame-ancestors 'none'` | Rule 17 | Proposed |
 | B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; a foreign `Host` refused | `main`; rule 15 | Built (token); proposed |
+| B1.10 | S, E | A process or page impersonates the desktop WebView to bypass first-run pairing | Only the channel-authenticated proxy request may receive a bounded setup claim; it does not receive a token or vault key, and owner identity still requires GitHub approval | `desktop-sidecar`; `management/setup` | Built (desktop) |
 | B1.6 | S | Another GitHub account signs in | Other identities refused | [ADR 0011][a0011] rule 1 | Built |
 | B1.7 | I | A token reaches the browser in a DTO, URL or event | None in DTOs or URLs; canaries planted in events (contract test 10) | [Runtime contract][s-rc]; rule 10 | Built (DTOs); proposed |
 | B1.8 | T | An agent's question asks for a secret, or for an unrelated approval | Shown as agent text, never HTML; secrets entered only in Settings | Rules 4, 16 | Proposed |

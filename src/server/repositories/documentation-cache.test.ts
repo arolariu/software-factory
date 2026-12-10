@@ -204,7 +204,7 @@ it('reuses the index for unchanged metadata and invalidates on revision, file ch
 
 it('does not repopulate an invalidated cache from an older in-flight index', async () => {
   for (let index = 0; index < 50; index++) write(`docs/file-${index}.md`, `# File ${index}`);
-  const cache = createRepositoryDocumentationCache();
+  const cache = createRepositoryDocumentationCache({ deadlineMs: 10_000 });
   const pending = cache.index(source);
   cache.invalidate(source.connectionId, source.repositoryId);
 

@@ -98,6 +98,7 @@ export function createAuthorizationService({ db, vault, setup, registry, identit
       if (admission === 'limited') throw new ApiFailure('RATE_LIMITED', 60);
       try {
         const grant = await device.start(registration.clientId);
+        if (!owner) setup.extendClaim(sessionId, grant.expiresAt);
         const ref = vault.put(binding(id), { deviceCode: grant.deviceCode, userCode: grant.userCode } satisfies PendingSecret);
         const result = db.prepare(`UPDATE management_flows SET credential_ref=?,expires_at=?,next_poll=?,interval_ms=?
           WHERE id=? AND state='pending' AND expires_at>?`).run(ref, grant.expiresAt, clock() + grant.intervalMs, grant.intervalMs, id, clock());

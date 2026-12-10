@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { runDesktopSidecar } from './desktop-sidecar.js';
+import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar.js';
 import * as main from '../main.js';
 import { lockDataDirectory } from '../persistence/instance-lock.js';
 import { openDatabase } from '../persistence/open.js';
@@ -42,7 +42,12 @@ it('advertises readiness only after private startup and closes when the parent p
     expect(frame.toString()).toMatch(/^ready [1-9][0-9]*\n$/);
     url = `http://127.0.0.1:${frame.toString().trim().split(' ')[1]}/healthz`;
     expect((await fetch(url)).status).toBe(404);
-    expect((await fetch(url, { headers: { 'x-factory-desktop-channel': token.toString('hex') } })).status).toBe(200);
+    expect((await fetch(url, {
+      headers: {
+        'x-factory-desktop-channel': token.toString('hex'),
+        origin: 'https://factory.localhost',
+      },
+    })).status).toBe(200);
   } finally {
     control.end();
     await child;
@@ -50,6 +55,109 @@ it('advertises readiness only after private startup and closes when the parent p
   if (!url) throw new Error('Expected a ready child');
   await expect(fetch(url)).rejects.toThrow();
   expect(existsSync(join(dataDir, 'management-vault.key'))).toBe(false);
+});
+
+it('pairs first-run setup through the private desktop channel', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const token = Buffer.alloc(32, 7);
+  const pending = once(readiness, 'data');
+  const child = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+  control.write(Buffer.concat([token, Buffer.alloc(32, 9)]));
+  try {
+    const [frame] = await pending;
+    const port = frame.toString().trim().split(' ')[1];
+    const response = await fetch(`http://127.0.0.1:${port}/api/setup/status`, {
+      headers: {
+        'x-factory-desktop-channel': token.toString('hex'),
+        origin: 'https://factory.localhost',
+      },
+    });
+
+    expect(await response.json()).toMatchObject({
+      state: 'unclaimed',
+      paired: true,
+      signInAvailable: true,
+    });
+    expect(response.headers.get('set-cookie')).toContain('factory_session=');
+  } finally {
+    control.end();
+    await child;
+  }
+});
+
+it('keeps Copilot authorization available in the packaged sidecar', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const token = Buffer.alloc(32, 7);
+  const pending = once(readiness, 'data');
+  const child = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+  const desktopHeaders = {
+    'x-factory-desktop-channel': token.toString('hex'),
+    origin: 'https://factory.localhost',
+  };
+  control.write(Buffer.concat([token, Buffer.alloc(32, 9)]));
+  try {
+    const [frame] = await pending;
+    const base = `http://127.0.0.1:${frame.toString().trim().split(' ')[1]}`;
+    const setup = await fetch(`${base}/api/setup/status`, { headers: desktopHeaders });
+    const cookie = setup.headers.get('set-cookie')?.split(';')[0];
+    if (!cookie) throw new Error('Expected a desktop setup session');
+    const csrf = await fetch(`${base}/api/auth/csrf`, {
+      headers: { ...desktopHeaders, cookie },
+    }).then((response) => response.json() as Promise<{ csrfToken: string }>);
+    const response = await fetch(`${base}/api/authorization/flows`, {
+      method: 'POST',
+      headers: {
+        ...desktopHeaders,
+        cookie,
+        'content-type': 'application/json',
+        'x-csrf-token': csrf.csrfToken,
+      },
+      body: JSON.stringify({ intent: 'link_copilot', hostId: 'github.com' }),
+    });
+
+    await expect(response.json()).resolves.toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(response.status).toBe(401);
+  } finally {
+    control.end();
+    await child;
+  }
+});
+
+it('does not expose a production route for smoke readiness', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const token = Buffer.alloc(32, 7);
+  const marker = join(root, 'smoke-ready');
+  const pending = once(readiness, 'data');
+  const child = runDesktopSidecar(control, readiness, {
+    dataDir,
+    artifactDir,
+    env: { FACTORY_DESKTOP_SMOKE_READY_FILE: marker },
+  });
+  control.write(Buffer.concat([token, Buffer.alloc(32, 9)]));
+  try {
+    const [frame] = await pending;
+    const url = `http://127.0.0.1:${frame.toString().trim().split(' ')[1]}`;
+    const response = await fetch(`${url}/__factory_desktop_ready`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-factory-desktop-channel': token.toString('hex'),
+        origin: 'https://factory.localhost',
+      },
+      body: JSON.stringify({
+        marker: 'factory-dom-ready',
+        origin: `${url}/`,
+      }),
+    });
+    expect(response.status).toBe(404);
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    control.end();
+    await child;
+  }
 });
 
 it.each([20, 65])('rejects a %s-byte startup frame without touching Factory data', async (size) => {
@@ -136,7 +244,12 @@ it('drains instead of accepting any commands sent on the lifetime pipe', async (
   control.write(Buffer.alloc(64, 5));
   const [frame] = await pending;
   const url = `http://127.0.0.1:${frame.toString().trim().split(' ')[1]}/api/setup/status`;
-  const response = await fetch(url, { headers: { 'x-factory-desktop-channel': '05'.repeat(32) } });
+  const response = await fetch(url, {
+    headers: {
+      'x-factory-desktop-channel': '05'.repeat(32),
+      origin: 'https://factory.localhost',
+    },
+  });
   expect(await response.json()).toMatchObject({ signInAvailable: true });
   control.write(Buffer.from([1]));
   await result;
@@ -196,4 +309,43 @@ it('omits readiness frames when the parent closes during startup and rejects rea
     control.write(Buffer.alloc(64, 5));
     await child;
   }
+});
+
+it('shuts down gracefully on abort signal and signals only an owned Unix process group', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const controller = new AbortController();
+  const pending = once(readiness, 'data');
+  const running = runDesktopSidecar(control, readiness, {
+    dataDir,
+    artifactDir,
+    signal: controller.signal,
+  });
+  control.write(Buffer.alloc(64, 5));
+  const [frame] = await pending;
+  const port = frame.toString().trim().split(' ')[1];
+  controller.abort();
+  await running;
+  await expect(fetch(`http://127.0.0.1:${port}/healthz`)).rejects.toThrow();
+
+  // Pre-aborted signal exits cleanly without writing readiness
+  const preAbortedControl = new PassThrough();
+  const preAbortedReadiness = new PassThrough();
+  const preAborted = runDesktopSidecar(preAbortedControl, preAbortedReadiness, {
+    dataDir,
+    artifactDir,
+    signal: AbortSignal.abort(),
+  });
+  preAbortedControl.write(Buffer.alloc(64, 5));
+  await preAborted;
+  expect(preAbortedReadiness.read()).toBeNull();
+
+  const kill = vi.fn(() => true);
+  terminateOwnedProcessGroup(4242, 'linux', kill);
+  expect(kill).toHaveBeenCalledExactlyOnceWith(-4242, 'SIGTERM');
+  kill.mockClear();
+  terminateOwnedProcessGroup(4242, 'win32', kill);
+  terminateOwnedProcessGroup(1, 'linux', kill);
+  expect(kill).not.toHaveBeenCalled();
+  expect(() => terminateOwnedProcessGroup(4242, 'darwin', () => { throw new Error('ESRCH'); })).not.toThrow();
 });

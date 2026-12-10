@@ -4,15 +4,15 @@
 
 ## Intent
 
-Ship the same Factory as a Linux container and a standalone, per-user Windows x64 Tauri installer. Either runs without a pre-created Factory account or preloaded provider secrets. Operators use Svelte Settings to claim and configure the instance; users sign in and authorize their own connections interactively. The desktop app does not require Node, Podman, another Factory deployment, or a cloud identity broker for the default path. Provider sign-in and repository browsing still require network access.
+Ship the same Factory as a Linux container and a standalone Tauri application for Linux x64, Windows x64 and Apple Silicon. Either runs without a pre-created Factory account or preloaded provider secrets. Operators use Svelte Settings to claim and configure the instance; users sign in and authorize their own connections interactively. The desktop app does not require Node, Podman, another Factory deployment, or a cloud identity broker for the default path. Provider sign-in and repository browsing still require network access.
 
-**Non-goals:** A Rust backend rewrite, automatic enrollment of other users, generic secret management, bundled provider credentials, macOS/Linux desktop targets, MSI, auto-update, Copilot SDK entitlement changes, and local repository execution. The existing signed-out portal is not a finished Settings UI.
+**Non-goals:** A Rust backend rewrite, automatic enrollment of other users, generic secret management, bundled provider credentials, auto-update, Copilot SDK entitlement changes, signing/release promotion and local repository execution. The existing signed-out portal is not a finished Settings UI.
 
 ## Approaches and decision
 
 | Approach | Trade-off |
 | --- | --- |
-| **Selected: one Fastify/Svelte app, packaged with a Tauri-managed sidecar on Windows** | Reuse SQLite, the API, authorization rules and UI. Use provider-supported public flows where verified. Build and test another native artifact, and explicitly handle desktop lifecycle and startup trust. |
+| **Selected: one Fastify/Svelte app, packaged with a Tauri-managed sidecar on the three native targets** | Reuse SQLite, the API, authorization rules and UI. Handle desktop lifecycle and startup trust once behind the platform supervisor adapters. |
 | Desktop shell for a hosted Factory only | Simpler installer and keeps confidential flows on an existing server, but can't run the whole application independently. Not the default desktop edition. |
 | Confidential app credentials supplied for every install | Reuses the existing HTTPS callback flow, but defeats install-and-sign-in. Keep custom registrations only as an explicit deployment override, not the first-run requirement. |
 
@@ -36,7 +36,7 @@ Claimed: Sign in -> Connect repository -> Link Copilot when supported
 
 Fastify owns authorization and transport. No requester ID or owner role is accepted from Svelte input. Use strict schemas, `no-store`, safe errors, same-origin checks and CSRF for unsafe requests. Keep opaque sessions HTTP-only and use an appropriate secure transport for each runtime; do not relax hosted cookie policy to make loopback work. Provider access, refresh, device authorization and confidential app secrets stay out of Svelte state after submission, DTOs, URLs, logs, crash reports, and artifacts. The user-visible device code is the exception: display it transiently on the initiating screen, never return the provider's device credential.
 
-Use the existing encrypted vault for provider tokens and custom registration secrets. New installs generate a random vault key without an operator entering a value: Windows uses OS-user protection, and hosted uses an app-owned private key file outside the two database files and their backup set. A missing or mismatched key on an existing vault fails closed; never create a replacement over it. Stop the app and back up the two databases as a pair; protect and escrow the key separately. Releases, signing and the approved npm feed have separate CI credentials that are never shipped or entered in Settings.
+Use the existing encrypted vault for provider tokens and custom registration secrets. New installs generate a random vault key without an operator entering a value: desktop uses Secret Service, DPAPI or Keychain, and hosted uses an app-owned private key file outside the two database files and their backup set. A missing or mismatched key on an existing vault fails closed; never create a replacement over it. Stop the app and back up the two databases as a pair; protect and escrow the key separately.
 
 ### Interactive authorization
 
@@ -63,17 +63,17 @@ The offline tests validate our behavior, not the providers' live acceptance. Eac
 
 An external browser callback or device polling result can make proof ready, but only the initiating Factory session can claim it. Verify the actual cookie behavior on Windows WebView2 and in the hosted browser before enabling either flow. Legacy configured deployments keep their existing routes. Add `/setup` to the vetted SPA paths without broadening asset/API fallback.
 
-## Windows packaging and publishing
+## Desktop packaging
 
-Tauri supervises the existing pinned Windows Node executable with the compiled `dist` and Windows production dependencies as resources. Verify distribution licensing, checksums, native SQLite loading and that the installer contains only the allowlisted runtime files. Run one instance per user data directory. Bind Fastify to an ephemeral port on `127.0.0.1` only, report readiness over the private parent/child channel, and trust only the supervised window's local session. Treat loopback as reachable by other local processes and ordinary web pages: constrain hosts/origins and IPC, expose no general shell API, and open provider pages in the OS browser. This is not a sandbox against arbitrary code already running with the same Windows user's privileges. Drain or terminate the owned child on exit; prove crash/relaunch, install/upgrade and migration against the per-user data path.
+Tauri supervises the exact target Node executable with the compiled `dist` and production dependencies as resources. The package formats are Linux x64 AppImage, Windows x64 per-user NSIS installer and Apple Silicon DMG. Run one instance per user data directory. Bind Fastify to an ephemeral port on `127.0.0.1` only, report readiness over the private parent/child channel, and trust only the supervised window's local session. Treat loopback as reachable by other local processes and ordinary web pages: constrain hosts/origins and IPC, expose no general shell API, and open provider pages in the OS browser. This is not a sandbox against arbitrary code already running with the same user's privileges. Drain or terminate the owned child on exit and prove channel rejection, clean stop, restart and forced cleanup.
 
-Build the Windows x64 MSVC target and one per-user NSIS installer on a native Windows runner, with pinned Rust, Node, npm, Tauri and the approved feed. Let WebView2 Evergreen handle the evergreen runtime path; test a clean Windows machine. Build jobs upload installer/checksum and smoke results to GitHub Actions; a trusted version-tag workflow promotes the exact verified, signed bytes to a draft GitHub Release. Use distinct build/release permissions and protected signing credentials. Unsigned development artifacts are not public releases. The Windows workflow must not depend on a container engine, while Linux continues using Podman and Rancher Desktop Moby without the Docker CLI.
+Native CI builds each package on its matching host and exercises the real staged sidecar. The packages produced by this first wrapper are unsigned development artifacts. Signing, notarization, upgrade policy and public release promotion are separate work.
 
 References: [Tauri sidecars](https://v2.tauri.app/develop/sidecar/), [Windows installer targets](https://v2.tauri.app/distribute/windows-installer/), [Tauri GitHub Actions pipeline](https://v2.tauri.app/distribute/pipelines/github/), [Windows code signing](https://v2.tauri.app/distribute/sign/windows/), [GitHub Actions artifacts](https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts), and [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases).
 
-## Acceptance before public release
+## Acceptance for the wrapper
 
-1. Install and launch on clean Windows x64 without Node, a container engine, or a configured provider identity. First launch, repeat launch, forced exit, and upgrade preserve expected state without orphaned desktop processes.
+1. The AppImage, per-user NSIS installer and DMG contain the exact target runtime and load the real Svelte/Fastify product without system Node or a container engine. Clean stop, repeat launch and forced exit leave no orphaned desktop process.
 2. On hosted Factory, a remote visitor cannot claim the instance; a fresh operator can pair and sign in. Replay, expiry, concurrent claims, wrong-session flow access, denied policy and failed stale edits leave the owner and credential state intact.
 3. With an approved staging repository, both consumption modes verify interactive authorization, read-only browsing, rotation/reconnect and sign-out. No secret appears in compiled assets, runtime logs, or response DTOs. If a provider or tenant is unverified, ship it disabled rather than assuming compatibility.
-4. Strict project checks and both 95% TypeScript/Svelte coverage gates pass; Bash is used for repository automation. Existing Linux image, native SQLite, restart and paired backup/restore behavior remain supported. The signed GitHub Release asset matches the installer tested by the release pipeline.
+4. Strict project checks and both 95% TypeScript/Svelte coverage gates pass; Bash is used for repository automation. Existing Linux image, native SQLite, restart and paired backup/restore behavior remain supported. Public signing and release promotion remain deferred.

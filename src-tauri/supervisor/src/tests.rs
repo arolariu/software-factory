@@ -1,27 +1,248 @@
 use std::{
-    env,
-    io::{self, BufRead, BufReader, Write},
-    net::{Ipv4Addr, SocketAddrV4, TcpStream},
+    env, fs,
+    io::{self, BufRead, BufReader, Cursor, Write},
+    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::{Arc, atomic::AtomicBool, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-use super::{Sidecar, lock_instance, read_ready};
+use super::{
+    Sidecar, environment_is_allowed,
+    platform::{InstanceLock, OwnedChild, RuntimePaths},
+    readiness::read_ready,
+    watch_sidecar_output,
+};
+
+#[cfg(any(unix, windows))]
+fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
 
 #[test]
-fn decodes_only_allowlisted_startup_failures() {
-    let owner = read_ready(&b"error owner\n"[..]).unwrap_err();
-    assert!(owner.to_string().contains("rebind the owner"));
-    let invalid = read_ready(&b"error unexpected provider text\n"[..]).unwrap_err();
-    assert_eq!(invalid.kind(), io::ErrorKind::InvalidData);
-    assert!(!invalid.to_string().contains("provider text"));
+fn reads_only_exact_allowlisted_readiness() {
+    let errors = [
+        (b"error owner\n".as_slice(), "rebind the owner"),
+        (
+            b"error vault\n".as_slice(),
+            "credential vault could not be opened",
+        ),
+        (
+            b"error assets\n".as_slice(),
+            "Packaged portal files are missing",
+        ),
+        (b"error locked\n".as_slice(), "Another Factory process owns"),
+        (
+            b"error startup\n".as_slice(),
+            "Factory sidecar could not start",
+        ),
+    ];
+    for (frame, expected) in errors {
+        let error = read_ready(frame).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(error.to_string().contains(expected));
+    }
+
+    assert_eq!(read_ready(&b"ready 1\n"[..]).unwrap(), 1);
+    assert_eq!(read_ready(&b"ready 65535\n"[..]).unwrap(), 65_535);
+    for invalid in [
+        b"ready 0\n".as_slice(),
+        b"ready 01\n".as_slice(),
+        b"ready 65536\n".as_slice(),
+        b"ready 1 \n".as_slice(),
+        b"error unexpected provider text\n".as_slice(),
+    ] {
+        let error = read_ready(invalid).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!error.to_string().contains("provider text"));
+    }
+}
+
+#[test]
+fn rejects_oversized_readiness() {
+    let mut frame = vec![b'x'; 33];
+    frame.push(b'\n');
+    let error = read_ready(frame.as_slice()).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(error.to_string(), "Invalid desktop readiness frame.");
+}
+
+#[test]
+fn node_environment_does_not_inherit_unrelated_credentials() {
+    for allowed in [
+        "PATH",
+        "HOME",
+        "APPDATA",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS",
+    ] {
+        assert!(environment_is_allowed(std::ffi::OsStr::new(allowed)));
+    }
+    for denied in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "DESKTOP_RELEASE_GPG_PRIVATE_KEY",
+        "DESKTOP_RELEASE_WINDOWS_PFX_PASSWORD",
+        "FACTORY_DESKTOP_SMOKE_READY_FILE",
+        "FACTORY_DESKTOP_SMOKE_CAPTURE_LOGS",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+    ] {
+        assert!(!environment_is_allowed(std::ffi::OsStr::new(denied)));
+    }
+}
+
+#[test]
+fn notifies_on_unexpected_sidecar_exit_and_suppresses_when_stopping() {
+    let stopping = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::sync_channel(1);
+    watch_sidecar_output(
+        Cursor::new(Vec::<u8>::new()),
+        Arc::clone(&stopping),
+        Some(Box::new(move || {
+            let _ = tx.send(());
+        })),
+    );
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("unexpected exit callback was not invoked");
+
+    let stopping = Arc::new(AtomicBool::new(true));
+    let (tx, rx) = mpsc::sync_channel(1);
+    watch_sidecar_output(
+        Cursor::new(Vec::<u8>::new()),
+        Arc::clone(&stopping),
+        Some(Box::new(move || {
+            let _ = tx.send(());
+        })),
+    );
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn locks_only_one_owner_for_a_data_directory() {
+    let data = tempfile::tempdir().unwrap();
+    let owner = InstanceLock::acquire(data.path()).unwrap();
+
+    assert_eq!(
+        InstanceLock::acquire(data.path()).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+
+    drop(owner);
+    InstanceLock::acquire(data.path()).unwrap();
+}
+
+#[test]
+fn releases_lock_after_start_failure() {
+    let data = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir().unwrap();
+
+    assert!(Sidecar::start(stage.path(), data.path(), None).is_err());
+    InstanceLock::acquire(data.path()).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn rejects_linked_instance_lock() {
+    let data = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("outside.lock");
+    fs::write(&target, b"outside").unwrap();
+    symlink_file(&target, &data.path().join("desktop-instance.lock")).unwrap();
+
+    let error = InstanceLock::acquire(data.path()).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(target).unwrap(), b"outside");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn rejects_linked_runtime_file() {
+    let stage = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let sidecar = stage
+        .path()
+        .join("dist")
+        .join("server")
+        .join("management")
+        .join("desktop-sidecar.js");
+    fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+    fs::write(&sidecar, b"sidecar").unwrap();
+
+    #[cfg(windows)]
+    let node = stage.path().join("node.exe");
+    #[cfg(unix)]
+    let node = {
+        fs::create_dir(stage.path().join("bin")).unwrap();
+        stage.path().join("bin").join("node")
+    };
+    let outside_node = outside.path().join("node");
+    fs::write(&outside_node, b"outside").unwrap();
+    symlink_file(&outside_node, &node).unwrap();
+
+    let error = RuntimePaths::resolve(stage.path()).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(outside_node).unwrap(), b"outside");
+}
+
+#[test]
+fn owned_child_terminates_descendants_on_force_stop() {
+    let mut command = test_fixture("tests::parent_with_descendant_fixture");
+    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+    let ports = read_line_marker(&mut output, "ready ");
+    let mut ports = ports.split_whitespace();
+    let parent_port = ports.next().unwrap().parse::<u16>().unwrap();
+    let descendant_port = ports.next().unwrap().parse::<u16>().unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, parent_port)).unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, descendant_port)).unwrap();
+
+    owned.force_stop_tree().unwrap();
+    listener_closes(parent_port);
+    listener_closes(descendant_port);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_child_restricts_file_mode_to_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut command = test_fixture("tests::umask_fixture");
+    command.env("FACTORY_TEST_UMASK_ROOT", root.path());
+    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+    read_line_marker(&mut output, "written ");
+    owned.stop_tree(Duration::from_secs(5)).unwrap();
+
+    let mode = fs::metadata(root.path().join("private-file"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0);
 }
 
 fn stage() -> PathBuf {
-    env::var_os("FACTORY_TEST_WINDOWS_STAGE")
-        .expect("Set FACTORY_TEST_WINDOWS_STAGE")
+    env::var_os("FACTORY_TEST_DESKTOP_STAGE")
+        .expect("Set FACTORY_TEST_DESKTOP_STAGE")
         .into()
 }
 
@@ -35,7 +256,11 @@ fn status(port: u16, native_token: Option<&str>) -> u16 {
     )
     .unwrap();
     if let Some(token) = native_token {
-        write!(pipe, "X-Factory-Desktop-Channel: {token}\r\n").unwrap();
+        write!(
+            pipe,
+            "X-Factory-Desktop-Channel: {token}\r\nOrigin: https://factory.localhost\r\n"
+        )
+        .unwrap();
     }
     write!(pipe, "\r\n").unwrap();
     let mut line = String::new();
@@ -43,30 +268,106 @@ fn status(port: u16, native_token: Option<&str>) -> u16 {
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
-#[test]
-fn excludes_another_launcher_for_the_same_data_directory() {
-    let data = tempfile::tempdir().unwrap();
-    let owner = lock_instance(data.path()).unwrap();
-    assert_eq!(
-        lock_instance(data.path()).unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-    drop(owner);
-    assert!(lock_instance(data.path()).is_ok());
+fn listener_closes(port: u16) {
+    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while TcpStream::connect_timeout(&address.into(), Duration::from_millis(100)).is_ok() {
+        assert!(Instant::now() < deadline, "owned process tree survived");
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn test_fixture(name: &str) -> Command {
+    let mut command = Command::new(env::current_exe().unwrap());
+    command
+        .args(["--ignored", "--exact", name, "--nocapture"])
+        .env("FACTORY_TEST_FIXTURE", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
+fn read_line_marker(output: &mut impl BufRead, marker: &str) -> String {
+    output
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| line.strip_prefix(marker).map(str::to_owned))
+        .unwrap_or_else(|| panic!("fixture did not report {marker}"))
+}
+
+fn read_marker(child: &mut Child, marker: &str) -> String {
+    read_line_marker(&mut BufReader::new(child.stdout.take().unwrap()), marker)
+}
+
+struct TestDataDir {
+    dir: tempfile::TempDir,
+}
+
+impl TestDataDir {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+impl Drop for TestDataDir {
+    fn drop(&mut self) {
+        let _ = factory_desktop_vault_key::delete_if_present(self.dir.path());
+    }
 }
 
 #[test]
-#[ignore = "requires a Windows staging directory with the packaged Node runtime"]
-fn starts_and_stops_the_packaged_child_and_reopens_the_same_vault() {
+fn forced_supervisor_exit_kills_process_group_grandchild() {
+    let mut supervisor = test_fixture("tests::forced_parent_crash_fixture")
+        .spawn()
+        .expect("could not start forced-crash supervisor fixture");
+    let ports = read_marker(&mut supervisor, "ready ");
+    let mut ports = ports.split_whitespace();
+    let child_port = ports.next().unwrap().parse::<u16>().unwrap();
+    let grandchild_port = ports.next().unwrap().parse::<u16>().unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, child_port)).unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, grandchild_port)).unwrap();
+
+    supervisor.kill().unwrap();
+    supervisor.wait().unwrap();
+
+    listener_closes(child_port);
+    listener_closes(grandchild_port);
+}
+
+#[test]
+#[ignore = "requires a desktop staging directory with the packaged Node runtime"]
+fn packaged_sidecar_starts_and_stops() {
     let stage = stage();
-    let data = tempfile::tempdir().unwrap();
+    let data = TestDataDir::new();
     let mut child = Sidecar::start(&stage, data.path(), None).unwrap();
+
     assert!(child.port() > 0);
     assert_eq!(status(child.port(), None), 404);
     assert_eq!(
         status(child.port(), Some(child.channel_token().as_str())),
         200
     );
+    assert!(child.stop().unwrap().success());
+    drop(child);
+
+    let mut restarted = Sidecar::start(&stage, data.path(), None).unwrap();
+    assert!(restarted.stop().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires a desktop staging directory with the packaged Node runtime"]
+fn second_sidecar_cannot_claim_directory() {
+    let stage = stage();
+    let data = TestDataDir::new();
+    let mut child = Sidecar::start(&stage, data.path(), None).unwrap();
+
     assert_eq!(
         Sidecar::start(&stage, data.path(), None)
             .err()
@@ -74,44 +375,28 @@ fn starts_and_stops_the_packaged_child_and_reopens_the_same_vault() {
             .kind(),
         io::ErrorKind::WouldBlock
     );
+
     assert!(child.stop().unwrap().success());
-    drop(child);
-    let mut restarted = Sidecar::start(&stage, data.path(), None).unwrap();
-    assert!(restarted.stop().unwrap().success());
 }
 
 #[test]
-#[ignore = "requires a Windows staging directory with the packaged Node runtime"]
-fn forced_supervisor_exit_closes_the_listener_and_releases_the_lock() {
-    let data = tempfile::tempdir().unwrap();
-    let mut fixture = Command::new(env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "tests::crash_fixture",
-            "--nocapture",
-        ])
+#[ignore = "requires a desktop staging directory with the packaged Node runtime"]
+fn forced_supervisor_exit_kills_descendants() {
+    let data = TestDataDir::new();
+    let mut fixture = test_fixture("tests::crash_fixture");
+    fixture
         .env("FACTORY_TEST_CRASH_ROOT", data.path())
-        .stdout(Stdio::piped())
+        .env("FACTORY_TEST_DESKTOP_STAGE", stage());
+    let mut fixture = fixture
         .spawn()
-        .unwrap();
-    let port = BufReader::new(fixture.stdout.take().unwrap())
-        .lines()
-        .map_while(Result::ok)
-        .find_map(|line| {
-            line.strip_prefix("ready ")
-                .and_then(|value| value.parse::<u16>().ok())
-        })
-        .expect("Crash fixture did not report readiness");
-    assert_eq!(status(port, None), 404);
+        .expect("could not start forced-exit supervisor fixture");
+    let sidecar_port = read_marker(&mut fixture, "ready ").parse::<u16>().unwrap();
+    assert_eq!(status(sidecar_port, None), 404);
+
     fixture.kill().unwrap();
     fixture.wait().unwrap();
-    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while TcpStream::connect_timeout(&address.into(), Duration::from_millis(100)).is_ok() {
-        assert!(Instant::now() < deadline, "Node survived its supervisor");
-        thread::sleep(Duration::from_millis(25));
-    }
+
+    listener_closes(sidecar_port);
     let mut restarted = Sidecar::start(&stage(), data.path(), None).unwrap();
     assert!(restarted.stop().unwrap().success());
 }
@@ -124,5 +409,109 @@ fn crash_fixture() {
     };
     let child = Sidecar::start(&stage(), Path::new(&data), None).unwrap();
     println!("ready {}", child.port());
+    io::stdout().flush().unwrap();
     thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+#[ignore = "subprocess fixture for process-tree cleanup tests"]
+fn forced_parent_crash_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
+        return;
+    }
+    let mut command = test_fixture("tests::sigterm_group_cleanup_child_fixture");
+    command.stdin(Stdio::piped());
+    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+    let ports = read_line_marker(&mut output, "ready ");
+    println!("ready {ports}");
+    io::stdout().flush().unwrap();
+    thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+#[ignore = "subprocess fixture matching desktop-sidecar SIGTERM and stdin-EOF process-group cleanup"]
+fn sigterm_group_cleanup_child_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        extern "C" fn on_sigterm(_: libc::c_int) {
+            let pid = unsafe { libc::getpid() };
+            unsafe {
+                libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                libc::kill(-pid, libc::SIGTERM);
+                libc::_exit(0);
+            }
+        }
+        unsafe {
+            libc::signal(libc::SIGTERM, on_sigterm as *const () as libc::sighandler_t);
+        }
+    }
+    let parent_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut descendant = test_fixture("tests::descendant_listener_fixture")
+        .spawn()
+        .expect("could not start descendant fixture");
+    let descendant_port = read_marker(&mut descendant, "listening ")
+        .parse::<u16>()
+        .unwrap();
+    println!(
+        "ready {} {descendant_port}",
+        parent_listener.local_addr().unwrap().port()
+    );
+    io::stdout().flush().unwrap();
+    let mut byte = [0_u8; 1];
+    let _ = io::Read::read(&mut io::stdin(), &mut byte);
+    #[cfg(unix)]
+    unsafe {
+        let pid = libc::getpid();
+        libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        libc::kill(-pid, libc::SIGTERM);
+    }
+}
+
+#[test]
+#[ignore = "subprocess fixture for process-tree cleanup tests"]
+fn parent_with_descendant_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
+        return;
+    }
+    let parent_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut descendant = test_fixture("tests::descendant_listener_fixture")
+        .spawn()
+        .expect("could not start descendant fixture");
+    let descendant_port = read_marker(&mut descendant, "listening ")
+        .parse::<u16>()
+        .unwrap();
+    println!(
+        "ready {} {descendant_port}",
+        parent_listener.local_addr().unwrap().port()
+    );
+    io::stdout().flush().unwrap();
+    thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+#[ignore = "subprocess fixture for process-tree cleanup tests"]
+fn descendant_listener_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
+        return;
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    println!("listening {}", listener.local_addr().unwrap().port());
+    io::stdout().flush().unwrap();
+    thread::sleep(Duration::from_secs(30));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "subprocess fixture for Unix umask verification"]
+fn umask_fixture() {
+    let Some(root) = env::var_os("FACTORY_TEST_UMASK_ROOT") else {
+        return;
+    };
+    fs::write(Path::new(&root).join("private-file"), b"private").unwrap();
+    println!("written ok");
+    io::stdout().flush().unwrap();
 }

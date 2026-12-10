@@ -10,7 +10,7 @@ flowchart TB
     portal["Portal<br/>[static app, factory origin]"]
   end
 
-  subgraph factoryHost["Factory host: hosted container, Windows desktop or npm start"]
+  subgraph factoryHost["Factory host: hosted container, cross-platform desktop or npm start"]
     subgraph zServer["(2) Factory server process"]
       server["Factory server<br/>[Node 24]<br/>Vault key and access tokens in memory"]
       mcpGateway["Factory MCP gateway<br/>[module of the server]<br/>MCP secrets in memory"]

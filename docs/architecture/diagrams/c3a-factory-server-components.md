@@ -6,7 +6,7 @@
 flowchart TB
   owner["Owner<br/>[Person]"]
   portal["Portal<br/>[Svelte 5 SPA in the owner's browser]"]
-  supervisor["Desktop supervisor<br/>[Rust, Windows desktop only]"]
+  supervisor["Desktop supervisor<br/>[Rust, Linux/Windows/macOS]"]
   runners["Runners<br/>[Rust factory-runner, planned]"]
   gateway["Gateway<br/>[Rust factory-gateway, planned]"]
 

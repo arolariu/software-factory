@@ -21,6 +21,7 @@ export interface ManagementRoutes {
   generateSkill?: SkillGenerator | undefined;
   disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
   syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
+  nativeSetup?: true | undefined;
   initializeArtifactBranch?: ((requester: Requester, connectionId: string) => void) | undefined;
 }
 
@@ -30,7 +31,15 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
   }, (request, reply) => {
     reply.header('Cache-Control', 'no-store');
     const { state } = management.setup.status();
-    const id = sessionId(request);
+    let id = sessionId(request);
+    if (state === 'unclaimed' && management.nativeSetup) {
+      const session = management.setup.preSession(id);
+      if (session.sessionId !== undefined) {
+        id = session.sessionId;
+        setSession(reply, id, management.origin.startsWith('https:'));
+      }
+      if (id) management.setup.grantNativeClaim(id);
+    }
     return { state, pairingAvailable: state === 'unclaimed', paired: !!id && management.setup.hasClaim(id),
       signInAvailable: !!management.authorization } satisfies SetupStatus;
   });
@@ -71,7 +80,11 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
     schema: { body: ApiSchemas.authorizationIntent, response: { 200: FlowStart } }, errorHandler: sendProblem,
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    return authorization.start(await verified(request), request.body);
+    const id = await verified(request);
+    if (management.nativeSetup && request.body.intent === 'sign_in' && management.setup.status().state === 'unclaimed') {
+      management.setup.grantNativeClaim(id);
+    }
+    return authorization.start(id, request.body);
   });
   app.get('/api/authorization/flows', {
     schema: { response: { 200: ActiveFlow } }, errorHandler: sendProblem,

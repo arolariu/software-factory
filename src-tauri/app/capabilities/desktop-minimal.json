@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-minimal",
+  "description": "The desktop shell exposes no WebView-accessible native commands.",
+  "windows": ["main"],
+  "permissions": []
+}

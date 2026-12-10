@@ -46,7 +46,7 @@ Existing hosted previews can keep `FACTORY_GITHUB_PORTAL_CLIENT_ID` as a fallbac
 
 To replace a claimed instance's public GitHub App, stop Factory and take a consistent database backup first. From a trusted interactive terminal, use the same release and data directory with `FACTORY_MANAGEMENT_MODE=1`, the existing `FACTORY_PUBLIC_ORIGIN` and `FACTORY_GITHUB_CLIENT_ID`, and set `FACTORY_GITHUB_REBIND_CLIENT_ID` to the new public ID. Run `node dist/server/main.js rebind-github-app` and approve in GitHub as the existing owner. Only an exact GitHub account match can switch the binding. After success, restart with the new `FACTORY_GITHUB_CLIENT_ID`, remove `FACTORY_GITHUB_REBIND_CLIENT_ID`, sign in again, and reconnect repositories. This procedure does not transfer ownership or change either GitHub App's installation.
 
-Setup is owner-only. The preview UI can toggle new repository authorization and connect, reconnect, or disconnect a repository locally. Disconnect does not revoke upstream authorization. Browser-managed app replacement, the Windows installer and signing, and provider staging verification are not part of this preview. Legacy configured deployments use the mode below; populated legacy data cannot be claimed in preview mode.
+Setup is owner-only. The preview UI can toggle new repository authorization and connect, reconnect, or disconnect a repository locally. Disconnect does not revoke upstream authorization. Browser-managed app replacement, public desktop signing, and provider staging verification are not part of this preview. Legacy configured deployments use the mode below; populated legacy data cannot be claimed in preview mode.
 
 #### Legacy file-configured mode
 
@@ -247,19 +247,47 @@ Colocate `<module>.test.ts` with its production module. Run `npm exec -- playwri
 
 `npm run check` uses the shared strict TypeScript settings for the server, Svelte, tests, and tooling, including declaration-file checks. The compiler is pinned to the newest stable release supported by `svelte-check`; see the [dependency baseline](docs/superpowers/specs/2026-11-26-npm-dependencies.md#exact-pins).
 
-## Stage the Windows runtime
+## Build and test the desktop application
 
-On Windows x64, use Git Bash and download `node-v24.22.3-win-x64.zip` from the [official Node release directory](https://nodejs.org/dist/v24.22.3/). Point `NPM_CONFIG_USERCONFIG` at the approved npm registry configuration outside the checkout, then run:
+Desktop is the same Node/Fastify/Svelte Factory application inside a thin Tauri 2 shell. The supported target packages are:
+
+| Host | Target | Package | Vault key |
+|---|---|---|---|
+| Linux x64 | `x86_64-unknown-linux-gnu` | AppImage | Login Secret Service |
+| Windows x64 | `x86_64-pc-windows-msvc` | Per-user NSIS | DPAPI |
+| Apple Silicon | `aarch64-apple-darwin` | DMG | User Keychain |
+
+Run the application from a native development host:
 
 ```bash
-bash scripts/package-windows-sidecar.sh /path/to/node-v24.22.3-win-x64.zip /path/to/new-stage
+npm run desktop:dev
 ```
 
-The script checks the ZIP against the pinned SHA-256, builds committed `HEAD` with pinned npm, and stages only the executable, its license, compiled Factory files and production dependencies. It runs the packaged Node and SQLite against a fresh database before exposing the output. This is a staging directory, not an installer or a supervised desktop application.
+Build the native host's package in `src-tauri/target/desktop-package` with:
 
-The native vault-key component uses Windows user-scope DPAPI and refuses to replace a missing or invalid key for an existing vault. The native supervisor owns one child per data directory. It passes the key and per-launch channel token through anonymous pipes and stops the child when the supervisor exits. The child binds an ephemeral IPv4 loopback port and rejects direct browser requests. The Tauri window and its native proxy are not wired up yet.
+```bash
+npm run desktop:package
+```
 
-On Windows, run `cargo test --locked --manifest-path src-tauri/vault-key/Cargo.toml` to test key protection. Set `FACTORY_TEST_WINDOWS_STAGE` to the staging directory created above, then run `cargo test --locked --manifest-path src-tauri/supervisor/Cargo.toml -- --include-ignored` to test start, stop, restart, and supervisor crash with the packaged Node executable.
+CI and cross-target packaging pass an explicit target and output:
+
+```bash
+npm run desktop:package -- <target> /path/to/new-output
+```
+
+The packager fetches the exact-pinned Node archive, builds the shared `dist`, installs production dependencies, keeps only the target's native modules, and writes the package plus a SHA-256 file. It accepts the current worktree, so local wrapper changes can be built and exercised without first creating a commit.
+
+The native supervisor owns one bundled Node child per data directory and passes the vault key and per-launch channel token through anonymous pipes. On Windows, a Job Object terminates the process tree automatically on exit; on Unix, the child starts in its own process group with `umask(0o077)` (and Linux `PR_SET_PDEATHSIG`), and stops cleanly on stdin EOF or process-group termination. The Node sidecar binds an ephemeral IPv4 loopback port; the Tauri window reaches it through a native proxy on a stable default loopback port (falling back to an ephemeral port if occupied), while ordinary browsers and direct sidecar requests are rejected. Startup dialogs distinguish another instance, data access, secure-store access, owner configuration and incomplete installation without exposing local paths. On first launch, only the channel-authenticated WebView receives a bounded setup claim, so the owner can complete GitHub sign-in without a terminal pairing code; the regular host flow still requires `setup-code`.
+
+Exercise the staged product and real packaged Node/SQLite path with:
+
+```bash
+npm run desktop:smoke -- <target>
+```
+
+The smoke command verifies private-channel startup, SQLite loading, restart, single-instance rejection and forced process-tree cleanup without adding test hooks to the production app. [`.github/workflows/desktop-ci.yml`](.github/workflows/desktop-ci.yml) runs those checks and builds one package on each native target runner.
+
+Desktop packages are currently unsigned CI/development artifacts. Signing, notarization, release promotion, upgrade tests and auto-update are intentionally deferred.
 
 ## Verify the Linux image
 

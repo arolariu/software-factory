@@ -1,132 +1,82 @@
-#![cfg(windows)]
-
 use std::{
-    fs::{self, OpenOptions},
-    io::{self, ErrorKind, Read, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    fs::{self, File, OpenOptions},
+    io::{self, ErrorKind},
     path::Path,
-    ptr::{null, null_mut},
-    slice,
 };
 
-use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::Cryptography::{
-        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, CRYPT_INTEGER_BLOB,
-        CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-    },
-    Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT},
-};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
-const KEY_FILE: &str = "desktop-vault.key.dpapi";
-const MAX_PROTECTED_SIZE: u64 = 4096;
-const PURPOSE: &[u8] = b"software-factory/desktop-vault/v1";
+use key_store::{KeyIdentity, KeyStore};
 
-type Key = Zeroizing<[u8; 32]>;
+#[path = "key-store.rs"]
+mod key_store;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
-struct DpapiOutput {
-    blob: CRYPT_INTEGER_BLOB,
-    secret: bool,
-}
+pub type VaultKey = Zeroizing<[u8; 32]>;
 
-impl DpapiOutput {
-    fn new(secret: bool) -> Self {
-        Self {
-            blob: CRYPT_INTEGER_BLOB {
-                cbData: 0,
-                pbData: null_mut(),
-            },
-            secret,
-        }
+const LOCK_FILE: &str = "desktop-vault-key.lock";
+
+/// Loads the platform-protected key from the canonical application data directory.
+pub fn load_or_initialize(data_dir: &Path) -> io::Result<VaultKey> {
+    #[cfg(windows)]
+    {
+        load_or_initialize_with(&windows::WindowsKeyStore, data_dir)
     }
 
-    fn as_bytes(&self) -> &[u8] {
-        if self.blob.pbData.is_null() {
-            return &[];
-        }
-        // DPAPI returns a local allocation of cbData bytes owned by this guard.
-        unsafe { slice::from_raw_parts(self.blob.pbData, self.blob.cbData as usize) }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        load_or_initialize_with(&unix::UnixKeyStore, data_dir)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = data_dir;
+        Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "This platform does not provide a supported desktop vault key store.",
+        ))
     }
 }
 
-impl Drop for DpapiOutput {
-    fn drop(&mut self) {
-        if !self.blob.pbData.is_null() {
-            unsafe {
-                if self.secret {
-                    slice::from_raw_parts_mut(self.blob.pbData, self.blob.cbData as usize)
-                        .zeroize();
-                }
-                LocalFree(self.blob.pbData.cast());
-            }
-        }
+/// Removes the platform-protected vault key for a data directory if present.
+pub fn delete_if_present(data_dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        delete_if_present_with(&windows::WindowsKeyStore, data_dir)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        delete_if_present_with(&unix::UnixKeyStore, data_dir)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = data_dir;
+        Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "This platform does not provide a supported desktop vault key store.",
+        ))
     }
 }
 
-fn input_blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
-    CRYPT_INTEGER_BLOB {
-        cbData: bytes.len() as u32,
-        pbData: bytes.as_ptr().cast_mut(),
-    }
+fn delete_if_present_with(store: &impl KeyStore, data_dir: &Path) -> io::Result<()> {
+    let identity = KeyIdentity::from_data_dir(data_dir)?;
+    let _lock_file = acquire_publication_lock(identity.data_dir())?;
+    store.delete(&identity)
 }
 
-fn read_key(path: &Path) -> io::Result<Key> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "Unsafe desktop vault key path.",
-        ));
+fn load_or_initialize_with(store: &impl KeyStore, data_dir: &Path) -> io::Result<VaultKey> {
+    let identity = KeyIdentity::from_data_dir(data_dir)?;
+    let _lock_file = acquire_publication_lock(identity.data_dir())?;
+    if let Some(key) = store.load(&identity)? {
+        return Ok(key);
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_PROTECTED_SIZE + 1).read_to_end(&mut bytes)?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_PROTECTED_SIZE {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "Invalid desktop vault key size.",
-        ));
-    }
-    let mut plain = DpapiOutput::new(true);
-    // Both input blobs remain live throughout this call; the output owns the local allocation.
-    let ok = unsafe {
-        CryptUnprotectData(
-            &input_blob(&bytes),
-            null_mut(),
-            &input_blob(PURPOSE),
-            null(),
-            null(),
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut plain.blob,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut key = Key::new([0; 32]);
-    if plain.as_bytes().len() != key.len() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "Invalid plaintext vault key size.",
-        ));
-    }
-    key.copy_from_slice(plain.as_bytes());
-    Ok(key)
-}
 
-/// Opens the Windows-user-protected key in a private Factory data directory.
-/// The caller must own the single-instance lock before opening the credential vault.
-pub fn load_or_initialize(data_dir: &Path) -> io::Result<Key> {
-    let path = data_dir.join(KEY_FILE);
-    match read_key(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        result => return result,
-    }
-    match fs::symlink_metadata(data_dir.join("credentials.sqlite")) {
+    match fs::symlink_metadata(identity.data_dir().join("credentials.sqlite")) {
         Ok(_) => {
             return Err(io::Error::new(
                 ErrorKind::NotFound,
@@ -137,44 +87,77 @@ pub fn load_or_initialize(data_dir: &Path) -> io::Result<Key> {
         Err(error) => return Err(error),
     }
 
-    let mut key = Key::new([0; 32]);
-    let status = unsafe {
-        BCryptGenRandom(
-            null_mut(),
-            key.as_mut_ptr(),
-            key.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
+    let mut key = VaultKey::new([0; 32]);
+    getrandom::fill(key.as_mut_slice())
+        .map_err(|_| io::Error::other("Could not generate a desktop vault key."))?;
+    store.create_if_absent(&identity, &key)
+}
+
+fn acquire_publication_lock(data_dir: &Path) -> io::Result<File> {
+    let path = data_dir.join(LOCK_FILE);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+
+    let lock_file = open_lock_file(&options, &path)?;
+    validate_lock_file(&lock_file)?;
+    lock_file.lock()?;
+    validate_lock_file(&lock_file)?;
+    Ok(lock_file)
+}
+
+#[cfg(unix)]
+fn open_lock_file(options: &OpenOptions, path: &Path) -> io::Result<File> {
+    options.open(path).map_err(|error| {
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            unsafe_lock_path_error()
+        } else {
+            error
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn open_lock_file(options: &OpenOptions, path: &Path) -> io::Result<File> {
+    options.open(path)
+}
+
+fn validate_lock_file(lock_file: &File) -> io::Result<()> {
+    let metadata = lock_file.metadata()?;
+
+    #[cfg(windows)]
+    let is_regular_file = {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
     };
-    if status < 0 {
-        return Err(io::Error::other(
-            "Windows could not generate a desktop vault key.",
-        ));
+
+    #[cfg(not(windows))]
+    let is_regular_file = metadata.is_file();
+
+    if !is_regular_file {
+        return Err(unsafe_lock_path_error());
     }
-    let mut encrypted = DpapiOutput::new(false);
-    let ok = unsafe {
-        CryptProtectData(
-            &input_blob(key.as_slice()),
-            null(),
-            &input_blob(PURPOSE),
-            null(),
-            null(),
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut encrypted.blob,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut staged = tempfile::NamedTempFile::new_in(data_dir)?;
-    staged.write_all(encrypted.as_bytes())?;
-    staged.as_file().sync_all()?;
-    // Publish a complete blob without ever replacing a key chosen by another process.
-    match staged.persist_noclobber(&path) {
-        Ok(_) => Ok(key),
-        Err(error) if error.error.kind() == ErrorKind::AlreadyExists => read_key(&path),
-        Err(error) => Err(error.error),
-    }
+    Ok(())
+}
+
+fn unsafe_lock_path_error() -> io::Error {
+    io::Error::new(
+        ErrorKind::InvalidData,
+        "The desktop vault key lock is not a regular file.",
+    )
 }
 
 #[cfg(test)]

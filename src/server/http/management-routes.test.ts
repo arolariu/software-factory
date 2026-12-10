@@ -515,3 +515,62 @@ it('handles anonymous flow queries, missing capability stores, and unresolved re
     rmSync(root, { recursive: true });
   }
 });
+
+it('grants and refreshes first-run setup admission only when nativeSetup is enabled', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-native-setup-http-'));
+  const db = openDatabase(join(root, 'factory.sqlite'));
+  migrate(db);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
+  const origin = 'https://factory.localhost';
+  const wire = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+    device_code: 'native-device-fixture', user_code: 'WXYZ-1234',
+    verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5,
+  }));
+  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' }, wire);
+  if (!management.portal) throw new Error('Expected configured management runtime');
+  const hostedApp = await buildApp({
+    db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+  });
+  const nativeApp = await buildApp({
+    db, management: { ...management, nativeSetup: true }, portal: management.portal, staticRoot: root,
+    build: { revision: null, builtAt: null, runUrl: null },
+  });
+  try {
+    // Hosted mode never grants admission automatically on /api/setup/status or sign-in start
+    const hostedStatus = await hostedApp.inject('/api/setup/status');
+    expect(hostedStatus.json()).toMatchObject({ state: 'unclaimed', paired: false });
+    const hostedPre = await hostedApp.inject('/api/auth/csrf');
+    const hostedCookie = String(hostedPre.headers['set-cookie']).split(';')[0] ?? '';
+    const hostedCsrf = hostedPre.json().csrfToken as string;
+    const hostedStart = await hostedApp.inject({
+      method: 'POST', url: '/api/authorization/flows',
+      headers: { cookie: hostedCookie, origin, 'x-csrf-token': hostedCsrf },
+      payload: { intent: 'sign_in', hostId: 'github.com' },
+    });
+    expect(hostedStart.statusCode).toBe(400);
+    expect(hostedStart.json().code).toBe('SETUP_CODE_INVALID');
+
+    // Native mode grants admission on /api/setup/status and refreshes it if the claim expires before Sign In
+    const nativeStatus = await nativeApp.inject('/api/setup/status');
+    expect(nativeStatus.json()).toMatchObject({ state: 'unclaimed', paired: true, signInAvailable: true });
+    const nativeCookie = String(nativeStatus.headers['set-cookie']).split(';')[0] ?? '';
+    const nativeCsrf = (await nativeApp.inject({
+      url: '/api/auth/csrf', headers: { cookie: nativeCookie },
+    })).json().csrfToken as string;
+    db.prepare('UPDATE management_claims SET expires_at=0').run();
+    const nativeStart = await nativeApp.inject({
+      method: 'POST', url: '/api/authorization/flows',
+      headers: { cookie: nativeCookie, origin, 'x-csrf-token': nativeCsrf },
+      payload: { intent: 'sign_in', hostId: 'github.com' },
+    });
+    expect(nativeStart.statusCode).toBe(200);
+    expect(nativeStart.json().flowId).toBeTruthy();
+  } finally {
+    await hostedApp.close();
+    await nativeApp.close();
+    await management.close();
+    db.close();
+    rmSync(root, { recursive: true });
+  }
+});

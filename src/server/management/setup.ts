@@ -28,6 +28,31 @@ export function createSetupStore(db: SQLite.Database, clock = Date.now) {
     owner,
     status: () => ({ state: owner() ? 'claimed' as const : 'unclaimed' as const }),
     hasClaim: (sessionId: string) => claimExpires.get(sessionHash(sessionId), clock()) !== undefined,
+    grantNativeClaim(sessionId: string): void {
+      db.transaction(() => {
+        unclaimed();
+        const now = clock();
+        db.prepare('DELETE FROM management_claims WHERE expires_at<=?').run(now);
+        db.prepare(`INSERT INTO management_claims VALUES (?, ?)
+          ON CONFLICT(session_hash) DO UPDATE SET expires_at=MAX(expires_at, excluded.expires_at)`)
+          .run(sessionHash(sessionId), now + pairingAge);
+      }).immediate();
+    },
+    extendClaim(sessionId: string, expiresAt: number): void {
+      db.transaction(() => {
+        unclaimed();
+        const now = clock();
+        const hash = sessionHash(sessionId);
+        const current = claimExpires.get(hash, now);
+        if (!current) throw new ApiFailure('SETUP_CODE_INVALID');
+        const admittedUntil = Math.max(current.expires_at, expiresAt);
+        const refreshed = db.prepare(`UPDATE portal_sessions SET expires_at=?
+          WHERE session_hash=? AND user_id IS NULL AND expires_at>?`).run(admittedUntil, hash, now);
+        if (refreshed.changes !== 1) throw new ApiFailure('SETUP_CODE_INVALID');
+        db.prepare('UPDATE management_claims SET expires_at=? WHERE session_hash=?')
+          .run(admittedUntil, hash);
+      }).immediate();
+    },
     issueCode() {
       return db.transaction(() => {
         unclaimed();

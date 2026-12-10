@@ -93,9 +93,11 @@ it('auto-dismisses each toast on its own timer', async () => {
   toasts.show('Second run.');
   await tick();
   await vi.advanceTimersByTimeAsync(toastDurationMs - 1_000);
+  await tick();
   await expect.element(page.getByText('First run.', { exact: true })).not.toBeInTheDocument();
   await expect.element(page.getByText('Second run.', { exact: true })).toBeVisible();
   await vi.advanceTimersByTimeAsync(1_000);
+  await tick();
   await expect.element(page.getByText('Second run.', { exact: true })).not.toBeInTheDocument();
 });
 
@@ -129,9 +131,11 @@ it('keeps a focused toast available, then resumes its timer after focus leaves',
   const activate = page.getByRole('button', { name: 'Keyboard action.' }).element() as HTMLButtonElement;
   activate.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
   await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await tick();
   await expect.element(page.getByText('Keyboard action.', { exact: true })).toBeVisible();
   activate.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
   await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await tick();
   await expect.element(page.getByText('Keyboard action.', { exact: true })).not.toBeInTheDocument();
 });
 
@@ -154,11 +158,13 @@ it('pauses on hover, resumes on mouseleave unless focused, and keeps paused when
   activate.focus();
   toastEl.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
   await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await tick();
   await expect.element(page.getByText('Pointer and focus.', { exact: true })).toBeVisible();
 
   // Focus moving from activate button to dismiss button inside the same toast stays paused.
   activate.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: dismiss }));
   await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await tick();
   await expect.element(page.getByText('Pointer and focus.', { exact: true })).toBeVisible();
 
   // Focus moving to a Node outside the toast resumes the timer.
@@ -167,8 +173,10 @@ it('pauses on hover, resumes on mouseleave unless focused, and keeps paused when
   // Re-pause with hover, then mouseleave while unfocused resumes and auto-dismisses.
   toastEl.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
   await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await tick();
   await expect.element(page.getByText('Pointer and focus.', { exact: true })).toBeVisible();
   toastEl.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
   await vi.advanceTimersByTimeAsync(toastDurationMs);
+  await tick();
   await expect.element(page.getByText('Pointer and focus.', { exact: true })).not.toBeInTheDocument();
 });

@@ -211,7 +211,7 @@ One installation of Software Factory, with its own data directory and one owner.
 _Avoid_: Deployment, server, tenant
 
 **Deployment mode**:
-How an instance runs: hosted (a container behind HTTPS ingress), desktop (a Windows supervisor with a local sidecar) or local (`npm start`, development only).
+How an instance runs: hosted (a container behind HTTPS ingress), desktop (a Tauri shell with a supervised local sidecar on Linux x64, Windows x64, or Apple Silicon) or local (`npm start`, development only).
 
 **Connection**:
 The owner's authorized link to one repository on GitHub or Azure DevOps. The factory reads and writes that repository only through it, as the owner.

@@ -1,0 +1,374 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+fail() {
+  printf 'Desktop packaging failed: %s\n' "$1" >&2
+  exit 1
+}
+
+repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
+mode=package
+case ${1:-} in
+  --dev) mode=dev; shift ;;
+  --stage) mode=stage; shift ;;
+esac
+
+native_target() {
+  case "$(uname -s):$(uname -m)" in
+    Linux:x86_64) printf '%s' x86_64-unknown-linux-gnu ;;
+    MINGW*:x86_64 | MSYS*:x86_64) printf '%s' x86_64-pc-windows-msvc ;;
+    Darwin:arm64) printf '%s' aarch64-apple-darwin ;;
+    *) fail 'This host is not one of the supported desktop build targets' ;;
+  esac
+}
+
+if [[ $mode == package ]]; then
+  case $# in
+    0)
+      target=$(native_target)
+      output="$repo/src-tauri/target/desktop-package"
+      ;;
+    2)
+      target=$1
+      output=$2
+      ;;
+    *)
+      fail 'Usage: package-desktop-sidecar.sh [--stage|--dev] [target] | <target> <output>'
+      ;;
+  esac
+else
+  [[ $# -le 1 ]] ||
+    fail 'Usage: package-desktop-sidecar.sh [--stage|--dev] [target]'
+  target=${1:-$(native_target)}
+  output=
+fi
+
+selected=$(
+  node - "$repo/scripts/desktop-targets.json" "$target" <<'NODE'
+const { readFileSync } = require('node:fs');
+const [manifestPath, requested] = process.argv.slice(2);
+const rows = JSON.parse(readFileSync(manifestPath, 'utf8'));
+const row = rows.find((candidate) => candidate.target === requested);
+if (!row) {
+  console.error(`Unknown desktop target: ${requested}`);
+  process.exit(1);
+}
+for (const field of [
+  'archive', 'sha256', 'nodeExecutable', 'sqlitePrebuild',
+  'copilotPackage', 'bundle',
+]) {
+  process.stdout.write(`${row[field]}${field === 'bundle' ? '' : '|'}`);
+}
+NODE
+) || fail "Unknown desktop target $target"
+IFS='|' read -r archive archive_sha256 node_executable sqlite_prebuild \
+  copilot_package bundle <<< "$selected"
+
+case "$target" in
+  x86_64-unknown-linux-gnu)
+    expected_host=Linux
+    expected_arch=x86_64
+    node_platform=linux
+    node_arch=x64
+    platform=linux
+    extension=AppImage
+    koffi_abi=linux_x64
+    ;;
+  x86_64-pc-windows-msvc)
+    expected_host=Windows
+    expected_arch=x86_64
+    node_platform=win32
+    node_arch=x64
+    platform=windows
+    extension=exe
+    koffi_abi=win32_x64
+    ;;
+  aarch64-apple-darwin)
+    expected_host=Darwin
+    expected_arch=arm64
+    node_platform=darwin
+    node_arch=arm64
+    platform=macos
+    extension=dmg
+    koffi_abi=darwin_arm64
+    ;;
+  *) fail "Unsupported desktop target $target" ;;
+esac
+koffi_package="@koromix/koffi-$node_platform-$node_arch"
+sharp_package="@img/sharp-$node_platform-$node_arch"
+sharp_libvips_package=
+if [[ $node_platform != win32 ]]; then
+  sharp_libvips_package="@img/sharp-libvips-$node_platform-$node_arch"
+fi
+
+host=$(uname -s)
+arch=$(uname -m)
+if [[ $expected_host == Windows && $host != MINGW* && $host != MSYS* ]] ||
+  [[ $expected_host != Windows && $host != "$expected_host" ]] ||
+  [[ $arch != "$expected_arch" ]]; then
+  fail "Target $target must be built on its matching native host"
+fi
+
+node_version=24.22.3
+npm_version=12.2.3
+rust_toolchain=1.95.0
+revision=$(git -C "$repo" rev-parse --verify HEAD)
+stage="$repo/src-tauri/target/desktop-resources"
+cache_dir="$repo/src-tauri/target/desktop-cache"
+mkdir -p -- "$cache_dir"
+scratch=$(mktemp -d "$repo/.factory-desktop-package.XXXXXX")
+export NPM_CONFIG_CACHE="$cache_dir/npm-cache"
+cleanup() {
+  local status=$?
+  trap - EXIT
+  chmod -R u+w "$scratch" 2>/dev/null || true
+  rm -rf -- "$scratch"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+sha256_file() {
+  node -e '
+    const { createHash } = require("node:crypto");
+    const { readFileSync } = require("node:fs");
+    process.stdout.write(
+      createHash("sha256").update(readFileSync(process.argv[1])).digest("hex"),
+    );
+  ' "$1"
+}
+
+download="$cache_dir/$archive"
+if [[ ! -f $download || $(sha256_file "$download") != "$archive_sha256" ]]; then
+  temp_download="$scratch/$archive"
+  curl --fail --location --retry 3 --show-error --silent \
+    "https://nodejs.org/dist/v$node_version/$archive" \
+    --output "$temp_download"
+  [[ $(sha256_file "$temp_download") == "$archive_sha256" ]] ||
+    fail "Node archive $archive does not match its pinned SHA-256"
+  mv -f -- "$temp_download" "$download"
+fi
+
+extract="$scratch/node"
+mkdir -- "$extract"
+archive_tar=tar
+if [[ $archive == *.zip ]]; then
+  archive_tar="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
+  [[ -x $archive_tar ]] || fail 'Windows native tar.exe is required for the Node ZIP'
+fi
+"$archive_tar" -xf "$download" -C "$extract"
+release=${archive%.zip}
+release=${release%.tar.xz}
+release=${release%.tar.gz}
+node_home="$extract/$release"
+packaged_node="$node_home/$node_executable"
+[[ -f $packaged_node ]] || fail "The Node archive is missing $node_executable"
+[[ $("$packaged_node" -p '`${process.version}:${process.platform}:${process.arch}`') \
+  == "v$node_version:$node_platform:$node_arch" ]] ||
+  fail 'The downloaded Node runtime does not match the target'
+
+npm_tools_dir="$cache_dir/npm-$npm_version"
+npm_cli="$npm_tools_dir/node_modules/npm/bin/npm-cli.js"
+if [[ ! -f $npm_cli || $("$packaged_node" "$npm_cli" --version 2>/dev/null || true) != "$npm_version" ]]; then
+  bundled_npm=
+  for candidate in \
+    "$node_home/node_modules/npm/bin/npm-cli.js" \
+    "$node_home/lib/node_modules/npm/bin/npm-cli.js"
+  do
+    [[ -f $candidate ]] && { bundled_npm=$candidate; break; }
+  done
+  [[ -n $bundled_npm ]] || fail 'The downloaded Node archive does not contain npm'
+  rm -rf -- "$npm_tools_dir"
+  "$packaged_node" "$bundled_npm" install \
+    --prefix "$npm_tools_dir" \
+    --no-package-lock \
+    --ignore-scripts \
+    --no-audit \
+    --no-fund \
+    "npm@$npm_version"
+  [[ $("$packaged_node" "$npm_cli" --version) == "$npm_version" ]] ||
+    fail "Could not resolve npm $npm_version"
+fi
+
+export PATH="$(dirname -- "$packaged_node"):$PATH"
+(
+  cd "$repo"
+  if [[ $mode != dev || ! -f "$repo/node_modules/@tauri-apps/cli/tauri.js" ]]; then
+    "$packaged_node" "$npm_cli" ci \
+      --include=dev \
+      --include=optional \
+      --ignore-scripts \
+      --strict-peer-deps \
+      --no-audit \
+      --no-fund
+  fi
+  rm -rf -- "$repo/dist"
+  "$packaged_node" "$npm_cli" run build
+)
+
+rm -rf -- "$stage"
+mkdir -p -- "$stage"
+cp -R -- "$repo/dist" "$stage/"
+rm -f -- \
+  "$stage/dist/server/identity/copilot-access.js" \
+  "$stage/dist/server/tasks/copilot-cloud-trial.js" \
+  "$stage/dist/server/tasks/copilot-portal-trial.js" \
+  "$stage/dist/server/runs/proofs/prove-team-runs.js" \
+  "$stage/dist/server/runs/proofs/proof-steps.js"
+cp -- "$repo/package.json" "$repo/package-lock.json" "$repo/.npmrc" "$stage/"
+(
+  cd "$stage"
+  "$packaged_node" "$npm_cli" ci \
+    --omit=dev \
+    --include=optional \
+    --ignore-scripts \
+    --strict-peer-deps \
+    --no-audit \
+    --no-fund
+  rm -f package-lock.json .npmrc node_modules/.package-lock.json
+)
+
+rm -rf -- "$stage/node_modules/.bin" \
+  "$stage/node_modules/better-sqlite3/deps" \
+  "$stage/node_modules/better-sqlite3/src"
+rm -f -- "$stage/node_modules/better-sqlite3/binding.gyp"
+prebuilds="$stage/node_modules/better-sqlite3/prebuilds"
+find "$prebuilds" -type f ! -name "$sqlite_prebuild" -delete
+find "$stage/node_modules" -type f -name '*.map' -delete
+find "$stage/node_modules" -depth \
+  \( -name .github -o -name .cache -o -name coverage \
+     -o -name test -o -name tests -o -name __tests__ \
+     -o -name fixture -o -name fixtures \
+     -o -name benchmark -o -name benchmarks \
+     -o -name docs -o -name documentation \
+     -o -name examples -o -name proofs \) \
+  -type d -exec rm -rf -- {} +
+find "$stage/node_modules" -type f \
+  \( -iname '*.md' -o -iname '*.mdx' -o -iname '*.rst' \) \
+  ! -iname 'LICENSE*' ! -iname 'COPYING*' ! -iname 'NOTICE*' \
+  -delete
+for directory in "$stage/node_modules/@github"/copilot-sdk-*; do
+  [[ -d $directory ]] || continue
+  [[ $(basename -- "$directory") == "${copilot_package#@github/}" ]] ||
+    rm -rf -- "$directory"
+done
+for directory in "$stage/node_modules/@koromix"/koffi-*; do
+  [[ -d $directory ]] || continue
+  [[ $(basename -- "$directory") == "${koffi_package#@koromix/}" ]] ||
+    rm -rf -- "$directory"
+done
+for directory in "$stage/node_modules/$koffi_package"/*; do
+  [[ -d $directory ]] || continue
+  [[ $(basename -- "$directory") == "$koffi_abi" ]] ||
+    rm -rf -- "$directory"
+done
+for directory in "$stage/node_modules/@img"/sharp-*; do
+  [[ -d $directory ]] || continue
+  base=$(basename -- "$directory")
+  if [[ $base != "${sharp_package#@img/}" ]] &&
+    [[ -z $sharp_libvips_package || $base != "${sharp_libvips_package#@img/}" ]]; then
+    rm -rf -- "$directory"
+  fi
+done
+
+rustc_binary=$(rustup which --toolchain "$rust_toolchain" rustc)
+cargo_binary=$(rustup which --toolchain "$rust_toolchain" cargo)
+export RUSTC=$rustc_binary
+export CARGO=$cargo_binary
+
+node_dir=$(dirname -- "$node_executable")
+mkdir -p -- "$stage/$node_dir"
+cp -- "$packaged_node" "$stage/$node_executable"
+mkdir -p -- "$stage/licenses/node"
+cp -- "$node_home/LICENSE" "$stage/licenses/node/LICENSE"
+chmod +x "$stage/$node_executable" 2>/dev/null || true
+printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
+  "$target" "$revision" "$node_version" > "$stage/runtime.json"
+
+[[ -f $stage/dist/server/management/desktop-sidecar.js ]] ||
+  fail 'The staged product is missing the desktop sidecar'
+[[ -f $stage/node_modules/better-sqlite3/prebuilds/$sqlite_prebuild ]] ||
+  fail "The staged product is missing $sqlite_prebuild"
+[[ -d $stage/node_modules/$copilot_package ]] ||
+  fail "The staged product is missing $copilot_package"
+[[ -f $stage/node_modules/$koffi_package/$koffi_abi/koffi.node ]] ||
+  fail "The staged product is missing $koffi_package"
+[[ -d $stage/node_modules/$sharp_package ]] ||
+  fail "The staged product is missing $sharp_package"
+[[ -z $sharp_libvips_package || -d $stage/node_modules/$sharp_libvips_package ]] ||
+  fail "The staged product is missing $sharp_libvips_package"
+[[ -f $stage/$node_executable ]] ||
+  fail 'The staged native runtime is incomplete'
+(
+  cd "$stage"
+  "$stage/$node_executable" --input-type=module -e '
+    import sharp from "sharp";
+    await sharp({
+      create: { width: 1, height: 1, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } },
+    }).png().toBuffer();
+  '
+) || fail 'The staged sharp native runtime failed its smoke check'
+
+tauri_args=(
+  --config src-tauri/app/tauri.conf.json
+  --config src-tauri/app/tauri.package.conf.json
+  --config "src-tauri/app/tauri.$platform.conf.json"
+  --target "$target"
+)
+
+if [[ $mode == stage ]]; then
+  printf 'Staged %s desktop runtime in %s\n' "$target" "$stage"
+  exit 0
+fi
+if [[ $mode == dev ]]; then
+  (
+    cd "$repo"
+    "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" dev \
+      "${tauri_args[@]}"
+  )
+  exit 0
+fi
+
+if [[ $target == x86_64-unknown-linux-gnu ]]; then
+  export APPIMAGE_EXTRACT_AND_RUN=1
+fi
+bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
+(
+  cd "$repo"
+  "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" build \
+    "${tauri_args[@]}" \
+    --ci \
+    --no-sign \
+    --no-bundle
+  rm -rf -- "$bundle_dir"
+  "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" bundle \
+    "${tauri_args[@]}" \
+    --bundles "$bundle" \
+    --ci \
+    --verbose \
+    --no-sign \
+    --no-binary-patching
+)
+
+package_count=$(
+  find "$bundle_dir" -type f -iname "*.$extension" -print | wc -l |
+    tr -d '[:space:]'
+)
+[[ $package_count == 1 ]] ||
+  fail "Tauri produced $package_count $extension packages instead of one"
+package_file=$(find "$bundle_dir" -type f -iname "*.$extension" -print -quit)
+mkdir -p -- "$output"
+cp -- "$package_file" "$output/"
+package="$output/$(basename -- "$package_file")"
+node - "$package" "$output/package.sha256" <<'NODE'
+const { createHash } = require('node:crypto');
+const { readFileSync, writeFileSync } = require('node:fs');
+const [input, output] = process.argv.slice(2);
+const digest = createHash('sha256').update(readFileSync(input)).digest('hex');
+writeFileSync(output, `${digest}  ${input.split(/[\\\\/]/).at(-1)}\n`);
+process.stdout.write(digest);
+NODE
+printf '\nBuilt %s for %s in %s\n' "$bundle" "$target" "$output"

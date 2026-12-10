@@ -137,6 +137,28 @@ it('matches global row drills to their totals and shows contextual breakdowns in
   await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual(['model-a', 'review', null]));
 });
 
+it('distinguishes unmeasured metrics from rounded estimates', async () => {
+  const model = {
+    ...aggregate,
+    model: 'estimated',
+    averageCreditsPerRun: 1 / 3,
+    premiumRequests: null,
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...summary,
+    models: [model],
+    stages: [{ ...aggregate, stage: 'review' }],
+    modelStages: [],
+  })));
+  render();
+
+  const button = page.getByRole('button', { name: 'Drill into model estimated' });
+  await expect.element(button).toBeVisible();
+  const row = button.element().closest('tr')!;
+  expect(row.textContent).toContain('Not measured');
+  expect(row.textContent).toContain('≈ 0.333333333333');
+});
+
 it('handles loading, retry, empty, signed-out, and scoped requests', async () => {
   const pending = Promise.withResolvers<Response>();
   const fetchMock = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(new Response(null, { status: 503 }))

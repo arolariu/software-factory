@@ -53,7 +53,7 @@ function desktopChannel(token: string): NonNullable<BuildAppOptions['allowReques
     const supplied = headers['x-factory-desktop-channel'];
     const origin = headers.origin;
     return headers.host === `127.0.0.1:${raw.socket.localPort}` &&
-      (origin === undefined || origin === desktopOrigin) && typeof supplied === 'string' &&
+      origin === desktopOrigin && typeof supplied === 'string' &&
       channelPattern.test(supplied) && timingSafeEqual(expected, Buffer.from(supplied, 'hex'));
   };
 }
@@ -135,7 +135,7 @@ export async function startServer(options: StartupOptions) {
     const app = await buildApp({
       db, staticRoot: join(artifactDir, 'web'), build, isDraining: () => draining, logger,
       ...(portal && { portal }),
-      ...(management && { management }),
+      ...(management && { management: desktop ? { ...management, nativeSetup: true } : management }),
       ...(allowRequest && { allowRequest }),
     });
     const address = await app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port });

@@ -14,8 +14,8 @@ flowchart TB
     hData[("Volume /data<br/>factory.sqlite, credentials.sqlite,<br/>vault key file, task workspaces")]
   end
 
-  subgraph desktopMode["Desktop mode: Windows x64, per user"]
-    dSupervisor["Supervisor<br/>[Rust]<br/>Vault key in DPAPI"]
+  subgraph desktopMode["Desktop mode: Linux x64, Windows x64, macOS arm64"]
+    dSupervisor["Desktop supervisor<br/>[Rust]<br/>Vault key in OS secure store"]
     dServer["Factory server sidecar<br/>[Node 24 on 127.0.0.1]<br/>Run engine, factory MCP gateway,<br/>factory-managed sessions"]
     dGateway["Gateway<br/>[Rust factory-gateway]"]
     dMcp["Local MCP processes<br/>[Process sandbox, own secrets only]"]
@@ -88,7 +88,7 @@ flowchart TB
 - The link takes the best path it finds; the topology is not a setting. Pairing on each path is in [S7](s7-pair-a-runner.md).
 - **Gateway.** A Rust program the factory starts; it ships in the container image and the desktop runtime stage, and hands each runner link to the server's loopback-only WebSocket, so the factory's HTTP API is never exposed (ADR 0008). Whether `npm start` also starts it is left to the builder.
 - **Factory MCP gateway and local MCP processes.** The factory MCP gateway is a module of the server. Local (stdio) MCP servers run as separate processes in a process sandbox with no vault access, each with only its own secrets, one per server version per run, with a working directory under the data directory ([ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)). In hosted mode they run inside the factory's container. The sandbox is [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) rules 12–13 (proposed), and they don't merge before spike G-1 proves it.
-- **Vault and data.** `credentials.sqlite` sits next to `factory.sqlite` in the data directory; its key stays outside both databases: a key file on the `/data` volume in hosted mode, DPAPI in desktop mode. Task workspaces for factory-managed runs are planned under the data directory ([ADR 0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md)). The runner's side is in [C3b](c3b-runner-components.md).
+- **Vault and data.** `credentials.sqlite` sits next to `factory.sqlite` in the data directory; its key stays outside both databases: a key file on the `/data` volume in hosted mode, and Secret Service, DPAPI, or Keychain in desktop mode. Task workspaces for factory-managed runs are planned under the data directory ([ADR 0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md)). The runner's side is in [C3b](c3b-runner-components.md).
 - Local mode is development only (ADR 0005, point 9). The relay's exact VM size is left to the builder; the BYOC design says the smallest Azure Linux VM, with a DNS name and a certificate.
 
 ## Sources
