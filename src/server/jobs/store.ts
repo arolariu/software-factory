@@ -125,7 +125,7 @@ export interface BeginGitHubLaunchInput {
 
 export type StartedJobEffect =
   | { state: 'perform'; id: string }
-  | { state: 'confirmed'; id: string; issueNumber: number; issueUrl: string }
+  | { state: 'confirmed'; id: string; issueNumber: number; issueUrl: string; confirmedAt: number }
   | { state: 'failed'; id: string; code: ApiFailure['code'] }
   | { state: 'uncertain'; id: string; code: ApiFailure['code'] | null }
   | { state: 'pending'; id: string };
@@ -161,11 +161,11 @@ export interface JobStore {
   listActiveJobsForUser(userId: string): HydratedJobRecord[];
   listRunningRuns(userId?: string): HydratedJobRun[];
   beginDraftPublish(input: BeginDraftPublishInput): StartedDraftPublish;
-  confirmDraftPublish(id: string, issueNumber: number, issueUrl: string): void;
+  confirmDraftPublish(id: string, issueNumber: number, issueUrl: string): number;
   failDraftPublish(id: string, code: ApiFailure['code']): void;
   uncertainDraftPublish(id: string, code: ApiFailure['code']): void;
   beginGitHubLaunch(input: BeginGitHubLaunchInput): StartedGitHubLaunch;
-  confirmGitHubLaunch(id: string, issueNumber: number, issueUrl: string): void;
+  confirmGitHubLaunch(id: string, issueNumber: number, issueUrl: string): number;
   failGitHubLaunch(id: string, code: ApiFailure['code']): void;
   uncertainGitHubLaunch(id: string, code: ApiFailure['code']): void;
   recoverInterrupted(): RecoverInterruptedJobsResult;
@@ -251,6 +251,7 @@ type DraftPublishEffectRow = {
   issue_number: number | null;
   issue_url: string | null;
   problem_code: string | null;
+  updated_at: number;
 };
 
 type GitHubLaunchEffectRow = {
@@ -259,6 +260,7 @@ type GitHubLaunchEffectRow = {
   issue_number: number | null;
   issue_url: string | null;
   problem_code: string | null;
+  updated_at: number;
 };
 
 const LATEST_RUNS_LIMIT = 20;
@@ -331,7 +333,7 @@ const toJobRun = (row: JobRunRow): HydratedJobRun => ({
 });
 
 function mapEffectRow(
-  row: Pick<GitHubLaunchEffectRow, 'id' | 'state' | 'issue_number' | 'issue_url' | 'problem_code'>,
+  row: Pick<GitHubLaunchEffectRow, 'id' | 'state' | 'issue_number' | 'issue_url' | 'problem_code' | 'updated_at'>,
 ): Exclude<StartedJobEffect, { state: 'perform' }> {
   if (row.state === 'confirmed') {
     return {
@@ -339,6 +341,7 @@ function mapEffectRow(
       id: row.id,
       issueNumber: row.issue_number!,
       issueUrl: row.issue_url!,
+      confirmedAt: row.updated_at,
     };
   }
   if (row.state === 'failed') {
@@ -522,10 +525,10 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
   );
 
   const findDraftByRequest = db.prepare<[string, string], DraftPublishEffectRow>(
-    'SELECT id, user_id, request_hash, state, issue_number, issue_url, problem_code FROM job_draft_publish_effects WHERE user_id = ? AND request_id = ?',
+    'SELECT id, user_id, request_hash, state, issue_number, issue_url, problem_code, updated_at FROM job_draft_publish_effects WHERE user_id = ? AND request_id = ?',
   );
   const findDraftByTarget = db.prepare<[string, string, string, string], DraftPublishEffectRow>(
-    'SELECT id, user_id, request_hash, state, issue_number, issue_url, problem_code FROM job_draft_publish_effects WHERE connection_id = ? AND job_id = ? AND run_key = ? AND draft_id = ?',
+    'SELECT id, user_id, request_hash, state, issue_number, issue_url, problem_code, updated_at FROM job_draft_publish_effects WHERE connection_id = ? AND job_id = ? AND run_key = ? AND draft_id = ?',
   );
   const insertDraftEffect = db.prepare(
     `INSERT INTO job_draft_publish_effects (
@@ -561,7 +564,7 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
   );
 
   const findLaunchByTarget = db.prepare<[string, string, string], GitHubLaunchEffectRow>(
-    'SELECT id, state, issue_number, issue_url, problem_code FROM job_github_launch_effects WHERE connection_id = ? AND job_id = ? AND run_key = ?',
+    'SELECT id, state, issue_number, issue_url, problem_code, updated_at FROM job_github_launch_effects WHERE connection_id = ? AND job_id = ? AND run_key = ?',
   );
   const insertLaunchEffect = db.prepare(
     `INSERT INTO job_github_launch_effects (
@@ -862,7 +865,9 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
     },
     beginDraftPublish,
     confirmDraftPublish(id, issueNumber, issueUrl) {
-      confirmDraftEffect.run(issueNumber, issueUrl, now(), id);
+      const confirmedAt = now();
+      confirmDraftEffect.run(issueNumber, issueUrl, confirmedAt, id);
+      return confirmedAt;
     },
     failDraftPublish(id, code) {
       failDraftEffect.run(code, now(), id);
@@ -872,7 +877,9 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
     },
     beginGitHubLaunch,
     confirmGitHubLaunch(id, issueNumber, issueUrl) {
-      confirmLaunchEffect.run(issueNumber, issueUrl, now(), id);
+      const confirmedAt = now();
+      confirmLaunchEffect.run(issueNumber, issueUrl, confirmedAt, id);
+      return confirmedAt;
     },
     failGitHubLaunch(id, code) {
       failLaunchEffect.run(code, now(), id);

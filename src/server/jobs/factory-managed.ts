@@ -39,8 +39,8 @@ export interface FactoryManagedJobSession {
   sendAndWait(
     options: { prompt: string },
     timeout?: number,
-  ): Promise<{ data?: { content?: string; usage?: unknown }; usage?: unknown } | undefined>;
-  getUsage?(): Promise<unknown>;
+  ): Promise<{ data?: { content?: string } } | undefined>;
+  rpc?: { usage?: { getMetrics(): Promise<unknown> } };
   disconnect(): Promise<void>;
 }
 
@@ -612,7 +612,6 @@ export function createFactoryManagedJobExecutor(
             }
 
             let rawResponse: RawJobResponse | null = null;
-            let rawUsage: unknown = undefined;
 
             for (let turn = 0; turn < 2; turn += 1) {
               runtimeSignal.throwIfAborted();
@@ -624,7 +623,6 @@ export function createFactoryManagedJobExecutor(
                 runtimeSignal,
               );
               runtimeSignal.throwIfAborted();
-              rawUsage = reply?.data?.usage ?? reply?.usage ?? rawUsage;
               rawResponse = parseRawResponse(reply?.data?.content ?? '');
               if (rawResponse !== null) break;
             }
@@ -633,11 +631,20 @@ export function createFactoryManagedJobExecutor(
               throw new ApiFailure('PROVIDER_ERROR');
             }
 
-            if (rawUsage === undefined && typeof session.getUsage === 'function') {
-              try {
-                rawUsage = await session.getUsage();
-              } catch {
-                rawUsage = undefined;
+            let rawUsage: unknown = undefined;
+            const usageRpc = session.rpc?.usage;
+            if (usageRpc && typeof usageRpc.getMetrics === 'function') {
+              const metricsTimeoutMs = deadlineAt - now();
+              if (metricsTimeoutMs > 0 && !runtimeSignal.aborted) {
+                try {
+                  rawUsage = await deadline(
+                    usageRpc.getMetrics(),
+                    Math.min(5_000, metricsTimeoutMs),
+                    runtimeSignal,
+                  );
+                } catch {
+                  rawUsage = undefined;
+                }
               }
             }
 

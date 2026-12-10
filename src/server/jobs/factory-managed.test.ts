@@ -174,22 +174,27 @@ function makeStandardFetcher(options: {
   return { fetcher, calls };
 }
 
-function makeFakeSdk(replies: Array<{ content: string; usage?: unknown }>, options: {
+function makeFakeSdk(replies: Array<{ content: string }>, options: {
   authenticated?: boolean;
   authType?: string;
+  metrics?: unknown | (() => Promise<unknown>);
 } = {}) {
-  const { authenticated = true, authType = 'token' } = options;
+  const { authenticated = true, authType = 'token', metrics } = options;
   const prompts: string[] = [];
   let sessionConfig: Parameters<FactoryManagedJobClient['createSession']>[0] | undefined;
   let disconnectCalled = 0;
   let receivedToken: string | undefined;
+  const getMetrics = metrics === undefined
+    ? undefined
+    : vi.fn(typeof metrics === 'function' ? (metrics as () => Promise<unknown>) : async () => metrics);
 
   const session: FactoryManagedJobSession = {
     sendAndWait: vi.fn(async ({ prompt }) => {
       prompts.push(prompt);
       const next = replies.shift();
-      return next ? { data: { content: next.content, usage: next.usage } } : { data: { content: '' } };
+      return next ? { data: { content: next.content } } : { data: { content: '' } };
     }),
+    ...(getMetrics ? { rpc: { usage: { getMetrics } } } : {}),
     disconnect: vi.fn(async () => {
       disconnectCalled += 1;
     }),
@@ -215,6 +220,7 @@ function makeFakeSdk(replies: Array<{ content: string; usage?: unknown }>, optio
     createRuntime,
     client,
     session,
+    getMetrics,
     prompts,
     getSessionConfig: () => sessionConfig,
     getDisconnectCount: () => disconnectCalled,
@@ -316,23 +322,25 @@ describe('createFactoryManagedJobExecutor', () => {
         depth: 1,
       }));
 
-      const sdk = makeFakeSdk([
-        {
-          content: '```json\n' + JSON.stringify({
-            summary: 'Found 15 recent CI failures.',
-            reportMarkdown: '# CI Triage\n\nAll failures share the same root cause.',
-            drafts: [
-              {
-                title: 'Fix flaky CI job',
-                summary: 'Nightly CI fails on test step',
-                body: '## Details\n\nInvestigate failure.',
-                labels: ['ci', 'nonexistent-label', 'BUG', 'ci'],
-              },
-            ],
-          }) + '\n```',
-          usage: { aiCreditsStatus: 'complete', totalNanoAiu: 1_500_000_000 },
-        },
-      ]);
+      const sdk = makeFakeSdk(
+        [
+          {
+            content: '```json\n' + JSON.stringify({
+              summary: 'Found 15 recent CI failures.',
+              reportMarkdown: '# CI Triage\n\nAll failures share the same root cause.',
+              drafts: [
+                {
+                  title: 'Fix flaky CI job',
+                  summary: 'Nightly CI fails on test step',
+                  body: '## Details\n\nInvestigate failure.',
+                  labels: ['ci', 'nonexistent-label', 'BUG', 'ci'],
+                },
+              ],
+            }) + '\n```',
+          },
+        ],
+        { metrics: { aiCreditsStatus: 'complete', totalNanoAiu: 1_500_000_000 } },
+      );
 
       const executor = createFactoryManagedJobExecutor({
         resolveRepository: vi.fn(async () => ({
@@ -383,6 +391,7 @@ describe('createFactoryManagedJobExecutor', () => {
       expect(snapshot.documentation.length).toBeGreaterThan(0);
 
       expect(result.outcome).toBe('needs_decision');
+      expect(sdk.getMetrics).toHaveBeenCalledTimes(1);
       expect(result.credits).toBeCloseTo(1.5);
       expect(result.output).toEqual({
         reportMarkdown: '# CI Triage\n\nAll failures share the same root cause.',
@@ -409,13 +418,15 @@ describe('createFactoryManagedJobExecutor', () => {
 
     it('performs 1 repair turn on invalid JSON and succeeds; fails cleanly if repair also fails', async () => {
       const { fetcher } = makeStandardFetcher();
-      const recoveringSdk = makeFakeSdk([
-        { content: 'Sure, here is my analysis without JSON!' },
-        {
-          content: '```json\n{"summary":"Recovered summary","reportMarkdown":"OK","drafts":[]}\n```',
-          usage: { totalPremiumRequestCost: 0.25 },
-        },
-      ]);
+      const recoveringSdk = makeFakeSdk(
+        [
+          { content: 'Sure, here is my analysis without JSON!' },
+          {
+            content: '```json\n{"summary":"Recovered summary","reportMarkdown":"OK","drafts":[]}\n```',
+          },
+        ],
+        { metrics: { totalPremiumRequestCost: 0.25 } },
+      );
 
       const executor = createFactoryManagedJobExecutor({
         resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
@@ -617,10 +628,10 @@ describe('createFactoryManagedJobExecutor', () => {
       await expect(executor.execute(makeJobInput(), controller.signal)).rejects.toThrow();
     });
 
-    it('handles plain code fences, empty/invalid replies, session.getUsage fallback, readDocumentation errors, and timeouts', async () => {
+    it('handles plain code fences, empty/invalid replies, rpc.usage.getMetrics measured/rejected/missing cases, readDocumentation errors, and timeouts', async () => {
       const { fetcher } = makeStandardFetcher();
 
-      // Plain fence + getUsage() fallback + readDocumentation failure + active AbortSignal + sparse REST fields
+      // Plain fence + rpc.usage.getMetrics() returning nanoAiu + readDocumentation failure + active AbortSignal + sparse REST fields
       const sparseFetcher: typeof fetch = vi.fn(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         const pathname = new URL(url).pathname;
@@ -649,20 +660,21 @@ describe('createFactoryManagedJobExecutor', () => {
         throw new Error(`Unexpected ${url}`);
       });
 
-      const getUsage = vi.fn(async () => ({ aiCreditsStatus: 'complete', totalNanoAiu: 250_000_000 }));
-      const plainFenceSdk = makeFakeSdk([
-        { content: '' }, // triggers repair on empty reply
-        {
-          content: '```\n' + JSON.stringify({
-            summary: 'S'.repeat(600),
-            reportMarkdown: 'OK',
-            drafts: [
-              { title: '\u0001\u0002', summary: 'Dropped empty-after-scrub draft', body: 'Body', labels: [] },
-            ],
-          }) + '\n```',
-        },
-      ]);
-      plainFenceSdk.session.getUsage = getUsage;
+      const plainFenceSdk = makeFakeSdk(
+        [
+          { content: '' }, // triggers repair on empty reply
+          {
+            content: '```\n' + JSON.stringify({
+              summary: 'S'.repeat(600),
+              reportMarkdown: 'OK',
+              drafts: [
+                { title: '\u0001\u0002', summary: 'Dropped empty-after-scrub draft', body: 'Body', labels: [] },
+              ],
+            }) + '\n```',
+          },
+        ],
+        { metrics: { aiCreditsStatus: 'complete', totalNanoAiu: 250_000_000 } },
+      );
 
       const exec1 = createFactoryManagedJobExecutor({
         resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
@@ -679,14 +691,16 @@ describe('createFactoryManagedJobExecutor', () => {
       expect(res1.drafts).toEqual([]);
       expect(res1.outcome).toBe('succeeded');
       expect(res1.credits).toBeCloseTo(0.25);
-      expect(getUsage).toHaveBeenCalledTimes(1);
+      expect(plainFenceSdk.getMetrics).toHaveBeenCalledTimes(1);
 
-      // Empty summary or empty draft title/body triggers repair; getUsage error falls back to null credits
-      const badDraftSdk = makeFakeSdk([
-        { content: '```json\n{"summary":"Valid","reportMarkdown":"OK","drafts":[{"title":"   ","summary":"s","body":"b","labels":[]}]}\n```' },
-        { content: '```json\n{"summary":"Fixed","reportMarkdown":"OK","drafts":[{"title":"Real","summary":"s","body":"Body","labels":["","bug"]}]}\n```' },
-      ]);
-      badDraftSdk.session.getUsage = vi.fn(async () => { throw new Error('usage error'); });
+      // Empty draft title triggers repair; rpc.usage.getMetrics() rejection falls back to credits: null
+      const badDraftSdk = makeFakeSdk(
+        [
+          { content: '```json\n{"summary":"Valid","reportMarkdown":"OK","drafts":[{"title":"   ","summary":"s","body":"b","labels":[]}]}\n```' },
+          { content: '```json\n{"summary":"Fixed","reportMarkdown":"OK","drafts":[{"title":"Real","summary":"s","body":"Body","labels":["","bug"]}]}\n```' },
+        ],
+        { metrics: async () => { throw new Error('usage error'); } },
+      );
 
       const exec2 = createFactoryManagedJobExecutor({
         resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
@@ -696,6 +710,7 @@ describe('createFactoryManagedJobExecutor', () => {
         now: () => fixedNow,
       });
       const res2 = await exec2.execute(makeJobInput());
+      expect(badDraftSdk.getMetrics).toHaveBeenCalledTimes(1);
       expect(res2.credits).toBeNull();
       expect(res2.drafts).toHaveLength(1);
       expect(res2.drafts[0]!.labels).toEqual(['bug']);

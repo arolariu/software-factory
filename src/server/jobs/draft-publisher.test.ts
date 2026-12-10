@@ -18,6 +18,10 @@ import {
 import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import {
+  ArtifactRequestIdReuseError,
+  createArtifactEffectStore,
+} from '../repositories/artifact-effects.js';
+import {
   ArtifactStaleHeadError,
   type CommitArtifactsInput,
 } from '../repositories/artifact-github.js';
@@ -697,5 +701,254 @@ describe('createJobDraftPublisher', () => {
     );
     expect(syncedResult.executions[0]!.drafts[1]?.publishedNumber).toBe(301);
     expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays publishDraft after clock advancement with byte-identical YAML and preserved publishedAt against real ArtifactEffectStore', async () => {
+    const db = makeDb();
+    openDbs.push(db);
+    let currentNow = fixedNow;
+    const store = createJobStore(db, () => currentNow);
+    const effects = createArtifactEffectStore(db, () => currentNow);
+    seedJobWithRun(store, [makeDraft('draft-1')]);
+
+    let currentBranch: ArtifactBranchStatus = makeBranch('c1');
+    const capturedBytes: Buffer[] = [];
+    let crashFirstCommit = true;
+
+    const artifacts = {
+      getBranchStatus: vi.fn(() => currentBranch),
+      commitArtifacts: vi.fn(async (req, connId, input: CommitArtifactsInput) => {
+        const file = input.files[0]!;
+        capturedBytes.push(Buffer.from(file.bytes));
+        const contentDigest = createHash('sha256').update(file.bytes).digest('hex');
+        let effect;
+        try {
+          effect = effects.reserve({
+            userId: req.id,
+            connectionId: connId,
+            scopeId: input.scopeId,
+            namespace: input.namespace,
+            operation: 'put_artifact',
+            requestId: input.requestId,
+            branchName: 'software-factory-artifacts-alice',
+            repositoryPath: file.repositoryPath,
+            displayName: file.displayName,
+            mimeType: file.mimeType,
+            sizeBytes: file.bytes.length,
+            contentDigest,
+            host: 'github.com',
+          });
+        } catch (error) {
+          if (error instanceof ArtifactRequestIdReuseError) {
+            throw new ApiFailure('REQUEST_ID_REUSED', undefined, undefined, error.effectId);
+          }
+          throw error;
+        }
+        if (crashFirstCommit) {
+          crashFirstCommit = false;
+          // Simulate remote commit confirmed in artifact_effects before crash prevented local projection update
+          effects.begin(effect.id, 'software-factory-artifacts-alice');
+          effects.confirm(effect.id, {
+            kind: 'path_confirmed',
+            providerRef: 'software-factory-artifacts-alice',
+            path: file.repositoryPath,
+            blobSha: gitBlobSha(file.bytes),
+            commitSha: sha('2'),
+            observedAt: currentNow,
+          });
+          throw new Error('simulated crash before local projection update');
+        }
+        expect(effect.state).toBe('confirmed');
+        currentBranch = makeBranch('c1', { lastFactoryCommitSha: effect.commitSha!, observedHeadSha: effect.commitSha! });
+        return makeCommitSuccess(effect.commitSha!, input);
+      }),
+    };
+
+    const sync: Pick<JobSyncService, 'syncConnection'> = {
+      syncConnection: vi.fn(async () => ({ synced: false, branch: currentBranch })),
+    };
+
+    const createIssue = vi.fn(async () => ({
+      number: 501,
+      url: 'https://github.com/org/repo-one/issues/501',
+    }));
+
+    const publisher = createJobDraftPublisher({
+      artifacts,
+      store,
+      sync,
+      getConnection: (_req, id) => connections.find((c) => c.id === id),
+      createIssue,
+      now: () => currentNow,
+    });
+
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-clock-replay'),
+    ).rejects.toThrow('simulated crash before local projection update');
+    expect(createIssue).toHaveBeenCalledTimes(1);
+
+    // Advance clock by 15 minutes before replaying with the same requestId
+    currentNow += 15 * 60_000;
+
+    const replayed = await publisher.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-1',
+      'req-clock-replay',
+    );
+
+    expect(createIssue).toHaveBeenCalledTimes(1);
+    expect(capturedBytes).toHaveLength(2);
+    expect(capturedBytes[1]!.equals(capturedBytes[0]!)).toBe(true);
+    expect(parseJobRunYaml(capturedBytes[1]!).drafts[0]?.publishedAt).toBe(new Date(fixedNow).toISOString());
+    expect(replayed.executions[0]!.outcome).toBe('succeeded');
+    expect(replayed.executions[0]!.drafts[0]).toMatchObject({
+      status: 'published',
+      publishedAt: new Date(fixedNow).toISOString(),
+      publishedNumber: 501,
+      publishedUrl: 'https://github.com/org/repo-one/issues/501',
+    });
+  });
+
+  it('recovers on replay after a prior failed commitArtifacts without creating a second GitHub issue', async () => {
+    const db = makeDb();
+    openDbs.push(db);
+    let currentNow = fixedNow;
+    const store = createJobStore(db, () => currentNow);
+    const effects = createArtifactEffectStore(db, () => currentNow);
+    seedJobWithRun(store, [makeDraft('draft-1')]);
+
+    let currentBranch: ArtifactBranchStatus = makeBranch('c1');
+    const seenRequestIds: string[] = [];
+    let failFirstCommit = true;
+
+    const artifacts = {
+      getBranchStatus: vi.fn(() => currentBranch),
+      commitArtifacts: vi.fn(async (req, connId, input: CommitArtifactsInput) => {
+        seenRequestIds.push(input.requestId);
+        const file = input.files[0]!;
+        const contentDigest = createHash('sha256').update(file.bytes).digest('hex');
+        const effect = effects.reserve({
+          userId: req.id,
+          connectionId: connId,
+          scopeId: input.scopeId,
+          namespace: input.namespace,
+          operation: 'put_artifact',
+          requestId: input.requestId,
+          branchName: 'software-factory-artifacts-alice',
+          repositoryPath: file.repositoryPath,
+          displayName: file.displayName,
+          mimeType: file.mimeType,
+          sizeBytes: file.bytes.length,
+          contentDigest,
+          host: 'github.com',
+        });
+
+        if (effect.state === 'failed') {
+          throw new ApiFailure('ATTACHMENT_CONFLICT', undefined, undefined, effect.id);
+        }
+
+        if (failFirstCommit) {
+          failFirstCommit = false;
+          effects.begin(effect.id, 'software-factory-artifacts-alice');
+          effects.fail(effect.id, {
+            kind: 'path_absent',
+            providerRef: 'software-factory-artifacts-alice',
+            path: file.repositoryPath,
+            blobSha: null,
+            commitSha: null,
+            observedAt: currentNow,
+          });
+          throw new ApiFailure('ATTACHMENT_CONFLICT', undefined, undefined, effect.id);
+        }
+
+        effects.begin(effect.id, 'software-factory-artifacts-alice');
+        effects.confirm(effect.id, {
+          kind: 'path_confirmed',
+          providerRef: 'software-factory-artifacts-alice',
+          path: file.repositoryPath,
+          blobSha: gitBlobSha(file.bytes),
+          commitSha: sha('3'),
+          observedAt: currentNow,
+        });
+        currentBranch = makeBranch('c1', { lastFactoryCommitSha: sha('3'), observedHeadSha: sha('3') });
+        return makeCommitSuccess(sha('3'), input);
+      }),
+    };
+
+    const sync: Pick<JobSyncService, 'syncConnection'> = {
+      syncConnection: vi.fn(async () => ({ synced: false, branch: currentBranch })),
+    };
+
+    const createIssue = vi.fn(async () => ({
+      number: 502,
+      url: 'https://github.com/org/repo-one/issues/502',
+    }));
+
+    const publisher = createJobDraftPublisher({
+      artifacts,
+      store,
+      sync,
+      getConnection: (_req, id) => connections.find((c) => c.id === id),
+      createIssue,
+      now: () => currentNow,
+    });
+
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-failed-commit'),
+    ).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    expect(createIssue).toHaveBeenCalledTimes(1);
+
+    currentNow += 5 * 60_000;
+
+    const recovered = await publisher.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-1',
+      'req-failed-commit',
+    );
+    expect(createIssue).toHaveBeenCalledTimes(1);
+    expect(seenRequestIds).toEqual([
+      'req-failed-commit',
+      'req-failed-commit',
+      'req-failed-commit-replay-1',
+    ]);
+    expect(recovered.executions[0]!.outcome).toBe('succeeded');
+    expect(recovered.executions[0]!.drafts[0]).toMatchObject({
+      status: 'published',
+      publishedAt: new Date(fixedNow).toISOString(),
+      publishedNumber: 502,
+      publishedUrl: 'https://github.com/org/repo-one/issues/502',
+    });
+
+    // Bounded retries: persistent ATTACHMENT_CONFLICT on replay propagates instead of looping forever
+    const { publisher: stuckPub, store: stuckStore, artifacts: stuckArtifacts } = setup([makeDraft('draft-1')]);
+    const fp = jobDraftPublishFingerprint({
+      connectionId: 'c1',
+      jobId: 'nightly-ci',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+    });
+    const stuckStart = stuckStore.beginDraftPublish({
+      userId: requester.id,
+      connectionId: 'c1',
+      jobId: 'nightly-ci',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+      requestId: 'req-always-conflict',
+      fingerprint: fp,
+    });
+    stuckStore.confirmDraftPublish(stuckStart.id, 503, 'https://github.com/org/repo-one/issues/503');
+    stuckArtifacts.commitArtifacts
+      .mockRejectedValueOnce(new ApiFailure('REQUEST_ID_REUSED'))
+      .mockRejectedValue(new ApiFailure('ATTACHMENT_CONFLICT'));
+    await expect(
+      stuckPub.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-always-conflict'),
+    ).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    expect(stuckArtifacts.commitArtifacts).toHaveBeenCalledTimes(5);
   });
 });

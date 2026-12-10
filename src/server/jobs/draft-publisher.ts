@@ -80,6 +80,7 @@ export interface JobDraftPublisher {
 
 const YAML_MIME_TYPE = 'application/x-yaml';
 const MAX_DISCARD_IDEMPOTENCY_ENTRIES = 512;
+const MAX_REPLAY_CONFLICT_RETRIES = 4;
 const DEFINITE_CREATE_REFUSALS = new Set<ApiFailure['code']>([
   'INVALID_REQUEST',
   'ACCESS_DENIED',
@@ -182,6 +183,7 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
     draftId: string;
     requestId: string;
     commitMessage: string;
+    allowReplayConflictRetry?: boolean;
     transformDraft: (
       run: HydratedJobRun,
       draft: JobRunDraft,
@@ -197,11 +199,15 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
       draftId,
       requestId,
       commitMessage,
+      allowReplayConflictRetry = false,
       transformDraft,
     } = params;
     const path = runFilePath(jobId, runKey);
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    let casAttempt = 0;
+    let replayConflictAttempt = 0;
+
+    while (true) {
       const job = store.getJob(requester.id, connectionId, jobId);
       if (!job) throw new ApiFailure('NOT_FOUND');
       const run = store.getJobRun(connectionId, jobId, runKey);
@@ -209,7 +215,7 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
       const draftIndex = run.drafts.findIndex((item) => item.id === draftId);
       if (draftIndex === -1) throw new ApiFailure('NOT_FOUND');
 
-      const transformed = transformDraft(run, run.drafts[draftIndex]!, attempt);
+      const transformed = transformDraft(run, run.drafts[draftIndex]!, casAttempt);
       if (transformed.alreadyApplied) {
         return toJobDto(job, target);
       }
@@ -221,7 +227,10 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
       const runDoc = toRunYamlDocument(run, updatedDrafts, outcome);
       const bytes = serializeJobRunYaml(runDoc);
       const expectedBaseSha = store.getBranchSync(connectionId)?.syncedHeadSha ?? null;
-      const commitRequestId = attempt === 0 ? requestId : `${requestId}-cas-${attempt}`;
+      const baseRequestId = replayConflictAttempt === 0
+        ? requestId
+        : `${requestId}-replay-${replayConflictAttempt}`;
+      const commitRequestId = casAttempt === 0 ? baseRequestId : `${baseRequestId}-cas-${casAttempt}`;
 
       try {
         const committed = await artifacts.commitArtifacts(requester, connectionId, {
@@ -251,19 +260,27 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
         });
         return toJobDto(store.getJob(requester.id, connectionId, jobId)!, target);
       } catch (error) {
-        if (!(error instanceof ArtifactStaleHeadError)) {
-          throw error;
+        if (error instanceof ArtifactStaleHeadError) {
+          if (casAttempt > 0) {
+            throw new ApiFailure('JOB_CHANGED');
+          }
+          casAttempt += 1;
+          const synced = await sync.syncConnection(requester, connectionId, { force: true });
+          assertBranchWritable(synced.branch);
+          continue;
         }
-        if (attempt > 0) {
-          throw new ApiFailure('JOB_CHANGED');
+        if (
+          allowReplayConflictRetry
+          && error instanceof ApiFailure
+          && (error.code === 'ATTACHMENT_CONFLICT' || error.code === 'REQUEST_ID_REUSED')
+          && replayConflictAttempt < MAX_REPLAY_CONFLICT_RETRIES
+        ) {
+          replayConflictAttempt += 1;
+          continue;
         }
-        const synced = await sync.syncConnection(requester, connectionId, { force: true });
-        assertBranchWritable(synced.branch);
+        throw error;
       }
     }
-
-    /* c8 ignore next */
-    throw new ApiFailure('JOB_CHANGED');
   }
 
   return {
@@ -307,6 +324,8 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
 
       let publishedNumber: number;
       let publishedUrl: string;
+      let confirmedAt: number;
+      const isConfirmedReplay = started.state === 'confirmed';
 
       if (started.state === 'confirmed') {
         if (draft.status === 'published' && draft.publishedNumber === started.issueNumber) {
@@ -314,6 +333,7 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
         }
         publishedNumber = started.issueNumber;
         publishedUrl = started.issueUrl;
+        confirmedAt = started.confirmedAt;
       } else {
         if (draft.status !== 'pending') {
           store.failDraftPublish(started.id, 'JOB_DRAFT_ALREADY_RESOLVED');
@@ -338,10 +358,10 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
           throw error;
         }
 
-        store.confirmDraftPublish(started.id, publishedNumber, publishedUrl);
+        confirmedAt = store.confirmDraftPublish(started.id, publishedNumber, publishedUrl);
       }
 
-      const publishedAt = new Date(now()).toISOString();
+      const publishedAt = new Date(confirmedAt).toISOString();
       return commitRunUpdateWithCasRetry({
         requester,
         connectionId,
@@ -351,6 +371,7 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
         draftId,
         requestId,
         commitMessage: `Publish draft ${draftId} for job ${jobId} run ${runKey}`,
+        allowReplayConflictRetry: isConfirmedReplay,
         transformDraft(_currentRun, currentDraft) {
           if (currentDraft.status === 'published' && currentDraft.publishedNumber === publishedNumber) {
             return { alreadyApplied: true };

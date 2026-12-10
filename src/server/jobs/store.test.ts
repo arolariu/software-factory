@@ -462,7 +462,8 @@ describe('createJobStore', () => {
     }
 
     // Confirm and replay
-    store.confirmDraftPublish(started.id, 77, 'https://github.com/org/repo-one/issues/77');
+    const confirmedAt1 = store.confirmDraftPublish(started.id, 77, 'https://github.com/org/repo-one/issues/77');
+    expect(confirmedAt1).toBe(clock);
     expect(store.beginDraftPublish({
       userId: 'u1',
       connectionId: 'c1',
@@ -476,6 +477,7 @@ describe('createJobStore', () => {
       id: started.id,
       issueNumber: 77,
       issueUrl: 'https://github.com/org/repo-one/issues/77',
+      confirmedAt: confirmedAt1,
     });
 
     // Different requestId after confirmed -> JOB_DRAFT_ALREADY_RESOLVED
@@ -539,7 +541,8 @@ describe('createJobStore', () => {
       requestId: 'req-2-retry',
       fingerprint: fp2,
     })).toEqual({ state: 'uncertain', id: retryStart.id, code: 'PROVIDER_ERROR' });
-    store.confirmDraftPublish(retryStart.id, 78, 'https://github.com/org/repo-one/issues/78');
+    const confirmedAt2 = store.confirmDraftPublish(retryStart.id, 78, 'https://github.com/org/repo-one/issues/78');
+    expect(confirmedAt2).toBe(clock);
     expect(store.beginDraftPublish({
       userId: 'u1',
       connectionId: 'c1',
@@ -553,6 +556,7 @@ describe('createJobStore', () => {
       id: retryStart.id,
       issueNumber: 78,
       issueUrl: 'https://github.com/org/repo-one/issues/78',
+      confirmedAt: confirmedAt2,
     });
 
     // Crash recovery moves in_flight draft publish -> uncertain
@@ -604,7 +608,8 @@ describe('createJobStore', () => {
       runKey: 'sched-20261210T0730Z',
     })).toEqual({ state: 'pending', id: first.id });
 
-    store.confirmGitHubLaunch(first.id, 91, 'https://github.com/org/repo-one/issues/91');
+    const launchConfirmedAt1 = store.confirmGitHubLaunch(first.id, 91, 'https://github.com/org/repo-one/issues/91');
+    expect(launchConfirmedAt1).toBe(2_000);
     expect(store.beginGitHubLaunch({
       userId: 'u1',
       connectionId: 'c1',
@@ -615,6 +620,7 @@ describe('createJobStore', () => {
       id: first.id,
       issueNumber: 91,
       issueUrl: 'https://github.com/org/repo-one/issues/91',
+      confirmedAt: 2_000,
     });
 
     // Second run: failed state
@@ -648,7 +654,8 @@ describe('createJobStore', () => {
       jobId: 'daily-digest',
       runKey: 'sched-20261212T0730Z',
     })).toEqual({ state: 'uncertain', id: third.id, code: 'PROVIDER_ERROR' });
-    store.confirmGitHubLaunch(third.id, 92, 'https://github.com/org/repo-one/issues/92');
+    const launchConfirmedAt3 = store.confirmGitHubLaunch(third.id, 92, 'https://github.com/org/repo-one/issues/92');
+    expect(launchConfirmedAt3).toBe(2_000);
     expect(store.beginGitHubLaunch({
       userId: 'u1',
       connectionId: 'c1',
@@ -659,6 +666,7 @@ describe('createJobStore', () => {
       id: third.id,
       issueNumber: 92,
       issueUrl: 'https://github.com/org/repo-one/issues/92',
+      confirmedAt: 2_000,
     });
 
     // Fourth run: interrupted crash recovery
