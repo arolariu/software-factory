@@ -315,6 +315,7 @@ describe('registerByocRoutes', () => {
       expect(listRes.statusCode).toBe(200);
       expect(listRes.headers['cache-control']).toBe('no-store');
       expect(listRes.json().runners).toHaveLength(1);
+      expect(byoc.list).toHaveBeenCalledWith({ id: 'owner-1' }, 'owner-session');
 
       // POST /api/runners/pairings with {} AND with empty body
       const pairJson = await app.inject({ method: 'POST', url: '/api/runners/pairings', headers: authHeaders, payload: {} });
@@ -414,6 +415,12 @@ describe('registerByocRoutes', () => {
       expect(patchRunner.statusCode).toBe(200);
       expect(patchRunner.headers['cache-control']).toBe('no-store');
       expect(patchRunner.json().name).toBe('Renamed Box');
+      expect(byoc.updateRunner).toHaveBeenCalledWith(
+        { id: 'owner-1' },
+        VALID_UUID_1,
+        { name: 'Renamed Box', isDefault: false },
+        'owner-session',
+      );
 
       // DELETE runner
       const unpairRes = await app.inject({
@@ -557,6 +564,8 @@ describe('BYOC runtime integration & Review Focus #5 isolation', () => {
       VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
     db.prepare("INSERT INTO portal_sessions VALUES (?,'csrf-fixture','owner','identity','github.com',?,?)")
       .run(sha256Hex('owner-session'), binding, Date.now() + 60_000);
+    db.prepare("INSERT INTO portal_sessions VALUES (?,'csrf-second','owner','identity','github.com',?,?)")
+      .run(sha256Hex('second-session'), binding, Date.now() + 60_000);
 
     const children: MockChild[] = [];
     const gatewaySpawn: GatewaySpawnFn = vi.fn(() => {
@@ -702,6 +711,41 @@ describe('BYOC runtime integration & Review Focus #5 isolation', () => {
       });
       expect(runnersAfterStart.statusCode).toBe(200);
       expect(runnersAfterStart.json().runners[0].activeCopilotFlow).toMatchObject({
+        flowId: flowBody.flowId,
+        browserInstructions: { userCode: 'RUNR-9999' },
+      });
+
+      // A second browser session for the same owner sees activeCopilotFlow: null on GET and PATCH.
+      const secondHeaders = {
+        cookie: 'factory_session=second-session',
+        origin: ORIGIN,
+        'x-csrf-token': 'csrf-second',
+      };
+      const runnersSecondSession = await app.inject({
+        method: 'GET',
+        url: '/api/runners',
+        headers: { cookie: secondHeaders.cookie },
+      });
+      expect(runnersSecondSession.statusCode).toBe(200);
+      expect(runnersSecondSession.json().runners[0].activeCopilotFlow).toBeNull();
+
+      const patchSecondSession = await app.inject({
+        method: 'PATCH',
+        url: `/api/runners/${runnerId}`,
+        headers: secondHeaders,
+        payload: { name: 'Workstation Renamed' },
+      });
+      expect(patchSecondSession.statusCode).toBe(200);
+      expect(patchSecondSession.json().activeCopilotFlow).toBeNull();
+
+      const patchOwnerSession = await app.inject({
+        method: 'PATCH',
+        url: `/api/runners/${runnerId}`,
+        headers,
+        payload: { name: 'Workstation' },
+      });
+      expect(patchOwnerSession.statusCode).toBe(200);
+      expect(patchOwnerSession.json().activeCopilotFlow).toMatchObject({
         flowId: flowBody.flowId,
         browserInstructions: { userCode: 'RUNR-9999' },
       });

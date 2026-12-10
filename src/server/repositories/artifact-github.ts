@@ -1376,7 +1376,7 @@ export function createArtifactGitHubService({
 
     async acknowledgeDrift(requester, connectionId) {
       return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
-        await reconcilePriorUnsettled(requester, connection, token);
+        await reconcilePriorUnsettled(requester, connection, token, undefined, 'attachments');
         const record = branches.getForUser(connectionId, requester.id);
         if (!record || record.ownerAlias === null || record.branchName === null) {
           throw new ApiFailure('NOT_FOUND');

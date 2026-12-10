@@ -3171,4 +3171,57 @@ describe('artifact-github', () => {
       commitMessage: 'Next job',
     })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY', existingId: uncJob.id });
   });
+
+  it('acknowledgeDrift succeeds even when an uncertain workers/ effect exists on the connection', async () => {
+    const f = createFixture();
+    const ready = await f.service.ensureBranch(alice, 'conn-1');
+    const c0 = ready.lastFactoryCommitSha!;
+
+    // Insert a stale uncertain workers/ effect on the same connection
+    const workerMeta = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 1, runnerId: 'r1' }), 'utf8');
+    const staleWorker = f.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      operation: 'put_artifact',
+      requestId: 'runner-meta:r1:1',
+      repositoryPath: 'workers/r1/meta-1.json',
+      branchName,
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      sizeBytes: workerMeta.length,
+      contentDigest: sha256(workerMeta),
+      host: 'github.com',
+    });
+    f.effects.begin(staleWorker.id, branchName);
+    f.effects.uncertain(staleWorker.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: f.clock.now,
+    });
+
+    // External commit with valid manifest causes EXTERNAL_COMMITS_DETECTED drift
+    const externalHead = f.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+      'attachments/ext-note.txt': 'external note\n',
+    }, [c0]);
+    f.branches.markDrifted('conn-1', {
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      observedHeadSha: externalHead,
+    });
+
+    // acknowledgeDrift must NOT deadlock on the uncertain workers/ effect
+    const acked = await f.service.acknowledgeDrift(alice, 'conn-1');
+    expect(acked).toMatchObject({
+      state: 'ready',
+      reasonCode: null,
+      lastFactoryCommitSha: externalHead,
+      observedHeadSha: externalHead,
+    });
+    expect(f.effects.get(staleWorker.id)?.state).toBe('uncertain');
+  });
 });

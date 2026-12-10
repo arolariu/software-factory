@@ -16,7 +16,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault, Tokens } from '../identity/credentials.js';
 import { githubDeviceApproval, type createGitHubDeviceFlow } from '../identity/device-flow.js';
-import type { SetupStore } from '../management/setup.js';
+import { sessionHash, type SetupStore } from '../management/setup.js';
 import type { ArtifactBranchStore } from '../repositories/artifact-branch-store.js';
 import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
 import { createRunnerCopilotFlows, type RunnerFlowStart } from './copilot-flows.js';
@@ -89,11 +89,16 @@ export interface ByocModule {
   start(): void;
   stop(): void;
   close(): Promise<void>;
-  list(requester: Requester): RunnersResponseDto;
+  list(requester: Requester, sessionId?: string): RunnersResponseDto;
   createPairing(requester: Requester): PairingCreatedDto;
   getPairing(requester: Requester, pairingId: string): PairingStatusDto;
   cancelPairing(requester: Requester, pairingId: string): void;
-  updateRunner(requester: Requester, runnerId: string, patch: { name?: string; isDefault?: boolean }): RunnerSummaryDto;
+  updateRunner(
+    requester: Requester,
+    runnerId: string,
+    patch: { name?: string; isDefault?: boolean },
+    sessionId?: string,
+  ): RunnerSummaryDto;
   unpairRunner(requester: Requester, runnerId: string): RunnerUnpairedDto;
   updateSettings(requester: Requester, input: UpdateByocSettingsBody): Promise<ByocSettingsDto>;
   startCopilotGrant(requester: Requester, sessionId: string, runnerId: string): Promise<RunnerFlowStart>;
@@ -233,8 +238,12 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     trackBackground(workerArtifacts.publishRunner(requester, runner, gatewayId));
   }
 
-  function toRunnerSummaryDto(runner: RunnerRecord): RunnerSummaryDto {
+  function toRunnerSummaryDto(runner: RunnerRecord, sessionId?: string): RunnerSummaryDto {
     const activeFlow = store.getActiveCopilotFlowForRunner(runner.id);
+    const visibleFlow =
+      activeFlow && (sessionId === undefined || activeFlow.flow.sessionHash === sessionHash(sessionId))
+        ? activeFlow
+        : null;
     const online =
       runnerConnections.has(runner.id) &&
       runner.lastHeartbeatAt !== null &&
@@ -255,13 +264,13 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
       runningSessions: runner.runningSessions,
       parkedSessions: runner.parkedSessions,
       copilotGrantState: runner.copilotGrantState,
-      activeCopilotFlow: activeFlow
+      activeCopilotFlow: visibleFlow
         ? {
-            flowId: activeFlow.flow.id,
-            expiresAt: activeFlow.flow.expiresAt,
+            flowId: visibleFlow.flow.id,
+            expiresAt: visibleFlow.flow.expiresAt,
             browserInstructions: {
               url: githubDeviceApproval,
-              userCode: activeFlow.userCode,
+              userCode: visibleFlow.userCode,
             },
           }
         : null,
@@ -399,12 +408,14 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
           }
           return;
         }
-        const effectivePath = parsed.params.path !== undefined ? parsed.params.path : conn.path;
+        if (parsed.params.path !== undefined) {
+          conn.path = parsed.params.path;
+        }
         const updated = store.recordHeartbeat(conn.runnerId, {
           capacity: parsed.params.capacity,
           runningSessions: parsed.params.runningSessions ?? 0,
           parkedSessions: parsed.params.parkedSessions ?? 0,
-          linkPath: effectivePath,
+          linkPath: conn.path,
         });
         if (!updated) {
           gateway.closeConnection(connId, true);
@@ -588,11 +599,11 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
       }
     },
 
-    list(requester): RunnersResponseDto {
+    list(requester, sessionId): RunnersResponseDto {
       return {
         gateway: gateway.status(),
         settings: toSettingsDto(store.getSettings()),
-        runners: store.listRunners(requester.id).map(toRunnerSummaryDto),
+        runners: store.listRunners(requester.id).map((runner) => toRunnerSummaryDto(runner, sessionId)),
       };
     },
 
@@ -602,15 +613,15 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       }
       const secret = randomBytes(32).toString('base64url');
-      const expiresAt = now() + PAIRING_TTL_MS;
-      const pairing = store.createPairing(requester.id, sha256Hex(secret), expiresAt);
-      pushPolicy();
       const ticket = encodePairingTicket({
         v: 1,
         gateway: addr,
         secret,
         instanceName,
       });
+      const expiresAt = now() + PAIRING_TTL_MS;
+      const pairing = store.createPairing(requester.id, sha256Hex(secret), expiresAt);
+      pushPolicy();
       return {
         pairingId: pairing.id,
         ticket,
@@ -639,7 +650,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
       pushPolicy();
     },
 
-    updateRunner(requester, runnerId, patch): RunnerSummaryDto {
+    updateRunner(requester, runnerId, patch, sessionId): RunnerSummaryDto {
       const before = store.getRunner(requester.id, runnerId);
       if (!before) {
         throw new ApiFailure('NOT_FOUND');
@@ -660,7 +671,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
       if (updated.metadataRevision !== before.metadataRevision) {
         publishRunnerAsync(requester, updated);
       }
-      return toRunnerSummaryDto(updated);
+      return toRunnerSummaryDto(updated, sessionId);
     },
 
     unpairRunner(requester, runnerId): RunnerUnpairedDto {
@@ -719,7 +730,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         gateway.send(activeConnId, jsonRpcNotification('pairing.updated', { state: 'paired' }));
       }
       publishRunnerAsync(requester, runner);
-      return toRunnerSummaryDto(runner);
+      return toRunnerSummaryDto(runner, sessionId);
     },
 
     cancelCopilotGrant(requester, sessionId, runnerId, flowId): void {

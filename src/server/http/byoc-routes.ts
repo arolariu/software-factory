@@ -63,8 +63,8 @@ export function registerByocRoutes(app: FastifyInstance, { origin, byoc, identit
     errorHandler: sendProblem,
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const { requester } = await requireRead(request);
-    return byoc.list(requester);
+    const { requester, sessionId: sid } = await requireRead(request);
+    return byoc.list(requester, sid);
   });
 
   app.post<{ Body: EmptyBody }>('/api/runners/pairings', {
@@ -140,8 +140,8 @@ export function registerByocRoutes(app: FastifyInstance, { origin, byoc, identit
     errorHandler: sendProblem,
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const { requester } = await requireWrite(request);
-    return byoc.updateRunner(requester, request.params.id, request.body);
+    const { requester, sessionId: sid } = await requireWrite(request);
+    return byoc.updateRunner(requester, request.params.id, request.body, sid);
   });
 
   app.delete<{ Params: RunnerIdParam }>('/api/runners/:id', {

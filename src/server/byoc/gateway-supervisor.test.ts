@@ -1146,6 +1146,86 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
     expect(supervisor.ticketAddresses()).toBeNull();
     await supervisor.stop();
   });
+
+  it('catches synchronous throws from loadLaunchConfig/spawn inside backoff retry, handles stdout/stderr errors, and recovers cleanly', async () => {
+    vi.useFakeTimers();
+    const children: MockChild[] = [];
+    const onLog = vi.fn();
+    let configCalls = 0;
+    let spawnCalls = 0;
+
+    const supervisor = makeSupervisor(
+      () => {
+        spawnCalls += 1;
+        if (spawnCalls === 2) {
+          throw `spawn EAGAIN ${SECRET_HEX}`;
+        }
+        const child = createMockChild({ exitOnShutdown: true });
+        children.push(child);
+        return child;
+      },
+      {
+        envBin: process.execPath,
+        backoffBaseMs: 100,
+        loadLaunchConfig: () => {
+          configCalls += 1;
+          if (configCalls === 2) {
+            throw new Error('vault temporarily unavailable');
+          }
+          return defaultLaunchConfig();
+        },
+        onLog,
+      },
+    );
+
+    supervisor.start();
+    expect(children).toHaveLength(1);
+
+    // Crash initial child to trigger backoff retry
+    children[0]?.emitExit(1, null);
+    expect(supervisor.status().state).toBe('unavailable');
+
+    // Backoff #1 (100 ms): loadLaunchConfig throws synchronously -> caught, unavailable + GATEWAY_SPAWN_ERROR, backoff rescheduled
+    await vi.advanceTimersByTimeAsync(100);
+    expect(supervisor.status()).toMatchObject({ state: 'unavailable', reason: 'GATEWAY_SPAWN_ERROR' });
+    expect(children).toHaveLength(1);
+
+    // Backoff #2 (200 ms): spawn throws non-Error synchronously -> caught, unavailable + GATEWAY_SPAWN_ERROR, secret redacted
+    await vi.advanceTimersByTimeAsync(200);
+    expect(supervisor.status()).toMatchObject({ state: 'unavailable', reason: 'GATEWAY_SPAWN_ERROR' });
+    expect(children).toHaveLength(1);
+
+    // Backoff #3 (400 ms): recovers cleanly and reaches ready
+    await vi.advanceTimersByTimeAsync(400);
+    expect(children).toHaveLength(2);
+    expect(supervisor.status().state).toBe('starting');
+
+    const recovered = children[1]!;
+    recovered.stdout.write(
+      `${JSON.stringify({
+        type: 'ready',
+        addr: { id: 'ep-sync-recover', direct: ['127.0.0.1:52000'], relay: null },
+        boundPort: 52000,
+      })}\n`,
+    );
+    expect(supervisor.status().state).toBe('ready');
+
+    // Non-fatal stdout & stderr stream errors are handled and redacted
+    recovered.stdout.emit('error', new Error(`stdout pipe ${SECRET_HEX}`));
+    recovered.stderr.emit('error', new Error(`stderr pipe ${SECRET_HEX}`));
+
+    const allLogs = JSON.stringify(onLog.mock.calls);
+    expect(allLogs).toContain('Gateway spawn error');
+    expect(allLogs).toContain('Gateway stdout error');
+    expect(allLogs).toContain('Gateway stderr error');
+    expect(allLogs).not.toContain(SECRET_HEX);
+
+    // Stream errors emitted after stop() are ignored cleanly
+    const stopPromise = supervisor.stop();
+    recovered.stdout.emit('error', new Error('late stdout error'));
+    recovered.stderr.emit('error', new Error('late stderr error'));
+    await stopPromise;
+  });
 });
 
 describe('createGatewaySupervisor (real factory-gateway binary)', () => {

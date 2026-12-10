@@ -588,19 +588,37 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
       return;
     }
 
-    const config = options.loadLaunchConfig();
-    const policy = options.loadPolicy();
-    const host = config.relayMode === 'none' && !container ? '127.0.0.1' : '0.0.0.0';
-    const hasPinnedPort = pinnedPort !== null;
-    const port = hasPinnedPort ? pinnedPort : forceEphemeralPort ? 0 : (config.port ?? 0);
-    const usedSavedPort = !hasPinnedPort && !forceEphemeralPort && config.port !== null && config.port > 0;
-    const bindAddr = `${host}:${port}`;
+    let config: GatewayLaunchConfig;
+    let policy: GatewayPolicy;
+    let proc: ChildProcessLike;
+    let bindAddr: string;
+    let usedSavedPort: boolean;
+    let secretHex = '';
+    try {
+      config = options.loadLaunchConfig();
+      secretHex = config.secretHex;
+      policy = options.loadPolicy();
+      const host = config.relayMode === 'none' && !container ? '127.0.0.1' : '0.0.0.0';
+      const hasPinnedPort = pinnedPort !== null;
+      const port = hasPinnedPort ? pinnedPort : forceEphemeralPort ? 0 : (config.port ?? 0);
+      usedSavedPort = !hasPinnedPort && !forceEphemeralPort && config.port !== null && config.port > 0;
+      bindAddr = `${host}:${port}`;
 
-    state = 'starting';
-    reason = null;
-    readyAddr = null;
+      state = 'starting';
+      reason = null;
+      readyAddr = null;
 
-    const proc = spawnFn(binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+      proc = spawnFn(binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (error) {
+      state = 'unavailable';
+      reason = 'GATEWAY_SPAWN_ERROR';
+      readyAddr = null;
+      const message = error instanceof Error ? error.message : String(error);
+      log('error', `Gateway spawn error: ${redactSecret(message, secretHex)}`);
+      scheduleBackoff();
+      return;
+    }
+
     let resolveExit!: () => void;
     const exitPromise = new Promise<void>((resolve) => {
       resolveExit = resolve;
@@ -624,6 +642,11 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     });
 
     if (proc.stdout) {
+      proc.stdout.on('error', (err) => {
+        if (activeSession === session && !session.stopping) {
+          log('warn', `Gateway stdout error: ${redactSecret(err.message, session.secretHex)}`);
+        }
+      });
       attachBoundedLineReader(
         proc.stdout,
         MAX_STDOUT_LINE_BYTES,
@@ -637,6 +660,11 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     }
 
     if (proc.stderr) {
+      proc.stderr.on('error', (err) => {
+        if (activeSession === session && !session.stopping) {
+          log('warn', `Gateway stderr error: ${redactSecret(err.message, session.secretHex)}`);
+        }
+      });
       attachBoundedLineReader(
         proc.stderr,
         MAX_STDOUT_LINE_BYTES,

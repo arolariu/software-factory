@@ -135,6 +135,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         artifacts: configured.artifactGitHub,
         ...(options.gatewaySpawn !== undefined ? { spawn: options.gatewaySpawn } : {}),
         fetcher: fetchWhileOpen,
+        onLog: (level, message) => { console[level](`[byoc] ${message}`); },
       });
     })() : undefined;
     const generateSkill = configured ? createSkillGenerator({

@@ -1237,4 +1237,106 @@ describe('createByocModule', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('filters activeCopilotFlow by sessionId in list() and updateRunner(), retains updated heartbeat path, and avoids orphan pairing on ticket encode failure', async () => {
+    h.module.start();
+    const child = h.latestChild();
+    child.emitStdout({
+      type: 'ready',
+      boundPort: 49000,
+      addr: { id: 'gw-sess', direct: ['127.0.0.1:49000'], relay: null },
+    });
+
+    const created = h.module.createPairing(owner);
+    const secret = decodePairingTicket(created.ticket).secret;
+    const runnerKey = 'a'.repeat(64);
+    child.emitStdout({ type: 'conn_opened', connId: 'p-sess', remoteKey: runnerKey, path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'p-sess',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'pair.claim',
+        params: {
+          secret,
+          runnerName: 'Session Runner',
+          platform: 'linux',
+          arch: 'x64',
+          version: '0.1.0',
+          protocolVersions: [1],
+        },
+      }),
+    });
+    const runnerId = (sendCommandsFor(child, 'p-sess')[0]!['result'] as { runnerId: string }).runnerId;
+
+    // Cross-session filtering of activeCopilotFlow
+    const flow = await h.module.startCopilotGrant(owner, 'sess-origin', runnerId);
+    expect(h.module.list(owner, 'sess-origin').runners[0]!.activeCopilotFlow?.flowId).toBe(flow.flowId);
+    expect(h.module.list(owner, 'sess-other').runners[0]!.activeCopilotFlow).toBeNull();
+    expect(h.module.list(owner).runners[0]!.activeCopilotFlow?.flowId).toBe(flow.flowId);
+
+    expect(h.module.updateRunner(owner, runnerId, { name: 'Renamed 1' }, 'sess-other').activeCopilotFlow).toBeNull();
+    expect(h.module.updateRunner(owner, runnerId, { name: 'Renamed 2' }, 'sess-origin').activeCopilotFlow?.flowId).toBe(flow.flowId);
+
+    // Heartbeat with path updates cached conn.path so subsequent heartbeats without path retain it
+    child.emitStdout({ type: 'conn_opened', connId: 'c-path', remoteKey: runnerKey, path: 'direct', authenticated: true });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-path',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'hello',
+        params: { runnerId, version: '0.1.0', platform: 'linux', arch: 'x64', protocolVersions: [1], capacity: 2 },
+      }),
+    });
+    expect(h.module.list(owner).runners[0]!.linkPath).toBe('direct');
+
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-path',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'heartbeat',
+        params: { capacity: 2, path: 'relay' },
+      }),
+    });
+    expect(h.module.list(owner).runners[0]!.linkPath).toBe('relay');
+
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-path',
+      line: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'heartbeat',
+        params: { capacity: 2 },
+      }),
+    });
+    expect(h.module.list(owner).runners[0]!.linkPath).toBe('relay');
+
+    // Ticket encoding failure (e.g. gateway has no direct addresses and no relay) must not create an orphan pairing row or push allowPairing: true
+    const badHarness = createHarness();
+    try {
+      badHarness.module.start();
+      const badChild = badHarness.latestChild();
+      badChild.emitStdout({
+        type: 'ready',
+        boundPort: 49001,
+        addr: { id: 'gw-bad', direct: [], relay: null },
+      });
+      const policiesBefore = badChild.commands.filter((c) => c['type'] === 'policy').length;
+      expect(() => badHarness.module.createPairing(owner)).toThrow();
+      const pairingRows = badHarness.db.prepare('SELECT COUNT(*) AS count FROM runner_pairings').get() as { count: number };
+      expect(pairingRows.count).toBe(0);
+      expect(badChild.commands.filter((c) => c['type'] === 'policy')).toHaveLength(policiesBefore);
+    } finally {
+      await badHarness.module.close();
+      badHarness.vault.close();
+      badHarness.db.close();
+      rmSync(badHarness.dir, { recursive: true, force: true });
+    }
+  });
 });
