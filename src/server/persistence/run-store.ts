@@ -6,7 +6,8 @@ import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type PieceRecord, type PieceState, type Plan,
   type ConflictAttemptRecord, type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord,
   type RoundRecord, type RunRecord, type RunState, type SessionRecord, type SessionRole, type Verdict, type WorkMode,
-  type NewRunCostCheckpoint, type RunCostCheckpoint,
+  type NewRunCostCheckpoint, type RunCostCheckpoint, type WorkspaceRecord, type WorkspaceState,
+  type LocalPassKind, type LocalTurnRecord, type LocalTurnStatus,
 } from '../runs/types.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop';
@@ -28,6 +29,14 @@ export type NewConflictAttempt = Pick<ConflictAttemptRecord, 'runId' | 'trigger'
   | 'expectedBaseSha' | 'expectedHeadSha'>;
 export type ConflictAttemptPatch = Partial<Pick<ConflictAttemptRecord, 'observedModel' | 'state' | 'outcome'
   | 'problemCode' | 'problemNote' | 'expectedBaseSha' | 'expectedHeadSha'>>;
+export type NewWorkspace = {
+  runId: string; branchName: string; workspacePath: string; baseSha?: string | null; headSha?: string | null;
+  pushedSha?: string | null; state: WorkspaceState; retainUntil?: number | null;
+};
+export type WorkspacePatch = Partial<Pick<WorkspaceRecord, 'baseSha' | 'headSha' | 'pushedSha' | 'state' | 'retainUntil'>>;
+export type NewLocalTurn = Pick<LocalTurnRecord, 'sessionRowId' | 'runId' | 'passKind' | 'baseSha'>;
+export type LocalTurnPatch = Partial<Pick<LocalTurnRecord, 'resultSha' | 'status' | 'errorCode' | 'errorNote'
+  | 'startedAt' | 'endedAt' | 'heartbeatAt'>>;
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
 export type RunDefaults = ApiDto<'runDefaults'>;
 
@@ -89,6 +98,15 @@ type ConflictAttemptRow = {
   observed_model: string | null; expected_base_sha: string | null; expected_head_sha: string;
   state: ConflictAttemptRecord['state']; outcome: ConflictAttemptRecord['outcome']; problem_code: string | null;
   problem_note: string | null; created_at: number; updated_at: number;
+};
+type WorkspaceRow = {
+  run_id: string; branch_name: string; workspace_path: string; base_sha: string | null; head_sha: string | null;
+  pushed_sha: string | null; state: WorkspaceState; retain_until: number | null; created_at: number; updated_at: number;
+};
+type LocalTurnRow = {
+  session_row_id: string; run_id: string; pass_kind: LocalPassKind; base_sha: string; result_sha: string | null;
+  status: LocalTurnStatus; error_code: string | null; error_note: string | null;
+  started_at: number | null; ended_at: number | null; heartbeat_at: number | null; created_at: number; updated_at: number;
 };
 type ListQuery = { requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number };
 
@@ -216,6 +234,17 @@ const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
     ? null
     : { aiCredits: row.source_ai_credits, premiumRequests: row.source_premium_requests },
   observationMarker: row.observation_marker, createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toWorkspace = (row: WorkspaceRow): WorkspaceRecord => ({
+  runId: row.run_id, branchName: row.branch_name, workspacePath: row.workspace_path, baseSha: row.base_sha,
+  headSha: row.head_sha, pushedSha: row.pushed_sha, state: row.state, retainUntil: row.retain_until,
+  createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toLocalTurn = (row: LocalTurnRow): LocalTurnRecord => ({
+  sessionRowId: row.session_row_id, runId: row.run_id, passKind: row.pass_kind, baseSha: row.base_sha,
+  resultSha: row.result_sha, status: row.status, errorCode: row.error_code, errorNote: row.error_note,
+  startedAt: row.started_at, endedAt: row.ended_at, heartbeatAt: row.heartbeat_at,
+  createdAt: row.created_at, updatedAt: row.updated_at,
 });
 
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
@@ -392,6 +421,32 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const fillCostCheckpoint = db.prepare(`UPDATE run_cost_checkpoints SET
     ai_credits=coalesce(ai_credits,?),premium_requests=coalesce(premium_requests,?),updated_at=?
     WHERE run_id=? AND stage=? AND run_session_id=? AND source=? AND source_id=? AND observation_marker=?`);
+  const workspaceRow = db.prepare<[string], WorkspaceRow>('SELECT * FROM run_workspaces WHERE run_id=?');
+  const upsertWorkspaceStmt = db.prepare(`INSERT INTO run_workspaces
+    (run_id,branch_name,workspace_path,base_sha,head_sha,pushed_sha,state,retain_until,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(run_id) DO UPDATE SET
+      branch_name=excluded.branch_name,workspace_path=excluded.workspace_path,
+      base_sha=excluded.base_sha,head_sha=excluded.head_sha,pushed_sha=excluded.pushed_sha,
+      state=excluded.state,retain_until=excluded.retain_until,updated_at=excluded.updated_at`);
+  const writeWorkspace = db.prepare(`UPDATE run_workspaces SET
+    base_sha=?,head_sha=?,pushed_sha=?,state=?,retain_until=?,updated_at=? WHERE run_id=?`);
+  const expiredWorkspaceRows = db.prepare<[number], WorkspaceRow>(
+    "SELECT * FROM run_workspaces WHERE state='retained' AND retain_until IS NOT NULL AND retain_until<=? ORDER BY retain_until ASC,created_at ASC,run_id ASC",
+  );
+  const insertLocalTurn = db.prepare<unknown[], LocalTurnRow>(`INSERT INTO run_local_turns
+    (session_row_id,run_id,pass_kind,base_sha,status,created_at,updated_at)
+    VALUES (?,?,?,?,'queued',?,?) RETURNING *`);
+  const localTurnRow = db.prepare<[string], LocalTurnRow>('SELECT * FROM run_local_turns WHERE session_row_id=?');
+  const activeLocalTurnRows = db.prepare<[], LocalTurnRow>(
+    "SELECT * FROM run_local_turns WHERE status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
+  );
+  const activeLocalTurnRowsByRun = db.prepare<[string], LocalTurnRow>(
+    "SELECT * FROM run_local_turns WHERE run_id=? AND status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
+  );
+  const writeLocalTurn = db.prepare(`UPDATE run_local_turns SET
+    result_sha=?,status=?,error_code=?,error_note=?,started_at=?,ended_at=?,heartbeat_at=?,updated_at=?
+    WHERE session_row_id=?`);
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -501,6 +556,34 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const next = { ...toConflictAttempt(row), ...patch };
     writeConflictAttempt.run(next.observedModel, next.expectedBaseSha, next.expectedHeadSha, next.state, next.outcome,
       next.problemCode, next.problemNote, now(), runId, attempt);
+  });
+  const upsertWorkspace = db.transaction((input: NewWorkspace): WorkspaceRecord => {
+    const at = now();
+    const existing = workspaceRow.get(input.runId);
+    const baseSha = input.baseSha !== undefined ? input.baseSha : (existing?.base_sha ?? null);
+    const headSha = input.headSha !== undefined ? input.headSha : (existing?.head_sha ?? null);
+    const pushedSha = input.pushedSha !== undefined ? input.pushedSha : (existing?.pushed_sha ?? null);
+    const retainUntil = input.retainUntil !== undefined ? input.retainUntil : (existing?.retain_until ?? null);
+    upsertWorkspaceStmt.run(
+      input.runId, input.branchName, input.workspacePath, baseSha, headSha, pushedSha,
+      input.state, retainUntil, at, at,
+    );
+    return toWorkspace(workspaceRow.get(input.runId) as WorkspaceRow);
+  });
+  const updateWorkspace = db.transaction((runId: string, patch: WorkspacePatch): void => {
+    const row = workspaceRow.get(runId);
+    if (!row) return;
+    const next = { ...toWorkspace(row), ...patch };
+    writeWorkspace.run(next.baseSha, next.headSha, next.pushedSha, next.state, next.retainUntil, now(), runId);
+  });
+  const updateLocalTurn = db.transaction((sessionRowId: string, patch: LocalTurnPatch): void => {
+    const row = localTurnRow.get(sessionRowId);
+    if (!row) return;
+    const next = { ...toLocalTurn(row), ...patch };
+    writeLocalTurn.run(
+      next.resultSha, next.status, next.errorCode, next.errorNote,
+      next.startedAt, next.endedAt, next.heartbeatAt, now(), sessionRowId,
+    );
   });
 
   return {
@@ -726,6 +809,27 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     closedPrs(runId: string): Map<string, ClosedPr[]> {
       return new Map(closedPrRows.all(runId).map((row) => [row.piece_id, JSON.parse(row.closed_prs) as ClosedPr[]]));
     },
+    workspace(runId: string): WorkspaceRecord | undefined {
+      const row = workspaceRow.get(runId);
+      return row && toWorkspace(row);
+    },
+    upsertWorkspace: upsertWorkspace.immediate,
+    updateWorkspace: updateWorkspace.immediate,
+    expiredWorkspaces(at: number): WorkspaceRecord[] {
+      return expiredWorkspaceRows.all(at).map(toWorkspace);
+    },
+    addLocalTurn(input: NewLocalTurn): LocalTurnRecord {
+      const at = now();
+      return toLocalTurn(insertLocalTurn.get(input.sessionRowId, input.runId, input.passKind, input.baseSha, at, at) as LocalTurnRow);
+    },
+    localTurn(sessionRowId: string): LocalTurnRecord | undefined {
+      const row = localTurnRow.get(sessionRowId);
+      return row && toLocalTurn(row);
+    },
+    activeLocalTurns(runId?: string): LocalTurnRecord[] {
+      return (runId === undefined ? activeLocalTurnRows.all() : activeLocalTurnRowsByRun.all(runId)).map(toLocalTurn);
+    },
+    updateLocalTurn: updateLocalTurn.immediate,
   };
 }
 export type RunStore = ReturnType<typeof createRunStore>;

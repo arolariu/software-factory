@@ -18,9 +18,43 @@ export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
   'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'request_copilot_review',
-  'mark_ready', 'merge_pull'] as const;
+  'mark_ready', 'merge_pull', 'push_branch', 'create_pull', 'update_pull_body'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
+export const workspaceStates = ['provisioning', 'ready', 'busy', 'retained', 'cleaned'] as const;
+export type WorkspaceState = (typeof workspaceStates)[number];
+export interface WorkspaceRecord {
+  runId: string;
+  branchName: string;
+  workspacePath: string;
+  baseSha: string | null;
+  headSha: string | null;
+  pushedSha: string | null;
+  state: WorkspaceState;
+  retainUntil: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+export const localPassKinds = ['planner_initial', 'planner_revise', 'planner_fix', 'planner_replan',
+  'implement_piece', 'review_piece', 'fix_piece', 'resolve_conflicts', 'fix_visual_evidence'] as const;
+export type LocalPassKind = (typeof localPassKinds)[number];
+export const localTurnStatuses = ['queued', 'running', 'completed', 'failed', 'aborted', 'timed_out'] as const;
+export type LocalTurnStatus = (typeof localTurnStatuses)[number];
+export interface LocalTurnRecord {
+  sessionRowId: string;
+  runId: string;
+  passKind: LocalPassKind;
+  baseSha: string;
+  resultSha: string | null;
+  status: LocalTurnStatus;
+  errorCode: string | null;
+  errorNote: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  heartbeatAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
 export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
 export type ChecksState = 'awaiting_approval' | 'none' | 'pending' | 'passed' | 'failed';
 export type ActivityKind = 'state' | 'effect' | 'turn_started' | 'turn_ended' | 'tool' | 'note';

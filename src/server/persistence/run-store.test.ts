@@ -920,3 +920,137 @@ it('lists only needs_attention runs held on PLAN_INCOMPATIBLE', () => {
 
   expect(store.incompatiblePlanRuns().map(({ id }) => id)).toEqual([held]);
 });
+
+it('persists run workspaces, supports upsert/update, and finds expired retained workspaces', () => {
+  const { store, clock } = fixture();
+  const sha1 = 'a'.repeat(40);
+  const sha2 = 'b'.repeat(40);
+  const sha3 = 'c'.repeat(40);
+  const run1 = store.createRun(newRun(61));
+  const run2 = store.createRun(newRun(62));
+  const run3 = store.createRun(newRun(63));
+  const run4 = store.createRun(newRun(64));
+
+  expect(store.workspace(run1)).toBeUndefined();
+  store.updateWorkspace('missing-run', { state: 'ready' });
+
+  const created = store.upsertWorkspace({
+    runId: run1, branchName: 'factory/run-61', workspacePath: 'workspaces/run-61', state: 'provisioning',
+  });
+  expect(created).toEqual({
+    runId: run1, branchName: 'factory/run-61', workspacePath: 'workspaces/run-61',
+    baseSha: null, headSha: null, pushedSha: null, state: 'provisioning', retainUntil: null,
+    createdAt: 1_000, updatedAt: 1_000,
+  });
+
+  clock.now = 2_000;
+  const upserted = store.upsertWorkspace({
+    runId: run1, branchName: 'factory/run-61', workspacePath: 'workspaces/run-61',
+    baseSha: sha1, headSha: sha1, state: 'ready',
+  });
+  expect(upserted).toEqual({
+    runId: run1, branchName: 'factory/run-61', workspacePath: 'workspaces/run-61',
+    baseSha: sha1, headSha: sha1, pushedSha: null, state: 'ready', retainUntil: null,
+    createdAt: 1_000, updatedAt: 2_000,
+  });
+
+  // Upsert omitting optional fields preserves previously persisted SHAs; explicit null clears
+  clock.now = 2_500;
+  expect(store.upsertWorkspace({
+    runId: run1, branchName: 'factory/run-61', workspacePath: 'workspaces/run-61', state: 'busy',
+  })).toMatchObject({ baseSha: sha1, headSha: sha1, state: 'busy', createdAt: 1_000, updatedAt: 2_500 });
+
+  clock.now = 3_000;
+  store.updateWorkspace(run1, { headSha: sha2, pushedSha: sha2, state: 'retained', retainUntil: 5_000 });
+  expect(store.workspace(run1)).toEqual({
+    runId: run1, branchName: 'factory/run-61', workspacePath: 'workspaces/run-61',
+    baseSha: sha1, headSha: sha2, pushedSha: sha2, state: 'retained', retainUntil: 5_000,
+    createdAt: 1_000, updatedAt: 3_000,
+  });
+
+  // Seed additional workspaces to verify expiredWorkspaces filtering
+  store.upsertWorkspace({
+    runId: run2, branchName: 'factory/run-62', workspacePath: 'workspaces/run-62',
+    baseSha: sha1, headSha: sha3, state: 'retained', retainUntil: 4_000,
+  });
+  store.upsertWorkspace({
+    runId: run3, branchName: 'factory/run-63', workspacePath: 'workspaces/run-63',
+    state: 'retained', retainUntil: null,
+  });
+  store.upsertWorkspace({
+    runId: run4, branchName: 'factory/run-64', workspacePath: 'workspaces/run-64',
+    state: 'ready', retainUntil: 3_500,
+  });
+
+  expect(store.expiredWorkspaces(3_999)).toEqual([]);
+  expect(store.expiredWorkspaces(4_000).map((w) => w.runId)).toEqual([run2]);
+  expect(store.expiredWorkspaces(5_000).map((w) => w.runId)).toEqual([run2, run1]);
+
+  clock.now = 6_000;
+  store.upsertWorkspace({
+    runId: run1, branchName: 'factory/run-61', workspacePath: 'workspaces/run-61',
+    state: 'cleaned', retainUntil: null,
+  });
+  expect(store.workspace(run1)).toMatchObject({ state: 'cleaned', retainUntil: null, updatedAt: 6_000 });
+  expect(store.expiredWorkspaces(10_000).map((w) => w.runId)).toEqual([run2]);
+});
+
+it('persists local turns, returns active turns in FIFO order, and cascades deletes with runs', () => {
+  const { db, store, clock } = fixture();
+  const sha1 = '1'.repeat(40);
+  const sha2 = '2'.repeat(40);
+  const run1 = store.createRun(newRun(71));
+  const run2 = store.createRun(newRun(72));
+  store.createPieces(run1, plan);
+  store.createPieces(run2, plan);
+
+  const s1 = store.addSession({ ...implementer(run1, 'p1', 'local-1'), pieceId: null, role: 'planner' });
+  const s2 = store.addSession(implementer(run1, 'p1', 'local-2'));
+  const s3 = store.addSession(implementer(run2, 'p1', 'local-3'));
+  const s4 = store.addSession(implementer(run1, 'p2', 'local-4'));
+
+  expect(store.localTurn('missing-session')).toBeUndefined();
+  store.updateLocalTurn('missing-session', { status: 'running' });
+
+  const t1 = store.addLocalTurn({ sessionRowId: s1.id, runId: run1, passKind: 'planner_initial', baseSha: sha1 });
+  expect(t1).toEqual({
+    sessionRowId: s1.id, runId: run1, passKind: 'planner_initial', baseSha: sha1,
+    resultSha: null, status: 'queued', errorCode: null, errorNote: null,
+    startedAt: null, endedAt: null, heartbeatAt: null, createdAt: 1_000, updatedAt: 1_000,
+  });
+  // Same created_at exercises rowid ASC tie-breaking
+  const t2 = store.addLocalTurn({ sessionRowId: s2.id, runId: run1, passKind: 'implement_piece', baseSha: sha1 });
+  clock.now = 2_000;
+  const t3 = store.addLocalTurn({ sessionRowId: s3.id, runId: run2, passKind: 'implement_piece', baseSha: sha1 });
+  clock.now = 3_000;
+  const t4 = store.addLocalTurn({ sessionRowId: s4.id, runId: run1, passKind: 'review_piece', baseSha: sha1 });
+
+  clock.now = 4_000;
+  store.updateLocalTurn(s1.id, { status: 'running', startedAt: 3_500, heartbeatAt: 4_000 });
+  expect(store.localTurn(s1.id)).toEqual({
+    ...t1, status: 'running', startedAt: 3_500, heartbeatAt: 4_000, updatedAt: 4_000,
+  });
+
+  expect(store.activeLocalTurns().map((t) => t.sessionRowId)).toEqual([t1.sessionRowId, t2.sessionRowId, t3.sessionRowId, t4.sessionRowId]);
+  expect(store.activeLocalTurns(run1).map((t) => t.sessionRowId)).toEqual([t1.sessionRowId, t2.sessionRowId, t4.sessionRowId]);
+  expect(store.activeLocalTurns(run2).map((t) => t.sessionRowId)).toEqual([t3.sessionRowId]);
+
+  clock.now = 5_000;
+  store.updateLocalTurn(s1.id, { status: 'completed', resultSha: sha2, endedAt: 5_000 });
+  store.updateLocalTurn(s2.id, { status: 'failed', errorCode: 'SDK_ERROR', errorNote: 'Turn failed', endedAt: 5_000 });
+  store.updateLocalTurn(s4.id, { status: 'timed_out', errorCode: 'TURN_TIMEOUT', endedAt: 5_000 });
+
+  expect(store.localTurn(s1.id)).toMatchObject({ status: 'completed', resultSha: sha2, endedAt: 5_000, updatedAt: 5_000 });
+  expect(store.localTurn(s2.id)).toMatchObject({ status: 'failed', errorCode: 'SDK_ERROR', errorNote: 'Turn failed', endedAt: 5_000 });
+  expect(store.activeLocalTurns(run1)).toEqual([]);
+  expect(store.activeLocalTurns().map((t) => t.sessionRowId)).toEqual([t3.sessionRowId]);
+
+  // Deleting a run cascades to both run_workspaces and run_local_turns
+  store.upsertWorkspace({ runId: run1, branchName: 'factory/run-71', workspacePath: 'workspaces/run-71', state: 'ready' });
+  db.prepare('DELETE FROM runs WHERE id=?').run(run1);
+  expect(store.workspace(run1)).toBeUndefined();
+  expect(store.localTurn(s1.id)).toBeUndefined();
+  expect(store.localTurn(s2.id)).toBeUndefined();
+  expect(store.localTurn(s4.id)).toBeUndefined();
+  expect(store.localTurn(s3.id)?.sessionRowId).toBe(t3.sessionRowId);
+});

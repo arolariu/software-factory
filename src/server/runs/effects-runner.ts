@@ -58,6 +58,8 @@ const doneLabels: Record<EffectKind, string> = {
   assign_copilot: 'Assigned Copilot', unassign_copilot: 'Unassigned Copilot', approve_workflow_run: 'Approved a workflow run',
   request_copilot_review: 'Scheduled a Copilot code review',
   mark_ready: 'Marked the pull request ready for review', merge_pull: 'Merged the pull request',
+  push_branch: 'Pushed the run branch', create_pull: 'Opened the pull request',
+  update_pull_body: 'Updated the pull request description',
 };
 const actions: Record<EffectKind, string> = {
   create_session: 'create session', resume_session: 'resume session', create_issue: 'create issue',
@@ -65,6 +67,8 @@ const actions: Record<EffectKind, string> = {
   assign_copilot: 'assign Copilot', unassign_copilot: 'unassign Copilot', approve_workflow_run: 'approve workflow run',
   request_copilot_review: 'request a Copilot code review',
   mark_ready: 'mark the pull request ready for review', merge_pull: 'merge the pull request',
+  push_branch: 'push the run branch', create_pull: 'open the pull request',
+  update_pull_body: 'update the pull request description',
 };
 
 // An effect on the whole run has no piece of its own, but its subject may still name the piece it concerns.
@@ -155,6 +159,10 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       return (await github.pull(Number(first)))?.draft === false ? 'ready' : null;
     case 'merge_pull':
       return (await github.pull(Number(first)))?.merged === true ? 'merged' : null;
+    case 'push_branch':
+    case 'create_pull':
+    case 'update_pull_body':
+      throw new ApiFailure('PROVIDER_ERROR');
   }
 }
 
