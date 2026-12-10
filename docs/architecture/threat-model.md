@@ -68,10 +68,13 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   write-only `403` (missing permission or branch ruleset refusal) or `409`
   (0-commit empty repository) degrades only `artifact_branches` to
   `unavailable` and never breaks read connections.
-- Writes use compare-and-swap Git Data API commits (`parents:
-  [last_factory_commit_sha]`, `PATCH /git/refs` with `force: false`). Any
-  external commit causes an atomic `422` refusal and transitions the branch to
-  `drifted` (`EXTERNAL_COMMITS_DETECTED`); unexpected pre-existing content
+- Writes use Git Data API commits (`POST /git/blobs`, `POST /git/trees`,
+  `POST /git/commits` with `parents: [last_factory_commit_sha]`) paired with
+  an atomic GraphQL `updateRefs` expected-head compare-and-swap
+  (`beforeOid: last_factory_commit_sha`, `afterOid: commitSha`,
+  `force: false`). Any external forward commit, force-push, or rewind to an
+  ancestor fails the expected-head check atomically and transitions the branch
+  to `drifted` (`EXTERNAL_COMMITS_DETECTED`); unexpected pre-existing content
   marks `FOREIGN_BRANCH_CONTENT`; deletion marks `BRANCH_DELETED`. All factory
   writes pause while `drifted` until the owner explicitly acknowledges drift,
   cleans up a foreign branch or re-initializes it. The factory never

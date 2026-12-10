@@ -146,7 +146,7 @@ test('publishes the composer through real factory routes and a mocked private Gi
           return Response.json({ id: 42, login: 'me' });
         }
         if (url.pathname === '/repos/me/disposable' && method === 'GET') {
-          return Response.json({ id: 91, private: true, name: 'disposable', default_branch: 'main', owner: { id: 42, login: 'me' }, permissions: { push: true } });
+          return Response.json({ id: 91, node_id: 'R_kgDO91', private: true, name: 'disposable', default_branch: 'main', owner: { id: 42, login: 'me' }, permissions: { push: true } });
         }
         if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
           return Response.json({ object: { sha: headSha } });
@@ -163,6 +163,13 @@ test('publishes the composer through real factory routes and a mocked private Gi
         if (url.pathname === '/repos/me/disposable/git/commits' && method === 'POST') {
           pendingCommit = commits[files.size]!;
           return Response.json({ sha: pendingCommit }, { status: 201 });
+        }
+        if (url.pathname === '/graphql' && method === 'POST') {
+          const body = JSON.parse(String(init?.body)) as { variables: { beforeOid: string; afterOid: string } };
+          expect(body.variables.beforeOid).toBe(headSha);
+          headSha = body.variables.afterOid;
+          if (pendingPath && pendingCommit) files.set(pendingPath, pendingCommit);
+          return Response.json({ data: { updateRefs: { clientMutationId: null } } });
         }
         if (url.pathname.endsWith('/git/refs/heads/software-factory-artifacts-me') && method === 'PATCH') {
           const body = JSON.parse(String(init?.body)) as { sha: string; force: boolean };

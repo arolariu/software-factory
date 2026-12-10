@@ -1029,7 +1029,7 @@ it('uploads, previews and publishes a receipt through the private repository bou
       const method = init?.method ?? 'GET';
       expect(new Headers(init?.headers).has('authorization')).toBe(true);
       if (request.pathname === '/repos/me/disposable' && method === 'GET') {
-        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+        return Response.json({ id: 91, node_id: 'R_kgDO91', private: true, default_branch: 'main', permissions: { push: true } });
       }
       if (request.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
         return Response.json({ object: { sha: headSha } });
@@ -1048,6 +1048,16 @@ it('uploads, previews and publishes a receipt through the private repository bou
         const body = JSON.parse(String(init?.body)) as { parents: string[] };
         expect(body.parents).toEqual([baseCommit]);
         return Response.json({ sha: commit }, { status: 201 });
+      }
+      if (request.pathname === '/graphql' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { variables: { refName: string; beforeOid: string; afterOid: string } };
+        expect(body.variables).toMatchObject({
+          refName: 'refs/heads/software-factory-artifacts-alice',
+          beforeOid: baseCommit,
+          afterOid: commit,
+        });
+        headSha = commit;
+        return Response.json({ data: { updateRefs: { clientMutationId: null } } });
       }
       if (request.pathname.endsWith('/git/refs/heads/software-factory-artifacts-alice') && method === 'PATCH') {
         const body = JSON.parse(String(init?.body)) as { sha: string; force: boolean };
@@ -1770,7 +1780,7 @@ it('keeps read-only and empty repos connected on eager artifact init and returns
       const url = new URL(String(href));
       const method = init?.method ?? 'GET';
       if (url.pathname === '/repos/me/disposable' && method === 'GET') {
-        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+        return Response.json({ id: 91, node_id: 'R_kgDO91', private: true, default_branch: 'main', permissions: { push: true } });
       }
       if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
         return new Response('', { status: 404 });
@@ -1806,7 +1816,7 @@ it('keeps read-only and empty repos connected on eager artifact init and returns
       const url = new URL(String(href));
       const method = init?.method ?? 'GET';
       if (url.pathname === '/repos/me/disposable' && method === 'GET') {
-        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+        return Response.json({ id: 91, node_id: 'R_kgDO91', private: true, default_branch: 'main', permissions: { push: true } });
       }
       if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
         return new Response('', { status: 404 });

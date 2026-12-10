@@ -23,8 +23,11 @@ import { validateAttachmentImage } from './attachment-image-validation.js';
 import type { RepositoryAccess } from './provider.js';
 
 export interface ArtifactAttachmentServiceOptions {
-  artifacts: Pick<ArtifactGitHubService, 'putArtifact' | 'readArtifactBlob' | 'recheckEffect' | 'abandonEffect'>;
-  effects: Pick<ArtifactEffectStore, 'get' | 'findByKey' | 'abandonAttachmentBatch'>;
+  artifacts: Pick<
+    ArtifactGitHubService,
+    'putArtifact' | 'readArtifactBlob' | 'recheckEffect' | 'abandonEffect' | 'abandonAttachmentBatch'
+  >;
+  effects: Pick<ArtifactEffectStore, 'get' | 'findByKey'>;
 }
 
 export interface ArtifactAttachmentService {
@@ -233,7 +236,7 @@ export function createArtifactAttachmentService({
   }
 
   async function abandonBatch(requester: Requester, connectionId: string, batchId: string): Promise<void> {
-    effects.abandonAttachmentBatch(requester.id, connectionId, batchId);
+    await artifacts.abandonAttachmentBatch(requester, connectionId, batchId);
   }
 
   return { upload, recheck, cancel, preview, abandonBatch };

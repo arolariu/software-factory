@@ -66,6 +66,7 @@ export interface ArtifactGitHubService {
   recheckEffect(requester: Requester, connectionId: string, effectId: string):
     Promise<{ effect: ArtifactEffect; connection: RepositoryAccess }>;
   abandonEffect(requester: Requester, connectionId: string, effectId: string): Promise<void>;
+  abandonAttachmentBatch(requester: Requester, connectionId: string, batchId: string): Promise<void>;
 }
 
 const MANIFEST_MAX_BYTES = 64 * 1024;
@@ -344,7 +345,11 @@ export function createArtifactGitHubService({
       })).data;
     }
 
-    async function verifyRepository(): Promise<{ pushAllowed: boolean | undefined; defaultBranch: string | null }> {
+    async function verifyRepository(): Promise<{
+      pushAllowed: boolean | undefined;
+      defaultBranch: string | null;
+      nodeId: string | null;
+    }> {
       const repo = object(await request(''));
       if (String(repo['id']) !== connection.repositoryId) throw new ApiFailure('NOT_FOUND');
       const permissions = repo['permissions'];
@@ -354,7 +359,10 @@ export function createArtifactGitHubService({
       const defaultBranch = typeof repo['default_branch'] === 'string' && repo['default_branch'].trim()
         ? repo['default_branch'].trim()
         : null;
-      return { pushAllowed: typeof push === 'boolean' ? push : undefined, defaultBranch };
+      const nodeId = typeof repo['node_id'] === 'string' && repo['node_id'].trim()
+        ? repo['node_id'].trim()
+        : null;
+      return { pushAllowed: typeof push === 'boolean' ? push : undefined, defaultBranch, nodeId };
     }
 
     async function ref(
@@ -437,7 +445,79 @@ export function createArtifactGitHubService({
       }
     }
 
-    return { request, requestWithMeta, verifyRepository, ref, pathBlob, commit, commitParents, tree, hasCommonAncestor };
+    async function updateRefCas(
+      repositoryNodeId: string,
+      branch: string,
+      beforeOid: string,
+      afterOid: string,
+    ): Promise<void> {
+      const query = `mutation UpdateArtifactRef($repositoryId: ID!, $refName: String!, $beforeOid: GitObjectID!, $afterOid: GitObjectID!) {
+        updateRefs(input: {
+          repositoryId: $repositoryId,
+          refUpdates: [{ name: $refName, beforeOid: $beforeOid, afterOid: $afterOid, force: false }]
+        }) {
+          clientMutationId
+        }
+      }`;
+      let response;
+      try {
+        response = await rest.request<unknown>('POST', '/graphql', {
+          body: {
+            query,
+            variables: {
+              repositoryId: repositoryNodeId,
+              refName: `refs/heads/${branch}`,
+              beforeOid,
+              afterOid,
+            },
+          },
+          acceptedStatuses: [400, 401, 403, 404, 409, 422],
+        });
+      } catch (error) {
+        if (guardFailure) {
+          const failure = guardFailure;
+          guardFailure = undefined;
+          throw failure;
+        }
+        throw error;
+      }
+      if (response.status < 200 || response.status >= 300) {
+        throw new ProviderFailure(response.status, response.data);
+      }
+      const payload = object(response.data);
+      const errors = payload['errors'];
+      if (Array.isArray(errors) && errors.length > 0) {
+        const entries = errors.map((entry) => object(entry));
+        const messages = entries
+          .map((entry) => typeof entry['message'] === 'string' ? entry['message'] : '')
+          .filter(Boolean)
+          .join('; ');
+        if (entries.some((entry) => entry['type'] === 'RATE_LIMITED' || /secondary rate limit/i.test(String(entry['message'] ?? '')))) {
+          throw new ApiFailure('RATE_LIMITED', response.retryAfter);
+        }
+        if (entries.some((entry) => entry['type'] === 'FORBIDDEN' || /resource not accessible|permission/i.test(String(entry['message'] ?? '')))) {
+          throw new ProviderFailure(403, { message: messages });
+        }
+        if (entries.some((entry) => entry['type'] === 'NOT_FOUND' || /does not exist|not found/i.test(String(entry['message'] ?? '')))) {
+          throw new ProviderFailure(404, { message: messages });
+        }
+        if (
+          entries.some((entry) =>
+            entry['type'] === 'UNPROCESSABLE'
+            || /beforeoid|not a fast forward|cannot be updated|ruleset|rule|protected|expected|mismatch|conflict/i.test(String(entry['message'] ?? '')))
+        ) {
+          throw new ProviderFailure(422, { message: messages });
+        }
+        throw new Error('GitHub GraphQL updateRefs failed');
+      }
+      if (object(payload['data'])['updateRefs'] === undefined) {
+        throw new Error('Invalid GitHub GraphQL updateRefs response');
+      }
+    }
+
+    return {
+      request, requestWithMeta, verifyRepository, ref, pathBlob, commit, commitParents, tree, hasCommonAncestor, updateRefCas,
+    };
   }
 
   type ApiClient = ReturnType<typeof client>;
@@ -857,6 +937,7 @@ export function createArtifactGitHubService({
     branches.markProvisioning(connection.id);
 
     let verifying = false;
+    let refDispatched = false;
     try {
       const { blobSha, commitSha } = await createGitCommit(api, {
         bytes: manifestBytes,
@@ -866,6 +947,7 @@ export function createArtifactGitHubService({
         baseCommitSha: null,
       });
 
+      refDispatched = true;
       await api.request('/git/refs', 'POST', {
         ref: `refs/heads/${branchName}`,
         sha: commitSha,
@@ -959,6 +1041,10 @@ export function createArtifactGitHubService({
           // Fall through to uncertain recovery state.
         }
       }
+      if (!refDispatched) {
+        effects.fail(initEffect.id, evidence(ARTIFACT_MANIFEST_PATH, branchName, 'path_absent'));
+        return toStatus(branches.markNeedsRecovery(connection.id, 'PROVISIONING_UNCERTAIN')!);
+      }
       effects.uncertain(initEffect.id, evidence(null, branchName, 'provider_unavailable'));
       return toStatus(branches.markNeedsRecovery(connection.id, 'PROVISIONING_UNCERTAIN')!);
     }
@@ -1021,31 +1107,38 @@ export function createArtifactGitHubService({
     const headSha = refCheck.sha;
     const etag = normalizeEtag(refCheck.etag);
 
-    if (record.lastFactoryCommitSha !== null && headSha === record.lastFactoryCommitSha) {
-      if (record.state === 'ready') {
-        return toStatus(branches.recordVerification(connection.id, { observedHeadSha: headSha, etag })!);
+    if (record.lastFactoryCommitSha !== null) {
+      const unsettledPuts = effects.listUnsettled(connection.id, 'put_artifact');
+      for (const item of unsettledPuts) {
+        await reconcileEffectLocked(item, connection, resolved.token, requester);
       }
-      let verified: { blobSha: string; digest: string } | null;
-      let treeSafe = false;
-      try {
-        verified = await readManifestAt(api, headSha, { ownerAlias, repositoryId: connection.repositoryId });
-        if (verified) treeSafe = (await verifySafeTreeAt(api, headSha)).safe;
-      } catch (error) {
-        throw providerFailure(error);
-      }
-      if (verified && treeSafe) {
-        reconcileUnsettledInitsWithRemote(connection.id, branchName, headSha, verified);
-        return toStatus(branches.markReady(connection.id, {
-          lastFactoryCommitSha: headSha,
+      const afterPutReconcile = branches.getForUser(connection.id, requester.id) ?? record;
+      if (afterPutReconcile.lastFactoryCommitSha === headSha) {
+        if (afterPutReconcile.state === 'ready') {
+          return toStatus(branches.recordVerification(connection.id, { observedHeadSha: headSha, etag })!);
+        }
+        let verified: { blobSha: string; digest: string } | null;
+        let treeSafe = false;
+        try {
+          verified = await readManifestAt(api, headSha, { ownerAlias, repositoryId: connection.repositoryId });
+          if (verified) treeSafe = (await verifySafeTreeAt(api, headSha)).safe;
+        } catch (error) {
+          throw providerFailure(error);
+        }
+        if (verified && treeSafe) {
+          reconcileUnsettledInitsWithRemote(connection.id, branchName, headSha, verified);
+          return toStatus(branches.markReady(connection.id, {
+            lastFactoryCommitSha: headSha,
+            observedHeadSha: headSha,
+            etag,
+          })!);
+        }
+        return toStatus(branches.markDrifted(connection.id, {
+          reasonCode: 'FOREIGN_BRANCH_CONTENT',
           observedHeadSha: headSha,
           etag,
         })!);
       }
-      return toStatus(branches.markDrifted(connection.id, {
-        reasonCode: 'FOREIGN_BRANCH_CONTENT',
-        observedHeadSha: headSha,
-        etag,
-      })!);
     }
 
     let verified: { blobSha: string; digest: string } | null;
@@ -1344,7 +1437,7 @@ export function createArtifactGitHubService({
         if (!branch || branch.state === 'pending') {
           await ensureBranchLocked(requester, { kind: 'github', connection, token });
           branch = branches.getForUser(connectionId, requester.id);
-        } else if (branch.state === 'needs_recovery') {
+        } else if (branch.state === 'needs_recovery' && branch.lastFactoryCommitSha === null) {
           await inspectBranchLocked(requester, { kind: 'github', connection, token });
           branch = branches.getForUser(connectionId, requester.id);
         }
@@ -1407,12 +1500,15 @@ export function createArtifactGitHubService({
         if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
 
         const api = client(connection, token, requester, connectionId, responseLimit(effect.sizeBytes));
+        let repoNodeId: string | null = null;
         try {
           const repo = await api.verifyRepository();
           if (repo.pushAllowed === false) {
             branches.markUnavailable(connectionId, 'MISSING_WRITE_PERMISSION');
             throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, undefined, effect.id);
           }
+          repoNodeId = repo.nodeId;
+          if (!repoNodeId) throw new Error('Missing GitHub repository node_id');
           if (input.namespace === 'attachments') {
             const existing = await api.pathBlob(effect.repositoryPath, baseCommitSha);
             if (existing) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
@@ -1436,20 +1532,19 @@ export function createArtifactGitHubService({
           });
 
           patchDispatched = true;
-          const refResult = await api.requestWithMeta(`/git/refs/heads/${pathEncode(branchName)}`, 'PATCH', {
-            body: { sha: commitSha, force: false },
-          });
+          await api.updateRefCas(repoNodeId, branchName, baseCommitSha, commitSha);
           verifying = true;
 
           effect = effects.recordCandidate(effect.id, blobSha, commitSha)!;
 
+          const refCheck = await api.ref(branchName);
           const found = await observeEffect(effect, api, commitSha);
           if (!found || found.blobSha !== blobSha) throw new Error('Artifact write could not be verified');
 
           const confirmed = effects.confirm(effect.id, found)!;
           const updatedBranch = branches.advanceFactoryHead(connectionId, {
             commitSha,
-            etag: normalizeEtag(refResult.etag),
+            etag: refCheck && refCheck !== 'not_modified' ? normalizeEtag(refCheck.etag) : null,
           })!;
 
           return { effect: confirmed, branch: updatedBranch, connection };
@@ -1522,6 +1617,10 @@ export function createArtifactGitHubService({
             }
             throw providerFailure(error, effect.id);
           }
+          if (!patchDispatched) {
+            effects.fail(effect.id, evidence(effect.repositoryPath, branchName, 'path_absent'));
+            throw providerFailure(error, effect.id);
+          }
           effects.uncertain(effect.id, evidence(null, branchName, 'provider_unavailable'));
           throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
         }
@@ -1589,7 +1688,25 @@ export function createArtifactGitHubService({
     async abandonEffect(requester, connectionId, effectId) {
       return withGitHubAccess(requester, connectionId, async ({ connection }) => {
         const effect = owned(effectId, requester, connectionId, connection);
+        const wasUnsettled = effect.state === 'in_flight' || effect.state === 'uncertain';
         effects.abandon(effect.id);
+        if (wasUnsettled) {
+          branches.markNeedsRecovery(connectionId, 'PROVISIONING_UNCERTAIN');
+        }
+      });
+    },
+
+    async abandonAttachmentBatch(requester, connectionId, batchId) {
+      return withLockedAccess(requester, connectionId, async () => {
+        const unsettledInBatch = effects.listUnsettled(connectionId, 'put_artifact')
+          .filter((item) => item.userId === requester.id && item.scopeId === batchId && item.namespace === 'attachments');
+        effects.abandonAttachmentBatch(requester.id, connectionId, batchId);
+        for (const item of unsettledInBatch) {
+          effects.abandon(item.id);
+        }
+        if (unsettledInBatch.length > 0) {
+          branches.markNeedsRecovery(connectionId, 'PROVISIONING_UNCERTAIN');
+        }
       });
     },
   };

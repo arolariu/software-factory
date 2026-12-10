@@ -86,14 +86,16 @@ same-origin proxy. The `jobs/` and `workers/` namespaces are reserved in
    matching `manifest.json` adopts it cleanly; disconnecting never deletes the
    remote branch.
 4. All writes to the artifact branch MUST be serialized per repository inside
-   the factory process and MUST use compare-and-swap (CAS) Git Data API commits
-   (`POST /git/blobs` -> `POST /git/trees` with `base_tree:
-   last_factory_commit_sha` -> `POST /git/commits` with
-   `parents: [last_factory_commit_sha]` -> `PATCH /git/refs` with
-   `force: false`). Force-pushing, resetting or deleting remote history is
-   forbidden. If remote `HEAD` moved externally, the non-fast-forward `422`
-   response transitions `artifact_branches` to `drifted`
-   (`EXTERNAL_COMMITS_DETECTED`) without absorbing external commits.
+   the factory process and MUST use Git Data API commits (`POST /git/blobs` ->
+   `POST /git/trees` with `base_tree: last_factory_commit_sha` ->
+   `POST /git/commits` with `parents: [last_factory_commit_sha]`) paired with
+   GitHub GraphQL `updateRefs` (`beforeOid: last_factory_commit_sha`,
+   `afterOid: commitSha`, `force: false`) for atomic expected-head
+   compare-and-swap. Force-pushing, resetting or deleting remote history is
+   forbidden. If remote `HEAD` moved forward, diverged or rewound to an
+   ancestor, the expected-head check fails atomically and transitions
+   `artifact_branches` to `drifted` (`EXTERNAL_COMMITS_DETECTED`) without
+   absorbing or silently restoring commits.
 5. Branch health inspection (`inspectBranch`) runs on manual Sync, background
    Sync (strictly read-only using conditional `If-None-Match` ETags on
    `GET /git/ref/heads/<branch_name>` per ADR 0020, never creating remote

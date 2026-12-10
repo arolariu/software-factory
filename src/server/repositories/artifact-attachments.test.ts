@@ -118,7 +118,7 @@ function createFixture() {
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
 
     if (path === '' && method === 'GET') {
-      return json({ id: 7, default_branch: 'main', permissions: { push: true, pull: true } });
+      return json({ id: 7, node_id: 'R_kgDO7', default_branch: 'main', permissions: { push: true, pull: true } });
     }
     if (path.startsWith('/git/ref/heads/') && method === 'GET') {
       const branch = decodeURIComponent(path.slice('/git/ref/heads/'.length));
@@ -201,6 +201,23 @@ function createFixture() {
       refs.set(branch, sha);
       refCounter += 1;
       return json({ ref, object: { sha } }, 201, { etag: `W/"etag-${refCounter}"` });
+    }
+    if (parsed.pathname === '/graphql' && method === 'POST') {
+      const vars = (body['variables'] ?? {}) as { refName?: string; beforeOid?: string; afterOid?: string };
+      const branch = String(vars.refName ?? '').replace(/^refs\/heads\//, '');
+      const sha = String(vars.afterOid ?? '');
+      if (patchMode === 'rate-limit') {
+        return json({ message: 'rate limit' }, 429, { 'retry-after': '5' });
+      }
+      if (patchMode === 'timeout-no-commit') {
+        throw new Error('network timeout');
+      }
+      refs.set(branch, sha);
+      refCounter += 1;
+      if (patchMode === 'timeout-commit') {
+        throw new Error('network timeout after remote commit');
+      }
+      return json({ data: { updateRefs: { clientMutationId: null } } }, 200);
     }
     if (path.startsWith('/git/refs/heads/') && method === 'PATCH') {
       const branch = decodeURIComponent(path.slice('/git/refs/heads/'.length));
@@ -378,6 +395,7 @@ describe('createArtifactAttachmentService', () => {
         readArtifactBlob: vi.fn(),
         recheckEffect: vi.fn(),
         abandonEffect: vi.fn(),
+          abandonAttachmentBatch: vi.fn(),
       },
       effects,
     });
@@ -490,6 +508,7 @@ describe('createArtifactAttachmentService', () => {
         readArtifactBlob: vi.fn(),
         recheckEffect: vi.fn(),
         abandonEffect: vi.fn(),
+          abandonAttachmentBatch: vi.fn(),
       },
       effects,
     });
@@ -529,6 +548,7 @@ describe('createArtifactAttachmentService', () => {
         readArtifactBlob: vi.fn(),
         recheckEffect: vi.fn(),
         abandonEffect: vi.fn(),
+          abandonAttachmentBatch: vi.fn(),
       },
       effects,
     });
@@ -664,6 +684,7 @@ describe('createArtifactAttachmentService', () => {
           readArtifactBlob: vi.fn().mockResolvedValue(notAnImage),
           recheckEffect: vi.fn(),
           abandonEffect: vi.fn(),
+          abandonAttachmentBatch: vi.fn(),
         },
         effects,
       });
@@ -677,6 +698,7 @@ describe('createArtifactAttachmentService', () => {
           readArtifactBlob: vi.fn().mockResolvedValue(sampleGif),
           recheckEffect: vi.fn(),
           abandonEffect: vi.fn(),
+          abandonAttachmentBatch: vi.fn(),
         },
         effects,
       });
@@ -687,7 +709,7 @@ describe('createArtifactAttachmentService', () => {
 
   describe('recheck and cancel', () => {
     it('preserves ATTACHMENT_UNCERTAIN, confirms reconciled uploads, and preserves ATTACHMENT_ABANDONED after cancel', async () => {
-      const { service, seedReadyBranch, setPatchMode } = createFixture();
+      const { service, artifacts, seedReadyBranch, setPatchMode } = createFixture();
       seedReadyBranch();
 
       // Timeout without remote commit -> uncertain -> recheck stays ATTACHMENT_UNCERTAIN -> cancel -> ATTACHMENT_ABANDONED
@@ -709,6 +731,8 @@ describe('createArtifactAttachmentService', () => {
       await service.cancel(alice, 'conn-1', uncertainId);
       await expect(service.recheck(alice, 'conn-1', uncertainId))
         .rejects.toMatchObject({ code: 'ATTACHMENT_ABANDONED', existingId: uncertainId });
+      // Reconcile the branch-level barrier placed by cancelling an uncertain ref update before the next upload.
+      await artifacts.inspectBranch(alice, 'conn-1');
 
       // Timeout after remote commit -> uncertain -> recheck confirms and returns receipt
       setPatchMode('timeout-commit');
@@ -728,7 +752,7 @@ describe('createArtifactAttachmentService', () => {
     });
 
     it('preserves ATTACHMENT_RETRYABLE on recheck after retryable failure and allows same-requestId retry', async () => {
-      const { service, seedReadyBranch, setPatchMode } = createFixture();
+      const { service, artifacts, seedReadyBranch, setPatchMode } = createFixture();
       seedReadyBranch();
 
       setPatchMode('rate-limit');
