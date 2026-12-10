@@ -111,12 +111,12 @@
     if (!runsSummary) return null;
     const { measured, unmeasuredSessions } = runsSummary.credits;
     if (measured === null && unmeasuredSessions === 0) return null;
-    return `${formatCreditsCompact(runsSummary.credits)} credits this week`;
+    return `${formatCreditsCompact(runsSummary.credits)} AI credits this week`;
   });
   const weeklyCreditsEstimate = $derived.by(() => {
     const estimate = formatAiCreditsUsdEstimate(runsSummary?.credits.measured);
     if (estimate === null) return null;
-    return `Estimated ≈ ${estimate} USD (1 credit = ${formatAiCreditsUsdEstimate(1)})`;
+    return `Estimated ≈ ${estimate} USD (1 AI credit = ${formatAiCreditsUsdEstimate(1)})`;
   });
   function dismissCreditsTooltip(event: KeyboardEvent) {
     if (event.key !== 'Escape') return;

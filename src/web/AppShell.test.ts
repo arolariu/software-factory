@@ -1038,8 +1038,8 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   const pill = page.getByRole('button', { name: '2 need you', exact: true });
   await expect.element(pill).toBeVisible();
   await expect.element(pill).toHaveAttribute('data-decision', 'true');
-  const creditsLink = page.getByRole('link', { name: '≥ 46.2 credits this week', exact: true });
-  const tooltipText = 'Estimated ≈ $0.46 USD (1 credit = $0.01)';
+  const creditsLink = page.getByRole('link', { name: '≥ 46.2 AI credits this week', exact: true });
+  const tooltipText = 'Estimated ≈ $0.46 USD (1 AI credit = $0.01)';
   await expect.element(creditsLink).toBeVisible();
   await expect.element(creditsLink).toHaveAttribute('href', '/insights?repo=rb');
   await expect.element(creditsLink).toHaveAccessibleDescription(tooltipText);
@@ -1079,7 +1079,7 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
     return new Response(null, { status: 401 });
   });
   await expect.element(page.getByRole('button', { name: '≥ 1 needs you', exact: true })).toHaveAttribute('data-decision', 'false');
-  await expect.element(page.getByRole('link', { name: '— credits this week', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: '— AI credits this week', exact: true })).toBeVisible();
   expect(target.querySelector('[role="tooltip"]')).toBeNull();
   await unmount(app!);
 
@@ -1262,7 +1262,7 @@ it('handles workbench scope switches without ?state=, non-Escape on credits tool
     }
     return new Response(null, { status: 401 });
   });
-  const creditsLink = page.getByRole('link', { name: '10 credits this week', exact: true });
+  const creditsLink = page.getByRole('link', { name: '10 AI credits this week', exact: true });
   await expect.element(creditsLink).toBeVisible();
   (creditsLink.element() as HTMLElement).focus();
   await expect.element(page.getByRole('tooltip')).toBeVisible();

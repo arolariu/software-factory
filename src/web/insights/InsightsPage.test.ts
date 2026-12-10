@@ -45,6 +45,65 @@ const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, cr
 function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
 function params(url: string) { return new URL(url, location.origin).searchParams; }
 
+it('opens a chart-driven inspector with exact combined filters and stable focus', async () => {
+  const fetchMock = vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [run], nextCursor: null }) : Response.json(summary));
+  vi.stubGlobal('fetch', fetchMock);
+  render();
+
+  await expect.element(page.getByRole('region', { name: 'Insights overview' })).toBeVisible();
+  const model = page.getByRole('button', { name: 'Drill into model model-a' });
+  (model.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  expect(document.activeElement).toBe(model.element());
+  expect(fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/insights/runs'))).toHaveLength(1);
+  await expect.element(page.getByRole('button', { name: 'Remove model filter model-a' })).toBeVisible();
+
+  await page.getByLabelText('Filter stage').selectOptions('review');
+  await page.getByLabelText('Filter cost bucket').selectOptions('100-300');
+  await vi.waitFor(() => {
+    const latest = params(fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/insights/runs')).at(-1)![0]);
+    expect([latest.get('model'), latest.get('stage'), latest.get('bucket')])
+      .toEqual(['model-a', 'review', '100-300']);
+  });
+  await expect.element(page.getByRole('button', { name: 'Remove model filter model-a' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Remove stage filter Review' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Remove cost filter 100 to <300 credits' })).toBeVisible();
+  await expect.element(page.getByText('The model-by-stage breakdown is unavailable with a cost bucket filter. Clear the cost bucket to see it.')).toBeVisible();
+
+  const modelChip = page.getByRole('button', { name: 'Remove model filter model-a' });
+  (modelChip.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  await vi.waitFor(() => expect(document.activeElement).toBe(page.getByLabelText('Filter model').element()));
+  await vi.waitFor(() => {
+    const latest = params(fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/insights/runs')).at(-1)![0]);
+    expect([latest.get('model'), latest.get('stage'), latest.get('bucket')])
+      .toEqual([null, 'review', '100-300']);
+  });
+});
+
+it('keeps long analytics labels and exact tables inside a 320px workspace', async () => {
+  const longModel = 'claude-sonnet-5-5-with-an-intentionally-long-provider-label';
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [run], nextCursor: null })
+    : Response.json({ ...summary, models: [{ ...summary.models[1], model: longModel }] })));
+  target.style.width = '320px';
+  render();
+  await expect.element(page.getByRole('region', { name: 'Insights overview' })).toBeVisible();
+  const root = target.firstElementChild as HTMLElement;
+  expect(root.scrollWidth).toBeLessThanOrEqual(root.clientWidth);
+
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  const table = page.getByRole('region', { name: 'Models contribution table' }).element() as HTMLElement;
+  expect(table.scrollWidth).toBeGreaterThan(table.clientWidth);
+  table.focus();
+  expect(document.activeElement).toBe(table);
+  await userEvent.keyboard('{ArrowRight}');
+  await vi.waitFor(() => expect(table.scrollLeft).toBeGreaterThan(0));
+  await expect.element(page.getByRole('button', { name: `Drill into model ${longModel}` })).toHaveAttribute('title', longModel);
+});
+
 it('shows typed tables, coverage, keyboard drills, combined filters and paginated runs', async () => {
   const fetchMock = vi.fn(async (url: string) => {
     if (url.startsWith('/api/insights/runs')) {
@@ -208,6 +267,8 @@ it('discards late summary and drill responses and handles changed snapshots', as
   expect(target.textContent).not.toContain('Stale run');
   expect(target.textContent).not.toContain('Fix pagination');
   await page.getByRole('button', { name: 'Refresh insights' }).click();
+  await vi.waitFor(() => expect(document.activeElement)
+    .toBe(page.getByLabelText('Date range').element()));
   await page.getByLabelText('Date range').selectOptions('30d');
   await page.getByLabelText('Date range').selectOptions('1y');
   await expect.element(page.getByRole('heading', { name: 'Models' })).toBeVisible();
@@ -216,7 +277,7 @@ it('discards late summary and drill responses and handles changed snapshots', as
   expect(target.textContent).not.toContain('Stale run');
 });
 
-it('clears a drill opened while a summary refresh was in flight', async () => {
+it('keeps a drill opened while a summary refresh was in flight', async () => {
   const pending = Promise.withResolvers<Response>();
   let summaryReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -229,7 +290,10 @@ it('clears a drill opened while a summary refresh was in flight', async () => {
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   pending.resolve(Response.json(summary));
-  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Remove model filter model-a' })).toBeVisible();
+  expect(document.activeElement).toBe(page.getByRole('button', { name: 'Drill into model model-a' }).element());
 });
 
 it('keeps the signed-out state when an older summary succeeds after a drill 401', async () => {
@@ -327,14 +391,20 @@ it('preserves exact cost values, small nonzero values and bucket boundaries', as
   vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
     ? Response.json({ items: [{ ...run, credits: 0.000001 }], nextCursor: null })
     : Response.json({ ...summary, totals: amounts, models: [{ model: 'model-a', ...amounts }],
-      costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket, credits: bucket.id === '0-100' ? 99.999 : 0 })) })));
+      costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket,
+        runs: bucket.id === '0-100' ? 1 : 0, credits: bucket.id === '0-100' ? 99.999 : 0 })) })));
   render();
-  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.499 credits')).toBeVisible();
+  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.49 AI credits')).toBeVisible();
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
   expect(row.textContent).toContain('≥ 5.499');
-  expect(row.textContent).toContain('0.00001');
+  expect(row.textContent).toContain('≥ 0.00001');
   expect(row.textContent).toContain('0.001');
-  expect(page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')?.textContent).toContain('99.999');
+  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  const costTable = page.getByRole('region', { name: 'Cost bands contribution table' });
+  expect(costTable.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')?.textContent)
+    .toContain('≥ 99.999');
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   expect(page.getByRole('link', { name: 'Fix pagination' }).element().closest('tr')?.textContent).toContain('≥ 0.000001');
@@ -344,15 +414,19 @@ it('truncates floating-point artifacts without overstating lower bounds or cross
   const amounts = { ...aggregate, credits: 0.1 + 0.2, averageCreditsPerRun: 1e-25, premiumRequests: 0 };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({
     ...summary, totals: amounts, models: [{ model: 'model-a', ...amounts }],
-    costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket, credits: bucket.id === '0-100' ? 99.99999999999999 : 0 })),
+    costBuckets: summary.costBuckets.map((bucket) => ({ ...bucket,
+      runs: bucket.id === '0-100' ? 1 : 0, credits: bucket.id === '0-100' ? 99.99999999999999 : 0 })),
   })));
   render();
-  await expect.element(page.getByText('2 runs · 1 measured · ≥ 0.3 credits')).toBeVisible();
+  await expect.element(page.getByText('2 runs · 1 measured · ≥ 0.3 AI credits')).toBeVisible();
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
-  expect(row.textContent).toContain('1E-25');
+  expect(row.textContent).toContain('≥ 1E-25');
   expect(row.textContent).not.toContain('0.30000000000000004');
-  const bucket = page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')!;
-  expect(bucket.querySelectorAll('td')[1]?.textContent).toBe('≈ 99.999999999');
+  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  const costTable = page.getByRole('region', { name: 'Cost bands contribution table' });
+  expect(costTable.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')?.textContent)
+    .toContain('≥ 99.999999999');
 });
 
 it('exposes every scrolling table as a named keyboard-focusable region', async () => {
@@ -360,9 +434,10 @@ it('exposes every scrolling table as a named keyboard-focusable region', async (
   vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
     ? Response.json({ items: [run], nextCursor: null }) : Response.json(summary)));
   render();
-  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
-  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
-  for (const name of ['Models table', 'Stages table', 'Models by stage table', 'Credits per run table', 'Selected model and stage breakdown table', 'Matching runs table']) {
+  await expect.element(page.getByRole('region', { name: 'Insights overview' })).toBeVisible();
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+
+  const verifyRegion = async (name: string) => {
     const region = page.getByRole('region', { name, exact: true }).element() as HTMLElement;
     expect(region.getAttribute('tabindex')).toBe('0');
     expect(region.scrollWidth).toBeGreaterThan(region.clientWidth);
@@ -370,7 +445,18 @@ it('exposes every scrolling table as a named keyboard-focusable region', async (
     expect(document.activeElement).toBe(region);
     await userEvent.keyboard('{ArrowRight}');
     await vi.waitFor(() => expect(region.scrollLeft).toBeGreaterThan(0));
-  }
+  };
+  await verifyRegion('Models contribution table');
+  await page.getByRole('button', { name: 'Stages', exact: true }).click();
+  await verifyRegion('Stages contribution table');
+  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  await verifyRegion('Cost bands contribution table');
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  await verifyRegion('Models by stage table');
+  await verifyRegion('Selected model and stage breakdown table');
+  await verifyRegion('Matching runs table');
 });
 
 it('moves keyboard focus to a stable control when retrying a failed page', async () => {
@@ -411,10 +497,10 @@ it('refreshes every 30 seconds when idle, deferring during drills and focused in
     : Response.json({ ...summary, totals: { ...aggregate, runs: ++reads } }));
   vi.stubGlobal('fetch', fetchMock);
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   expect(intervals.mock.calls.some(([, delay]) => delay === 30_000)).toBe(true);
   poll();
-  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   const model = page.getByRole('button', { name: 'Drill into model model-a' });
   (model.element() as HTMLElement).focus();
   poll();
@@ -431,7 +517,7 @@ it('refreshes every 30 seconds when idle, deferring during drills and focused in
   expect(document.activeElement).toBe(more.element());
   expect(reads).toBe(2);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   await expect.element(page.getByText(/Insights may be out of date/)).not.toBeInTheDocument();
 });
 
@@ -539,7 +625,7 @@ it('marks a stalled poll stale during a drill and preserves the drill', async ()
     return Response.json({ ...summary, totals: { ...aggregate, runs: reads } });
   }));
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   poll();
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
@@ -550,10 +636,10 @@ it('marks a stalled poll stale during a drill and preserves the drill', async ()
   await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
   expect(reads).toBe(2);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
 });
 
 it('retries automatically after a stalled poll times out while idle', async () => {
@@ -573,15 +659,15 @@ it('retries automatically after a stalled poll times out while idle', async () =
   vi.stubGlobal('fetch', vi.fn(async () => ++reads === 2 ? pending.promise
     : Response.json({ ...summary, totals: { ...aggregate, runs: reads } })));
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   poll();
   expire();
   await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
   poll();
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
 });
 
 it.each(['manual', 'poll'] as const)('resumes polling after a hung %s request is superseded', async (kind) => {
@@ -598,18 +684,18 @@ it.each(['manual', 'poll'] as const)('resumes polling after a hung %s request is
     return Response.json({ ...summary, totals: { ...aggregate, runs: reads } });
   }));
   render();
-  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('1 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   if (kind === 'poll') poll();
   else await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   expect(reads).toBe(2);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   (document.activeElement as HTMLElement).blur();
   poll();
-  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
   pending.resolve(Response.json({ ...summary, totals: { ...aggregate, runs: 99 } }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 credits')).toBeVisible();
+  await expect.element(page.getByText('4 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
 });
 
 it('displays Not measured and exact measured totals, empty model-stage breakdowns, workItemKey fallbacks, and ignores hidden polls', async () => {
@@ -641,7 +727,7 @@ it('displays Not measured and exact measured totals, empty model-stage breakdown
   }));
   render();
   await expect.element(page.getByText('Not measured').first()).toBeVisible();
-  await expect.element(page.getByText(/12 credits/)).toBeVisible();
+  await expect.element(page.getByText(/12 AI credits/)).toBeVisible();
 
   // Polling while document is hidden skips refresh.
   Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
