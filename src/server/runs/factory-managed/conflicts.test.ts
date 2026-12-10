@@ -1987,3 +1987,275 @@ describe('factoryConflicts additional validation & edge cases', () => {
     expect(fFailNoWs.store.run(fFailNoWs.run.id)?.state).toBe('working');
   });
 });
+
+describe('Task 8 review regression tests', () => {
+  it('retries a clean PR into Attempt 2 after CONFLICT_CHECKS_FAILED without an infinite loop', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    const pull = f.seedPull({ headSha: resolvedSha1, mergeable: true, mergeableState: 'clean' });
+    f.store.startConflictStage(f.run.id, resolvedSha1);
+    const attempt1 = f.store.addConflictAttempt({
+      runId: f.run.id,
+      trigger: 'automatic',
+      guidance: null,
+      mergerModel: 'gpt-5',
+      expectedBaseSha: baseSha2,
+      expectedHeadSha: resolvedSha1,
+    });
+    f.store.updateConflictAttempt(f.run.id, attempt1.attempt, { state: 'running' });
+    f.store.updateConflictStage(f.run.id, {
+      attempts: 1,
+      maxAttempts: 3,
+      expectedBaseSha: baseSha2,
+      expectedHeadSha: resolvedSha1,
+      manualRecheck: true,
+    });
+    f.fakePorts.state.checkRuns.set(resolvedSha1, [
+      { name: 'ci/test', status: 'completed', conclusion: 'failure', url: null },
+    ]);
+
+    // Tick 1: validateCleanPull sees failing checks -> marks Attempt 1 failed and clears manualRecheck
+    await factoryConflicts(f.ctx());
+
+    expect(f.store.run(f.run.id)?.state).toBe('resolving_conflicts');
+    expect(f.store.conflictStage(f.run.id)?.attempts).toBe(1);
+    expect(f.store.conflictStage(f.run.id)?.manualRecheck).toBe(false);
+    expect(f.store.conflictStage(f.run.id)?.expectedBaseSha).toBeNull();
+    expect(f.store.conflictAttempts(f.run.id)[0]?.outcome).toBe('failed');
+    expect(f.store.conflictAttempts(f.run.id)[0]?.problemCode).toBe('CONFLICT_CHECKS_FAILED');
+    expect(f.launched).toHaveLength(0);
+
+    // Tick 2: PR is still clean, attempts === 1 && !manualRecheck -> launches Attempt 2 resolver (no infinite loop)
+    await factoryConflicts(f.ctx());
+
+    expect(f.store.conflictStage(f.run.id)?.attempts).toBe(2);
+    expect(f.store.conflictAttempts(f.run.id)).toHaveLength(2);
+    expect(f.store.conflictAttempts(f.run.id)[1]?.state).toBe('running');
+    expect(f.launched).toHaveLength(1);
+    expect(f.launched[0]?.prompt).toContain('<untrusted-data source="failure-guidance">');
+    expect(f.store.activeSession(f.run.id, 'resolver', null)?.pendingTurnId).toBe('resolve_conflicts');
+    expect(pull.number).toBe(101);
+  });
+
+  it('always checks isAncestor on clean PR validation when attempts > 0 even if expectedBaseSha is null, then retries on CONFLICT_BASE_NOT_CONTAINED', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    f.seedPull({ headSha: resolvedSha1, mergeable: true, mergeableState: 'clean' });
+    f.store.startConflictStage(f.run.id, resolvedSha1);
+    const attempt1 = f.store.addConflictAttempt({
+      runId: f.run.id,
+      trigger: 'automatic',
+      guidance: null,
+      mergerModel: 'gpt-5',
+      expectedBaseSha: null,
+      expectedHeadSha: resolvedSha1,
+    });
+    f.store.updateConflictAttempt(f.run.id, attempt1.attempt, { state: 'running' });
+    f.store.updateConflictStage(f.run.id, {
+      attempts: 1,
+      maxAttempts: 3,
+      expectedBaseSha: null,
+      expectedHeadSha: resolvedSha1,
+      manualRecheck: true,
+    });
+    vi.mocked(f.workspace.isAncestor).mockResolvedValue(false);
+
+    // Tick 1: expectedBaseSha is null, but stage.attempts > 0 so isAncestor MUST still run with mergeCheck.baseSha
+    await factoryConflicts(f.ctx());
+
+    expect(f.workspace.isAncestor).toHaveBeenCalledWith(f.wsFullPath, baseSha2, resolvedSha1, undefined);
+    expect(f.store.run(f.run.id)?.state).toBe('resolving_conflicts');
+    expect(f.store.conflictAttempts(f.run.id)[0]?.problemCode).toBe('CONFLICT_BASE_NOT_CONTAINED');
+    expect(f.store.conflictStage(f.run.id)?.manualRecheck).toBe(false);
+
+    // Tick 2: does not re-enter validateCleanPull; launches Attempt 2 resolver instead of bypassing isAncestor
+    await factoryConflicts(f.ctx());
+
+    expect(f.store.conflictStage(f.run.id)?.attempts).toBe(2);
+    expect(f.launched).toHaveLength(1);
+    expect(f.launched[0]?.prompt).toContain('<untrusted-data source="failure-guidance">');
+  });
+
+  it('launches resolver with owner guidance when owner requests retry_conflicts on a clean PR', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    const pull = f.seedPull({ headSha: headSha1, mergeable: true, mergeableState: 'clean' });
+    f.store.startConflictStage(f.run.id, pull.headSha);
+    f.store.addConflictAttempt({
+      runId: f.run.id,
+      trigger: 'owner',
+      guidance: 'Re-run conflict resolution and keep the new parser export.',
+      mergerModel: 'auto',
+      expectedBaseSha: null,
+      expectedHeadSha: pull.headSha,
+    });
+
+    await factoryConflicts(f.ctx());
+
+    expect(f.store.run(f.run.id)?.state).toBe('resolving_conflicts');
+    expect(f.launched).toHaveLength(1);
+    expect(f.launched[0]?.prompt).toContain('<untrusted-data source="owner-guidance">');
+    expect(f.launched[0]?.prompt).toContain('Re-run conflict resolution and keep the new parser export.');
+    expect(f.store.conflictStage(f.run.id)?.attempts).toBe(1);
+    expect(f.store.conflictAttempts(f.run.id)[0]?.state).toBe('running');
+  });
+
+  it('guards against concurrent Stop during push_branch, visualEvidenceProblem, and recoverFactoryVisual', async () => {
+    // 1. Concurrent Stop during push_branch prevents workspace reset to ready or scheduling
+    const fPush = fixture();
+    fPush.store.transition(fPush.run.id, ['planning'], 'resolving_conflicts');
+    const pPush = fPush.seedPull({ mergeable: false, mergeableState: 'dirty' });
+    fPush.store.startConflictStage(fPush.run.id, pPush.headSha);
+    fPush.store.updateConflictStage(fPush.run.id, { attempts: 1, expectedBaseSha: baseSha2 });
+    fPush.store.updateWorkspace(fPush.run.id, { state: 'busy' });
+    const sPush = fPush.store.addSession({
+      runId: fPush.run.id,
+      pieceId: null,
+      role: 'resolver',
+      workMode: 'factory_managed',
+      model: 'gpt-5',
+      modelSource: 'configured',
+      reasoningEffort: 'high',
+      sessionId: null,
+      headSha: pPush.headSha,
+      pendingTurnId: 'resolve_conflicts',
+    });
+    fPush.store.addLocalTurn({
+      sessionRowId: sPush.id,
+      runId: fPush.run.id,
+      passKind: 'resolve_conflicts',
+      baseSha: pPush.headSha,
+    });
+    fPush.store.updateLocalTurn(sPush.id, {
+      status: 'completed',
+      resultSha: resolvedSha1,
+      endedAt: fPush.clock.now,
+    });
+    vi.mocked(fPush.workspace.push).mockImplementationOnce(async ({ expectedSha }) => {
+      fPush.store.transition(fPush.run.id, ['resolving_conflicts'], 'stopping');
+      return { sha: expectedSha };
+    });
+
+    await factoryConflicts(fPush.ctx());
+
+    expect(fPush.store.run(fPush.run.id)?.state).toBe('stopping');
+    expect(fPush.store.workspace(fPush.run.id)?.state).toBe('busy');
+    expect(fPush.store.workspace(fPush.run.id)?.pushedSha).toBeNull();
+    expect(fPush.store.conflictStage(fPush.run.id)?.manualRecheck).toBe(false);
+
+    // 2. Concurrent Stop during visualEvidenceProblem in visualReady skips stage mutation and workspace retention
+    const fVis = fixture();
+    fVis.store.transition(fVis.run.id, ['planning'], 'working');
+    const pVis = fVis.seedPull({
+      mergeable: true,
+      mergeableState: 'clean',
+      files: [{ path: 'src/web/Button.svelte', previousPath: null }],
+    });
+    const origPullFiles = fVis.fakePorts.github.pullFiles;
+    fVis.fakePorts.github.pullFiles = async (n: number) => {
+      fVis.store.transition(fVis.run.id, ['working'], 'stopping');
+      return origPullFiles(n);
+    };
+
+    await enterFactoryConflictStage(fVis.ctx(), pVis);
+
+    expect(fVis.store.run(fVis.run.id)?.state).toBe('stopping');
+    expect(fVis.store.conflictStage(fVis.run.id)).toBeUndefined();
+    expect(fVis.store.workspace(fVis.run.id)?.state).toBe('ready');
+
+    // 3. Concurrent Stop during recoverFactoryVisual resumeVerified path
+    const fRecResume = fixture();
+    fRecResume.store.transition(fRecResume.run.id, ['planning'], 'needs_attention', {
+      attentionCode: visualEvidenceAttention,
+      attentionNote: 'Missing screenshots.',
+    });
+    fRecResume.store.updateWorkspace(fRecResume.run.id, { state: 'retained', retainUntil: fRecResume.clock.now + 1000 });
+    fRecResume.seedPull({
+      body: '## Before and after\n\n### Before\n![Before: a](https://example.com/b.png)\n\n### After\n![After: b](https://example.com/a.png)',
+      files: [{ path: 'src/web/Modal.svelte', previousPath: null }],
+    });
+    const origRecFiles = fRecResume.fakePorts.github.pullFiles;
+    fRecResume.fakePorts.github.pullFiles = async (n: number) => {
+      fRecResume.store.transition(fRecResume.run.id, ['needs_attention'], 'stopping');
+      return origRecFiles(n);
+    };
+
+    await recoverFactoryVisual(fRecResume.ctx());
+
+    expect(fRecResume.store.run(fRecResume.run.id)?.state).toBe('stopping');
+    expect(fRecResume.store.workspace(fRecResume.run.id)?.state).toBe('retained');
+    expect(fRecResume.store.conflictStage(fRecResume.run.id)).toBeUndefined();
+
+    // 4. Concurrent Stop during recoverFactoryVisual visualEvidenceEnabled === false path
+    const fRecDis = fixture({ visualEvidenceEnabled: false });
+    fRecDis.store.transition(fRecDis.run.id, ['planning'], 'needs_attention', {
+      attentionCode: visualEvidenceAttention,
+      attentionNote: 'Missing screenshots.',
+    });
+    const pRecDis = fRecDis.seedPull();
+    fRecDis.store.updateWorkspace(fRecDis.run.id, { state: 'busy' });
+    const sRecDis = fRecDis.store.addSession({
+      runId: fRecDis.run.id,
+      pieceId: null,
+      role: 'resolver',
+      workMode: 'factory_managed',
+      model: 'gpt-5',
+      modelSource: 'configured',
+      reasoningEffort: 'high',
+      sessionId: null,
+      headSha: pRecDis.headSha,
+      pendingTurnId: 'fix_visual_evidence',
+    });
+    fRecDis.store.addLocalTurn({
+      sessionRowId: sRecDis.id,
+      runId: fRecDis.run.id,
+      passKind: 'fix_visual_evidence',
+      baseSha: pRecDis.headSha,
+    });
+    vi.mocked(fRecDis.supervisor.abortForRun).mockImplementationOnce(async () => {
+      fRecDis.store.transition(fRecDis.run.id, ['needs_attention'], 'stopping');
+    });
+
+    await recoverFactoryVisual(fRecDis.ctx());
+
+    expect(fRecDis.store.run(fRecDis.run.id)?.state).toBe('stopping');
+    expect(fRecDis.store.workspace(fRecDis.run.id)?.state).toBe('busy');
+    expect(fRecDis.store.conflictStage(fRecDis.run.id)).toBeUndefined();
+  });
+
+  it('resets workspace state from busy to ready when visual evidence is disabled with an active visual session', async () => {
+    const f = fixture({ visualEvidenceEnabled: false });
+    f.store.transition(f.run.id, ['planning'], 'needs_attention', {
+      attentionCode: visualEvidenceAttention,
+      attentionNote: 'Missing screenshots.',
+    });
+    const pull = f.seedPull();
+    f.store.updateWorkspace(f.run.id, { state: 'busy' });
+    const active = f.store.addSession({
+      runId: f.run.id,
+      pieceId: null,
+      role: 'resolver',
+      workMode: 'factory_managed',
+      model: 'gpt-5',
+      modelSource: 'configured',
+      reasoningEffort: 'high',
+      sessionId: null,
+      headSha: pull.headSha,
+      pendingTurnId: 'fix_visual_evidence',
+    });
+    f.store.addLocalTurn({
+      sessionRowId: active.id,
+      runId: f.run.id,
+      passKind: 'fix_visual_evidence',
+      baseSha: pull.headSha,
+    });
+
+    await recoverFactoryVisual(f.ctx());
+
+    expect(f.supervisor.abortForRun).toHaveBeenCalledWith(f.run.id);
+    expect(f.store.activeSession(f.run.id, 'resolver', null)).toBeUndefined();
+    expect(f.store.workspace(f.run.id)?.state).toBe('ready');
+    expect(f.store.workspace(f.run.id)?.retainUntil).toBeNull();
+    expect(f.store.run(f.run.id)?.state).toBe('working');
+  });
+});

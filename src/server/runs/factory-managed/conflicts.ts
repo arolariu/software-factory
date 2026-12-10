@@ -213,15 +213,17 @@ async function resetAndRetireResolver(
 async function visualReady(ctx: LocalPhaseContext, pull: PullInfo): Promise<boolean> {
   const problem = await visualEvidenceProblem(effectivePhaseCtx(ctx), pull);
   if (problem === null) return true;
-  ctx.store.atomic(() => {
+  const held = ctx.store.atomic(() => {
+    if (isStoppingOrTerminal(ctx.store.run(ctx.run.id))) return false;
     ctx.store.startConflictStage(ctx.run.id, pull.headSha);
     ctx.store.updateConflictStage(ctx.run.id, {
       outcome: 'failed',
       problemCode: visualEvidenceAttention,
     });
     holdVisualEvidence(effectivePhaseCtx(ctx), problem);
+    return true;
   });
-  await retainOrCleanupWorkspace(ctx, 'retain');
+  if (held) await retainOrCleanupWorkspace(ctx, 'retain');
   return false;
 }
 
@@ -349,11 +351,12 @@ async function validateCleanPull(
 ): Promise<void> {
   const { run, store } = ctx;
   const stage = stageOf(ctx);
+  const expectedBaseSha = stage.expectedBaseSha ?? baseSha;
 
-  if (stage.attempts > 0 && stage.expectedBaseSha !== null) {
+  if (stage.attempts > 0) {
     const containsBase = await ctx.workspace.isAncestor(
       workspacePath,
-      stage.expectedBaseSha,
+      expectedBaseSha,
       pull.headSha,
       ctx.signal,
     );
@@ -363,8 +366,7 @@ async function validateCleanPull(
     }
   }
 
-  const scanBase = stage.expectedBaseSha ?? baseSha;
-  const markers = await ctx.workspace.scanConflictMarkers(workspacePath, scanBase, pull.headSha, ctx.signal);
+  const markers = await ctx.workspace.scanConflictMarkers(workspacePath, expectedBaseSha, pull.headSha, ctx.signal);
   if (markers === 'present') {
     await retryOrFail(ctx, pull, codes.markers, 'Conflict resolution left unresolved conflict markers.');
     return;
@@ -431,7 +433,6 @@ async function validateCleanPull(
     concludeAttempt(ctx, 'resolved');
     recordLocalHead(ctx, fresh);
     const outcome = stage.attempts === 0 ? 'skipped' : 'resolved';
-    const expectedBaseSha = stage.expectedBaseSha ?? baseSha;
     store.updateConflictStage(run.id, {
       outcome,
       expectedBaseSha,
@@ -594,6 +595,7 @@ async function handleActiveResolver(
   if (proceed(phaseCtx, pushResult) === null) return;
 
   store.atomic(() => {
+    if (store.run(run.id)?.state !== 'resolving_conflicts') return;
     store.updateWorkspace(run.id, { pushedSha: resultSha, state: 'ready', retainUntil: null });
     retireLocalSession(ctx, resolver);
     recordLocalHead(ctx, { ...pull, headSha: resultSha });
@@ -776,8 +778,13 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
 
   const mergeability = classifyMergeability(pull);
   const currentStage = stageOf(ctx);
+  const requestedOwnerAttempt = store.conflictAttempts(currentRun.id)
+    .findLast(({ state, trigger }) => state === 'requested' && trigger === 'owner');
 
-  if (!mergeCheck.hasConflicts && mergeability === 'clean') {
+  if (!mergeCheck.hasConflicts
+    && mergeability === 'clean'
+    && requestedOwnerAttempt === undefined
+    && (currentStage.attempts === 0 || currentStage.manualRecheck)) {
     await validateCleanPull(ctx, pull, ensured.workspacePath, ensured.relativePath, branchName, mergeCheck.baseSha);
     return;
   }
@@ -794,8 +801,6 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     return;
   }
 
-  const requestedOwnerAttempt = store.conflictAttempts(currentRun.id)
-    .findLast(({ state, trigger }) => state === 'requested' && trigger === 'owner');
   if (currentStage.attempts >= currentStage.maxAttempts && requestedOwnerAttempt === undefined) {
     await failConflict(
       ctx,
@@ -952,18 +957,24 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
   const activeVisual = resolver && isVisualResolver(resolver) ? resolver : undefined;
 
   if (ctx.visualEvidenceEnabled === false) {
+    if (activeVisual) await ctx.supervisor.abortForRun(run.id);
     store.atomic(() => {
+      if (!visualWaiting(store.run(run.id))) return;
       if (activeVisual) retireLocalSession(ctx, activeVisual);
+      const ws = store.workspace(run.id);
+      if (ws && ws.state !== 'cleaned') {
+        store.updateWorkspace(run.id, { state: 'ready', retainUntil: null });
+      }
       store.resetConflictStage(run.id, pull.headSha, true);
       store.transition(run.id, ['needs_attention'], 'working', cleared);
       store.addActivity(run.id, 'note', 'Visual evidence check disabled');
     });
-    if (activeVisual) await ctx.supervisor.abortForRun(run.id);
     return;
   }
 
   const resumeVerified = (retireRow?: SessionRecord) => {
     store.atomic(() => {
+      if (!visualWaiting(store.run(run.id))) return;
       if (retireRow) retireLocalSession(ctx, retireRow);
       const ws = store.workspace(run.id);
       if (ws && ws.state !== 'cleaned') {
