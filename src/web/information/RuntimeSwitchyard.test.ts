@@ -1,0 +1,99 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import RuntimeSwitchyard from './RuntimeSwitchyard.svelte';
+import type { InformationRecordId } from './information-content.js';
+
+let target: HTMLDivElement;
+let app: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  target.remove();
+});
+
+it('renders all switchyard records as native read-only map buttons', async () => {
+  app = mount(RuntimeSwitchyard, {
+    target,
+    props: { selectedRecord: 'runtime-contract', onSelect: vi.fn() },
+  });
+
+  await expect.element(page.getByRole('region', { name: 'Software Factory runtime switchyard' })).toBeVisible();
+  expect(target.querySelectorAll('button')).toHaveLength(15);
+  expect(target.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
+  expect([...target.querySelectorAll('button')].filter((button) => button.getAttribute('aria-pressed') === 'true')).toHaveLength(1);
+  expect(page.getByRole('button', { name: 'Open the work item record' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Open the runtime contract' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Open GitHub-managed runtime information' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Open Factory-managed runtime information' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Open BYOC runtime information' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Open the pull-request destination record' })).toBeVisible();
+});
+
+it('reports the selected runtime and every route-specific stage without navigating', async () => {
+  const onSelect = vi.fn();
+  const href = location.href;
+  app = mount(RuntimeSwitchyard, {
+    target,
+    props: { selectedRecord: 'runtime-contract', onSelect },
+  });
+
+  const selections: readonly [string, InformationRecordId][] = [
+    ['Open GitHub-managed runtime information', 'github-managed'],
+    ['Open Factory-managed runtime information', 'factory-managed'],
+    ['Open BYOC runtime information', 'byoc'],
+    ['Open the GitHub-managed plan stage', 'github-plan'],
+    ['Open the GitHub-managed implementation stage', 'github-implement'],
+    ['Open the GitHub-managed review stage', 'github-review'],
+    ['Open the Factory-managed direct route', 'factory-direct'],
+    ['Open the Factory-managed implementation stage', 'factory-implement'],
+    ['Open the Factory-managed review stage', 'factory-review'],
+    ['Open the BYOC plan stage', 'byoc-plan'],
+    ['Open the BYOC implementation stage', 'byoc-implement'],
+    ['Open the BYOC review stage', 'byoc-review'],
+  ];
+
+  for (const [name, record] of selections) {
+    onSelect.mockClear();
+    const button = page.getByRole('button', { name });
+    await button.click();
+    await button.click();
+    expect(onSelect).toHaveBeenNthCalledWith(1, record);
+    expect(onSelect).toHaveBeenNthCalledWith(2, record);
+  }
+  expect(location.href).toBe(href);
+});
+
+it('focuses one complete runtime route while retaining the other route shapes', () => {
+  app = mount(RuntimeSwitchyard, {
+    target,
+    props: { selectedRecord: 'byoc-review', onSelect: vi.fn() },
+  });
+
+  const routes = Object.fromEntries(
+    [...target.querySelectorAll<SVGPathElement>('path[data-runtime-route]')].map((route) => [
+      route.dataset['runtimeRoute'],
+      route.dataset['active'],
+    ]),
+  );
+  expect(routes).toEqual({ github: 'false', factory: 'false', byoc: 'true' });
+  expect(target.querySelectorAll('path[data-runtime-route]')).toHaveLength(3);
+});
+
+it('keeps review stations on their route before converging', () => {
+  app = mount(RuntimeSwitchyard, {
+    target,
+    props: { selectedRecord: 'runtime-contract', onSelect: vi.fn() },
+  });
+
+  for (const runtime of ['github', 'byoc']) {
+    const path = target.querySelector<SVGPathElement>(`path[data-runtime-route="${runtime}"]`);
+    expect(path?.getAttribute('d')).toContain('H 960 L 1020');
+  }
+});

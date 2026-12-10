@@ -1,0 +1,101 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import InformationReport from './InformationReport.svelte';
+import type { InformationRecordId, InformationSectionId } from './information-content.js';
+
+let target: HTMLDivElement;
+let app: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  target.remove();
+});
+
+function mountReport(section: InformationSectionId, record: InformationRecordId, onSelectSection = vi.fn()) {
+  app = mount(InformationReport, {
+    target,
+    props: { selection: { section, record }, onSelectSection },
+  });
+  return onSelectSection;
+}
+
+it('keeps exactly three accordion headers and one exposed report', async () => {
+  const onSelectSection = mountReport('runtimes', 'runtime-contract');
+
+  const headers = page.getByRole('button');
+  await expect.element(headers.nth(0)).toHaveAccessibleName('The factory');
+  await expect.element(headers.nth(1)).toHaveAccessibleName('The runtimes');
+  await expect.element(headers.nth(2)).toHaveAccessibleName('Production path');
+  expect(headers.elements()).toHaveLength(3);
+  expect(target.querySelectorAll('[data-report-panel][data-open="true"]')).toHaveLength(1);
+  expect(target.querySelectorAll('[data-record="runtime-contract"]')).toHaveLength(1);
+
+  for (const header of headers.elements()) {
+    const controlId = header.getAttribute('aria-controls');
+    expect(controlId).toBeTruthy();
+    expect(target.querySelector(`#${controlId}`)).not.toBeNull();
+  }
+
+  await page.getByRole('button', { name: 'The factory' }).click();
+  await page.getByRole('button', { name: 'Production path' }).click();
+  expect(onSelectSection).toHaveBeenNthCalledWith(1, 'factory');
+  expect(onSelectSection).toHaveBeenNthCalledWith(2, 'path');
+});
+
+it('renders the complete semantic runtime comparison from the preserved facts', async () => {
+  mountReport('runtimes', 'runtime-contract');
+
+  const table = page.getByRole('table', { name: 'Runtime comparison' });
+  await expect.element(table).toBeVisible();
+  expect(table.getByRole('columnheader').elements().map((header) => header.textContent?.trim())).toEqual([
+    'Runtime',
+    'Repository support',
+    'Recommended task size',
+    'Session creation',
+    'Compute location',
+    'Communication',
+    'Session shape',
+    'Plan',
+    'Review',
+    'Customizations',
+    'Pull-request output',
+  ]);
+  expect(table.getByRole('row').elements()).toHaveLength(4);
+  expect(table.getByRole('row', { name: /Factory-managed/ }).element().textContent).toContain(
+    'Software Factory communicates with the sessions using AHP.',
+  );
+  expect(table.getByRole('row', { name: /BYOC/ }).element().textContent).toContain('bi-directional');
+  expect(table.getByRole('row', { name: /GitHub-managed/ }).element().textContent).toContain('@copilot and the GitHub API.');
+});
+
+it('shows the direct route as implementation rather than a separate plan', async () => {
+  mountReport('path', 'factory-direct');
+
+  await expect.element(page.getByRole('heading', {
+    name: 'Factory-managed goes directly to implementation.',
+  })).toBeVisible();
+  expect(target.querySelector<HTMLElement>('.production-chain .on')?.textContent).toContain('Implement');
+});
+
+const routeRecords: readonly [InformationSectionId, InformationRecordId, string, string][] = [
+  ['path', 'factory-direct', 'Factory-managed goes directly to implementation.', 'No separate plan'],
+  ['path', 'github-plan', 'GitHub-managed plans on a draft pull request.', 'Plan files committed'],
+  ['path', 'byoc-implement', 'One implementer works on each approved piece.', 'One draft pull request per approved piece.'],
+  ['path', 'byoc-review', 'A reviewer checks each BYOC pull-request head.', 'Up to 2 bounded rounds.'],
+];
+
+for (const [section, record, heading, evidence] of routeRecords) {
+  it(`renders the ${record} record with route-specific evidence`, async () => {
+    mountReport(section, record);
+    await expect.element(page.getByRole('heading', { name: heading })).toBeVisible();
+    expect(target.textContent).toContain(evidence);
+    expect(target.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
+  });
+}
