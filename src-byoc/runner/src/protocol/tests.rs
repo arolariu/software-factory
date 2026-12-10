@@ -34,6 +34,7 @@ async fn frame_round_trip_and_rejects_over_1_mib_frame() {
                 protocol_version: PROTOCOL_VERSION,
                 pairing_state: PairingState::Paired,
                 heartbeat_interval_secs: 30,
+                runner_id: None,
             },
         )
         .unwrap(),

@@ -835,7 +835,7 @@ async fn run_stream_protocol(
     let hello_deadline = tokio::time::sleep(HELLO_TIMEOUT);
     tokio::pin!(hello_deadline);
 
-    let (welcome, welcome_runner_id) = loop {
+    let welcome = loop {
         tokio::select! {
             _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
             _ = wait_for_reload(reload_rx) => return SessionOutcome::Reload,
@@ -850,12 +850,8 @@ async fn run_stream_protocol(
                     id: JsonRpcId::Number(1),
                     result,
                 })) => {
-                    let welcome_runner_id = result
-                        .get("runnerId")
-                        .and_then(|v| v.as_str())
-                        .map(ToOwned::to_owned);
                     match serde_json::from_value::<WelcomeResult>(result) {
-                        Ok(welcome) => break (welcome, welcome_runner_id),
+                        Ok(welcome) => break welcome,
                         Err(err) => {
                             return SessionOutcome::Disconnected {
                                 was_connected: false,
@@ -933,24 +929,36 @@ async fn run_stream_protocol(
         ));
     }
 
-    // When reconciling a provisional `PendingClaim` pairing, adopt any `runnerId` returned by
-    // `welcome` (or fall back to this runner's public key ID) so the record becomes valid.
+    // When reconciling a provisional `PendingClaim` pairing, require an authoritative `runnerId`
+    // from `welcome` before promoting out of `PendingClaim`; never synthesize one from the public
+    // key (which could diverge from the gateway-assigned ID).
     let mut changed = false;
-    if welcome.pairing_state != pairing.state {
+    let mut save_error = None;
+    if pairing.runner_id.trim().is_empty() {
+        if let Some(authoritative_id) = welcome
+            .runner_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            pairing.runner_id = authoritative_id.to_owned();
+            if welcome.pairing_state != pairing.state {
+                pairing.state = welcome.pairing_state;
+            }
+            changed = true;
+        } else {
+            save_error = Some(
+                "gateway welcome omitted authoritative runnerId; pairing claim remains pending"
+                    .to_owned(),
+            );
+        }
+    } else if welcome.pairing_state != pairing.state {
         pairing.state = welcome.pairing_state;
         changed = true;
     }
-    if pairing.runner_id.trim().is_empty() {
-        pairing.runner_id = welcome_runner_id
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| factory_link::public_id_from_secret(active_secret));
-        changed = true;
+    if changed {
+        save_error = save_pairing_locked(data_dir, pairing).await.err();
     }
-    let save_error = if changed {
-        save_pairing_locked(data_dir, pairing).await.err()
-    } else {
-        None
-    };
 
     let Some((first_heartbeat_at, heartbeat_interval, heartbeat_ack_timeout)) =
         checked_heartbeat_schedule(Instant::now(), welcome.heartbeat_interval_secs)

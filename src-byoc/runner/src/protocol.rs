@@ -428,6 +428,10 @@ pub struct WelcomeResult {
     pub pairing_state: PairingState,
     #[serde(default = "default_heartbeat_interval_secs")]
     pub heartbeat_interval_secs: u64,
+    /// Authoritative runner ID assigned by the gateway, used to reconcile a provisional
+    /// `PendingClaim` identity after an uncertain `pair.claim` outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_id: Option<String>,
 }
 
 /// Parameters for periodic `heartbeat` JSON-RPC requests.
