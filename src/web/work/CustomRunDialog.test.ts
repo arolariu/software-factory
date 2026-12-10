@@ -164,3 +164,78 @@ it('stays closed without fetching when mounted with open=false', async () => {
   expect(target.querySelector('dialog')?.open).toBe(false);
   expect(fetchSpy).not.toHaveBeenCalled();
 });
+
+it('displays the single active runtime when only one mode is available, including Factory-managed (local SDK)', async () => {
+  const factoryOnly = {
+    ...options,
+    workModes: { github_managed: { available: false, reasonCode: 'MODE_DISABLED' }, factory_managed: { available: true } },
+    models: {
+      availability: { available: true },
+      items: [
+        { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['high'], workModes: ['factory_managed'] },
+        { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', family: 'anthropic', supportedEfforts: [], workModes: ['factory_managed'] },
+      ],
+    },
+    defaults: {
+      workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'high' },
+      implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'gpt-5' },
+    },
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(factoryOnly)));
+  const onConfirm = vi.fn();
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
+  await expect.element(dialog.getByText('Factory-managed (local SDK)')).toBeVisible();
+  expect(target.querySelectorAll('input[type="radio"]')).toHaveLength(0);
+  await dialog.getByLabelText('Model').selectOptions('claude-sonnet-4');
+  await dialog.getByLabelText('Custom instructions (optional)').fill('Keep it concise.');
+  await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
+  expect(onConfirm).toHaveBeenCalledWith({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+    planner: { model: 'claude-sonnet-4' },
+    implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'gpt-5' },
+    customInstructions: 'Keep it concise.',
+  });
+});
+
+it('allows switching between GitHub-managed and Factory-managed when both runtimes are available', async () => {
+  const bothModes = {
+    ...options,
+    workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+    models: {
+      availability: { available: true },
+      items: [
+        { id: 'gh-only', name: 'GH Only', family: 'other', supportedEfforts: [], workModes: ['github_managed'] },
+        { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low'], workModes: ['github_managed', 'factory_managed'] },
+        { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
+      ],
+    },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gh-only' }, implementer: { model: 'gpt-5' },
+      reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'auto' },
+    },
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(bothModes)));
+  const onConfirm = vi.fn();
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
+  const ghRadio = dialog.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  const factoryRadio = dialog.getByRole('radio', { name: 'Factory-managed (local SDK)' });
+  await expect.element(ghRadio).toBeChecked();
+  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gh-only');
+
+  await factoryRadio.click();
+  await expect.element(factoryRadio).toBeChecked();
+  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
+  await dialog.getByLabelText('Model').selectOptions('claude-sonnet-4');
+  await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
+  expect(onConfirm).toHaveBeenCalledWith({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+    planner: { model: 'claude-sonnet-4' },
+    implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'claude-sonnet-4' },
+  });
+});

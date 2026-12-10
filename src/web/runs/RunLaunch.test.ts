@@ -136,7 +136,7 @@ it('disables an unavailable work mode with its reason', async () => {
   const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
   await expect.element(github).toBeDisabled();
   await expect.element(github).toHaveAccessibleDescription("The Factory owner hasn't enabled this work mode.");
-  const factory = page.getByRole('radio', { name: 'Factory-managed (live sessions)' });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
   await expect.element(factory).toBeEnabled();
   await expect.element(factory).toBeChecked();
   await configureButton().click();
@@ -152,7 +152,7 @@ it('cancels Configure run back to the defaults', async () => {
   await expect.element(configureButton()).toHaveAttribute('aria-expanded', 'false');
   await expect.element(configureButton()).toHaveFocus();
   await configureButton().click();
-  await expect.element(page.getByRole('radio', { name: 'Factory-managed (live sessions)' })).toBeChecked();
+  await expect.element(page.getByRole('radio', { name: 'Factory-managed (local SDK)' })).toBeChecked();
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/connections/r.1/run-options']);
 });
 
@@ -193,7 +193,7 @@ it('starts a configured factory-managed run with the chosen models and efforts',
   });
   await configureButton().click();
   await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
-  await page.getByRole('radio', { name: 'Factory-managed (live sessions)' }).click();
+  await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
   await page.getByLabelText('Planner model').selectOptions('gpt-5');
   const plannerEffort = page.getByLabelText('Planner effort');
   await vi.waitFor(() => expect(optionNames(plannerEffort.element())).toEqual(['Default', 'low', 'high']));
@@ -388,7 +388,7 @@ it('offers planner and merger models for GitHub-managed work without implementer
   });
   await configureButton().click();
   const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
-  const factory = page.getByRole('radio', { name: 'Factory-managed (live sessions)' });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
   await expect.element(github).toBeChecked();
   await expect.element(factory).toBeDisabled();
   await expect.element(factory).toHaveAccessibleDescription("GitHub doesn't let Software Factory start Copilot cloud sessions yet.");
@@ -444,4 +444,40 @@ it('defaults to the first available work mode when defaults are absent or unavai
     startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
     workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'gpt-5-mini' },
   }]);
+});
+
+it('quick-launches and configures Factory-managed (local SDK) when GitHub-managed is unavailable, and explains GIT_UNAVAILABLE', async () => {
+  const bodies: unknown[] = [];
+  const { onStarted } = launch(runOptions({
+    workModes: { github_managed: unavailable('COPILOT_NOT_ASSIGNABLE'), factory_managed: available },
+    defaults: {
+      workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' },
+      implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
+      merger: { model: 'claude-sonnet-4.5' },
+    },
+  }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'run-local', state: 'planning' }, { status: 202 });
+  });
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-local'));
+  expect(bodies).toEqual([{
+    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
+    workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
+    merger: { model: 'claude-sonnet-4.5' },
+  }]);
+  await unmount(app!);
+  app = undefined;
+
+  launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('GIT_UNAVAILABLE') },
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+    },
+  }));
+  await configureButton().click();
+  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
+  await expect.element(factory).toBeDisabled();
+  await expect.element(factory).toHaveAccessibleDescription('Git (2.38 or newer) is not available on the factory host.');
 });

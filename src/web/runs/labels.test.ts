@@ -25,6 +25,12 @@ it('maps every reason code', () => {
     REVISION_LIMIT: 'A plan can have at most 3 revisions. Approve or reject this one.',
     PLAN_INCOMPATIBLE: 'This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.',
     VISUAL_EVIDENCE_INVALID: 'Frontend pull request needs before and after screenshots.',
+    GIT_UNAVAILABLE: 'Git (2.38 or newer) is not available on the factory host.',
+    LOCAL_SESSION_TIMEOUT: 'The local Copilot SDK session timed out.',
+    LOCAL_SESSION_INTERRUPTED: 'The local Copilot SDK session was interrupted by a restart.',
+    WORKSPACE_ERROR: 'The local run workspace could not be prepared.',
+    WORKSPACE_DIVERGED: 'The run branch diverged from the local workspace.',
+    FORBIDDEN_PATH_MODIFIED: 'The session modified a protected path (.git or .github/workflows).',
   };
   expect(Object.fromEntries(Object.keys(reasons).map((code) => [code, reasonText(code)]))).toEqual(reasons);
 });

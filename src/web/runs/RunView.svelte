@@ -25,7 +25,7 @@
     awaiting_approval: 'Checks awaiting approval', none: 'No checks', pending: 'Checks pending', passed: 'Checks passed',
     failed: 'Checks failed',
   }));
-  const plannerTexts = new Map(Object.entries({
+  const sessionStateTexts = new Map(Object.entries({
     completed: '✓', idle: '✓', queued: 'queued', in_progress: 'in progress', waiting_for_user: 'waiting for you',
     failed: 'failed', timed_out: 'timed out', cancelled: 'cancelled',
   }));
@@ -187,7 +187,7 @@
   function sessionsText(sessions: Detail['sessions']) {
     const planner = sessions.findLast((session) => session.role === 'planner');
     const count = (role: string) => sessions.filter((session) => session.role === role).length;
-    return `Sessions: planner ${plannerTexts.get(planner?.state ?? '') ?? 'pending'} · implementers ${count('implementer')} · reviewer ${count('reviewer')}`;
+    return `Sessions: planner ${sessionStateTexts.get(planner?.state ?? '') ?? 'pending'} · implementers ${count('implementer')} · reviewer ${count('reviewer')}`;
   }
 
   // A stopping run waits for these sessions to end on GitHub.
@@ -270,11 +270,11 @@
       <h2>{`#${run.workItemKey} ${run.title}`}</h2>
       <p><span>{workModeText(run.workMode)}</span> <StatusChip status={runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })} /></p>
       <p class="muted" data-numeric>{usageText(run.usage)}</p>
+      {#if detail.pull}
+        <a href={detail.pull.url} target="_blank" rel="noreferrer">{`PR #${detail.pull.number}`}</a>
+        <span class="chip">{pullStatus(run.state, detail.attention?.code ?? null, detail.pull.draft)}</span>
+      {/if}
       {#if run.workMode === 'github_managed'}
-        {#if detail.pull}
-          <a href={detail.pull.url} target="_blank" rel="noreferrer">{`PR #${detail.pull.number}`}</a>
-          <span class="chip">{pullStatus(run.state, detail.attention?.code ?? null, detail.pull.draft)}</span>
-        {/if}
         <p class="muted">{statusAge(detail.observedAt)}</p>
         <a href={run.issueUrl} target="_blank" rel="noreferrer">Open in GitHub</a>
       {/if}
@@ -403,8 +403,30 @@
             {#each live as { session, state } (session.id)}
               {@const name = sessionName(session, detail.pieces)}
               <li>
-                {#if session.url}<a href={session.url} target="_blank" rel="noreferrer">{name}</a>{:else}<span>{name}</span>{/if}
+                {#if session.url}
+                  <a href={session.url} target="_blank" rel="noreferrer">{name}</a>
+                {:else}
+                  {#if run.workMode === 'factory_managed'}<span class="chip">Local SDK</span>{/if}
+                  <span>{name}</span>
+                  {#if run.workMode === 'factory_managed'}<span class="muted">{session.model}</span>{/if}
+                {/if}
                 <span class="muted">{state}</span>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+    {:else if run.workMode === 'factory_managed'}
+      {@const localSessions = detail.sessions.filter((session) => session.url === null)}
+      {#if localSessions.length}
+        <div class="part">
+          <ul class="live" aria-label="Local SDK sessions">
+            {#each localSessions as session (session.id)}
+              <li>
+                <span class="chip">Local SDK</span>
+                <span>{sessionName(session, detail.pieces)}</span>
+                <span class="muted">{session.model}</span>
+                <span class="muted">{sessionStateTexts.get(session.state ?? '') ?? 'pending'}</span>
               </li>
             {/each}
           </ul>

@@ -849,7 +849,7 @@
                       <th scope="col">State</th>
                       <th scope="col">Observed</th>
                       <th scope="col">Credits</th>
-                      <th scope="col">GitHub</th>
+                      <th scope="col">Session</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -864,6 +864,8 @@
                         <td>
                           {#if s.url}
                             <a href={s.url} target="_blank" rel="noreferrer">Open task</a>
+                          {:else if run.workMode === 'factory_managed'}
+                            <span class="chip">Local SDK</span>
                           {:else}
                             <span class="muted">—</span>
                           {/if}

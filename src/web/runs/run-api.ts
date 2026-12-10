@@ -33,9 +33,14 @@ export function confirmedRunId(receipt: ApiDto<'runAccepted'>): string {
   return runId;
 }
 
+type WorkMode = keyof ApiDto<'runOptions'>['workModes'];
+const isWorkMode = (mode: string | undefined): mode is WorkMode =>
+  mode === 'github_managed' || mode === 'factory_managed';
+
 export function defaultRunLaunch(options: ApiDto<'runOptions'>): RunLaunch | undefined {
   if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
   const defaults = options.defaults;
+  if (!isWorkMode(defaults.workMode) || !options.workModes[defaults.workMode].available) return undefined;
   return defaults.workMode === 'github_managed'
     ? {
       copilotAccountId: options.copilotAccountId, workMode: defaults.workMode, planner: { model: defaults.planner.model },
@@ -44,15 +49,40 @@ export function defaultRunLaunch(options: ApiDto<'runOptions'>): RunLaunch | und
     : { copilotAccountId: options.copilotAccountId, ...defaults };
 }
 
-export function customRunLaunch(options: ApiDto<'runOptions'>, plannerModel: string, customInstructions: string): RunLaunch | undefined {
-  const launch = defaultRunLaunch(options);
-  if (!launch || !options.models.items.some((model) =>
-    model.id === plannerModel && model.workModes.includes(options.defaults!.workMode))) return undefined;
+export function customRunLaunch(
+  options: ApiDto<'runOptions'>,
+  plannerModel: string,
+  customInstructions: string,
+  workModeOverride?: WorkMode,
+): RunLaunch | undefined {
+  if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
+  const defaults = options.defaults;
+  const workMode = workModeOverride ?? defaults.workMode;
+  if (!isWorkMode(workMode) || !options.workModes[workMode].available) return undefined;
+  const selected = options.models.items.find((model) => model.id === plannerModel && model.workModes.includes(workMode));
+  if (!selected) return undefined;
   const instructions = customInstructions.trim();
-  const reasoningEffort = launch.planner && 'reasoningEffort' in launch.planner ? launch.planner.reasoningEffort : undefined;
+  const supports = (id: string) => options.models.items.some((model) => model.id === id && model.workModes.includes(workMode));
+  if (workMode === 'github_managed') {
+    const merger = defaults.merger && (defaults.merger.model === 'auto' || supports(defaults.merger.model))
+      ? defaults.merger : undefined;
+    return {
+      copilotAccountId: options.copilotAccountId, workMode, planner: { model: selected.id },
+      ...(merger && { merger }),
+      ...(instructions && { customInstructions: instructions }),
+    };
+  }
+  const effort = defaults.planner.reasoningEffort;
+  const planner = effort && selected.supportedEfforts.includes(effort)
+    ? { model: selected.id, reasoningEffort: effort } : { model: selected.id };
+  const implementer = supports(defaults.implementer.model) ? defaults.implementer : { model: selected.id };
+  const reviewer = supports(defaults.reviewer.model) ? defaults.reviewer : { model: selected.id };
+  const merger = defaults.merger
+    ? (supports(defaults.merger.model) ? defaults.merger : { model: selected.id })
+    : undefined;
   return {
-    ...launch,
-    planner: { model: plannerModel, ...(reasoningEffort ? { reasoningEffort } : {}) },
+    copilotAccountId: options.copilotAccountId, workMode, planner, implementer, reviewer,
+    ...(merger && { merger }),
     ...(instructions && { customInstructions: instructions }),
   };
 }

@@ -74,11 +74,11 @@ it('opens runtime and stage records from the switchyard and keeps one accordion 
   expect(target.querySelector('path[data-runtime-route="byoc"]')?.getAttribute('data-active')).toBe('true');
   expect(target.querySelectorAll('path[data-runtime-route][data-active="true"]')).toHaveLength(1);
 
-  await page.getByRole('button', { name: 'Open the Factory-managed direct route' }).click();
+  await page.getByRole('button', { name: 'Open the Factory-managed plan stage' }).click();
   await expect.element(page.getByRole('heading', {
-    name: 'Factory-managed goes directly to implementation.',
+    name: 'Factory-managed plans locally on a draft pull request.',
   })).toBeVisible();
-  await expect.element(page.getByText('No separate plan phase.')).toBeVisible();
+  await expect.element(page.getByText('One local Copilot SDK session on the factory host.')).toBeVisible();
   const outgoingRoute = target.querySelector<SVGPathElement>('path[data-runtime-route="byoc"]')!;
   const activeRoute = target.querySelector<SVGPathElement>('path[data-runtime-route="factory"]')!;
   expect(outgoingRoute.dataset['active']).toBe('false');

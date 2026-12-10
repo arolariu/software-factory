@@ -1063,3 +1063,87 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     vi.useRealTimers();
   }
 });
+
+it('shows Local SDK badges for factory_managed sessions without URLs and supports conflict, visual evidence, planning retry, and merge', async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  const factoryDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed after local conflict resolution.' },
+    sessions: [
+      {
+        id: 'ls-1', role: 'planner', pieceId: null, model: 'claude-sonnet-5', state: 'completed',
+        observedAt: '2026-12-03T11:30:00.000Z', url: null, usage: { source: 'sdk', aiCredits: 1.5, premiumRequests: 1 },
+      },
+      {
+        id: 'ls-2', role: 'implementer', pieceId: 'p1', model: 'gpt-5', state: 'in_progress',
+        observedAt: '2026-12-03T11:55:00.000Z', url: null, usage: null,
+      },
+    ],
+    pendingItems: [
+      {
+        id: 'visual-evidence', kind: 'action', type: 'recheck', label: 'Visual evidence needed',
+        detail: 'Missing screenshots.', pieceId: null, pieceOrdinal: null,
+        since: '2026-12-03T12:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+      },
+      {
+        id: 'rp', kind: 'action', type: 'retry_planning', label: 'Retry planning',
+        detail: 'Retry local plan.', pieceId: null, pieceOrdinal: null,
+        since: '2026-12-03T12:00:00.000Z', actionLabel: 'Retry planning', externalUrl: null,
+      },
+      {
+        id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #84',
+        pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Review & merge', externalUrl: null,
+      },
+    ],
+    actions: {
+      approve: off, requestChanges: off, reject: off, retryPlanning: ok, recheck: ok,
+      retryConflicts: ok, retryVisualEvidence: ok, merge: ok, stop: ok,
+    },
+  };
+  const livePull = {
+    pull: {
+      number: 84, url: 'https://github.com/contoso/catalog-api/pull/84', title: 'Local SDK PR',
+      state: 'open', draft: false, merged: false, mergeable: true, mergeableState: 'clean',
+      headRef: 'factory/issue-43', baseRef: 'main', headSha: 'f00ba71234567',
+      additions: 12, deletions: 3, changedFiles: 2,
+      files: [], filesComplete: true,
+      checks: { passed: 1, failed: 0, pending: 0, total: 1, items: [] },
+      documents: { plan: null, adr: null, planTruncated: false, adrTruncated: false },
+    },
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json(livePull);
+    if (init?.method === 'POST') {
+      posts.push({ url, body: JSON.parse(String(init.body)) });
+      return Response.json(url.endsWith('/merge')
+        ? { ...factoryDetail, run: { ...factoryDetail.run, state: 'completed' }, pendingItems: [] }
+        : { operationId: 'op-local' }, { status: url.endsWith('/merge') ? 200 : 202 });
+    }
+    return Response.json(factoryDetail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  // Verify Local SDK badges in Sessions tab without broken links
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+  const sessionsRegion = page.getByRole('region', { name: 'Sessions table' });
+  await expect.element(sessionsRegion).toBeVisible();
+  expect(sessionsRegion.getByText('Local SDK', { exact: true }).elements()).toHaveLength(2);
+  expect(sessionsRegion.getByRole('link').elements()).toHaveLength(0);
+
+  // Verify conflict retry, visual evidence retry, planning retry, and merge all work for factory_managed
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await page.getByRole('button', { name: 'Retry with Copilot' }).click();
+  await page.getByRole('button', { name: 'Retry planning' }).click();
+  await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm merge', exact: true }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(4));
+  expect(posts.map(({ url, body }) => [url, (body as { action?: string; method?: string }).action ?? (body as { method?: string }).method])).toEqual([
+    ['/api/runs/run-43/actions', 'retry_conflicts'],
+    ['/api/runs/run-43/actions', 'retry_visual_evidence'],
+    ['/api/runs/run-43/actions', 'retry_planning'],
+    ['/api/runs/run-43/merge', 'squash'],
+  ]);
+});

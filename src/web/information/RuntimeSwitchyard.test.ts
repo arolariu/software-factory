@@ -51,7 +51,7 @@ it('reports the selected runtime and every route-specific stage without navigati
     ['Open the GitHub-managed plan stage', 'github-plan'],
     ['Open the GitHub-managed implementation stage', 'github-implement'],
     ['Open the GitHub-managed review stage', 'github-review'],
-    ['Open the Factory-managed direct route', 'factory-direct'],
+    ['Open the Factory-managed plan stage', 'factory-direct'],
     ['Open the Factory-managed implementation stage', 'factory-implement'],
     ['Open the Factory-managed review stage', 'factory-review'],
     ['Open the BYOC plan stage', 'byoc-plan'],

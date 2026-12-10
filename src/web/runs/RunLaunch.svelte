@@ -22,7 +22,7 @@
   const fieldId = $props.id();
   const modes = [
     ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
-    ['factory_managed', `${workModeLabel.factory_managed} (live sessions)`],
+    ['factory_managed', `${workModeLabel.factory_managed} (local SDK)`],
   ] as const;
   let options = $state<Options>();
   let models = $state<Options['models']['items']>([]);

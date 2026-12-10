@@ -1,15 +1,23 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
+  import { workModeLabel } from '../runs/labels.js';
   import { customRunLaunch, readRunOptions, type RunLaunch } from '../runs/run-api.js';
+
+  type WorkMode = keyof ApiDto<'runOptions'>['workModes'];
 
   let { open = $bindable(false), connectionId, lifetime, onConfirm }: {
     open?: boolean; connectionId: string; lifetime: AbortSignal; onConfirm: (launch: RunLaunch) => void;
   } = $props();
 
   const fieldId = $props.id();
+  const modes = [
+    ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
+    ['factory_managed', `${workModeLabel.factory_managed} (local SDK)`],
+  ] as const;
   let dialog: HTMLDialogElement;
   let modelSelect = $state<HTMLSelectElement>();
   let options = $state<ApiDto<'runOptions'>>();
+  let workMode = $state<WorkMode>('github_managed');
   let model = $state('');
   let instructions = $state('');
   let loading = $state(false);
@@ -17,11 +25,27 @@
   let previousFocus: HTMLElement | null = null;
   let loadSerial = 0;
 
-  const models = $derived.by(() => {
-    const defaults = options?.defaults;
-    return defaults ? options!.models.items.filter((item) => item.workModes.includes(defaults.workMode)) : [];
-  });
-  const launch = $derived(options ? customRunLaunch(options, model, instructions) : undefined);
+  const availableModes = $derived(
+    options ? modes.filter(([mode]) => options!.workModes[mode].available) : [],
+  );
+  const models = $derived.by(() =>
+    options?.defaults ? options.models.items.filter((item) => item.workModes.includes(workMode)) : [],
+  );
+  const launch = $derived(options ? customRunLaunch(options, model, instructions, workMode) : undefined);
+
+  function pickModel(loaded: ApiDto<'runOptions'>, mode: WorkMode): string {
+    const defaultModel = loaded.defaults?.planner.model;
+    return loaded.models.items.some((item) => item.id === defaultModel && item.workModes.includes(mode))
+      ? defaultModel!
+      : loaded.models.items.find((item) => item.workModes.includes(mode))?.id ?? '';
+  }
+
+  function selectMode(next: WorkMode) {
+    workMode = next;
+    if (options && !options.models.items.some((item) => item.id === model && item.workModes.includes(next))) {
+      model = pickModel(options, next);
+    }
+  }
 
   $effect(() => {
     if (open) {
@@ -38,6 +62,9 @@
     }
   });
 
+  const availableMode = (loaded: ApiDto<'runOptions'>, mode: string | undefined): mode is WorkMode =>
+    (mode === 'github_managed' || mode === 'factory_managed') && loaded.workModes[mode].available === true;
+
   async function load() {
     const serial = ++loadSerial;
     loading = true;
@@ -47,11 +74,12 @@
       const loaded = await readRunOptions(connectionId, null, lifetime);
       if (serial !== loadSerial || !open) return;
       options = loaded;
-      const defaultModel = loaded.defaults?.planner.model;
-      model = loaded.models.items.some((item) => item.id === defaultModel && loaded.defaults &&
-        item.workModes.includes(loaded.defaults.workMode))
-        ? defaultModel!
-        : loaded.models.items.find((item) => loaded.defaults && item.workModes.includes(loaded.defaults.workMode))?.id ?? '';
+      const defaultMode = loaded.defaults?.workMode;
+      const initialMode: WorkMode = availableMode(loaded, defaultMode)
+        ? defaultMode
+        : modes.find(([mode]) => availableMode(loaded, mode))?.[0] ?? 'github_managed';
+      workMode = initialMode;
+      model = pickModel(loaded, initialMode);
     } catch {
       if (serial === loadSerial && open) error = 'Could not load run options. Try again.';
     } finally {
@@ -76,7 +104,7 @@
   onclick={(event) => { if (event.target === dialog) close(); }}>
   <div class="head">
     <h2 id={`${fieldId}-heading`}>Custom agentic run</h2>
-    <p class="muted">Choose a planner model and optional guidance for this run.</p>
+    <p class="muted">Choose a runtime, model, and optional guidance for this run.</p>
   </div>
   <div class="body">
     {#if loading}
@@ -86,18 +114,36 @@
     {:else if options}
       {#if !options.start.available || !options.defaults}
         <p class="notice" role="alert">Runs are not available for this repository right now.</p>
-      {:else if models.length === 0}
-        <p class="notice" role="alert">No models are available for this run.</p>
       {:else}
-        <label for={`${fieldId}-model`}>Model</label>
-        <select bind:this={modelSelect} id={`${fieldId}-model`} bind:value={model}>
-          {#each models as choice (choice.id)}
-            <option value={choice.id}>{choice.name}</option>
-          {/each}
-        </select>
-        <label for={`${fieldId}-instructions`}>Custom instructions (optional)</label>
-        <textarea id={`${fieldId}-instructions`} rows="6" maxlength="4000" bind:value={instructions}
-          placeholder="Prefer a small implementation, preserve a public API, or add focused tests…"></textarea>
+        {#if availableModes.length > 1}
+          <fieldset class="runtime-group">
+            <legend>Runtime</legend>
+            <div class="modes">
+              {#each availableModes as [mode, label] (mode)}
+                <label class="mode">
+                  <input type="radio" name={`${fieldId}-mode`} checked={workMode === mode}
+                    onchange={() => selectMode(mode)} />
+                  <span>{label}</span>
+                </label>
+              {/each}
+            </div>
+          </fieldset>
+        {:else if availableModes.length === 1}
+          <p class="runtime-active"><span class="runtime-label">Runtime</span> <span>{availableModes[0]![1]}</span></p>
+        {/if}
+        {#if models.length === 0}
+          <p class="notice" role="alert">No models are available for this run.</p>
+        {:else}
+          <label for={`${fieldId}-model`}>Model</label>
+          <select bind:this={modelSelect} id={`${fieldId}-model`} bind:value={model}>
+            {#each models as choice (choice.id)}
+              <option value={choice.id}>{choice.name}</option>
+            {/each}
+          </select>
+          <label for={`${fieldId}-instructions`}>Custom instructions (optional)</label>
+          <textarea id={`${fieldId}-instructions`} rows="6" maxlength="4000" bind:value={instructions}
+            placeholder="Prefer a small implementation, preserve a public API, or add focused tests…"></textarea>
+        {/if}
       {/if}
     {/if}
   </div>
@@ -114,7 +160,13 @@
   h2, p { margin: 0; }
   h2 { font-size: var(--text-section); }
   .body { display: grid; gap: var(--space-2); padding: var(--space-4) var(--space-5); }
-  label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
+  label, legend, .runtime-label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
+  .runtime-group { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+  legend { padding: 0; margin-block-end: var(--space-1); }
+  .modes { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+  .mode { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--ink); font-weight: 500; }
+  .mode input { min-height: 0; margin: 0; padding: 0; accent-color: var(--action); }
+  .runtime-active { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); font-size: var(--text-label); }
   textarea { resize: vertical; padding: var(--space-2) var(--space-3); border: 1px solid var(--stroke); border-radius: var(--radius); color: var(--ink); font: inherit; }
   .actions { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-4); }
 </style>

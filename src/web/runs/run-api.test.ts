@@ -44,6 +44,37 @@ it('includes the resolved merger in GitHub-managed default launches', () => {
   });
 });
 
+it('includes planner, implementer, reviewer, merger, and efforts in Factory-managed default launches', () => {
+  const options: ApiDto<'runOptions'> = {
+    copilotAccountId: 'copilot-1', start: { available: true },
+    workModes: { github_managed: { available: false, reasonCode: 'MODE_DISABLED' }, factory_managed: { available: true } },
+    models: { availability: { available: true }, items: [] },
+    defaults: {
+      workMode: 'factory_managed',
+      planner: { model: 'gpt-5', reasoningEffort: 'high' },
+      implementer: { model: 'gpt-5', reasoningEffort: 'low' },
+      reviewer: { model: 'claude-sonnet-4' },
+      merger: { model: 'gpt-5' },
+    },
+    limits: {
+      maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+      maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+    },
+  };
+  expect(defaultRunLaunch(options)).toEqual({
+    copilotAccountId: 'copilot-1',
+    workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: 'high' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'low' },
+    reviewer: { model: 'claude-sonnet-4' },
+    merger: { model: 'gpt-5' },
+  });
+  expect(defaultRunLaunch({
+    ...options,
+    workModes: { github_managed: { available: true }, factory_managed: { available: false, reasonCode: 'GIT_UNAVAILABLE' } },
+  })).toBeUndefined();
+});
+
 it('builds custom run launches when the planner model is supported and rejects invalid options', () => {
   const baseOptions: ApiDto<'runOptions'> = {
     copilotAccountId: 'copilot-1', start: { available: true },
@@ -52,6 +83,7 @@ it('builds custom run launches when the planner model is supported and rejects i
       availability: { available: true },
       items: [
         { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['high'], workModes: ['github_managed', 'factory_managed'] },
+        { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
         { id: 'gh-only', name: 'GH Only', family: 'other', supportedEfforts: [], workModes: ['github_managed'] },
       ],
     },
@@ -74,15 +106,63 @@ it('builds custom run launches when the planner model is supported and rejects i
     implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
     customInstructions: 'Focus on edge cases',
   });
+  // Drops planner reasoningEffort when the chosen model does not support it.
+  expect(customRunLaunch(baseOptions, 'claude-sonnet-4', '')).toEqual({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+    planner: { model: 'claude-sonnet-4' },
+    implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
+  });
+  // Supports overriding from factory_managed defaults to github_managed.
+  expect(customRunLaunch(baseOptions, 'gh-only', 'Keep small', 'github_managed')).toEqual({
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'gh-only' },
+    customInstructions: 'Keep small',
+  });
+  expect(customRunLaunch({
+    ...baseOptions,
+    defaults: { ...baseOptions.defaults!, merger: { model: 'gpt-5' } },
+  }, 'gpt-5', '', 'github_managed')).toEqual({
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'gpt-5' },
+  });
+  // Rejects an override targeting an unavailable workMode.
+  expect(customRunLaunch({
+    ...baseOptions,
+    workModes: { github_managed: { available: true }, factory_managed: { available: false, reasonCode: 'GIT_UNAVAILABLE' } },
+  }, 'gpt-5', '', 'factory_managed')).toBeUndefined();
 
   const ghOptions: ApiDto<'runOptions'> = {
     ...baseOptions,
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
+      merger: { model: 'auto' },
     },
   };
-  expect(customRunLaunch(ghOptions, 'gh-only', '   ')).toEqual({
+  const { merger: _omittedMerger, ...ghDefaultsWithoutMerger } = ghOptions.defaults!;
+  expect(customRunLaunch({ ...ghOptions, defaults: ghDefaultsWithoutMerger }, 'gh-only', '   ')).toEqual({
     copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'gh-only' },
+  });
+  // Supports overriding from github_managed defaults (with 'auto' placeholders) to factory_managed.
+  expect(customRunLaunch(ghOptions, 'claude-sonnet-4', 'Local SDK run', 'factory_managed')).toEqual({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+    planner: { model: 'claude-sonnet-4' },
+    implementer: { model: 'claude-sonnet-4' },
+    reviewer: { model: 'claude-sonnet-4' },
+    merger: { model: 'claude-sonnet-4' },
+    customInstructions: 'Local SDK run',
+  });
+  // Preserves concrete factory-compatible reviewer/implementer/merger defaults when overriding to factory_managed.
+  const ghWithConcreteDefaults: ApiDto<'runOptions'> = {
+    ...baseOptions,
+    defaults: {
+      workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
+      reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'gpt-5' },
+    },
+  };
+  expect(customRunLaunch(ghWithConcreteDefaults, 'claude-sonnet-4', '', 'factory_managed')).toEqual({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+    planner: { model: 'claude-sonnet-4' },
+    implementer: { model: 'gpt-5' },
+    reviewer: { model: 'claude-sonnet-4' },
+    merger: { model: 'gpt-5' },
   });
 });
 
