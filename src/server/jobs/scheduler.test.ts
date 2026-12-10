@@ -85,21 +85,29 @@ class InMemoryArtifactBranch {
   state: Extract<ArtifactBranchStatus, { branchName: string }>['state'] = 'ready';
   reasonCode: Extract<ArtifactBranchStatus, { branchName: string }>['reasonCode'] = null;
   files = new Map<string, Buffer>();
+  blobs = new Map<string, Buffer>();
   commitCounter = 1;
   commitHistory: Array<{ commitSha: string; primaryPath: string; requestId: string; message: string }> = [];
   failNextCommitWithStaleHead: (() => void) | null = null;
 
+  private writeFile(path: string, bytes: Buffer): string {
+    const blobSha = gitBlobSha(bytes);
+    this.files.set(path, bytes);
+    this.blobs.set(blobSha, bytes);
+    return blobSha;
+  }
+
   seedJob(job: JobYamlDocument, version: JobVersionYamlDocument, runs: JobRunYamlDocument[] = []) {
-    this.files.set(`jobs/${job.id}/job.yaml`, serializeJobYaml(job));
-    this.files.set(`jobs/${job.id}/versions/v${version.version}.yaml`, serializeJobVersionYaml(version));
+    this.writeFile(`jobs/${job.id}/job.yaml`, serializeJobYaml(job));
+    this.writeFile(`jobs/${job.id}/versions/v${version.version}.yaml`, serializeJobVersionYaml(version));
     for (const run of runs) {
-      this.files.set(`jobs/${job.id}/runs/${run.runKey}.yaml`, serializeJobRunYaml(run));
+      this.writeFile(`jobs/${job.id}/runs/${run.runKey}.yaml`, serializeJobRunYaml(run));
     }
     this.advanceHead();
   }
 
   seedFile(path: string, bytes: Buffer) {
-    this.files.set(path, bytes);
+    this.writeFile(path, bytes);
     this.advanceHead();
   }
 
@@ -143,9 +151,8 @@ class InMemoryArtifactBranch {
         return { commitSha: this.headSha, entries };
       },
       readBlobBySha: async (_requester, _connectionId, blobSha) => {
-        for (const bytes of this.files.values()) {
-          if (gitBlobSha(bytes) === blobSha) return bytes;
-        }
+        const bytes = this.blobs.get(blobSha);
+        if (bytes) return bytes;
         throw new ApiFailure('NOT_FOUND');
       },
       commitArtifacts: async (_requester, connectionId, input: CommitArtifactsInput) => {
@@ -166,8 +173,7 @@ class InMemoryArtifactBranch {
         }
         const fileShas: Record<string, string> = {};
         for (const file of input.files) {
-          this.files.set(file.repositoryPath, file.bytes);
-          fileShas[file.repositoryPath] = gitBlobSha(file.bytes);
+          fileShas[file.repositoryPath] = this.writeFile(file.repositoryPath, file.bytes);
         }
         const commitSha = this.advanceHead();
         this.commitHistory.push({
@@ -308,7 +314,7 @@ function createHarness(options: {
   now?: () => number;
   factoryManaged?: FactoryManagedJobExecutor;
   githubManaged?: GitHubManagedJobExecutor;
-  randomHex?: () => string;
+  randomHex?: (bytes: number) => string;
   maxConcurrentLocalRuns?: number;
 } = {}) {
   const db = makeDb();
@@ -472,6 +478,17 @@ describe('createJobScheduler', () => {
       const branch = new InMemoryArtifactBranch();
       const job = makeJobDoc('shared-triage');
       branch.seedJob(job, makeVersionDoc(job));
+      const initialHeadSha = branch.headSha;
+
+      let arrivedAtBarrier = 0;
+      const barrier = deferred<void>();
+      const waitAtBarrier = async () => {
+        arrivedAtBarrier += 1;
+        if (arrivedAtBarrier === 2) {
+          barrier.resolve();
+        }
+        await barrier.promise;
+      };
 
       const execA = vi.fn(async () => makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
       const execB = vi.fn(async () => makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
@@ -479,31 +496,76 @@ describe('createJobScheduler', () => {
       const instA = createHarness({
         branch,
         now: () => nowMs,
-        factoryManaged: { checkAvailability: vi.fn(async () => {}), execute: execA },
+        factoryManaged: { checkAvailability: vi.fn(waitAtBarrier), execute: execA },
       });
       const instB = createHarness({
         branch,
         now: () => nowMs,
-        factoryManaged: { checkAvailability: vi.fn(async () => {}), execute: execB },
+        factoryManaged: { checkAvailability: vi.fn(waitAtBarrier), execute: execB },
       });
 
       expect(instA.store.instanceId()).not.toBe(instB.store.instanceId());
 
-      // Both sync the same initial head SHA before claiming.
-      await instA.sync.syncAll(requester);
-      await instB.sync.syncAll(requester);
+      const claimOutcomes: Array<{
+        instanceId: string;
+        expectedBaseSha: string | null | undefined;
+        error?: unknown;
+      }> = [];
+      const wrapCommit = (inst: typeof instA) => {
+        const origCommit = inst.artifacts.commitArtifacts;
+        vi.spyOn(inst.artifacts, 'commitArtifacts').mockImplementation(async (req, connId, input) => {
+          const isClaim = input.requestId.startsWith('claim:');
+          try {
+            const res = await origCommit(req, connId, input);
+            if (isClaim) {
+              claimOutcomes.push({ instanceId: inst.store.instanceId(), expectedBaseSha: input.expectedBaseSha });
+            }
+            return res;
+          } catch (error) {
+            if (isClaim) {
+              claimOutcomes.push({
+                instanceId: inst.store.instanceId(),
+                expectedBaseSha: input.expectedBaseSha,
+                error,
+              });
+            }
+            throw error;
+          }
+        });
+      };
+      wrapCommit(instA);
+      wrapCommit(instB);
+      const syncConnA = vi.spyOn(instA.sync, 'syncConnection');
+      const syncConnB = vi.spyOn(instB.sync, 'syncConnection');
 
-      // Instance A claims first; Instance B's cached syncedHeadSha is now stale!
-      await instA.scheduler.tick(requester);
-      await instB.scheduler.tick(requester);
+      // Run both ticks concurrently; barrier inside checkAvailability holds both
+      // after syncAll so both attempt commitArtifacts against the same expectedBaseSha.
+      await Promise.all([instA.scheduler.tick(requester), instB.scheduler.tick(requester)]);
 
       await instA.scheduler.close();
       await instB.scheduler.close();
 
-      expect(execA).toHaveBeenCalledTimes(1);
-      expect(execB).not.toHaveBeenCalled();
+      expect(claimOutcomes).toHaveLength(2);
+      expect(claimOutcomes.every((o) => o.expectedBaseSha === initialHeadSha)).toBe(true);
+      const winners = claimOutcomes.filter((o) => o.error === undefined);
+      const losers = claimOutcomes.filter((o) => o.error instanceof ArtifactStaleHeadError);
+      expect(winners).toHaveLength(1);
+      expect(losers).toHaveLength(1);
+
+      const winnerIsA = winners[0]!.instanceId === instA.store.instanceId();
+      const loserSyncSpy = winnerIsA ? syncConnB : syncConnA;
+      const loserStore = winnerIsA ? instB.store : instA.store;
+      expect(loserSyncSpy).toHaveBeenCalledWith(requester, 'c1', { force: true });
+      expect(loserStore.getJobRun('c1', 'shared-triage', 'sched-20261210T0730Z')?.claimedByInstanceId).toBe(
+        winners[0]!.instanceId,
+      );
+
+      expect(execA.mock.calls.length + execB.mock.calls.length).toBe(1);
+      expect(winnerIsA ? execA : execB).toHaveBeenCalledTimes(1);
+      expect(winnerIsA ? execB : execA).not.toHaveBeenCalled();
+
       const savedRun = branch.readRun('shared-triage', 'sched-20261210T0730Z');
-      expect(savedRun?.claimedByInstanceId).toBe(instA.store.instanceId());
+      expect(savedRun?.claimedByInstanceId).toBe(winners[0]!.instanceId);
       expect(savedRun?.outcome).toBe('succeeded');
     });
 
@@ -1731,6 +1793,181 @@ describe('createJobScheduler', () => {
       );
       await scheduler.tick(requester);
 
+      await scheduler.close();
+    });
+
+    it('uses a fresh nonce requestId on retry after transient RATE_LIMITED failure when finishing a completed github_managed run', async () => {
+      let currentMs = Date.parse('2026-12-10T07:35:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('gh-retry-finish', { status: 'paused', contract: githubContract });
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({ issueNumber: 88, issueUrl: 'https://github.com/org/repo-one/issues/88' })),
+        poll: vi.fn(async ({ externalRef }) => ({
+          done: true as const,
+          outcome: 'succeeded' as const,
+          summary: 'Copilot opened draft PR #99.',
+          credits: 2.5,
+          errorDetail: null,
+          externalRef: {
+            ...externalRef,
+            taskId: 'task-900',
+            taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
+            pullNumber: 99,
+            pullUrl: 'https://github.com/org/repo-one/pull/99',
+          },
+        })),
+      };
+
+      const { scheduler, store, artifacts } = createHarness({
+        branch,
+        now: () => currentMs,
+        githubManaged,
+      });
+
+      const runningRun: JobRunYamlDocument = {
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId: 'gh-retry-finish',
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: store.instanceId(),
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:00.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime: 'github_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_pr',
+        credits: null,
+        outcome: 'running',
+        summary: 'Run started.',
+        errorDetail: null,
+        externalRef: {
+          issueNumber: 88,
+          issueUrl: 'https://github.com/org/repo-one/issues/88',
+          taskId: 'task-900',
+          taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
+          pullNumber: null,
+          pullUrl: null,
+        },
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      };
+      branch.seedJob(job, makeVersionDoc(job), [runningRun]);
+
+      // Simulate ArtifactEffectStore requestId uniqueness + failed-effect rejection.
+      const seenRequests = new Map<string, { digest: string; failed: boolean }>();
+      const observedRequestIds: string[] = [];
+      const origCommit = artifacts.commitArtifacts;
+      let shouldRateLimit = true;
+      vi.spyOn(artifacts, 'commitArtifacts').mockImplementation(async (req, connId, input) => {
+        observedRequestIds.push(input.requestId);
+        const contentDigest = createHash('sha256').update(input.files[0]!.bytes).digest('hex');
+        const prior = seenRequests.get(input.requestId);
+        if (prior) {
+          if (prior.digest !== contentDigest) {
+            throw new ApiFailure('REQUEST_ID_REUSED');
+          }
+          if (prior.failed) {
+            throw new ApiFailure('ATTACHMENT_CONFLICT');
+          }
+        }
+        if (shouldRateLimit) {
+          shouldRateLimit = false;
+          seenRequests.set(input.requestId, { digest: contentDigest, failed: true });
+          throw new ApiFailure('RATE_LIMITED');
+        }
+        seenRequests.set(input.requestId, { digest: contentDigest, failed: false });
+        return origCommit(req, connId, input);
+      });
+
+      // Tick 1 hits transient 429 RATE_LIMITED when committing completion.
+      await scheduler.tick(requester);
+      expect(branch.readRun('gh-retry-finish', 'sched-20261210T0730Z')?.outcome).toBe('running');
+
+      // Advance clock (so finishedAt/durationSec and contentDigest change) and retry on Tick 2.
+      currentMs = Date.parse('2026-12-10T07:36:00.000Z');
+      await scheduler.tick(requester);
+
+      expect(observedRequestIds).toHaveLength(2);
+      expect(observedRequestIds[0]).not.toBe(observedRequestIds[1]);
+      expect(observedRequestIds[0]).toMatch(
+        new RegExp(`^finish:sched-20261210T0730Z:${store.instanceId()}:[0-9a-f]{8}$`),
+      );
+      expect(observedRequestIds[1]).toMatch(
+        new RegExp(`^finish:sched-20261210T0730Z:${store.instanceId()}:[0-9a-f]{8}$`),
+      );
+      expect(branch.readRun('gh-retry-finish', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'succeeded',
+        finishedAt: '2026-12-10T07:36:00.000Z',
+        durationSec: 360,
+        credits: 2.5,
+      });
+      await scheduler.close();
+    });
+
+    it('pins runKey and startedMs across runNow retries with the same requestId after ATTACHMENT_UNCERTAIN', async () => {
+      let currentMs = Date.parse('2026-12-10T09:00:05.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('pin-manual-job', { status: 'paused' });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      let hexCall = 0;
+      const randomHex = vi.fn((bytes: number) => `${++hexCall}`.padStart(bytes * 2, '0'));
+      const gate = deferred<FactoryManagedJobResult>();
+      const { scheduler, artifacts } = createHarness({
+        branch,
+        now: () => currentMs,
+        randomHex,
+        factoryManaged: {
+          checkAvailability: vi.fn(async () => {}),
+          execute: vi.fn(() => gate.promise),
+        },
+      });
+
+      const captured: Array<{ requestId: string; primaryPath: string; repositoryPath: string; bytes: Buffer }> = [];
+      const origCommit = artifacts.commitArtifacts;
+      let failOnce = true;
+      vi.spyOn(artifacts, 'commitArtifacts').mockImplementation(async (req, connId, input) => {
+        captured.push({
+          requestId: input.requestId,
+          primaryPath: input.primaryPath,
+          repositoryPath: input.files[0]!.repositoryPath,
+          bytes: Buffer.from(input.files[0]!.bytes),
+        });
+        if (failOnce) {
+          failOnce = false;
+          throw new ApiFailure('ATTACHMENT_UNCERTAIN');
+        }
+        return origCommit(req, connId, input);
+      });
+
+      await expect(
+        scheduler.runNow(requester, 'c1', 'pin-manual-job', { requestId: 'req-pin-1' }),
+      ).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+
+      // Advance wall clock before retrying with the exact same requestId.
+      currentMs = Date.parse('2026-12-10T09:00:45.000Z');
+      const retried = await scheduler.runNow(requester, 'c1', 'pin-manual-job', { requestId: 'req-pin-1' });
+
+      expect(captured).toHaveLength(2);
+      expect(captured[0]!.requestId).toBe('req-pin-1');
+      expect(captured[1]!.requestId).toBe('req-pin-1');
+      expect(captured[1]!.primaryPath).toBe(captured[0]!.primaryPath);
+      expect(captured[1]!.repositoryPath).toBe(captured[0]!.repositoryPath);
+      expect(Buffer.compare(captured[0]!.bytes, captured[1]!.bytes)).toBe(0);
+      expect(retried.runKey).toBe('manual-20261210T090005Z-000001');
+      expect(retried.startedAt).toBe('2026-12-10T09:00:05.000Z');
+      expect(randomHex).toHaveBeenCalledTimes(1);
+
+      gate.resolve(makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
       await scheduler.close();
     });
   });

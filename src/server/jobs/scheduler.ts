@@ -77,6 +77,7 @@ const ignoreError = () => {};
 interface ManualIdempotencyEntry {
   fingerprint: string;
   promise: Promise<JobExecutionDto> | undefined;
+  pinnedClaim: { runKey: string; startedMs: number } | undefined;
 }
 
 function formatUtcSec(epochMs: number): string {
@@ -188,6 +189,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
   const catchUpWindowMs = deps.catchUpWindowMs ?? DEFAULT_CATCH_UP_WINDOW_MS;
   const leaseDurationMs = deps.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
   const instanceId = store.instanceId();
+  const nextSchedulerRequestId = (prefix: string) => `${prefix}:${randomHex(4)}`;
 
   let closed = false;
   let activeTick: Promise<void> | undefined;
@@ -406,7 +408,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       connectionId,
       jobId,
       runKey,
-      baseRequestId: `launch:${runKey}:${instanceId}`,
+      baseRequestId: nextSchedulerRequestId(`launch:${runKey}:${instanceId}`),
       commitMessage,
       buildNextDoc: (current) => (
         current.externalRef?.issueNumber === launched.issueNumber
@@ -425,6 +427,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     scheduledSlot: string | null;
     baseRequestId: string;
     throwOnConflict: boolean;
+    pinnedStartedMs?: number;
   }): Promise<{ job: HydratedJobRecord; run: HydratedJobRun; instructions: string } | null> {
     const {
       requester,
@@ -435,6 +438,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       scheduledSlot,
       baseRequestId,
       throwOnConflict,
+      pinnedStartedMs,
     } = params;
     const path = runFilePath(jobId, runKey);
     const failOrYield = (code: ApiFailure['code']): null => {
@@ -448,8 +452,8 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         return failOrYield('NOT_FOUND');
       }
 
-      const startedMs = now();
-      if (hasActiveNonExpiredRun(job, startedMs)) {
+      const currentMs = now();
+      if (hasActiveNonExpiredRun(job, currentMs)) {
         return failOrYield('JOB_RUN_ALREADY_ACTIVE');
       }
 
@@ -458,6 +462,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         return failOrYield('JOB_INVALID_YAML');
       }
 
+      const startedMs = attempt === 0 && pinnedStartedMs !== undefined ? pinnedStartedMs : currentMs;
       const claimDoc = buildClaimDoc({
         job,
         runKey,
@@ -556,7 +561,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
             connectionId,
             jobId: job.jobId,
             runKey: run.runKey,
-            baseRequestId: `finish:${run.runKey}:${instanceId}`,
+            baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
             commitMessage: `Complete job ${job.jobId} run ${run.runKey}`,
             buildNextDoc: (current) => toRunYamlDocument(current, {
               finishedAt: new Date(finishedMs).toISOString(),
@@ -577,7 +582,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
             connectionId,
             jobId: job.jobId,
             runKey: run.runKey,
-            baseRequestId: `finish:${run.runKey}:${instanceId}`,
+            baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
             commitMessage: `Fail job ${job.jobId} run ${run.runKey}`,
             summary: 'Job execution failed.',
             errorDetail: safeErrorDetail(error, 'Job execution failed.'),
@@ -614,7 +619,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           connectionId,
           jobId: job.jobId,
           runKey: run.runKey,
-          baseRequestId: `finish:${run.runKey}:${instanceId}`,
+          baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
           commitMessage: `Fail GitHub launch for job ${job.jobId} run ${run.runKey}`,
           summary: 'Failed to launch GitHub Copilot job.',
           errorDetail: safeErrorDetail(error, 'Failed to launch GitHub Copilot job.'),
@@ -629,7 +634,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       connectionId: run.connectionId,
       jobId: run.jobId,
       runKey: run.runKey,
-      baseRequestId: `expire:${run.runKey}:${instanceId}`,
+      baseRequestId: nextSchedulerRequestId(`expire:${run.runKey}:${instanceId}`),
       commitMessage: `Expire job ${run.jobId} run ${run.runKey}`,
       summary: LEASE_EXPIRED_ERROR_DETAIL,
       errorDetail: LEASE_EXPIRED_ERROR_DETAIL,
@@ -669,7 +674,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
                 connectionId: run.connectionId,
                 jobId: run.jobId,
                 runKey: run.runKey,
-                baseRequestId: `finish:${run.runKey}:${instanceId}`,
+                baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
                 commitMessage: `Complete job ${run.jobId} run ${run.runKey}`,
                 buildNextDoc: (current) => toRunYamlDocument(current, {
                   finishedAt: new Date(finishedMs).toISOString(),
@@ -688,7 +693,9 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
                   connectionId: run.connectionId,
                   jobId: run.jobId,
                   runKey: run.runKey,
-                  baseRequestId: `poll:${run.runKey}:${polled.externalRef.taskId}:${polled.externalRef.pullNumber}`,
+                  baseRequestId: nextSchedulerRequestId(
+                    `poll:${run.runKey}:${polled.externalRef.taskId}:${polled.externalRef.pullNumber}`,
+                  ),
                   commitMessage: `Update GitHub tracking refs for job ${run.jobId} run ${run.runKey}`,
                   buildNextDoc: (current) => (
                     externalRefEquals(current.externalRef, polled.externalRef)
@@ -762,7 +769,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           runKey,
           trigger: 'schedule',
           scheduledSlot: new Date(latestSlotMs).toISOString(),
-          baseRequestId: `claim:${runKey}:${instanceId}`,
+          baseRequestId: nextSchedulerRequestId(`claim:${runKey}:${instanceId}`),
           throwOnConflict: false,
         });
         if (!claimed) continue;
@@ -808,7 +815,11 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         manualIdempotency.delete(manualIdempotency.keys().next().value!);
       }
 
-      const entry: ManualIdempotencyEntry = existing ?? { fingerprint, promise: undefined };
+      const entry: ManualIdempotencyEntry = existing ?? {
+        fingerprint,
+        promise: undefined,
+        pinnedClaim: undefined,
+      };
       const promise = (async (): Promise<JobExecutionDto> => {
         const { branch } = await sync.syncConnection(requester, connectionId);
         assertBranchWritable(branch);
@@ -828,21 +839,25 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           await githubManaged.checkAvailability(requester, connectionId, job);
         }
 
-        const startedMs = now();
-        if (hasActiveNonExpiredRun(job, startedMs)) {
+        const currentMs = now();
+        if (hasActiveNonExpiredRun(job, currentMs)) {
           throw new ApiFailure('JOB_RUN_ALREADY_ACTIVE');
         }
 
-        const runKey = `manual-${formatUtcSec(startedMs)}-${randomHex(3)}`;
+        entry.pinnedClaim ??= {
+          startedMs: currentMs,
+          runKey: `manual-${formatUtcSec(currentMs)}-${randomHex(3)}`,
+        };
         const claimed = (await commitSlotClaim({
           requester,
           connectionId,
           jobId,
-          runKey,
+          runKey: entry.pinnedClaim.runKey,
           trigger: 'manual',
           scheduledSlot: null,
           baseRequestId: input.requestId,
           throwOnConflict: true,
+          pinnedStartedMs: entry.pinnedClaim.startedMs,
         }))!;
 
         dispatchClaimedRun(requester, connectionId, claimed.job, claimed.run, claimed.instructions);
@@ -893,7 +908,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
             connectionId: run.connectionId,
             jobId: run.jobId,
             runKey: run.runKey,
-            baseRequestId: `recover:${run.runKey}:${instanceId}`,
+            baseRequestId: nextSchedulerRequestId(`recover:${run.runKey}:${instanceId}`),
             commitMessage: `Mark interrupted job ${run.jobId} run ${run.runKey} failed`,
             summary: RESTART_ERROR_DETAIL,
             errorDetail: RESTART_ERROR_DETAIL,
