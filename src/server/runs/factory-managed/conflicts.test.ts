@@ -2258,4 +2258,47 @@ describe('Task 8 review regression tests', () => {
     expect(f.store.workspace(f.run.id)?.retainUntil).toBeNull();
     expect(f.store.run(f.run.id)?.state).toBe('working');
   });
+
+  it('advances attempts from 0 to 1 when validateCleanPull fails with manualRecheck false after indeterminate mergeability, then launches resolver Attempt 2', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'working');
+    const pull = f.seedPull({ headSha: headSha1, mergeable: null, mergeableState: 'unknown' });
+
+    // Enter resolving_conflicts via indeterminate mergeability (attempts === 0, manualRecheck === false)
+    await enterFactoryConflictStage(f.ctx(), pull);
+
+    expect(f.store.run(f.run.id)?.state).toBe('resolving_conflicts');
+    expect(f.store.conflictStage(f.run.id)?.attempts).toBe(0);
+    expect(f.store.conflictStage(f.run.id)?.manualRecheck).toBe(false);
+
+    // GitHub later reports clean mergeability, but checks fail on the PR head
+    f.updatePullState(pull.number, { mergeable: true, mergeableState: 'clean' });
+    f.fakePorts.state.checkRuns.set(headSha1, [
+      { name: 'ci/test', status: 'completed', conclusion: 'failure', url: null },
+    ]);
+
+    // Tick 1: validateCleanPull sees failing checks -> advances attempts to 1 (manualRecheck remains false)
+    await factoryConflicts(f.ctx());
+
+    expect(f.store.run(f.run.id)?.state).toBe('resolving_conflicts');
+    expect(f.store.conflictStage(f.run.id)?.attempts).toBe(1);
+    expect(f.store.conflictStage(f.run.id)?.manualRecheck).toBe(false);
+    expect(f.store.conflictStage(f.run.id)?.expectedBaseSha).toBeNull();
+    expect(f.store.conflictStage(f.run.id)?.expectedHeadSha).toBe(headSha1);
+    expect(f.store.conflictStage(f.run.id)?.problemCode).toBeNull();
+    expect(f.workspace.scanConflictMarkers).toHaveBeenCalledTimes(1);
+    expect(f.launched).toHaveLength(0);
+
+    // Tick 2: attempts === 1 && !manualRecheck -> launches resolver Attempt 2 instead of looping in validateCleanPull
+    await factoryConflicts(f.ctx());
+
+    expect(f.workspace.scanConflictMarkers).toHaveBeenCalledTimes(1);
+    expect(f.workspace.startConflictMerge).toHaveBeenCalledTimes(1);
+    expect(f.store.conflictStage(f.run.id)?.attempts).toBe(2);
+    expect(f.store.conflictAttempts(f.run.id)).toHaveLength(1);
+    expect(f.store.conflictAttempts(f.run.id)[0]?.state).toBe('running');
+    expect(f.launched).toHaveLength(1);
+    expect(f.store.activeSession(f.run.id, 'resolver', null)?.pendingTurnId).toBe('resolve_conflicts');
+    expect(f.store.activity(f.run.id, 10).map((a) => a.label)).toContain('Conflict resolution retry 2 of 3');
+  });
 });

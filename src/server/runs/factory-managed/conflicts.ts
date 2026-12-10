@@ -166,9 +166,10 @@ async function retryOrFail(
   }
   ctx.store.atomic(() => {
     concludeAttempt(ctx, 'failed', code, note);
-    if (stage.attempts === 0 && stage.manualRecheck) {
+    if (stage.attempts === 0) {
       ctx.store.updateConflictStage(ctx.run.id, {
         attempts: 1,
+        expectedBaseSha: null,
         expectedHeadSha: pull.headSha,
         testMergeBaseSha: null,
         testMergeSha: null,
