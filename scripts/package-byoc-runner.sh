@@ -80,12 +80,20 @@ version=$(
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] ||
   fail "Could not parse a valid semver version from src-byoc/runner/Cargo.toml (got '$version')"
 
+rust_toolchain=1.95.0
+rustc_binary=$(rustup which --toolchain "$rust_toolchain" rustc) ||
+  fail "Pinned Rust toolchain $rust_toolchain is not installed (run: rustup toolchain install $rust_toolchain)"
+cargo_binary=$(rustup which --toolchain "$rust_toolchain" cargo) ||
+  fail "Pinned Cargo for toolchain $rust_toolchain is not available"
+export RUSTC=$rustc_binary
+export CARGO=$cargo_binary
+
 build_bins=(--bin factory-runner)
 if [[ $target == x86_64-pc-windows-msvc ]]; then
   build_bins+=(--bin factory-runnerw)
 fi
 
-cargo build \
+"$cargo_binary" build \
   --release \
   --locked \
   --manifest-path "$repo/src-byoc/Cargo.toml" \
