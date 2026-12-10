@@ -199,7 +199,7 @@ impl ServiceManager for MacOsServiceManager {
 
         let plist_str = validate_service_path(&plist_path)?;
         self.require_launchctl(&["bootstrap", &domain, plist_str])?;
-        self.require_launchctl(&["kickstart", "-k", &target])?;
+        self.require_launchctl(&["kickstart", &target])?;
 
         let status = self.status()?;
         Ok(InstallResult {
@@ -256,7 +256,17 @@ impl ServiceManager for MacOsServiceManager {
 
     fn stop(&self) -> Result<ServiceStatus, ServiceError> {
         let target = self.service_target();
-        let _ = self.run_launchctl(&["bootout", &target])?;
+        let output = self.run_launchctl(&["bootout", &target])?;
+        if !output.success() {
+            let status = self.status()?;
+            if !status.running {
+                return Ok(status);
+            }
+            return Err(ServiceError::CommandFailed {
+                program: "launchctl".to_owned(),
+                message: command_error_message(&output),
+            });
+        }
         self.status()
     }
 

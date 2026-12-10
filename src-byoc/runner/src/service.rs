@@ -12,6 +12,8 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
+    thread,
+    time::Duration,
 };
 
 use serde::Serialize;
@@ -261,6 +263,32 @@ impl ServiceManager for UnsupportedServiceManager {
 /// `source` and `dest` already refer to the same file (avoiding self-overwrite and Windows
 /// executable locking errors). Returns `Ok(true)` when a copy/replacement was performed.
 pub fn stage_binary(source: &Path, dest: &Path) -> Result<bool, ServiceError> {
+    stage_binary_with_retry(source, dest, 1, Duration::ZERO)
+}
+
+/// Like [`stage_binary`], retrying the final atomic rename when it transiently fails with
+/// `PermissionDenied` (or Windows sharing/lock violations while a just-stopped executable exits).
+pub(crate) fn stage_binary_with_retry(
+    source: &Path,
+    dest: &Path,
+    max_attempts: usize,
+    retry_delay: Duration,
+) -> Result<bool, ServiceError> {
+    stage_binary_with_rename(source, dest, max_attempts, retry_delay, |from, to| {
+        fs::rename(from, to)
+    })
+}
+
+pub(crate) fn stage_binary_with_rename<R>(
+    source: &Path,
+    dest: &Path,
+    max_attempts: usize,
+    retry_delay: Duration,
+    mut rename_fn: R,
+) -> Result<bool, ServiceError>
+where
+    R: FnMut(&Path, &Path) -> io::Result<()>,
+{
     let map_err = |error: io::Error| ServiceError::StageBinary {
         source_path: source.to_path_buf(),
         dest_path: dest.to_path_buf(),
@@ -306,9 +334,47 @@ pub fn stage_binary(source: &Path, dest: &Path) -> Result<bool, ServiceError> {
     // Close the handle before renaming; Windows cannot rename an open file.
     drop(tmp_file);
 
-    fs::rename(&temp_path, dest).map_err(map_err)?;
+    retry_on_permission_denied(max_attempts, retry_delay, || rename_fn(&temp_path, dest))
+        .map_err(map_err)?;
     guard.disarm();
     Ok(true)
+}
+
+fn is_transient_lock_error(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33)
+        if matches!(error.raw_os_error(), Some(32 | 33)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn retry_on_permission_denied<F>(
+    max_attempts: usize,
+    retry_delay: Duration,
+    mut operation: F,
+) -> io::Result<()>
+where
+    F: FnMut() -> io::Result<()>,
+{
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
+        match operation() {
+            Ok(()) => return Ok(()),
+            Err(error) if is_transient_lock_error(&error) && attempt + 1 < attempts => {
+                if !retry_delay.is_zero() {
+                    thread::sleep(retry_delay);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("attempts >= 1 always returns in loop")
 }
 
 pub(crate) fn unique_temp_path(dir: &Path, file_name: &OsStr) -> io::Result<PathBuf> {

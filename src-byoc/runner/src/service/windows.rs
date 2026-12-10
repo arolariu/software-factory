@@ -5,6 +5,8 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
+    thread,
+    time::Duration,
 };
 
 use directories::BaseDirs;
@@ -13,14 +15,18 @@ use crate::atomic;
 
 use super::{
     CommandOutput, CommandRunner, InstallResult, ServiceError, ServiceManager, ServiceStatus,
-    SystemCommandRunner, TempFileGuard, command_error_message, stage_binary, unique_temp_path,
-    validate_service_path, xml_escape, xml_unescape,
+    SystemCommandRunner, TempFileGuard, command_error_message, stage_binary_with_retry,
+    unique_temp_path, validate_service_path, xml_escape, xml_unescape,
 };
 
 /// Scheduled Task name registered under the current user's Task Scheduler folder.
 pub const TASK_NAME: &str = "SoftwareFactoryRunner";
 const RUNNER_BIN: &str = "factory-runner.exe";
 const SILENT_LAUNCHER_BIN: &str = "factory-runnerw.exe";
+const DEFAULT_STOP_POLL_ATTEMPTS: usize = 20;
+const DEFAULT_STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const DEFAULT_STAGE_RETRY_ATTEMPTS: usize = 10;
+const DEFAULT_STAGE_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Renders a Windows Task Scheduler 1.2 XML definition for `SoftwareFactoryRunner`.
 ///
@@ -102,6 +108,10 @@ pub struct WindowsServiceManager {
     bin_dir: Option<PathBuf>,
     current_exe: Option<PathBuf>,
     user_id: Option<String>,
+    stop_poll_attempts: usize,
+    stop_poll_interval: Duration,
+    stage_retry_attempts: usize,
+    stage_retry_interval: Duration,
 }
 
 impl WindowsServiceManager {
@@ -111,6 +121,10 @@ impl WindowsServiceManager {
             bin_dir: None,
             current_exe: None,
             user_id: None,
+            stop_poll_attempts: DEFAULT_STOP_POLL_ATTEMPTS,
+            stop_poll_interval: DEFAULT_STOP_POLL_INTERVAL,
+            stage_retry_attempts: DEFAULT_STAGE_RETRY_ATTEMPTS,
+            stage_retry_interval: DEFAULT_STAGE_RETRY_INTERVAL,
         }
     }
 
@@ -125,7 +139,25 @@ impl WindowsServiceManager {
             bin_dir: Some(bin_dir),
             current_exe: Some(current_exe),
             user_id: Some(user_id),
+            stop_poll_attempts: DEFAULT_STOP_POLL_ATTEMPTS,
+            stop_poll_interval: DEFAULT_STOP_POLL_INTERVAL,
+            stage_retry_attempts: DEFAULT_STAGE_RETRY_ATTEMPTS,
+            stage_retry_interval: DEFAULT_STAGE_RETRY_INTERVAL,
         }
+    }
+
+    pub fn with_retry_timing(
+        mut self,
+        stop_poll_attempts: usize,
+        stop_poll_interval: Duration,
+        stage_retry_attempts: usize,
+        stage_retry_interval: Duration,
+    ) -> Self {
+        self.stop_poll_attempts = stop_poll_attempts;
+        self.stop_poll_interval = stop_poll_interval;
+        self.stage_retry_attempts = stage_retry_attempts;
+        self.stage_retry_interval = stage_retry_interval;
+        self
     }
 
     fn resolve_bin_dir(&self) -> Result<PathBuf, ServiceError> {
@@ -189,6 +221,26 @@ impl WindowsServiceManager {
         }
         extract_xml_command(&output.stdout)
     }
+
+    fn wait_for_task_stopped(&self) {
+        for attempt in 0..self.stop_poll_attempts {
+            let Ok(output) = self.run_schtasks(&["/Query", "/TN", TASK_NAME, "/FO", "CSV", "/NH"])
+            else {
+                break;
+            };
+            if !output.success() {
+                break;
+            }
+            let still_running = parse_csv_status(&output.stdout)
+                .is_some_and(|state| state.eq_ignore_ascii_case("running"));
+            if !still_running {
+                break;
+            }
+            if attempt + 1 < self.stop_poll_attempts && !self.stop_poll_interval.is_zero() {
+                thread::sleep(self.stop_poll_interval);
+            }
+        }
+    }
 }
 
 impl ServiceManager for WindowsServiceManager {
@@ -196,9 +248,13 @@ impl ServiceManager for WindowsServiceManager {
         let current_exe = self.resolve_current_exe()?;
         let bin_dir = self.resolve_bin_dir()?;
 
-        // Best-effort stop any running task first so upgrading an existing binary at the stable
-        // path can atomically replace the executable without hitting a Windows file lock.
-        let _ = self.run_schtasks(&["/End", "/TN", TASK_NAME]);
+        // Best-effort stop any running task first and wait for it to finish exiting so upgrading
+        // an existing binary at the stable path does not race a Windows image lock.
+        if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", TASK_NAME])
+            && end_output.success()
+        {
+            self.wait_for_task_stopped();
+        }
 
         let sibling_runnerw = current_exe
             .parent()
@@ -209,10 +265,20 @@ impl ServiceManager for WindowsServiceManager {
             sibling_runnerw.unwrap_or(current_exe)
         } else {
             let dest_runner = bin_dir.join(RUNNER_BIN);
-            stage_binary(&current_exe, &dest_runner)?;
+            stage_binary_with_retry(
+                &current_exe,
+                &dest_runner,
+                self.stage_retry_attempts,
+                self.stage_retry_interval,
+            )?;
             let dest_runnerw = bin_dir.join(SILENT_LAUNCHER_BIN);
             if let Some(src_runnerw) = sibling_runnerw {
-                stage_binary(&src_runnerw, &dest_runnerw)?;
+                stage_binary_with_retry(
+                    &src_runnerw,
+                    &dest_runnerw,
+                    self.stage_retry_attempts,
+                    self.stage_retry_interval,
+                )?;
             }
             if dest_runnerw.is_file() {
                 dest_runnerw
@@ -324,13 +390,19 @@ impl ServiceManager for WindowsServiceManager {
         };
 
         if !output.success() {
-            return Ok(ServiceStatus {
-                supported: true,
-                installed: false,
-                running: false,
-                binary_path: None,
-                detail: "not installed".to_owned(),
-                warnings: Vec::new(),
+            if looks_like_missing_task(&output) {
+                return Ok(ServiceStatus {
+                    supported: true,
+                    installed: false,
+                    running: false,
+                    binary_path: None,
+                    detail: "not installed".to_owned(),
+                    warnings: Vec::new(),
+                });
+            }
+            return Err(ServiceError::CommandFailed {
+                program: "schtasks".to_owned(),
+                message: command_error_message(&output),
             });
         }
 

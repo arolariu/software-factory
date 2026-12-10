@@ -2,14 +2,18 @@ use std::{
     collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use tempfile::tempdir;
 
 use super::{
     CommandOutput, CommandRunner, ServiceController, ServiceError, linux, macos, stage_binary,
-    windows,
+    stage_binary_with_rename, windows,
 };
 
 type RecordedCall = (String, Vec<String>);
@@ -414,10 +418,15 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
 
     let captured_xml = Arc::new(Mutex::new(None::<String>));
     let captured_xml_clone = captured_xml.clone();
+    let started = Arc::new(AtomicBool::new(false));
+    let started_clone = started.clone();
     let runner = FakeCommandRunner::new(move |program, args| {
         assert_eq!(program, "schtasks");
         match args {
-            ["/End", "/TN", "SoftwareFactoryRunner"] => ok_out(""),
+            ["/End", "/TN", "SoftwareFactoryRunner"] => {
+                started_clone.store(false, Ordering::SeqCst);
+                ok_out("")
+            }
             [
                 "/Create",
                 "/TN",
@@ -432,7 +441,10 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
                     "SUCCESS: The scheduled task \"SoftwareFactoryRunner\" has successfully been created.\n",
                 )
             }
-            ["/Run", "/TN", "SoftwareFactoryRunner"] => ok_out("SUCCESS\n"),
+            ["/Run", "/TN", "SoftwareFactoryRunner"] => {
+                started_clone.store(true, Ordering::SeqCst);
+                ok_out("SUCCESS\n")
+            }
             [
                 "/Query",
                 "/TN",
@@ -440,7 +452,13 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
                 "/FO",
                 "CSV",
                 "/NH",
-            ] => ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n"),
+            ] => {
+                if started_clone.load(Ordering::SeqCst) {
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
+                } else {
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
+                }
+            }
             ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out(&xml_for_query),
             _ => panic!("unexpected schtasks args: {args:?}"),
         }
@@ -451,7 +469,8 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
         bin_dir.clone(),
         src_runner,
         r"CORP\alice".to_owned(),
-    );
+    )
+    .with_retry_timing(5, Duration::ZERO, 3, Duration::ZERO);
     let controller = ServiceController::new(manager);
 
     let result = controller.install(false).expect("install should succeed");
@@ -575,11 +594,7 @@ fn macos_install_writes_plist_and_invokes_launchctl_lifecycle() {
         match args {
             ["bootout", "gui/501/dev.arolariu.softwarefactory.runner"] => err_out(3, "not loaded"),
             ["bootstrap", "gui/501", _] => ok_out(""),
-            [
-                "kickstart",
-                "-k",
-                "gui/501/dev.arolariu.softwarefactory.runner",
-            ] => ok_out(""),
+            ["kickstart", "gui/501/dev.arolariu.softwarefactory.runner"] => ok_out(""),
             ["print", "gui/501/dev.arolariu.softwarefactory.runner"] => ok_out(
                 "gui/501/dev.arolariu.softwarefactory.runner = {\n\tstate = running\n\tpid = 4242\n}\n",
             ),
@@ -588,7 +603,7 @@ fn macos_install_writes_plist_and_invokes_launchctl_lifecycle() {
     });
 
     let manager = macos::MacOsServiceManager::with_config(
-        runner,
+        runner.clone(),
         stable_bin.clone(),
         plist_path.clone(),
         log_dir.clone(),
@@ -607,6 +622,16 @@ fn macos_install_writes_plist_and_invokes_launchctl_lifecycle() {
     );
     assert!(plist_path.is_file());
     assert!(log_dir.is_dir());
+    assert!(
+        !runner
+            .calls()
+            .iter()
+            .any(
+                |(_, args)| args.first().map(String::as_str) == Some("kickstart")
+                    && args.iter().any(|arg| arg == "-k")
+            ),
+        "install must use `kickstart` without `-k` to avoid killing the RunAtLoad process"
+    );
 
     let uninstall_status = controller.uninstall().expect("uninstall should succeed");
     assert!(!uninstall_status.installed);
@@ -716,4 +741,269 @@ fn status_and_install_result_serialize_camel_case_json() {
     assert_eq!(json["status"]["installed"], true);
     assert_eq!(json["status"]["running"], true);
     assert_eq!(json["warnings"][0], "heads up");
+}
+
+#[test]
+fn macos_stop_returns_error_when_bootout_fails_and_service_still_running() {
+    let temp = tempdir().expect("tempdir");
+    let plist_path = temp
+        .path()
+        .join("dev.arolariu.softwarefactory.runner.plist");
+    fs::write(&plist_path, "<plist/>").expect("write plist");
+
+    let runner = FakeCommandRunner::scripted(vec![
+        err_out(1, "Boot-out failed: 1: Operation not permitted"),
+        ok_out(
+            "gui/501/dev.arolariu.softwarefactory.runner = {\n\tstate = running\n\tpid = 9001\n}\n",
+        ),
+    ]);
+
+    let manager = macos::MacOsServiceManager::with_config(
+        runner,
+        temp.path().join("factory-runner"),
+        plist_path,
+        temp.path().join("logs"),
+        temp.path().join("factory-runner"),
+        501,
+    );
+
+    let err = ServiceController::new(manager)
+        .stop()
+        .expect_err("stop must fail when bootout fails and service is still running");
+    match err {
+        ServiceError::CommandFailed { program, message } => {
+            assert_eq!(program, "launchctl");
+            assert!(
+                message.contains("Operation not permitted"),
+                "unexpected error message: {message}"
+            );
+        }
+        other => panic!("expected ServiceError::CommandFailed, got: {other:?}"),
+    }
+}
+
+#[test]
+fn macos_stop_succeeds_when_bootout_fails_because_service_already_stopped() {
+    let temp = tempdir().expect("tempdir");
+    let plist_path = temp
+        .path()
+        .join("dev.arolariu.softwarefactory.runner.plist");
+    fs::write(&plist_path, "<plist/>").expect("write plist");
+
+    let runner = FakeCommandRunner::scripted(vec![
+        err_out(3, "Boot-out failed: 3: No such process"),
+        err_out(113, "Could not find service"),
+    ]);
+
+    let manager = macos::MacOsServiceManager::with_config(
+        runner,
+        temp.path().join("factory-runner"),
+        plist_path,
+        temp.path().join("logs"),
+        temp.path().join("factory-runner"),
+        501,
+    );
+
+    let status = ServiceController::new(manager)
+        .stop()
+        .expect("stop should succeed when service is already stopped");
+    assert!(status.supported);
+    assert!(status.installed);
+    assert!(!status.running);
+}
+
+#[test]
+fn windows_install_polls_until_task_stops_after_end_before_staging_and_create() {
+    let temp = tempdir().expect("tempdir");
+    let downloads = temp.path().join("Downloads");
+    let bin_dir = temp
+        .path()
+        .join("LocalAppData")
+        .join("factory-runner")
+        .join("bin");
+    fs::create_dir_all(&downloads).expect("mkdir downloads");
+    fs::create_dir_all(&bin_dir).expect("mkdir bin");
+
+    let src_runner = downloads.join("factory-runner.exe");
+    let dest_runner = bin_dir.join("factory-runner.exe");
+    fs::write(&src_runner, b"runner-v2").expect("write new runner");
+    fs::write(&dest_runner, b"runner-v1").expect("write old runner");
+
+    let xml_for_query = windows::render_task_xml(&dest_runner, r"CORP\alice");
+    let poll_count = Arc::new(AtomicUsize::new(0));
+    let poll_count_clone = poll_count.clone();
+    let dest_runner_check = dest_runner.clone();
+    let runner = FakeCommandRunner::new(move |program, args| {
+        assert_eq!(program, "schtasks");
+        match args {
+            ["/End", "/TN", "SoftwareFactoryRunner"] => ok_out(""),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner",
+                "/FO",
+                "CSV",
+                "/NH",
+            ] => {
+                let n = poll_count_clone.fetch_add(1, Ordering::SeqCst);
+                if n < 2 {
+                    // Binary must not have been overwritten while the task is still running.
+                    assert_eq!(
+                        fs::read(&dest_runner_check).expect("read old binary"),
+                        b"runner-v1"
+                    );
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
+                } else if n == 2 {
+                    assert_eq!(
+                        fs::read(&dest_runner_check).expect("read old binary"),
+                        b"runner-v1"
+                    );
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
+                } else {
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
+                }
+            }
+            ["/Create", "/TN", "SoftwareFactoryRunner", "/XML", _, "/F"] => {
+                // Binary should already be replaced before /Create is invoked.
+                assert_eq!(
+                    fs::read(&dest_runner_check).expect("read new binary"),
+                    b"runner-v2"
+                );
+                ok_out("SUCCESS\n")
+            }
+            ["/Run", "/TN", "SoftwareFactoryRunner"] => ok_out("SUCCESS\n"),
+            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out(&xml_for_query),
+            _ => panic!("unexpected schtasks args: {args:?}"),
+        }
+    });
+
+    let manager = windows::WindowsServiceManager::with_config(
+        runner.clone(),
+        bin_dir,
+        src_runner,
+        r"CORP\alice".to_owned(),
+    )
+    .with_retry_timing(5, Duration::ZERO, 3, Duration::ZERO);
+
+    let result = ServiceController::new(manager)
+        .install(false)
+        .expect("install should succeed after task stops");
+    assert!(result.status.running);
+    assert_eq!(fs::read(&dest_runner).expect("read"), b"runner-v2");
+    assert_eq!(
+        poll_count.load(Ordering::SeqCst),
+        4,
+        "expected 3 stop-wait polls (2 Running + 1 Ready) plus 1 final status query"
+    );
+
+    let calls = runner.calls();
+    assert_eq!(calls[0].1.first().map(String::as_str), Some("/End"));
+    assert_eq!(calls[1].1.first().map(String::as_str), Some("/Query"));
+    assert_eq!(calls[2].1.first().map(String::as_str), Some("/Query"));
+    assert_eq!(calls[3].1.first().map(String::as_str), Some("/Query"));
+    assert_eq!(calls[4].1.first().map(String::as_str), Some("/Create"));
+}
+
+#[test]
+fn stage_binary_retries_transient_permission_denied_and_fails_fast_on_other_errors() {
+    let temp = tempdir().expect("tempdir");
+    let src = temp.path().join("downloads").join("factory-runner.exe");
+    let dest = temp.path().join("bin").join("factory-runner.exe");
+    fs::create_dir_all(src.parent().expect("parent")).expect("mkdir src");
+    fs::create_dir_all(dest.parent().expect("parent")).expect("mkdir dest");
+    fs::write(&src, b"v2").expect("write src");
+    fs::write(&dest, b"v1").expect("write dest");
+
+    // Transient PermissionDenied on first 2 attempts, succeeds on 3rd.
+    let mut attempts = 0usize;
+    let copied = stage_binary_with_rename(&src, &dest, 4, Duration::ZERO, |from, to| {
+        attempts += 1;
+        if attempts < 3 {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "executable locked by exiting process",
+            ))
+        } else {
+            fs::rename(from, to)
+        }
+    })
+    .expect("staging should succeed after transient PermissionDenied clears");
+    assert!(copied);
+    assert_eq!(attempts, 3);
+    assert_eq!(fs::read(&dest).expect("read dest"), b"v2");
+
+    // Exhausting retries on persistent PermissionDenied returns StageBinary and cleans up temp file.
+    fs::write(&src, b"v3").expect("write src v3");
+    let mut persistent_attempts = 0usize;
+    let err = stage_binary_with_rename(&src, &dest, 3, Duration::ZERO, |_, _| {
+        persistent_attempts += 1;
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "still locked",
+        ))
+    })
+    .expect_err("persistent PermissionDenied should fail after max_attempts");
+    assert_eq!(persistent_attempts, 3);
+    assert!(matches!(err, ServiceError::StageBinary { .. }));
+
+    // Non-lock error fails immediately on attempt 1 without retrying.
+    let mut other_attempts = 0usize;
+    let other_err = stage_binary_with_rename(&src, &dest, 5, Duration::ZERO, |_, _| {
+        other_attempts += 1;
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "bad path"))
+    })
+    .expect_err("non-PermissionDenied error should not be retried");
+    assert_eq!(other_attempts, 1);
+    assert!(matches!(other_err, ServiceError::StageBinary { .. }));
+
+    // Ensure no leftover temporary files remain in the destination directory.
+    let entries: Vec<PathBuf> = fs::read_dir(dest.parent().expect("parent"))
+        .expect("read_dir")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    assert_eq!(entries, vec![dest]);
+}
+
+#[test]
+fn windows_status_distinguishes_missing_task_from_unexpected_query_failure() {
+    let temp = tempdir().expect("tempdir");
+
+    let missing_runner = FakeCommandRunner::scripted(vec![err_out(
+        1,
+        "ERROR: The system cannot find the file specified.",
+    )]);
+    let missing_manager = windows::WindowsServiceManager::with_config(
+        missing_runner,
+        temp.path().join("bin"),
+        temp.path().join("factory-runner.exe"),
+        r"CORP\alice".to_owned(),
+    );
+    let missing_status = ServiceController::new(missing_manager)
+        .status()
+        .expect("missing task should report not installed");
+    assert!(missing_status.supported);
+    assert!(!missing_status.installed);
+    assert!(!missing_status.running);
+    assert_eq!(missing_status.detail, "not installed");
+
+    let denied_runner = FakeCommandRunner::scripted(vec![err_out(1, "ERROR: Access is denied.")]);
+    let denied_manager = windows::WindowsServiceManager::with_config(
+        denied_runner,
+        temp.path().join("bin"),
+        temp.path().join("factory-runner.exe"),
+        r"CORP\alice".to_owned(),
+    );
+    let err = ServiceController::new(denied_manager)
+        .status()
+        .expect_err("unexpected schtasks failure must return CommandFailed");
+    match err {
+        ServiceError::CommandFailed { program, message } => {
+            assert_eq!(program, "schtasks");
+            assert!(
+                message.contains("Access is denied"),
+                "unexpected error message: {message}"
+            );
+        }
+        other => panic!("expected ServiceError::CommandFailed, got: {other:?}"),
+    }
 }
