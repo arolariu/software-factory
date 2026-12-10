@@ -94,7 +94,12 @@
     return branch?.state === 'drifted' && branch.reasonCode === 'EXTERNAL_COMMITS_DETECTED';
   }
 
+  const MAX_ARTIFACT_POLL_ATTEMPTS = 10;
+  let postConnectPoll = $state(false);
+  let artifactPollAttempts = $state(0);
+
   function runArtifactBranchAction(connectionId: string, action: 'initialize' | 'recheck' | 'acknowledge-drift') {
+    artifactPollAttempts = 0;
     void perform(async () => {
       try {
         await mutate(`/api/connections/${encodeURIComponent(connectionId)}/artifacts/branch/${action}`, 'POST');
@@ -109,15 +114,23 @@
   }
 
   $effect(() => {
-    const hasTransient = connections.some((c) =>
-      c.provider === 'github' && (c.artifactBranch?.state === 'pending' || c.artifactBranch?.state === 'provisioning'));
-    if (!hasTransient || busy) return;
+    const needsPoll = connections.some((c) =>
+      c.provider === 'github'
+      && (c.artifactBranch?.state === 'provisioning'
+        || (postConnectPoll && (!c.artifactBranch || c.artifactBranch.state === 'pending'))));
+    if (!needsPoll) {
+      if (postConnectPoll) postConnectPoll = false;
+      if (artifactPollAttempts !== 0) artifactPollAttempts = 0;
+      return;
+    }
+    if (busy || artifactPollAttempts >= MAX_ARTIFACT_POLL_ATTEMPTS) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled || lifetime.signal.aborted) return;
       void read<ApiDto<'connections'>>('/api/connections')
         .then((next) => { if (!cancelled && !lifetime.signal.aborted) connections = next.items; })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => { if (!cancelled && !lifetime.signal.aborted) artifactPollAttempts += 1; });
     }, 1500);
     return () => {
       cancelled = true;
@@ -241,6 +254,8 @@
       if (state === 'ready') {
         await mutate(`${path}/complete`, 'POST');
         flow = undefined;
+        postConnectPoll = true;
+        artifactPollAttempts = 0;
         await load();
         shell.refreshSession?.();
       }

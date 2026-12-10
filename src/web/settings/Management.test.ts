@@ -954,7 +954,7 @@ it('reloads artifact branch state even when an action fails and auto-refreshes t
     },
   });
 
-  let connectionsReads = 0;
+  let postActionReads = 0;
   let driftedReason: 'EXTERNAL_COMMITS_DETECTED' | 'FOREIGN_BRANCH_CONTENT' = 'EXTERNAL_COMMITS_DETECTED';
   let provSettled = false;
   const wire = signedInOwner();
@@ -962,8 +962,12 @@ it('reloads artifact branch state even when an action fails and auto-refreshes t
   wire.mockImplementation(async (url, init) => {
     const path = String(url);
     if (path === '/api/connections') {
-      connectionsReads += 1;
-      if (connectionsReads >= 3) provSettled = true;
+      if (driftedReason === 'FOREIGN_BRANCH_CONTENT') {
+        postActionReads += 1;
+        // Read 1 is the action's finally reload; Read 2 is background poll #1 (simulated 503); Read 3 settles prov-repo.
+        if (postActionReads === 2) return new Response(null, { status: 503 });
+        if (postActionReads >= 3) provSettled = true;
+      }
       return json({
         items: [
           makeConn('c-drift', 'drift-repo', 'drifted', driftedReason),
@@ -990,6 +994,69 @@ it('reloads artifact branch state even when an action fails and auto-refreshes t
     expect(page.getByRole('button', { name: 'Acknowledge drift for drift-repo' }).query()).toBeNull();
   });
 
-  // Transient provisioning row auto-refreshes until it settles to Ready.
-  await vi.waitFor(() => expect(rowFor('prov-repo').textContent).toContain('Ready'), { timeout: 5000 });
+  // Transient provisioning row retries past a failed GET (503) and settles to Ready.
+  await vi.waitFor(() => expect(rowFor('prov-repo').textContent).toContain('Ready'), { timeout: 6000 });
+});
+
+it('polls post-connect null artifact branch rows until settled and skips polling idle pending rows', async () => {
+  type ConnectionItem = ApiDto<'connections'>['items'][number];
+  const makeConn = (id: string, name: string, branch: ConnectionItem['artifactBranch']): ConnectionItem => ({
+    id, repoId: `repo-${id}`, name, provider: 'github', host: 'github.com',
+    repositoryUrl: `https://github.com/arolariu/${name}`, accountLabel: 'arolariu',
+    state: 'connected', access: 'checked', artifactBranch: branch,
+  });
+
+  let stage = 0;
+  let reads = 0;
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path === '/api/connections') {
+      reads += 1;
+      if (stage === 0) {
+        return json({
+          items: [makeConn('c-idle', 'idle-pending', {
+            connectionId: 'c-idle', branchName: 'software-factory-artifacts-arolariu', ownerAlias: 'arolariu',
+            state: 'pending', reasonCode: null, rootCommitSha: null, lastFactoryCommitSha: null,
+            observedHeadSha: null, lastVerifiedAt: null,
+          })],
+        });
+      }
+      // First post-connect read returns null artifactBranch; second settles to ready.
+      const ready = stage >= 2;
+      stage += 1;
+      return json({
+        items: [makeConn('c-new', 'new-repo', ready ? {
+          connectionId: 'c-new', branchName: 'software-factory-artifacts-arolariu', ownerAlias: 'arolariu',
+          state: 'ready', reasonCode: null, rootCommitSha: 'a'.repeat(40), lastFactoryCommitSha: 'a'.repeat(40),
+          observedHeadSha: 'a'.repeat(40), lastVerifiedAt: '2026-12-09T10:00:00.000Z',
+        } : null)],
+      });
+    }
+    if (path === '/api/authorization/flows' && init?.method === 'POST') {
+      return json({ flowId: 'flow-connect', browserInstructions: { userCode: 'ABCD-1234' } });
+    }
+    if (path === '/api/authorization/flows/flow-connect') return json({ state: 'ready' });
+    if (path === '/api/authorization/flows/flow-connect/complete' && init?.method === 'POST') {
+      stage = 1;
+      return noContent();
+    }
+    return base(url, init);
+  });
+
+  const root = mountSetup();
+  const rowFor = (name: string) => [...root.querySelectorAll('li')].find((li) => li.querySelector('strong')?.textContent === name)!;
+  await vi.waitFor(() => expect(rowFor('idle-pending')).toBeDefined());
+  // Idle pending row waits for Initialize without firing background polls.
+  const readsAfterInitialLoad = reads;
+  await new Promise((resolve) => setTimeout(resolve, 1700));
+  expect(reads).toBe(readsAfterInitialLoad);
+
+  // Completing device-flow connect triggers bounded polling even when initial artifactBranch is null.
+  await page.getByLabelText('GitHub repository URL').fill('https://github.com/arolariu/new-repo');
+  await page.getByRole('button', { name: 'Connect repository' }).click();
+  await expect.element(page.getByText('ABCD-1234')).toBeVisible();
+  await page.getByRole('button', { name: 'Check approval' }).click();
+  await vi.waitFor(() => expect(rowFor('new-repo')?.textContent).toContain('Ready'), { timeout: 6000 });
 });
