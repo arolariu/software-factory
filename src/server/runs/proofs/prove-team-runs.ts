@@ -10,7 +10,6 @@ import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
 import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from '../../identity/copilot-runtime.js';
 import { createGitHubDeviceFlow, githubDeviceApproval } from '../../identity/device-flow.js';
 import type { CloudEvent } from '../../tasks/cloud-launch.js';
-import { createSessionPort } from '../copilot/sessions.js';
 import { createAgentTasks } from '../github/agent-tasks.js';
 import { createGitHubPort } from '../github/github-port.js';
 import { createGitHubRest, payload, type GitHubRest } from '../github/rest.js';
@@ -211,7 +210,6 @@ export async function runProofCli(argv: string[], env: NodeJS.ProcessEnv, io: Pr
   const ctx: ProofContext = {
     ports: {
       github, tasks: createAgentTasks({ rest, owner, name, repoId }),
-      sessions: createSessionPort({ token, repository: { owner, name }, expectedLogin: viewer.login }),
     },
     repo: { owner, name, id: repository.id, defaultBranch: repository.defaultBranch }, viewer, ...models,
     newId: randomUUID, now: Date.now, sleep: wait, deadlineMs, log: io.show, ...sdkSessionTools(token, viewer.login),

@@ -64,6 +64,7 @@ export interface FakeCopilot {
   completeReview(pullNumber: number, headSha: string, findings: Finding[]): void;
 }
 export type FakePorts = RunPorts & {
+  sessions: SessionPort;
   state: FakeState; copilot: FakeCopilot; fault(target: string, mode: FaultMode, code?: string): void; calls: string[];
 };
 

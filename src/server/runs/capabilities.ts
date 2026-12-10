@@ -4,10 +4,11 @@ import { ApiFailure } from '../http/problems.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import type { NewRun, RunDefaults } from '../persistence/run-store.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
+import { probeGit as defaultProbeGit, type GitProbeResult } from './factory-managed/git-exec.js';
 import { marker } from './instructions.js';
 import { modelFamily, pickReviewer } from './models.js';
 import {
-  RunAccessLost, runLimits, workModes, type GitHubPort, type PieceRecord, type RunPorts, type WorkMode,
+  RunAccessLost, runLimits, workModes, type GitHubPort, type ModelChoice, type PieceRecord, type RunPorts, type WorkMode,
 } from './types.js';
 
 export interface CatalogModel { id: string; name: string; supportedEfforts: string[]; enabled: boolean }
@@ -25,6 +26,7 @@ export interface CapabilityDeps {
   defaults(requester: Requester): RunDefaults | undefined;
   // The pieces of the repository's nonterminal runs, whoever started them.
   activePieces(repoId: string): readonly ActivePiece[];
+  probeGit?: () => Promise<GitProbeResult>;
   now?: () => number;
 }
 export type RunCapabilities = ReturnType<typeof createRunCapabilities>;
@@ -32,23 +34,24 @@ export type RunCapabilities = ReturnType<typeof createRunCapabilities>;
 type Options = ApiDto<'runOptions'>;
 type Availability = Options['start'];
 type Model = Options['models']['items'][number];
-// The probe's verdict: why a run can't start, and why GitHub-managed work isn't available, or null.
-interface Probe { start: string | null; githubManaged: string | null }
-// Everything a start needs once every check has passed.
+// The probe's verdict: a shared refusal reason, or independent refusal reasons for each work mode.
+interface Probe { start: string | null; githubManaged: string | null; factoryManaged: string | null }
+// Everything a start needs once shared checks have passed.
 interface Offer {
-  connection: RunConnection; accountId: string; githubManaged: string | null; models: CatalogModel[] | null;
-  saved: RunDefaults | undefined;
+  connection: RunConnection; accountId: string; githubManaged: string | null; factoryManaged: string | null;
+  models: CatalogModel[] | null; saved: RunDefaults | undefined;
 }
 type Refusal = { accountId: string | null; reason: string };
 
 const probeLifetime = 60_000;
-const runPermissions = [
-  ['issues', 'write'], ['pull_requests', 'write'], ['actions', 'write'], ['checks', 'read'], ['statuses', 'read'],
+const factoryPermissions = [
+  ['contents', 'write'], ['pull_requests', 'write'], ['issues', 'read'], ['checks', 'read'], ['statuses', 'read'],
+] as const;
+const githubExtraPermissions = [
+  ['issues', 'write'], ['actions', 'write'],
 ] as const;
 const available: Availability = { available: true };
 const unavailable = (reasonCode: string): Availability => ({ available: false, reasonCode });
-// Factory-managed work runs in Copilot cloud sessions, which GitHub doesn't let Factory start yet.
-const cloudSessions = 'CLOUD_SESSIONS_UNAVAILABLE';
 const granted = (permissions: Readonly<Record<string, string>>, name: string, level: 'read' | 'write') =>
   permissions[name] === 'write' || permissions[name] === level;
 const onGitHubCom = (connection: RepositoryAccess) => connection.provider === 'github' && connection.target.host === 'github.com';
@@ -78,6 +81,20 @@ function supports(items: readonly Model[], model: string): boolean {
   return items.some(({ id }) => id === model);
 }
 
+function resolveModelChoice(
+  items: readonly Model[],
+  requested: { model: string; reasoningEffort?: string } | undefined,
+  fallbackModel: string | undefined,
+): ModelChoice {
+  const model = requested?.model ?? fallbackModel;
+  if (model === undefined) throw new ApiFailure('INVALID_REQUEST');
+  const entry = items.find(({ id }) => id === model);
+  if (!entry) throw new ApiFailure('INVALID_REQUEST');
+  const effort = requested?.reasoningEffort ?? null;
+  if (effort !== null && !entry.supportedEfforts.includes(effort)) throw new ApiFailure('INVALID_REQUEST');
+  return { model, reasoningEffort: effort };
+}
+
 // The piece of a nonterminal run that an issue is: by the sub-issue the run recorded for the piece or, given the issue's body, by
 // the marker the piece's issue was filed with, which a run whose filing is uncertain hasn't recorded yet.
 export function pieceOfActiveRun<T extends ActivePiece>(pieces: readonly T[], issueNumber: number, body?: string): T | undefined {
@@ -85,19 +102,33 @@ export function pieceOfActiveRun<T extends ActivePiece>(pieces: readonly T[], is
     (body !== undefined && body.includes(marker(piece.runId, `issue:${piece.pieceId}`))));
 }
 
-async function inspect(github: GitHubPort, githubManaged: boolean): Promise<Probe> {
-  const refused = (reason: string): Probe => ({ start: reason, githubManaged: reason });
+async function inspect(
+  github: GitHubPort,
+  githubManagedEnabled: boolean,
+  gitProbe: () => Promise<GitProbeResult>,
+): Promise<Probe> {
+  const refused = (reason: string): Probe => ({ start: reason, githubManaged: reason, factoryManaged: reason });
   const permissions = await github.installationPermissions();
   if (permissions === null) return refused('APP_NOT_INSTALLED');
   if (!(await github.repository()).canPush) return refused('WRITE_ACCESS_REQUIRED');
-  if (!runPermissions.every(([name, level]) => granted(permissions, name, level))) return refused('PERMISSIONS_MISSING');
-  if (!githubManaged) return { start: null, githubManaged: 'MODE_DISABLED' };
-  if (!granted(permissions, 'contents', 'write')) return { start: null, githubManaged: 'PERMISSIONS_MISSING' };
-  return { start: null, githubManaged: await github.copilotAssignable() ? null : 'COPILOT_NOT_ASSIGNABLE' };
+  if (!factoryPermissions.every(([name, level]) => granted(permissions, name, level))) return refused('PERMISSIONS_MISSING');
+
+  let githubManaged: string | null;
+  if (!githubManagedEnabled) {
+    githubManaged = 'MODE_DISABLED';
+  } else if (!githubExtraPermissions.every(([name, level]) => granted(permissions, name, level))) {
+    githubManaged = 'PERMISSIONS_MISSING';
+  } else {
+    githubManaged = (await github.copilotAssignable()) ? null : 'COPILOT_NOT_ASSIGNABLE';
+  }
+
+  const git = await gitProbe();
+  const factoryManaged = git.available ? null : 'GIT_UNAVAILABLE';
+  return { start: null, githubManaged, factoryManaged };
 }
 
 export function createRunCapabilities(deps: CapabilityDeps) {
-  const { now = Date.now } = deps;
+  const { now = Date.now, probeGit = defaultProbeGit } = deps;
   const probes = new Map<string, { probe: Probe; expiresAt: number }>();
 
   // Lost access is a reason the run can't start, not a failed request.
@@ -116,8 +147,8 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     const cached = probes.get(key);
     if (cached && at < cached.expiresAt) return cached.probe;
     const ports = await open(requester, connection.id, accountId);
-    if (typeof ports === 'string') return { start: ports, githubManaged: ports };
-    const found = await inspect(ports.github, githubManaged);
+    if (typeof ports === 'string') return { start: ports, githubManaged: ports, factoryManaged: ports };
+    const found = await inspect(ports.github, githubManaged, probeGit);
     for (const [stale, entry] of probes) if (entry.expiresAt <= at) probes.delete(stale);
     probes.set(key, { probe: found, expiresAt: at + probeLifetime });
     return found;
@@ -145,30 +176,32 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     const account = accounts.items.find(({ id }) => id === (query.copilotAccountId ?? accounts.defaultAccountId));
     if (!account) return { accountId: null, reason: 'COPILOT_ACCOUNT_REQUIRED' };
     if (account.state === 'needs_auth') return { accountId: account.id, reason: 'COPILOT_REAUTH_REQUIRED' };
-    // Nothing verifies the entitlement yet, so only a known lack of it refuses. An account without it still can't act:
-    // GitHub-managed work needs Copilot to be assignable, and a factory-managed session fails to start.
     if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE' };
     const found = await probe(requester, connection, account.id, mode === 'all');
     if (found.start !== null) return { accountId: account.id, reason: found.start };
     return {
-      connection, accountId: account.id, githubManaged: found.githubManaged, models: await enabledModels(requester, account.id),
-      saved: deps.defaults(requester),
+      connection, accountId: account.id, githubManaged: found.githubManaged, factoryManaged: found.factoryManaged,
+      models: await enabledModels(requester, account.id), saved: deps.defaults(requester),
     };
   }
 
-  function present({ accountId, githubManaged, models, saved }: Offer): Options {
+  function present({ accountId, githubManaged, factoryManaged, models, saved }: Offer): Options {
     const items = (models ?? []).map(({ id, name, supportedEfforts }) => ({
       id, name, family: modelFamily(id), supportedEfforts, workModes: [...workModes],
     }));
     const modes = {
-      github_managed: githubManaged === null ? available : unavailable(githubManaged), factory_managed: unavailable(cloudSessions),
+      github_managed: githubManaged === null ? available : unavailable(githubManaged),
+      factory_managed: factoryManaged === null ? available : unavailable(factoryManaged),
     };
     const enabled = items.map(({ id }) => id);
     const implementer = enabled.find((id) => id === saved?.implementerModel) ?? enabled[0];
-    const workMode = workModes.find((mode) => mode === saved?.workMode && modes[mode].available) ?? 'github_managed';
-    // Only GitHub-managed work can start a run, so its reason is the start's. Where the owner allows only factory-managed runs,
-    // it's GitHub's refusal of cloud sessions that keeps them from starting.
-    const start = githubManaged === null ? available : unavailable(githubManaged === 'MODE_DISABLED' ? cloudSessions : githubManaged);
+    const workMode = workModes.find((mode) => mode === saved?.workMode && modes[mode].available)
+      ?? (modes.github_managed.available ? 'github_managed' : 'factory_managed');
+    const anyAvailable = githubManaged === null || factoryManaged === null;
+    const primaryReason = githubManaged === 'MODE_DISABLED'
+      ? (factoryManaged as string)
+      : (githubManaged ?? (factoryManaged as string));
+    const start = anyAvailable ? available : unavailable(primaryReason);
     return {
       copilotAccountId: accountId, start, workModes: modes,
       models: { availability: models ? available : unavailable('MODELS_UNAVAILABLE'), items },
@@ -191,13 +224,46 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       if ('reason' in offer) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const options = present(offer);
       const workMode = workModes.find((mode) => mode === input.workMode && options.workModes[mode].available);
-      // Factory-managed work is never available, so a run is admitted as GitHub-managed work. The merger is pinned for a later
-      // conflict stage. Copilot's immediate pull-request work uses Auto, so its implementer/reviewer choices are left out.
-      if (workMode !== 'github_managed' || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const merger = input.merger?.model ?? options.defaults?.merger?.model;
-      if (merger === undefined || (merger !== 'auto' && !supports(options.models.items, merger))) throw new ApiFailure('INVALID_REQUEST');
-      const planner = input.planner?.model ?? options.defaults?.planner.model;
-      if (planner === undefined || !supports(options.models.items, planner)) throw new ApiFailure('INVALID_REQUEST');
+      if (!workMode || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+
+      let planner: ModelChoice;
+      let implementer: ModelChoice;
+      let reviewer: ModelChoice & { sameFamily: boolean };
+      let merger: ModelChoice;
+
+      if (workMode === 'github_managed') {
+        const mergerModel = input.merger?.model ?? options.defaults?.merger?.model;
+        if (mergerModel === undefined || (mergerModel !== 'auto' && !supports(options.models.items, mergerModel))) {
+          throw new ApiFailure('INVALID_REQUEST');
+        }
+        const plannerModel = input.planner?.model ?? options.defaults?.planner.model;
+        if (plannerModel === undefined || !supports(options.models.items, plannerModel)) {
+          throw new ApiFailure('INVALID_REQUEST');
+        }
+        planner = { model: plannerModel, reasoningEffort: null };
+        implementer = { model: 'auto', reasoningEffort: null };
+        reviewer = { model: 'auto', reasoningEffort: null, sameFamily: false };
+        merger = { model: mergerModel, reasoningEffort: null };
+      } else {
+        planner = resolveModelChoice(options.models.items, input.planner, options.defaults?.planner.model);
+        implementer = resolveModelChoice(options.models.items, input.implementer, options.defaults?.implementer.model);
+        const reviewerChoice = resolveModelChoice(options.models.items, input.reviewer, options.defaults?.reviewer.model);
+        reviewer = {
+          ...reviewerChoice,
+          sameFamily: modelFamily(reviewerChoice.model) === modelFamily(implementer.model),
+        };
+        const rawMergerModel = input.merger?.model ?? options.defaults?.merger?.model ?? implementer.model;
+        const resolvedMergerModel = rawMergerModel === 'auto' ? implementer.model : rawMergerModel;
+        merger = resolveModelChoice(
+          options.models.items,
+          {
+            model: resolvedMergerModel,
+            ...(input.merger?.reasoningEffort !== undefined && { reasoningEffort: input.merger.reasoningEffort }),
+          },
+          undefined,
+        );
+      }
+
       const parentIssueNumber = Number(input.workItemKey);
       if (!issueNumber.test(input.workItemKey) || !Number.isSafeInteger(parentIssueNumber)) throw new ApiFailure('INVALID_REQUEST');
       const ports = await open(requester, connectionId, offer.accountId);
@@ -218,8 +284,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         requesterLogin: viewer.login, requesterGithubId: viewer.id, workItemKey: input.workItemKey, parentIssueNumber: issue.number,
         title: issue.title, issueUrl: issue.url, workMode,
         customInstructions: input.customInstructions?.trim() || null,
-        planner: { model: planner, reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
-        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: merger, reasoningEffort: null },
+        planner, implementer, reviewer, merger,
       };
     },
     // Runs are offered on a connection to a GitHub.com repository while team runs are on; a work mode, only while the owner

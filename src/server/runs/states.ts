@@ -10,7 +10,8 @@ export function isVisualEvidenceSession(
   session: Pick<SessionRecord, 'active' | 'role' | 'pieceId' | 'pendingTurnId'>,
 ): boolean {
   return session.active && session.role === 'resolver' && session.pieceId === null
-    && (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false);
+    && (session.pendingTurnId === 'fix_visual_evidence'
+      || (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false));
 }
 
 const terminal = new Set<RunState>(terminalRunStates);
@@ -68,12 +69,10 @@ export function runActions(input: {
     reject: availability(ended, awaiting),
     retryPlanning: availability(halted, check(run.state === 'needs_attention' && planningAttention.has(run.attentionCode), 'NOT_NEEDED')),
     retryConflicts: availability(halted, pullClosedReason(run),
-      check(run.workMode === 'github_managed', 'NOT_NEEDED'),
       check(!resolverActive, 'SESSION_ACTIVE'),
       check(run.state === 'needs_attention' && conflictRetry, 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),
     retryVisualEvidence: availability(halted, pullClosedReason(run),
-      check(run.workMode === 'github_managed', 'NOT_NEEDED'),
       check(!resolverActive && !visualFixActive, 'SESSION_ACTIVE'),
       check(run.state === 'needs_attention' && run.attentionCode === 'VISUAL_EVIDENCE_INVALID', 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),

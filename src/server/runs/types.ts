@@ -1,3 +1,7 @@
+import type { LocalAuthor } from './factory-managed/context.js';
+import type { GitAuth } from './factory-managed/git-exec.js';
+import type { PullRequestHostPort } from './factory-managed/host-port.js';
+
 export const runLimits = {
   maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
   maxConflictAttempts: 3, conflictStageMs: 1_800_000,
@@ -290,7 +294,15 @@ export interface SessionPort {
   readTurn(input: { sessionId: string; turnId: string }, signal?: AbortSignal): Promise<TurnRead>;
   readUsage?(sessionId: string, signal?: AbortSignal): Promise<SessionUsage | null>;
 }
-export interface RunPorts { github: GitHubPort; tasks: AgentTasksPort; sessions: SessionPort }
+export interface RunPorts { github: GitHubPort; tasks: AgentTasksPort; sessions?: SessionPort }
+export interface LocalRunAccessPorts {
+  host: PullRequestHostPort;
+  github: GitHubPort;
+  gitAuth: () => Promise<GitAuth>;
+  copilotToken: () => Promise<string>;
+  remoteUrl: string;
+  author: LocalAuthor;
+}
 export type AccessLostCode = 'ACCESS_LOST' | 'ACCOUNT_CHANGED' | 'REAUTH_REQUIRED' | 'GENERATION_ADVANCED' | 'TARGET_GONE'
   | 'CONNECTION_REMOVED';
 export class RunAccessLost extends Error {
@@ -305,4 +317,5 @@ export class RunAccessLost extends Error {
 export interface RunAccess {
   open(run: RunRecord, signal?: AbortSignal): Promise<RunPorts>;
   openRepository?(run: RunRecord, signal?: AbortSignal): Promise<GitHubPort>;
+  openLocal?(run: RunRecord, signal?: AbortSignal): Promise<LocalRunAccessPorts>;
 }

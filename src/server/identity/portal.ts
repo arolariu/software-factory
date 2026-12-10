@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import type { AttachmentMimeType } from '../../shared/attachments.js';
 import type { PortalOptions, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { openCredentialVault, type CredentialVault } from './credentials.js';
@@ -15,7 +16,7 @@ import { createRepositoryProvider } from '../repositories/adapters.js';
 import { createArtifactAttachmentService } from '../repositories/artifact-attachments.js';
 import { createArtifactBranchStore } from '../repositories/artifact-branch-store.js';
 import { createArtifactEffectStore } from '../repositories/artifact-effects.js';
-import { createArtifactGitHubService } from '../repositories/artifact-github.js';
+import { createArtifactGitHubService, type ArtifactGitHubService } from '../repositories/artifact-github.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
@@ -36,9 +37,46 @@ import { createTaskUsage } from '../persistence/task-usage.js';
 import { readCloudTaskEvidence } from '../tasks/cloud-task-status.js';
 import { createTaskOutcomes } from '../persistence/task-outcomes.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
+import type { VisualEvidenceUploader } from '../runs/factory-managed/visual-evidence.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import { validateIssueAttachments } from '../repositories/attachment-publication.js';
+
+const visualEvidenceExtensions: Record<AttachmentMimeType, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+};
+
+export function createArtifactVisualUploader(
+  artifacts: Pick<ArtifactGitHubService, 'putArtifact'>,
+): VisualEvidenceUploader {
+  return {
+    async upload({ requesterId, connectionId, runId, key, bytes, mimeType, displayName }) {
+      const digestHex = createHash('sha256').update(`${runId}\0${key}`).digest('hex').slice(0, 32);
+      const repositoryPath = `jobs/${runId}/visual-evidence/${digestHex}.${visualEvidenceExtensions[mimeType]}`;
+      const { effect, connection } = await artifacts.putArtifact({ id: requesterId }, connectionId, {
+        scopeId: `run:${runId}`,
+        namespace: 'jobs',
+        requestId: key,
+        repositoryPath,
+        displayName,
+        mimeType,
+        bytes,
+        commitMessage: `Add visual evidence ${displayName}`,
+      });
+      if (!effect.commitSha || !/^[a-f0-9]{40}$/.test(effect.commitSha)) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      const { host, scope, name } = connection.target;
+      const encodedPath = effect.repositoryPath.split('/').map(encodeURIComponent).join('/');
+      return {
+        url: `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/raw/${effect.commitSha}/${encodedPath}`,
+      };
+    },
+  };
+}
 
 export interface IdentityFiles { configFile: string; keyFile: string }
 
@@ -185,7 +223,12 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     readCopilotToken: identity.readCopilotToken,
     ...(draftWorkItemField && { draft: draftWorkItemField }),
   });
-  const teamRuns = runs && createRuns({ db, options: runs, fetcher: request, cursorKey, identity, ...(catalog && { catalog }) });
+  const teamRuns = runs && createRuns({
+    db, options: runs, fetcher: request, cursorKey, identity,
+    ...(catalog && { catalog }),
+    ...(runs.workspacesRoot && { workspacesRoot: runs.workspacesRoot }),
+    visualUploader: createArtifactVisualUploader(artifactGitHub),
+  });
   const launchRuntime = launch && 'approvedTarget' in launch ? createGitHubCloudAdmission(launch.approvedTarget, {
     resolveConnection: identity.repositoryContext,
     resolveAccount: identity.copilotLaunchAccount,
@@ -758,6 +801,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     async close() {
       stop();
       await Promise.all([running, launching, advancing, hydrating, ...pendingArtifactInits]);
+      await teamRuns?.close?.();
       cursorKey.fill(0);
       vault.close();
     },

@@ -10,6 +10,12 @@ import { createRunAccess, type AccessIdentity, type RunAccessService } from './a
 import { createRunCapabilities, type CatalogModel } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { createRunEngine } from './engine.js';
+import type { GitProbeResult } from './factory-managed/git-exec.js';
+import {
+  createLocalSessionSupervisor, type LocalClientFactory, type LocalSessionSupervisor,
+} from './factory-managed/local-sessions.js';
+import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
+import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed/workspace.js';
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
@@ -17,7 +23,7 @@ import { createRunReads } from './reads.js';
 import { isTerminal } from './states.js';
 import { RunAccessLost, type AccessLostCode } from './types.js';
 
-export interface RunsOptions { settings(): TeamRunSettings }
+export interface RunsOptions { settings(): TeamRunSettings; workspacesRoot?: string }
 type IssueRow = ApiDto<'issue'>['issue'];
 
 const noDefaults: ApiDto<'runDefaults'> = {
@@ -33,13 +39,36 @@ export function createRuns(deps: {
   };
   // Copilot's catalog, whose models are null while it can't list them.
   catalog?: (requester: Requester, accountId: string) => Promise<Pick<ApiDto<'copilotCatalog'>, 'models'>>;
-  access?: RunAccessService; now?: () => number;
+  access?: RunAccessService;
+  workspacesRoot?: string;
+  visualUploader?: VisualEvidenceUploader | null;
+  probeGit?: () => Promise<GitProbeResult>;
+  localSessionOptions?: {
+    createClient?: LocalClientFactory;
+    maxConcurrent?: number;
+    turnTimeoutMs?: number;
+  };
+  workspace?: GitWorkspacePort;
+  supervisor?: LocalSessionSupervisor;
+  now?: () => number;
 }) {
   const { db, options, cursorKey, identity, catalog, now = Date.now } = deps;
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
+  const workspacesRoot = deps.workspacesRoot ?? options.workspacesRoot;
+  const workspace = deps.workspace ?? (workspacesRoot ? createGitWorkspacePort({ workspacesRoot }) : undefined);
+  const supervisor = deps.supervisor
+    ?? (workspace ? createLocalSessionSupervisor({ store, now, ...deps.localSessionOptions }) : undefined);
+  const local = workspace && supervisor
+    ? {
+      workspace,
+      supervisor,
+      workspacesRoot: workspacesRoot ?? '',
+      visualUploader: deps.visualUploader ?? null,
+    }
+    : undefined;
 
   async function models(requester: Requester, accountId: string): Promise<CatalogModel[]> {
     const listed = catalog && (await catalog(requester, accountId)).models;
@@ -51,9 +80,20 @@ export function createRuns(deps: {
     settings: options.settings, access: identity.readGrant, copilotAccounts: identity.copilotAccounts, models,
     connection: (requester, connectionId) => identity.repositoryContext(connectionId, requester),
     portsFor: access.forRequester, defaults: (requester) => store.runDefaults(requester.id),
-    activePieces: (repoId) => store.activePiecesIn(repoId), now,
+    activePieces: (repoId) => store.activePiecesIn(repoId),
+    ...(deps.probeGit && { probeGit: deps.probeGit }),
+    now,
   });
-  const commands = createRunCommands({ store, effects, capabilities, access: identity.readGrant, requestKey, now });
+  const engine = createRunEngine({
+    store, effects, access, requestKey, now,
+    ...(local && { local }),
+    offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
+    visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
+  });
+  const commands = createRunCommands({
+    store, effects, capabilities, access: identity.readGrant, requestKey, now,
+    onRejected: (runId) => { void engine.cleanupWorkspace(runId); },
+  });
   const reads = createRunReads({
     store, effects, access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
@@ -61,11 +101,6 @@ export function createRuns(deps: {
   });
   const insights = createInsightsReads({ store, cursorKey, access: identity.readGrant,
     connections: (requester) => identity.connections?.(requester) ?? { items: [] }, now });
-  const engine = createRunEngine({
-    store, effects, access, requestKey, now,
-    offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
-    visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
-  });
 
   const maxLiveFiles = 100;
   const maxLiveDocChars = 65_536;
@@ -267,5 +302,8 @@ export function createRuns(deps: {
     operation: reads.operation,
     activeSessions: reads.activeSessions,
     statistics: reads.statistics,
+    async close(): Promise<void> {
+      await supervisor?.abortAll();
+    },
   };
 }

@@ -5,6 +5,7 @@ import { ApiFailure } from '../http/problems.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import type { RunDefaults } from '../persistence/run-store.js';
 import { createRunCapabilities, type ActivePiece, type CatalogModel, type RunConnection } from './capabilities.js';
+import type { GitProbeResult } from './factory-managed/git-exec.js';
 import { marker } from './instructions.js';
 import { RunAccessLost, type GitHubPort, type IssueInfo, type RunPorts } from './types.js';
 
@@ -52,6 +53,7 @@ function world() {
     issue: issue as IssueInfo | null,
     defaults: undefined as RunDefaults | undefined,
     pieces: [] as ActivePiece[],
+    git: { available: true, version: '2.45.0', reasonCode: null } as GitProbeResult,
     clock: 0,
     calls: [] as string[],
   };
@@ -97,6 +99,10 @@ function world() {
     },
     defaults: () => state.defaults,
     activePieces: (repoId) => repoId === 'repo' ? state.pieces : [],
+    async probeGit() {
+      state.calls.push('probeGit');
+      return state.git;
+    },
     now: () => state.clock,
   });
   return { state, capabilities };
@@ -111,15 +117,15 @@ function closed(reasonCode: string, copilotAccountId: string | null) {
   };
 }
 
-const cloudSessions = { available: false, reasonCode: 'CLOUD_SESSIONS_UNAVAILABLE' };
+const gitUnavailable = { available: false, reasonCode: 'GIT_UNAVAILABLE' };
 
-it('shows factory-managed work as unavailable while GitHub refuses cloud sessions', async () => {
+it('offers both work modes when all preconditions are met', async () => {
   const { state, capabilities } = world();
   const options = await capabilities.options(requester, 'conn', {});
   expect(Value.Check(ApiSchemas.runOptions, options)).toBe(true);
   expect(options).toEqual({
     copilotAccountId: 'copilot', start: { available: true },
-    workModes: { github_managed: { available: true }, factory_managed: cloudSessions },
+    workModes: { github_managed: { available: true }, factory_managed: { available: true } },
     models: { availability: { available: true }, items: listed },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
@@ -127,7 +133,7 @@ it('shows factory-managed work as unavailable while GitHub refuses cloud session
     },
     limits,
   });
-  expect(state.calls).toEqual(['portsFor:conn:copilot', 'installationPermissions', 'repository', 'copilotAssignable', 'models']);
+  expect(state.calls).toEqual(['portsFor:conn:copilot', 'installationPermissions', 'repository', 'copilotAssignable', 'probeGit', 'models']);
 });
 
 it.each<[string, (state: State) => void, string, string | null]>([
@@ -195,54 +201,92 @@ it('uses the Copilot account named by the query, or the default one', async () =
   expect(await capabilities.options(requester, 'conn', { copilotAccountId: 'unknown' })).toEqual(closed('COPILOT_ACCOUNT_REQUIRED', null));
 });
 
-it('requires the run permissions, where write satisfies read', async () => {
-  const short = [['issues', 'read'], ['pull_requests', 'read'], ['actions', 'read'], ['checks', null], ['statuses', null]] as const;
-  for (const [name, level] of short) {
+it('requires the shared run permissions and probes mode-specific permissions independently', async () => {
+  // Missing any shared permission (contents: write, pull_requests: write, issues: read, checks: read, statuses: read) closes both modes.
+  const sharedShort = [
+    ['contents', 'read'], ['pull_requests', 'read'], ['issues', null], ['checks', null], ['statuses', null],
+  ] as const;
+  for (const [name, level] of sharedShort) {
     const { state, capabilities } = world();
     const permissions: Record<string, string> = { ...granted };
     if (level === null) delete permissions[name];
     else permissions[name] = level;
     state.permissions = permissions;
     expect(await capabilities.options(requester, 'conn', {})).toEqual(closed('PERMISSIONS_MISSING', 'copilot'));
+    expect(state.calls).not.toContain('copilotAssignable');
+    expect(state.calls).not.toContain('probeGit');
   }
+
+  // Missing issues: write or actions: write disables only github_managed; factory_managed stays available!
+  for (const [name, level] of [['issues', 'read'], ['actions', 'read']] as const) {
+    const { state, capabilities } = world();
+    state.permissions = { ...granted, [name]: level };
+    expect(await capabilities.options(requester, 'conn', {})).toMatchObject({
+      start: { available: true },
+      workModes: {
+        github_managed: { available: false, reasonCode: 'PERMISSIONS_MISSING' },
+        factory_managed: { available: true },
+      },
+      defaults: { workMode: 'factory_managed', merger: { model: 'gpt-5' } },
+    });
+    expect(state.calls).not.toContain('copilotAssignable');
+    await expect(capabilities.admit(requester, 'conn', start({ workMode: 'github_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+    await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' }))).resolves.toMatchObject({
+      workMode: 'factory_managed',
+    });
+  }
+
   const { state, capabilities } = world();
   state.permissions = { ...granted, checks: 'write', statuses: 'write' };
   expect((await capabilities.options(requester, 'conn', {})).start).toEqual({ available: true });
 });
 
-it('offers no start when GitHub-managed work lacks Contents write', async () => {
-  const { state, capabilities } = world();
-  state.permissions = { ...granted, contents: 'read' };
-  const missing = { available: false, reasonCode: 'PERMISSIONS_MISSING' };
-  expect(await capabilities.options(requester, 'conn', {})).toMatchObject({
-    start: missing, workModes: { github_managed: missing, factory_managed: cloudSessions },
-  });
-  expect(state.calls).not.toContain('copilotAssignable');
-  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
-});
-
-it('offers no start when Copilot is not assignable', async () => {
+it('keeps factory_managed available when Copilot is not assignable, and refuses start only if git is also unavailable', async () => {
   const { state, capabilities } = world();
   state.assignable = false;
   const unassignable = { available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' };
   expect(await capabilities.options(requester, 'conn', {})).toMatchObject({
-    start: unassignable, workModes: { github_managed: unassignable, factory_managed: cloudSessions },
+    start: { available: true },
+    workModes: { github_managed: unassignable, factory_managed: { available: true } },
+    defaults: { workMode: 'factory_managed' },
   });
-  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'github_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' }))).resolves.toMatchObject({
+    workMode: 'factory_managed',
+  });
+
+  // When git is also unavailable, neither mode can start and the primary reason preserves GitHub-managed's refusal.
+  const bothDown = world();
+  bothDown.state.assignable = false;
+  bothDown.state.git = { available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' };
+  expect(await bothDown.capabilities.options(requester, 'conn', {})).toMatchObject({
+    start: unassignable,
+    workModes: { github_managed: unassignable, factory_managed: gitUnavailable },
+  });
 });
 
-// While GitHub refuses cloud sessions, the owner's choice of factory-managed runs only leaves no work mode to start.
-it('offers no start when the owner allows only factory-managed runs', async () => {
+it('offers factory_managed when the owner allows only factory-managed runs, and reports GIT_UNAVAILABLE when git is missing', async () => {
   const { state, capabilities } = world();
   state.settings = { mode: 'factory_managed' };
   expect(await capabilities.options(requester, 'conn', {})).toMatchObject({
-    start: cloudSessions,
-    workModes: { github_managed: { available: false, reasonCode: 'MODE_DISABLED' }, factory_managed: cloudSessions },
+    start: { available: true },
+    workModes: { github_managed: { available: false, reasonCode: 'MODE_DISABLED' }, factory_managed: { available: true } },
+    defaults: { workMode: 'factory_managed', merger: { model: 'gpt-5' } },
   });
   expect(state.calls).not.toContain('copilotAssignable');
-  for (const workMode of ['github_managed', 'factory_managed'] as const) {
-    await expect(capabilities.admit(requester, 'conn', start({ workMode })), workMode).rejects.toThrow('CAPABILITY_UNAVAILABLE');
-  }
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'github_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' }))).resolves.toMatchObject({
+    workMode: 'factory_managed',
+  });
+
+  const noGit = world();
+  noGit.state.settings = { mode: 'factory_managed' };
+  noGit.state.git = { available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' };
+  expect(await noGit.capabilities.options(requester, 'conn', {})).toMatchObject({
+    start: gitUnavailable,
+    workModes: { github_managed: { available: false, reasonCode: 'MODE_DISABLED' }, factory_managed: gitUnavailable },
+  });
+  await expect(noGit.capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 });
 
 it('names lost access as the start reason and does not cache failures', async () => {
@@ -286,13 +330,16 @@ it('prefers a reviewer from another family in the defaults', async () => {
   });
 });
 
-it('defaults to GitHub-managed work', async () => {
+it('defaults to the saved available work mode, else GitHub-managed, else factory-managed', async () => {
   const { state, capabilities } = world();
   const workMode = async () => (await capabilities.options(requester, 'conn', {})).defaults?.workMode;
   expect(await workMode()).toBe('github_managed');
   state.defaults = {
     workMode: 'factory_managed', plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
   };
+  expect(await workMode()).toBe('factory_managed');
+  state.git = { available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' };
+  state.clock += 60_000;
   expect(await workMode()).toBe('github_managed');
 });
 
@@ -441,10 +488,56 @@ it('admits and pins a valid merger override ahead of the saved default', async (
     .toEqual({ model: 'claude-sonnet-4', reasoningEffort: null });
 });
 
-it('refuses to admit a factory-managed run', async () => {
+it('admits a factory-managed run with per-role models, reasoning efforts, auto merger resolution, and sameFamily', async () => {
   const { state, capabilities } = world();
-  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
-  expect(state.calls.filter((call) => call.startsWith('issue'))).toEqual([]);
+  const admit = (input: Partial<ApiDto<'startRun'>> = {}) =>
+    capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed', ...input }));
+
+  // Defaults + cross-family reviewer + auto merger resolving to implementer model.
+  expect(await admit()).toMatchObject({
+    workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null },
+    implementer: { model: 'gpt-5', reasoningEffort: null },
+    reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+
+  // Explicit per-role models, reasoningEffort, same-family reviewer, and merger: 'auto' -> implementer.model.
+  expect(await admit({
+    planner: { model: 'gpt-5', reasoningEffort: 'low' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    reviewer: { model: 'gpt-5-mini' },
+    merger: { model: 'auto', reasoningEffort: 'low' },
+  })).toMatchObject({
+    workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: 'low' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    reviewer: { model: 'gpt-5-mini', reasoningEffort: null, sameFamily: true },
+    merger: { model: 'gpt-5', reasoningEffort: 'low' },
+  });
+
+  // Explicit supported merger model.
+  expect(await admit({
+    implementer: { model: 'gpt-5' },
+    merger: { model: 'claude-sonnet-4', reasoningEffort: 'high' },
+  })).toMatchObject({
+    merger: { model: 'claude-sonnet-4', reasoningEffort: 'high' },
+  });
+
+  // Unsupported model or unsupported reasoningEffort rejects with INVALID_REQUEST.
+  await expect(admit({ planner: { model: 'gemini-2.5-pro' } })).rejects.toThrow('INVALID_REQUEST');
+  await expect(admit({ implementer: { model: 'retired-model' } })).rejects.toThrow('INVALID_REQUEST');
+  await expect(admit({ reviewer: { model: 'retired-model' } })).rejects.toThrow('INVALID_REQUEST');
+  await expect(admit({ merger: { model: 'retired-model' } })).rejects.toThrow('INVALID_REQUEST');
+  await expect(admit({ planner: { model: 'gpt-5', reasoningEffort: 'extreme' } })).rejects.toThrow('INVALID_REQUEST');
+  await expect(admit({ implementer: { model: 'gpt-5-mini', reasoningEffort: 'low' } })).rejects.toThrow('INVALID_REQUEST');
+  await expect(admit({ reviewer: { model: 'claude-sonnet-4', reasoningEffort: 'low' } })).rejects.toThrow('INVALID_REQUEST');
+  await expect(admit({ merger: { model: 'claude-sonnet-4', reasoningEffort: 'low' } })).rejects.toThrow('INVALID_REQUEST');
+
+  // Refused when git is unavailable.
+  state.git = { available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' };
+  state.clock += 60_000;
+  await expect(admit()).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 });
 
 it('refuses an unknown work mode with CAPABILITY_UNAVAILABLE', async () => {

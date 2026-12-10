@@ -146,14 +146,14 @@ it('closes request changes after revision 3', () => {
   expect(store.run(runId)).toMatchObject({ state: 'awaiting_approval', pendingFeedback: null });
 });
 
-it('approving files the pieces', () => {
+it('approving moves both factory-managed and GitHub-managed runs directly to working without filing', () => {
   const { clock, store, commands } = fixture();
   const { runId } = awaiting(store);
   clock.now = 2_000;
   const approve = { requestId: 'decision-1', revision: 1, decision: 'approve' } as const;
   const accepted = commands.decide(alice, runId, approve);
   expect(accepted).toEqual({ operationId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-  expect(store.run(runId)).toMatchObject({ state: 'filing', nextPollAt: 2_000 });
+  expect(store.run(runId)).toMatchObject({ state: 'working', nextPollAt: 2_000 });
   expect(store.pieces(runId).map(({ pieceId, state, dependsOn }) => [pieceId, state, dependsOn])).toEqual([
     ['p1', 'pending', []], ['p2', 'pending', ['p1']],
   ]);
@@ -209,7 +209,7 @@ it('returns PIECE_BUSY while the implementer is active', () => {
   expect(() => commands.act(alice, runId, retry)).toThrow('PIECE_BUSY');
   store.updateSession(implementer.id, { active: false });
   commands.act(alice, runId, retry);
-  expect(store.pieces(runId)[0]).toMatchObject({ state: 'filed', blocker: null, issueNumber: 57 });
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'pending', blocker: null, issueNumber: 57 });
 
   store.updatePiece(runId, 'p1', { state: 'in_review', blocker: 'reviewer_failed', prNumber: 61, headSha: 'abc123' });
   const reviewer = store.addSession(session(runId, 'p1', 'reviewer'));
@@ -220,45 +220,20 @@ it('returns PIECE_BUSY while the implementer is active', () => {
   expect(store.pieces(runId)[0]).toMatchObject({ state: 'in_review', blocker: null });
 });
 
-it('restarts a closed piece as a new attempt and unblocks the pieces that depend on it', () => {
+it('resets a factory-managed piece to pending with cleared blocker and optional guidance on retry_piece', () => {
   const { clock, store, commands } = fixture();
   const runId = working(store);
   store.updatePiece(runId, 'p1', {
-    state: 'closed', prNumber: 61, prUrl: 'https://github.com/org/repo/pull/61', headSha: 'abc123', headRef: 'copilot/p1',
-    roundsUsed: 2, openFindings: 3, checks: 'failed', checksPassed: 3, checksTotal: 4, checksWaitStartedAt: 1_500, assignedAt: 1_200,
-    attempts: 2,
+    state: 'revising', blocker: 'implementer_failed', roundsUsed: 1, attempts: 2, assignedAt: 1_200,
   });
-  store.updatePiece(runId, 'p2', { blocker: 'prerequisite_closed' });
   clock.now = 3_000;
-  commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
-  // The replacement is attempt 4, whatever happened to attempt 3, so none of its effects repeat the closed pull request's.
-  expect(store.pieces(runId)).toMatchObject([
-    {
-      pieceId: 'p1', state: 'filed', blocker: null, issueNumber: 57, prNumber: null, prUrl: null, headSha: null, headRef: null,
-      roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
-      assignedAt: 1_200, attempts: 3,
-    },
-    { pieceId: 'p2', state: 'blocked', blocker: null },
-  ]);
+  commands.act(alice, runId, {
+    requestId: 'action-1', action: 'retry_piece', pieceId: 'p1', guidance: '  Fix edge case  ',
+  });
+  expect(store.pieces(runId)[0]).toMatchObject({
+    pieceId: 'p1', state: 'pending', blocker: null, retryGuidance: 'Fix edge case', roundsUsed: 1, attempts: 2, assignedAt: 1_200,
+  });
   expect(store.run(runId)?.nextPollAt).toBe(3_000);
-  // The closed pull request stays in the piece's history; a replay adds nothing and starts no other attempt.
-  const pr61 = { number: 61, url: 'https://github.com/org/repo/pull/61' };
-  expect(store.closedPrs(runId)).toEqual(new Map([['p1', [pr61]]]));
-  commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
-  expect(store.pieces(runId)[0]?.attempts).toBe(3);
-  store.updatePiece(runId, 'p1', { state: 'closed', prNumber: 64, prUrl: 'https://github.com/org/repo/pull/64', headSha: 'def456' });
-  commands.act(alice, runId, { requestId: 'action-2', action: 'retry_piece', pieceId: 'p1' });
-  expect(store.closedPrs(runId)).toEqual(new Map([['p1', [pr61, { number: 64, url: 'https://github.com/org/repo/pull/64' }]]]));
-  expect(store.pieces(runId)[0]?.attempts).toBe(4);
-});
-
-it('keeps the pull request and the attempt of a failed piece it retries', () => {
-  const { store, commands } = fixture();
-  const runId = working(store);
-  store.updatePiece(runId, 'p1', { state: 'failed', prNumber: 61, headSha: 'abc123', roundsUsed: 1, attempts: 1 });
-  commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
-  expect(store.pieces(runId)[0]).toMatchObject({ state: 'filed', prNumber: 61, headSha: 'abc123', roundsUsed: 1, attempts: 1 });
-  expect(store.closedPrs(runId)).toEqual(new Map());
 });
 
 it('retrying a GitHub-managed piece asks Copilot to implement it again', () => {
@@ -272,36 +247,37 @@ it('retrying a GitHub-managed piece asks Copilot to implement it again', () => {
   expect(store.pieces(runId)[0]).toMatchObject({ state: 'pending', blocker: null, roundsUsed: 1, attempts: 1, assignedAt: 1_500 });
 });
 
-it("concludes a reopened piece's unsettled effects, which aimed at its closed pull request, and no others", () => {
-  const { store, effects, commands } = fixture();
-  const runId = working(store);
-  const begun = (pieceId: string | null, kind: 'post_comment' | 'approve_workflow_run' | 'create_issue', subject: string) => {
-    const effect = effects.reserve({ runId, pieceId, kind, subject, generation: 1 });
-    effects.begin(effect.id);
-    return effect.id;
-  };
-  for (const subject of ['findings:p1:1', 'mention:p1:retry-1', 'findings:p2:1']) {
-    effects.uncertain(begun(subject.split(':')[1] ?? null, 'post_comment', subject), 'PROVIDER_ERROR');
-  }
-  begun('p1', 'approve_workflow_run', 'approve:9001:abc123');
-  effects.uncertain(begun(null, 'create_issue', 'issue:p1'), 'PROVIDER_ERROR');
-  const state = (kind: 'post_comment' | 'approve_workflow_run' | 'create_issue', subject: string) =>
-    effects.find(runId, kind, subject)?.state;
+it('supports retry_conflicts and retry_visual_evidence for factory_managed runs', () => {
+  const { store, commands } = fixture();
+  const runId = store.createRun(newRun(42, {
+    workMode: 'factory_managed',
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    merger: { model: 'auto', reasoningEffort: null },
+  }));
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: 'head-1' });
+  store.startConflictStage(runId, 'head-1');
+  store.updateConflictStage(runId, {
+    outcome: 'failed', attempts: 2, expectedBaseSha: 'base-1', expectedHeadSha: 'head-1',
+    problemCode: 'CONFLICT_RESOLUTION_FAILED',
+  });
+  store.transition(runId, ['planning'], 'needs_attention', {
+    attentionCode: 'CONFLICT_RESOLUTION_FAILED', attentionNote: 'Failed.',
+  });
 
-  // A failed piece keeps its pull request, so a retry leaves its effects to settle.
-  store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed', prNumber: 61, headSha: 'abc123' });
-  commands.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
-  expect([state('post_comment', 'findings:p1:1'), state('approve_workflow_run', 'approve:9001:abc123')]).toEqual(['uncertain', 'in_flight']);
+  commands.act(alice, runId, { requestId: 'fm-conflict-1', action: 'retry_conflicts', guidance: 'Keep new parser' });
+  expect(store.run(runId)?.state).toBe('resolving_conflicts');
+  expect(store.conflictAttempts(runId)).toMatchObject([{
+    attempt: 1, trigger: 'owner', guidance: 'Keep new parser', mergerModel: 'gpt-5',
+  }]);
 
-  store.updatePiece(runId, 'p1', { state: 'closed', blocker: null, prUrl: 'https://github.com/org/repo/pull/61' });
-  commands.act(alice, runId, { requestId: 'action-2', action: 'retry_piece', pieceId: 'p1' });
-  for (const [kind, subject] of [
-    ['post_comment', 'findings:p1:1'], ['post_comment', 'mention:p1:retry-1'], ['approve_workflow_run', 'approve:9001:abc123'],
-  ] as const) {
-    expect(effects.find(runId, kind, subject), subject).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
-  }
-  // Another piece's effects, and the run's own, are none of the reopened piece's.
-  expect([state('post_comment', 'findings:p2:1'), state('create_issue', 'issue:p1')]).toEqual(['uncertain', 'uncertain']);
+  store.transition(runId, ['resolving_conflicts'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+  commands.act(alice, runId, { requestId: 'fm-visual-1', action: 'retry_visual_evidence' });
+  expect(store.activeSession(runId, 'resolver', null)).toMatchObject({
+    workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: 'high',
+    headSha: 'head-1', pendingTurnId: 'mention:visual-evidence:43:1',
+  });
 });
 
 it('retries planning from scratch', () => {
@@ -517,7 +493,7 @@ it('numbers later conflict relaunches separately and refuses an active resolver 
 });
 
 it('rejects conflict relaunches without a retryable stage or pull request', () => {
-  const { db, store, commands } = fixture();
+  const { store, commands } = fixture();
   const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
   store.transition(runId, ['planning'], 'needs_attention', { attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
   expect(() => commands.act(alice, runId, { requestId: 'retry-no-pull', action: 'retry_conflicts' }))
@@ -529,9 +505,6 @@ it('rejects conflict relaunches without a retryable stage or pull request', () =
   store.updateConflictStage(runId, { outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_FAILED' });
   store.transition(runId, ['needs_attention'], 'needs_attention', { attentionCode: 'PULL_CLOSED' });
   expect(() => commands.act(alice, runId, { requestId: 'retry-closed', action: 'retry_conflicts' }))
-    .toThrow('ACTION_UNAVAILABLE');
-  db.prepare("UPDATE runs SET work_mode='factory_managed' WHERE id=?").run(runId);
-  expect(() => commands.act(alice, runId, { requestId: 'retry-mode', action: 'retry_conflicts' }))
     .toThrow('ACTION_UNAVAILABLE');
 });
 
@@ -663,7 +636,7 @@ it("hides another requester's run", () => {
   expect(() => commands.stop(alice, mine)).toThrow('NOT_FOUND');
   grants.set('conn', 'unverified');
   commands.decide(alice, mine, decision);
-  expect(store.run(mine)?.state).toBe('filing');
+  expect(store.run(mine)?.state).toBe('working');
   expect(store.run(theirs)?.state).toBe('planning');
 });
 

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { deriveWorkingState, isTerminal, pieceActions, pieceLabel, runActions } from './states.js';
+import { deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
 import { runStates, type PieceBlocker, type PieceRecord, type RevisionRecord, type RunRecord, type RunState } from './types.js';
 
 const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord => ({
@@ -124,7 +124,7 @@ it('offers recheck for a run in needs_recovery or a piece whose effect is uncert
   expect(recheck('working', [failedPiece, failedReview])).toEqual(nothing);
 });
 
-it('offers conflict retry only for an idle GitHub-managed conflict failure with a pull request', () => {
+it('offers conflict retry for idle GitHub-managed and factory-managed conflict failures with a pull request', () => {
   const failed = run({
     workMode: 'github_managed', state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED',
     pull: { number: 43, url: 'https://github.com/octo/app/pull/43', headSha: 'head-1' },
@@ -133,7 +133,7 @@ it('offers conflict retry only for an idle GitHub-managed conflict failure with 
     runActions({ run: failed, revisions: [], pieces: [], ...patch }).retryConflicts;
   expect(action()).toEqual({ available: true });
   expect(action({ resolverActive: true })).toEqual({ available: false, reasonCode: 'SESSION_ACTIVE' });
-  expect(action({ run: { ...failed, workMode: 'factory_managed' } })).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+  expect(action({ run: { ...failed, workMode: 'factory_managed' } })).toEqual({ available: true });
   expect(action({ run: { ...failed, pull: null } })).toEqual({ available: false, reasonCode: 'NO_PULL_REQUEST' });
   expect(action({ run: { ...failed, state: 'resolving_conflicts' } })).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
   expect(action({ run: { ...failed, attentionCode: 'PULL_HEAD_INVALID' } }))
@@ -254,7 +254,7 @@ it('offers recheck for a failed conflict stage', () => {
   }).recheck).toEqual({ available: true });
 });
 
-it('offers retryVisualEvidence only for open github_managed runs held on VISUAL_EVIDENCE_INVALID without an active fix session', () => {
+it('offers retryVisualEvidence for open runs in either workMode held on VISUAL_EVIDENCE_INVALID without an active fix session', () => {
   const pull = { number: 33, url: 'https://github.com/octo/app/pull/33', headSha: 'abc' };
   expect(runActions({
     run: run({ workMode: 'github_managed', state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID', pull }),
@@ -275,11 +275,14 @@ it('offers retryVisualEvidence only for open github_managed runs held on VISUAL_
   expect(runActions({
     run: run({ workMode: 'factory_managed', state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID', pull }),
     revisions: [], pieces: [],
-  }).retryVisualEvidence).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+  }).retryVisualEvidence).toEqual({ available: true });
   expect(runActions({
     run: run({ workMode: 'github_managed', state: 'working', attentionCode: null, pull }),
     revisions: [], pieces: [],
   }).retryVisualEvidence).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+  expect(isVisualEvidenceSession({ active: true, role: 'resolver', pieceId: null, pendingTurnId: 'fix_visual_evidence' })).toBe(true);
+  expect(isVisualEvidenceSession({ active: true, role: 'resolver', pieceId: null, pendingTurnId: 'mention:visual-evidence:33:1' })).toBe(true);
+  expect(isVisualEvidenceSession({ active: true, role: 'resolver', pieceId: null, pendingTurnId: 'resolve_conflicts' })).toBe(false);
 });
 
 it.each([['none', 'No checks'], ['pending', 'Checks pending'], ['passed', null], ['failed', null]] as const)(

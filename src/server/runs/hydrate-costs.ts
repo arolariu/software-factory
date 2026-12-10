@@ -44,6 +44,8 @@ export async function hydrateCosts(deps: {
   const candidates = store.costHydrationCandidates(maxCandidates, random);
   for (const row of candidates) {
     if (signal.aborted) break;
+    // Local factory-managed turns record durable SDK cost checkpoints directly on completion.
+    if (row.workMode === 'factory_managed') continue;
     const sourceId = row.sessionId;
     const run = store.run(row.runId);
     if (!run || !sourceId || sourceId.length > 200) { unavailable++; continue; }
@@ -78,16 +80,7 @@ export async function hydrateCosts(deps: {
         captured++;
         continue;
       }
-      // SDK metrics may also be cumulative. Without a persisted boundary they cannot be assigned to a reused session.
-      const reused = matching.length > 1;
-      if (row.workMode !== 'factory_managed' || reused || !ports.sessions.readUsage) { unavailable++; continue; }
-      const marker = costObservationMarker(store, row.runId, now());
-      const usage = await bounded(signal, signalScope, (s) => ports.sessions.readUsage!(sourceId, s));
-      if (signal.aborted) break;
-      if (measured(usage) && stillLatest(store, row)) {
-        captureCost(store, row, 'sdk', sourceId, usage!, marker);
-        captured++;
-      } else unavailable++;
+      unavailable++;
     } catch {
       if (signal.aborted) break;
       failed++;

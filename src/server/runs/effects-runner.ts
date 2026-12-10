@@ -117,8 +117,10 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       const id = sessionId();
       return (await tasks.task(id)) === null ? null : id;
     }
-    case 'resume_session':
+    case 'resume_session': {
+      if (!sessions) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return (await sessions.readTurn({ sessionId: sessionId(), turnId: second }, ctx.signal)).status === 'missing' ? null : second;
+    }
     case 'create_issue': {
       const found = await github.findIssueByMarker(tag(), effect.reservedAt - markerWindowMs, run.requesterLogin);
       return found && `${found.id}#${found.number}`;
