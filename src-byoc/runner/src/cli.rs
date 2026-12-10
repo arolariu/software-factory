@@ -529,6 +529,7 @@ pub fn render_status(status: &StatusOutput) -> String {
     match (&status.pairing, &status.pairing_error) {
         (Some(record), _) => {
             let state = match record.state {
+                PairingState::PendingClaim => "pending_claim",
                 PairingState::NeedsCopilot => "needs_copilot",
                 PairingState::Paired => "paired",
             };

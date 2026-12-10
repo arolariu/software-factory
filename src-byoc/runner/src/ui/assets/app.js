@@ -117,7 +117,10 @@ function renderStatusPill(snap) {
 
   let pairLabel = "Not paired";
   if (snap.pairing) {
-    if (snap.pairing.state === "needs_copilot") {
+    if (snap.pairing.state === "pending_claim") {
+      pairLabel = "Claim pending";
+      dot.classList.add("status-dot-attention");
+    } else if (snap.pairing.state === "needs_copilot") {
       pairLabel = "Copilot approval needed";
       dot.classList.add("status-dot-attention");
     } else if (snap.daemon && snap.daemon.running && snap.daemon.snapshot) {
@@ -242,7 +245,14 @@ function renderConnection(snap) {
   state.unpairedRenderKey = null;
   els.connectionBody.replaceChildren();
 
-  if (snap.pairing.state === "needs_copilot") {
+  if (snap.pairing.state === "pending_claim") {
+    const amber = el(
+      "div",
+      "question-banner",
+      `Pairing claim to "${snap.pairing.instanceName}" timed out after sending — the background runner will reconcile automatically on connect, or click Unpair to reset.`
+    );
+    els.connectionBody.appendChild(amber);
+  } else if (snap.pairing.state === "needs_copilot") {
     const amber = el(
       "div",
       "question-banner",

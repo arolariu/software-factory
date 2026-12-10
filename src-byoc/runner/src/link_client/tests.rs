@@ -1212,6 +1212,113 @@ async fn worker_welcome_preserves_pairing_save_error() {
 }
 
 #[tokio::test]
+async fn pair_timeout_after_send_keeps_provisional_identity_and_worker_reconciles_on_welcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared_adapter = MemoryKeyring::default();
+    let key_store =
+        KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let ticket =
+        PairingTicket::encode_for_test(&gateway_addr, "single-use-secret", Some("Factory"));
+
+    let (reconciled_tx, reconciled_rx) = tokio::sync::oneshot::channel();
+    let gw_task = tokio::spawn(async move {
+        let allow_all = |_: &str| true;
+        // 1. Accept pair.claim, consume the single-use ticket, bind peer key, then stall past timeout.
+        let conn1 = gateway.accept(&allow_all).await.unwrap();
+        let bound_peer = conn1.remote_id();
+        let (_send1, recv1) = conn1.accept_stream().await.unwrap();
+        let mut reader1 = BufReader::new(recv1);
+        let claim = read_frame(&mut reader1).await.unwrap().unwrap();
+        assert!(
+            matches!(claim, JsonRpcMessage::Request { ref method, .. } if method == METHOD_PAIR_CLAIM)
+        );
+
+        // 2. When the runner daemon connects using the provisional key, accept and reconcile via welcome.
+        let allow_bound = |id: &str| id == bound_peer;
+        let conn2 = timeout(Duration::from_secs(10), gateway.accept(&allow_bound))
+            .await
+            .expect("worker connected with provisional key")
+            .unwrap();
+        let (mut send2, recv2) = conn2.accept_stream().await.unwrap();
+        let mut reader2 = BufReader::new(recv2);
+        let hello = read_frame(&mut reader2).await.unwrap().unwrap();
+        if let JsonRpcMessage::Request { id, method, .. } = hello {
+            assert_eq!(method, METHOD_HELLO);
+            let welcome = JsonRpcMessage::response(
+                id,
+                &serde_json::json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "pairingState": "paired",
+                    "heartbeatIntervalSecs": 30,
+                    "runnerId": "runner-reconciled-42"
+                }),
+            )
+            .unwrap();
+            write_frame(&mut send2, &welcome).await.unwrap();
+            let _ = reconciled_tx.send(());
+        }
+        sleep(Duration::from_millis(100)).await;
+        drop(conn1);
+        drop(conn2);
+        gateway.close().await;
+    });
+
+    let err = super::pair_with_gateway_with_timeout(
+        dir.path(),
+        &key_store,
+        &ticket,
+        Some("workstation".to_owned()),
+        Duration::from_millis(300),
+    )
+    .await
+    .expect_err("stalled pair.claim must return UncertainClaim");
+    assert!(
+        matches!(err, LinkClientError::UncertainClaim(_)),
+        "got {err:?}"
+    );
+
+    // Provisional key and PendingClaim record remain on disk so the single-use claim is not stranded.
+    let provisional = PairingRecord::load(dir.path()).unwrap().unwrap();
+    assert_eq!(provisional.state, PairingState::PendingClaim);
+    assert!(key_store.load().unwrap().is_some());
+
+    // Start LinkWorker: it connects with the provisional key and reconciles pairing.json.
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    timeout(Duration::from_secs(10), reconciled_rx)
+        .await
+        .expect("gateway received hello")
+        .unwrap();
+    wait_until(Duration::from_secs(5), || async {
+        matches!(
+            PairingRecord::load(dir.path()),
+            Ok(Some(rec)) if rec.state == PairingState::Paired && rec.runner_id == "runner-reconciled-42"
+        )
+    })
+    .await;
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
 async fn worker_reconnects_when_gateway_stops_acknowledging_heartbeats() {
     let dir = tempfile::tempdir().unwrap();
     let key_store = test_key_store(dir.path());

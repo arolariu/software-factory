@@ -214,6 +214,7 @@ async fn run_pair(
                 println!("{text}");
             } else {
                 let state = match record.state {
+                    PairingState::PendingClaim => "pending claim reconciliation",
                     PairingState::NeedsCopilot => "waiting for Copilot approval",
                     PairingState::Paired => "paired",
                 };
@@ -232,6 +233,12 @@ async fn run_pair(
             ExitCode::SUCCESS
         }
         Err(err) => {
+            if matches!(
+                err,
+                factory_runner::link_client::LinkClientError::UncertainClaim(_)
+            ) {
+                let _ = ControlClient::notify_reload(&data_dir).await;
+            }
             let mut message = err.to_string();
             let raw_ticket = ticket.trim();
             if !raw_ticket.is_empty() && message.contains(raw_ticket) {

@@ -778,10 +778,15 @@ async fn handle_api_pair(req: Request<Incoming>, state: Arc<UiState>) -> Respons
             }))
         }
         Err(err) => {
+            if matches!(err, LinkClientError::UncertainClaim(_)) {
+                let _ = ControlClient::notify_reload(&state.data_dir).await;
+            }
             let status = match &err {
                 LinkClientError::AlreadyPaired => StatusCode::CONFLICT,
                 LinkClientError::InvalidTicket(_) => StatusCode::BAD_REQUEST,
-                LinkClientError::Timeout { .. } => StatusCode::GATEWAY_TIMEOUT,
+                LinkClientError::Timeout { .. } | LinkClientError::UncertainClaim(_) => {
+                    StatusCode::GATEWAY_TIMEOUT
+                }
                 LinkClientError::GatewayError { .. }
                 | LinkClientError::UnsupportedProtocol(_)
                 | LinkClientError::UnexpectedResponse(_)

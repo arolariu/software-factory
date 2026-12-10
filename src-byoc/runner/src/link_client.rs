@@ -134,6 +134,10 @@ pub enum LinkClientError {
     UnsupportedProtocol(String),
     #[error("unexpected response from gateway: {0}")]
     UnexpectedResponse(String),
+    #[error(
+        "pairing claim outcome is uncertain ({0}); provisional runner identity was kept locally so `factory-runner run` can reconcile on connect (or run `factory-runner unpair` to discard)"
+    )]
+    UncertainClaim(String),
     #[error("runner is paired in pairing.json, but its private key is missing from the key store")]
     MissingRunnerKey,
     #[error("could not acquire pairing lock: {0}")]
@@ -153,14 +157,27 @@ pub fn default_runner_name() -> String {
 
 /// Pairs this runner with a Software Factory gateway using a single-use pairing ticket.
 ///
-/// Refuses without touching the network if `pairing.json` already exists. Generates a fresh
-/// Ed25519 key in memory and persists it to `key_store` + `pairing.json` only after the gateway
-/// accepts `pair.claim`.
+/// Refuses without touching the network if `pairing.json` already exists. Persists a provisional
+/// runner identity (`key_store` + `PendingClaim` `pairing.json`) before sending `pair.claim`:
+/// - On acceptance, promotes `pairing.json` to the confirmed `runner_id` and `state`.
+/// - On definite rejection or pre-send failure, removes the provisional `pairing.json` and key.
+/// - On uncertain post-send timeout/disconnect, keeps the provisional identity so `LinkWorker` can
+///   reconcile it on next `hello`/`welcome` (or wipe it if the gateway refuses the key).
 pub async fn pair_with_gateway(
     data_dir: &Path,
     key_store: &KeyStore,
     raw_ticket: &str,
     runner_name: Option<String>,
+) -> Result<PairingRecord, LinkClientError> {
+    pair_with_gateway_with_timeout(data_dir, key_store, raw_ticket, runner_name, PAIR_TIMEOUT).await
+}
+
+pub(crate) async fn pair_with_gateway_with_timeout(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    raw_ticket: &str,
+    runner_name: Option<String>,
+    pair_timeout: Duration,
 ) -> Result<PairingRecord, LinkClientError> {
     let _pairing_lock = acquire_pairing_lock(data_dir).await?;
     if PairingRecord::load(data_dir)?.is_some() {
@@ -173,30 +190,74 @@ pub async fn pair_with_gateway(
         .unwrap_or_else(default_runner_name);
 
     let secret_key = Zeroizing::new(generate_secret());
-    let endpoint = LinkEndpoint::bind_on(
+    key_store.store(&secret_key)?;
+    let provisional = PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: String::new(),
+        instance_name: ticket.display_instance_name(),
+        runner_name: runner_name.clone(),
+        gateway: ticket.gateway.clone(),
+        paired_at: now_rfc3339(),
+        state: PairingState::PendingClaim,
+    };
+    if let Err(err) = provisional.save(data_dir) {
+        let _ = key_store.delete();
+        return Err(LinkClientError::Pairing(err));
+    }
+
+    let endpoint = match LinkEndpoint::bind_on(
         *secret_key,
         relay_choice_for(&ticket.gateway),
         true,
         bind_addr_for(&ticket.gateway),
     )
-    .await?;
+    .await
+    {
+        Ok(endpoint) => endpoint,
+        Err(err) => {
+            let _ = PairingRecord::remove(data_dir);
+            let _ = key_store.delete();
+            return Err(LinkClientError::Link(err));
+        }
+    };
 
+    let claim_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let claim_result = match timeout(
-        PAIR_TIMEOUT,
-        exchange_pair_claim(&endpoint, &ticket, &runner_name),
+        pair_timeout,
+        exchange_pair_claim(&endpoint, &ticket, &runner_name, Arc::clone(&claim_sent)),
     )
     .await
     {
         Ok(res) => res,
         Err(_) => Err(LinkClientError::Timeout {
             operation: "pairing handshake",
-            secs: PAIR_TIMEOUT.as_secs(),
+            secs: pair_timeout.as_secs(),
         }),
     };
 
     close_endpoint_bounded(endpoint).await;
 
-    let claim = claim_result?;
+    let claim = match claim_result {
+        Ok(claim) => claim,
+        Err(err) => {
+            let sent = claim_sent.load(std::sync::atomic::Ordering::SeqCst);
+            let definite_rejection = matches!(
+                &err,
+                LinkClientError::Link(LinkError::Refused)
+                    | LinkClientError::GatewayError { .. }
+                    | LinkClientError::UnsupportedProtocol(_)
+            );
+            if !sent || definite_rejection {
+                let _ = PairingRecord::remove(data_dir);
+                let _ = key_store.delete();
+                return Err(err);
+            }
+            // The single-use ticket may already have been consumed by the gateway; keep the
+            // provisional key + `PendingClaim` record so `LinkWorker` can reconcile it.
+            return Err(LinkClientError::UncertainClaim(err.to_string()));
+        }
+    };
+
     let instance_name = if claim.instance_name.trim().is_empty() {
         ticket.display_instance_name()
     } else {
@@ -213,9 +274,7 @@ pub async fn pair_with_gateway(
         state: claim.state,
     };
 
-    key_store.store(&secret_key)?;
     if let Err(err) = record.save(data_dir) {
-        let _ = key_store.delete();
         return Err(LinkClientError::Pairing(err));
     }
 
@@ -483,6 +542,7 @@ async fn exchange_pair_claim(
     endpoint: &LinkEndpoint,
     ticket: &PairingTicket,
     runner_name: &str,
+    claim_sent: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<PairClaimResult, LinkClientError> {
     let conn = endpoint.dial(&ticket.gateway).await?;
     let (mut send, recv) = conn.open().await?;
@@ -497,6 +557,7 @@ async fn exchange_pair_claim(
         protocol_versions: vec![PROTOCOL_VERSION],
     };
     let request = JsonRpcMessage::request(1u64, METHOD_PAIR_CLAIM, &params)?;
+    claim_sent.store(true, std::sync::atomic::Ordering::SeqCst);
     if let Err(err) = write_frame(&mut send, &request).await {
         return Err(map_stream_error(&conn, err).await);
     }
@@ -773,7 +834,7 @@ async fn run_stream_protocol(
     let hello_deadline = tokio::time::sleep(HELLO_TIMEOUT);
     tokio::pin!(hello_deadline);
 
-    let welcome = loop {
+    let (welcome, welcome_runner_id) = loop {
         tokio::select! {
             _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
             _ = wait_for_reload(reload_rx) => return SessionOutcome::Reload,
@@ -788,8 +849,12 @@ async fn run_stream_protocol(
                     id: JsonRpcId::Number(1),
                     result,
                 })) => {
+                    let welcome_runner_id = result
+                        .get("runnerId")
+                        .and_then(|v| v.as_str())
+                        .map(ToOwned::to_owned);
                     match serde_json::from_value::<WelcomeResult>(result) {
-                        Ok(welcome) => break welcome,
+                        Ok(welcome) => break (welcome, welcome_runner_id),
                         Err(err) => {
                             return SessionOutcome::Disconnected {
                                 was_connected: false,
@@ -867,8 +932,20 @@ async fn run_stream_protocol(
         ));
     }
 
-    let save_error = if welcome.pairing_state != pairing.state {
+    // When reconciling a provisional `PendingClaim` pairing, adopt any `runnerId` returned by
+    // `welcome` (or fall back to this runner's public key ID) so the record becomes valid.
+    let mut changed = false;
+    if welcome.pairing_state != pairing.state {
         pairing.state = welcome.pairing_state;
+        changed = true;
+    }
+    if pairing.runner_id.trim().is_empty() {
+        pairing.runner_id = welcome_runner_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| factory_link::public_id_from_secret(active_secret));
+        changed = true;
+    }
+    let save_error = if changed {
         save_pairing_locked(data_dir, pairing).await.err()
     } else {
         None
@@ -1102,7 +1179,10 @@ async fn save_pairing_locked(data_dir: &Path, pairing: &PairingRecord) -> Result
     // Only update if the same runner pairing is still present on disk (do not resurrect an
     // unpaired runner if a concurrent unpair removed `pairing.json` while the daemon was live).
     match PairingRecord::load(data_dir) {
-        Ok(Some(existing)) if existing.runner_id == pairing.runner_id => {
+        Ok(Some(existing))
+            if existing.runner_id == pairing.runner_id
+                || existing.state == PairingState::PendingClaim =>
+        {
             pairing.save(data_dir).map_err(|err| err.to_string())
         }
         Ok(_) => Ok(()),

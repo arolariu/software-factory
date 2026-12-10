@@ -21,6 +21,9 @@ pub const PAIRING_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PairingState {
+    /// Provisional local identity written before `pair.claim` completes; reconciled on next
+    /// `hello`/`welcome` (or wiped on `NOT_ALLOWED` / `unpair`).
+    PendingClaim,
     NeedsCopilot,
     Paired,
 }
@@ -106,7 +109,7 @@ impl PairingRecord {
                 reason: format!("unsupported pairing record version {}", self.version),
             });
         }
-        if self.runner_id.trim().is_empty() {
+        if self.state != PairingState::PendingClaim && self.runner_id.trim().is_empty() {
             return Err(PairingError::Invalid {
                 path: path.to_path_buf(),
                 reason: "runnerId must not be empty".to_owned(),
