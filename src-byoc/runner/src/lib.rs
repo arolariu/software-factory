@@ -11,6 +11,7 @@ pub mod gate;
 pub mod git;
 pub mod image;
 pub mod keystore;
+pub mod link_client;
 pub mod pairing;
 pub mod paths;
 pub mod policy;

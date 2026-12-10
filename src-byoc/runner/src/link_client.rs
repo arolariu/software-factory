@@ -1,0 +1,1277 @@
+//! Pairing client, unpair flow, and background `LinkWorker` over `factory-link`.
+//!
+//! All runner-to-gateway traffic runs on one bidirectional QUIC stream per connection using
+//! newline-delimited JSON-RPC 2.0 frames ([`crate::protocol`]). Secret ticket material and runner
+//! Ed25519 private keys are held in [`Zeroizing`] containers and never logged or written to
+//! `pairing.json`.
+
+use std::{
+    collections::HashSet,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use factory_link::{
+    LinkAddr, LinkConnection, LinkEndpoint, LinkError, PathKind, RecvStream, RelayChoice, backoff,
+    generate_secret,
+};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use tokio::{
+    io::BufReader,
+    sync::{RwLock, mpsc, watch},
+    task::JoinHandle,
+    time::{Instant, MissedTickBehavior, interval_at, timeout},
+};
+use zeroize::Zeroizing;
+
+use crate::{
+    capacity,
+    keystore::{KeyStore, KeyStoreError, RunnerSecretKey},
+    pairing::{PAIRING_VERSION, PairingError, PairingRecord, PairingState},
+    protocol::{
+        ERR_METHOD_NOT_FOUND, HeartbeatParams, HeartbeatResult, HelloParams, JsonRpcErrorObject,
+        JsonRpcId, JsonRpcMessage, METHOD_HEARTBEAT, METHOD_HELLO, METHOD_PAIR_CLAIM,
+        METHOD_PAIRING_UPDATED, METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED, PROTOCOL_VERSION,
+        PairClaimParams, PairClaimResult, PairingUpdatedParams, ProtocolError, UnpairParams,
+        WelcomeResult, host_arch, host_platform, read_frame, write_frame,
+    },
+    settings::Settings,
+    ticket::{PairingTicket, TicketError},
+};
+
+const PAIR_TIMEOUT: Duration = Duration::from_secs(15);
+const UNPAIR_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+const ENDPOINT_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+const REFUSAL_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+const DEFAULT_RUNNER_NAME: &str = "factory-runner";
+const MAX_RUNNER_NAME_LEN: usize = 64;
+const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// High-level connection state reported by [`LinkWorker`] to the local daemon control server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    Unpaired,
+    Connecting,
+    Connected,
+    Reconnecting,
+    UpdateRequired,
+    Error,
+}
+
+/// Live snapshot of the runner's `factory-link` connection state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkSnapshot {
+    pub state: LinkState,
+    pub path: Option<String>,
+    pub capacity: Option<u32>,
+    pub last_heartbeat_at: Option<String>,
+    pub last_error: Option<String>,
+    pub pairing_state: Option<PairingState>,
+}
+
+impl Default for LinkSnapshot {
+    fn default() -> Self {
+        Self::unpaired()
+    }
+}
+
+impl LinkSnapshot {
+    /// Returns a clean `unpaired` snapshot with no active connection metadata.
+    pub fn unpaired() -> Self {
+        Self {
+            state: LinkState::Unpaired,
+            path: None,
+            capacity: None,
+            last_heartbeat_at: None,
+            last_error: None,
+            pairing_state: None,
+        }
+    }
+}
+
+/// Result of [`unpair_runner`], indicating whether local state existed and whether the gateway
+/// acknowledged `runner.unpair`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnpairOutcome {
+    pub notified_factory: bool,
+    pub was_paired: bool,
+}
+
+/// Errors returned by pairing and unpair operations.
+///
+/// None of these variants retain raw pairing tickets, ticket secrets, or runner private keys.
+#[derive(Debug, Error)]
+pub enum LinkClientError {
+    #[error("runner is already paired; unpair first before pairing with another factory")]
+    AlreadyPaired,
+    #[error(transparent)]
+    InvalidTicket(#[from] TicketError),
+    #[error(transparent)]
+    KeyStore(#[from] KeyStoreError),
+    #[error(transparent)]
+    Pairing(#[from] PairingError),
+    #[error(transparent)]
+    Link(#[from] LinkError),
+    #[error(transparent)]
+    Protocol(#[from] ProtocolError),
+    #[error("{operation} timed out after {secs} seconds")]
+    Timeout { operation: &'static str, secs: u64 },
+    #[error("gateway rejected request ({code}): {message}")]
+    GatewayError { code: i64, message: String },
+    #[error("runner protocol version is not supported by the gateway: {0}")]
+    UnsupportedProtocol(String),
+    #[error("unexpected response from gateway: {0}")]
+    UnexpectedResponse(String),
+    #[error("runner is paired in pairing.json, but its private key is missing from the key store")]
+    MissingRunnerKey,
+}
+
+/// Returns a sanitized default runner name derived from the host's hostname, falling back to
+/// `"factory-runner"`.
+pub fn default_runner_name() -> String {
+    let raw = sysinfo::System::host_name()
+        .ok()
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| std::env::var("HOSTNAME").ok());
+    raw.and_then(|name| sanitize_runner_name(&name))
+        .unwrap_or_else(|| DEFAULT_RUNNER_NAME.to_owned())
+}
+
+/// Pairs this runner with a Software Factory gateway using a single-use pairing ticket.
+///
+/// Refuses without touching the network if `pairing.json` already exists. Generates a fresh
+/// Ed25519 key in memory and persists it to `key_store` + `pairing.json` only after the gateway
+/// accepts `pair.claim`.
+pub async fn pair_with_gateway(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    raw_ticket: &str,
+    runner_name: Option<String>,
+) -> Result<PairingRecord, LinkClientError> {
+    if PairingRecord::load(data_dir)?.is_some() {
+        return Err(LinkClientError::AlreadyPaired);
+    }
+
+    let ticket = PairingTicket::parse(raw_ticket)?;
+    let runner_name = runner_name
+        .and_then(|name| sanitize_runner_name(&name))
+        .unwrap_or_else(default_runner_name);
+
+    let secret_key = Zeroizing::new(generate_secret());
+    let endpoint = LinkEndpoint::bind_on(
+        *secret_key,
+        relay_choice_for(&ticket.gateway),
+        true,
+        bind_addr_for(&ticket.gateway),
+    )
+    .await?;
+
+    let claim_result = match timeout(
+        PAIR_TIMEOUT,
+        exchange_pair_claim(&endpoint, &ticket, &runner_name),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => Err(LinkClientError::Timeout {
+            operation: "pairing handshake",
+            secs: PAIR_TIMEOUT.as_secs(),
+        }),
+    };
+
+    close_endpoint_bounded(endpoint).await;
+
+    let claim = claim_result?;
+    let instance_name = if claim.instance_name.trim().is_empty() {
+        ticket.display_instance_name()
+    } else {
+        claim.instance_name.trim().to_owned()
+    };
+
+    let record = PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: claim.runner_id,
+        instance_name,
+        runner_name,
+        gateway: ticket.gateway.clone(),
+        paired_at: now_rfc3339(),
+        state: claim.state,
+    };
+
+    key_store.store(&secret_key)?;
+    if let Err(err) = record.save(data_dir) {
+        let _ = key_store.delete();
+        return Err(LinkClientError::Pairing(err));
+    }
+
+    Ok(record)
+}
+
+/// Unpairs this runner locally after making a best-effort attempt (bounded to 5 seconds) to send
+/// `runner.unpair` to the gateway if currently paired.
+///
+/// Always removes `pairing.json` and deletes the stored runner key even if the gateway is offline.
+pub async fn unpair_runner(
+    data_dir: &Path,
+    key_store: &KeyStore,
+) -> Result<UnpairOutcome, LinkClientError> {
+    let pairing = PairingRecord::load(data_dir)?;
+    let stored_key = key_store.load()?;
+    let was_paired = pairing.is_some() || stored_key.is_some();
+
+    let notified_factory = match (&pairing, &stored_key) {
+        (Some(record), Some((secret_key, _))) => notify_gateway_unpair(record, secret_key).await,
+        _ => false,
+    };
+
+    let pairing_res = PairingRecord::remove(data_dir);
+    let key_res = key_store.delete();
+    pairing_res?;
+    key_res?;
+
+    Ok(UnpairOutcome {
+        notified_factory,
+        was_paired,
+    })
+}
+
+/// Long-running background worker that maintains the `factory-link` connection, heartbeats, and
+/// pairing state updates.
+pub struct LinkWorker;
+
+impl LinkWorker {
+    /// Drives the runner link lifecycle until `shutdown_rx` signals `true` (or its sender drops).
+    ///
+    /// - When unpaired, idles cleanly until `reload_rx` notifies of a new pairing.
+    /// - When paired, connects to the gateway, exchanges `hello`/`welcome`, sends periodic
+    ///   `heartbeat` requests, handles `pairing.updated` and `runner.unpaired`, and reconnects
+    ///   using [`factory_link::backoff`] on transient disconnects.
+    /// - On `runner.unpaired` or QUIC [`LinkError::Refused`] (`NOT_ALLOWED`), wipes `pairing.json`
+    ///   and the stored key and returns to idle `Unpaired`.
+    /// - On JSON-RPC `UNSUPPORTED_PROTOCOL`, transitions to [`LinkState::UpdateRequired`] while
+    ///   keeping `pairing.json` and the runner key intact.
+    pub async fn run(
+        data_dir: PathBuf,
+        key_store: KeyStore,
+        status: Arc<RwLock<LinkSnapshot>>,
+        mut reload_rx: watch::Receiver<u64>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) {
+        let mut backoff_attempt: u32 = 0;
+
+        loop {
+            if *shutdown_rx.borrow_and_update() {
+                break;
+            }
+
+            // Mark the current reload generation as observed before reading disk state so any
+            // reload triggered concurrently while reading or connecting is not missed.
+            let _ = reload_rx.borrow_and_update();
+
+            let pairing = match PairingRecord::load(&data_dir) {
+                Ok(Some(record)) => record,
+                Ok(None) => {
+                    backoff_attempt = 0;
+                    set_snapshot(&status, LinkSnapshot::unpaired()).await;
+                    tokio::select! {
+                        _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                        _ = wait_for_reload(&mut reload_rx) => continue,
+                    }
+                }
+                Err(err) => {
+                    set_snapshot(
+                        &status,
+                        LinkSnapshot {
+                            state: LinkState::Error,
+                            path: None,
+                            capacity: None,
+                            last_heartbeat_at: None,
+                            last_error: Some(err.to_string()),
+                            pairing_state: None,
+                        },
+                    )
+                    .await;
+                    let delay = backoff(backoff_attempt);
+                    backoff_attempt = backoff_attempt.saturating_add(1);
+                    tokio::select! {
+                        _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                        _ = wait_for_reload(&mut reload_rx) => {
+                            backoff_attempt = 0;
+                            continue;
+                        }
+                        _ = tokio::time::sleep(delay) => continue,
+                    }
+                }
+            };
+
+            let secret_key = match key_store.load() {
+                Ok(Some((key, _backend))) => key,
+                Ok(None) => {
+                    set_snapshot(
+                        &status,
+                        LinkSnapshot {
+                            state: LinkState::Error,
+                            path: None,
+                            capacity: None,
+                            last_heartbeat_at: None,
+                            last_error: Some(LinkClientError::MissingRunnerKey.to_string()),
+                            pairing_state: Some(pairing.state),
+                        },
+                    )
+                    .await;
+                    let delay = backoff(backoff_attempt);
+                    backoff_attempt = backoff_attempt.saturating_add(1);
+                    tokio::select! {
+                        _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                        _ = wait_for_reload(&mut reload_rx) => {
+                            backoff_attempt = 0;
+                            continue;
+                        }
+                        _ = tokio::time::sleep(delay) => continue,
+                    }
+                }
+                Err(err) => {
+                    set_snapshot(
+                        &status,
+                        LinkSnapshot {
+                            state: LinkState::Error,
+                            path: None,
+                            capacity: None,
+                            last_heartbeat_at: None,
+                            last_error: Some(err.to_string()),
+                            pairing_state: Some(pairing.state),
+                        },
+                    )
+                    .await;
+                    let delay = backoff(backoff_attempt);
+                    backoff_attempt = backoff_attempt.saturating_add(1);
+                    tokio::select! {
+                        _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                        _ = wait_for_reload(&mut reload_rx) => {
+                            backoff_attempt = 0;
+                            continue;
+                        }
+                        _ = tokio::time::sleep(delay) => continue,
+                    }
+                }
+            };
+
+            let initial_capacity = compute_effective_capacity(&data_dir);
+            {
+                let mut guard = status.write().await;
+                guard.state = if backoff_attempt == 0 {
+                    LinkState::Connecting
+                } else {
+                    LinkState::Reconnecting
+                };
+                guard.capacity = Some(initial_capacity);
+                guard.pairing_state = Some(pairing.state);
+                if backoff_attempt == 0 {
+                    guard.last_error = None;
+                }
+            }
+
+            let outcome = run_connection_session(
+                &data_dir,
+                &key_store,
+                pairing,
+                secret_key,
+                &status,
+                &mut reload_rx,
+                &mut shutdown_rx,
+            )
+            .await;
+
+            match outcome {
+                SessionOutcome::Shutdown => break,
+                SessionOutcome::Reload => {
+                    backoff_attempt = 0;
+                }
+                SessionOutcome::Unpaired(cleanup_error) => {
+                    backoff_attempt = 0;
+                    let mut snap = LinkSnapshot::unpaired();
+                    snap.last_error = cleanup_error;
+                    set_snapshot(&status, snap).await;
+                }
+                SessionOutcome::UpdateRequired(message) => {
+                    backoff_attempt = 0;
+                    {
+                        let mut guard = status.write().await;
+                        guard.state = LinkState::UpdateRequired;
+                        guard.path = None;
+                        guard.last_error = Some(message);
+                    }
+                    tokio::select! {
+                        _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                        _ = wait_for_reload(&mut reload_rx) => continue,
+                    }
+                }
+                SessionOutcome::Disconnected {
+                    was_connected,
+                    error,
+                } => {
+                    if was_connected {
+                        backoff_attempt = 0;
+                    }
+                    {
+                        let mut guard = status.write().await;
+                        guard.state = LinkState::Reconnecting;
+                        guard.path = None;
+                        guard.last_error = Some(error);
+                    }
+                    let delay = backoff(backoff_attempt);
+                    backoff_attempt = backoff_attempt.saturating_add(1);
+                    tokio::select! {
+                        _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                        _ = wait_for_reload(&mut reload_rx) => {
+                            backoff_attempt = 0;
+                            continue;
+                        }
+                        _ = tokio::time::sleep(delay) => continue,
+                    }
+                }
+            }
+        }
+    }
+}
+
+enum SessionOutcome {
+    Shutdown,
+    Reload,
+    Unpaired(Option<String>),
+    UpdateRequired(String),
+    Disconnected { was_connected: bool, error: String },
+}
+
+enum FrameEvent {
+    Message(JsonRpcMessage),
+    Eof,
+    Error(ProtocolError),
+}
+
+async fn exchange_pair_claim(
+    endpoint: &LinkEndpoint,
+    ticket: &PairingTicket,
+    runner_name: &str,
+) -> Result<PairClaimResult, LinkClientError> {
+    let conn = endpoint.dial(&ticket.gateway).await?;
+    let (mut send, recv) = conn.open().await?;
+    let mut reader = BufReader::new(recv);
+
+    let params = PairClaimParams {
+        secret: ticket.secret.clone(),
+        runner_name: runner_name.to_owned(),
+        platform: host_platform().to_owned(),
+        arch: host_arch().to_owned(),
+        version: RUNNER_VERSION.to_owned(),
+        protocol_versions: vec![PROTOCOL_VERSION],
+    };
+    let request = JsonRpcMessage::request(1u64, METHOD_PAIR_CLAIM, &params)?;
+    if let Err(err) = write_frame(&mut send, &request).await {
+        return Err(map_stream_error(&conn, err).await);
+    }
+
+    loop {
+        let frame = match read_frame(&mut reader).await {
+            Ok(Some(msg)) => msg,
+            Ok(None) => {
+                if check_if_refused(&conn).await {
+                    return Err(LinkClientError::Link(LinkError::Refused));
+                }
+                return Err(LinkClientError::UnexpectedResponse(
+                    "gateway closed stream before responding to pair.claim".to_owned(),
+                ));
+            }
+            Err(err) => return Err(map_stream_error(&conn, err).await),
+        };
+
+        match frame {
+            JsonRpcMessage::Response {
+                id: JsonRpcId::Number(1),
+                result,
+            } => {
+                let parsed: PairClaimResult = serde_json::from_value(result).map_err(|err| {
+                    LinkClientError::UnexpectedResponse(format!("invalid pair.claim result: {err}"))
+                })?;
+                return Ok(parsed);
+            }
+            JsonRpcMessage::Error { id, error }
+                if id.is_none() || id == Some(JsonRpcId::Number(1)) =>
+            {
+                if is_unsupported_protocol(&error) {
+                    return Err(LinkClientError::UnsupportedProtocol(error.message));
+                }
+                return Err(LinkClientError::GatewayError {
+                    code: error.code,
+                    message: error.message,
+                });
+            }
+            JsonRpcMessage::Notification { .. } => {
+                // Ignore any unsolicited notifications while awaiting the pair.claim response.
+            }
+            JsonRpcMessage::Request { .. } => {
+                return Err(LinkClientError::UnexpectedResponse(
+                    "gateway sent a request instead of a pair.claim response".to_owned(),
+                ));
+            }
+            JsonRpcMessage::Response { .. } | JsonRpcMessage::Error { .. } => {
+                return Err(LinkClientError::UnexpectedResponse(
+                    "gateway replied with a mismatched JSON-RPC id during pair.claim".to_owned(),
+                ));
+            }
+        }
+    }
+}
+
+async fn notify_gateway_unpair(record: &PairingRecord, secret_key: &RunnerSecretKey) -> bool {
+    let endpoint = match LinkEndpoint::bind_on(
+        **secret_key,
+        relay_choice_for(&record.gateway),
+        true,
+        bind_addr_for(&record.gateway),
+    )
+    .await
+    {
+        Ok(endpoint) => endpoint,
+        Err(_) => return false,
+    };
+
+    let notified = timeout(UNPAIR_TIMEOUT, async {
+        let conn = endpoint.dial(&record.gateway).await.ok()?;
+        let (mut send, recv) = conn.open().await.ok()?;
+        let mut reader = BufReader::new(recv);
+
+        let request = JsonRpcMessage::request(
+            1u64,
+            METHOD_RUNNER_UNPAIR,
+            &UnpairParams {
+                runner_id: record.runner_id.clone(),
+            },
+        )
+        .ok()?;
+        write_frame(&mut send, &request).await.ok()?;
+
+        loop {
+            match read_frame(&mut reader).await.ok()? {
+                Some(JsonRpcMessage::Response {
+                    id: JsonRpcId::Number(1),
+                    ..
+                }) => {
+                    return Some(true);
+                }
+                Some(JsonRpcMessage::Error { id, .. })
+                    if id.is_none() || id == Some(JsonRpcId::Number(1)) =>
+                {
+                    return Some(false);
+                }
+                Some(JsonRpcMessage::Notification { .. }) => {}
+                _ => return Some(false),
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+
+    close_endpoint_bounded(endpoint).await;
+    notified
+}
+
+async fn run_connection_session(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    mut pairing: PairingRecord,
+    secret_key: RunnerSecretKey,
+    status: &Arc<RwLock<LinkSnapshot>>,
+    reload_rx: &mut watch::Receiver<u64>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> SessionOutcome {
+    let endpoint = tokio::select! {
+        _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
+        _ = wait_for_reload(reload_rx) => return SessionOutcome::Reload,
+        res = LinkEndpoint::bind_on(
+            *secret_key,
+            relay_choice_for(&pairing.gateway),
+            true,
+            bind_addr_for(&pairing.gateway),
+        ) => match res {
+            Ok(endpoint) => endpoint,
+            Err(err) => {
+                return SessionOutcome::Disconnected {
+                    was_connected: false,
+                    error: err.to_string(),
+                };
+            }
+        }
+    };
+
+    let outcome = drive_endpoint_session(
+        data_dir,
+        key_store,
+        &endpoint,
+        &mut pairing,
+        &secret_key,
+        status,
+        reload_rx,
+        shutdown_rx,
+    )
+    .await;
+
+    close_endpoint_bounded(endpoint).await;
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive_endpoint_session(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    endpoint: &LinkEndpoint,
+    pairing: &mut PairingRecord,
+    active_secret: &RunnerSecretKey,
+    status: &Arc<RwLock<LinkSnapshot>>,
+    reload_rx: &mut watch::Receiver<u64>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> SessionOutcome {
+    let conn = tokio::select! {
+        _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
+        _ = wait_for_reload(reload_rx) => return SessionOutcome::Reload,
+        res = timeout(CONNECT_TIMEOUT, endpoint.dial(&pairing.gateway)) => match res {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(LinkError::Refused)) => {
+                return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store));
+            }
+            Ok(Err(err)) => {
+                return SessionOutcome::Disconnected {
+                    was_connected: false,
+                    error: err.to_string(),
+                };
+            }
+            Err(_) => {
+                return SessionOutcome::Disconnected {
+                    was_connected: false,
+                    error: format!("connect timed out after {} seconds", CONNECT_TIMEOUT.as_secs()),
+                };
+            }
+        }
+    };
+
+    let (mut send, recv) = tokio::select! {
+        _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
+        _ = wait_for_reload(reload_rx) => return SessionOutcome::Reload,
+        res = timeout(CONNECT_TIMEOUT, conn.open()) => match res {
+            Ok(Ok(streams)) => streams,
+            Ok(Err(LinkError::Refused)) => {
+                return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store));
+            }
+            Ok(Err(err)) => {
+                return SessionOutcome::Disconnected {
+                    was_connected: false,
+                    error: err.to_string(),
+                };
+            }
+            Err(_) => {
+                return SessionOutcome::Disconnected {
+                    was_connected: false,
+                    error: format!("opening stream timed out after {} seconds", CONNECT_TIMEOUT.as_secs()),
+                };
+            }
+        }
+    };
+
+    // Dedicated frame reader task ensures `read_frame` is never cancelled mid-line by
+    // `tokio::select!`.
+    let (mut frame_rx, reader_task) = spawn_frame_reader(recv);
+
+    let outcome = run_stream_protocol(
+        data_dir,
+        key_store,
+        &conn,
+        &mut send,
+        &mut frame_rx,
+        pairing,
+        active_secret,
+        status,
+        reload_rx,
+        shutdown_rx,
+    )
+    .await;
+
+    reader_task.abort();
+    drop(send);
+    drop(conn);
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_stream_protocol(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    conn: &LinkConnection,
+    send: &mut factory_link::SendStream,
+    frame_rx: &mut mpsc::Receiver<FrameEvent>,
+    pairing: &mut PairingRecord,
+    active_secret: &RunnerSecretKey,
+    status: &Arc<RwLock<LinkSnapshot>>,
+    reload_rx: &mut watch::Receiver<u64>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> SessionOutcome {
+    let initial_capacity = compute_effective_capacity(data_dir);
+    let hello = HelloParams {
+        runner_id: pairing.runner_id.clone(),
+        runner_name: pairing.runner_name.clone(),
+        version: RUNNER_VERSION.to_owned(),
+        platform: host_platform().to_owned(),
+        arch: host_arch().to_owned(),
+        protocol_versions: vec![PROTOCOL_VERSION],
+        capacity: initial_capacity,
+    };
+    let hello_msg = match JsonRpcMessage::request(1u64, METHOD_HELLO, &hello) {
+        Ok(msg) => msg,
+        Err(err) => {
+            return SessionOutcome::Disconnected {
+                was_connected: false,
+                error: err.to_string(),
+            };
+        }
+    };
+    if let Err(err) = write_frame(send, &hello_msg).await {
+        return classify_stream_disconnect(data_dir, key_store, conn, false, err.to_string()).await;
+    }
+
+    // Wait for `welcome` response to `hello` (id = 1).
+    let hello_deadline = tokio::time::sleep(HELLO_TIMEOUT);
+    tokio::pin!(hello_deadline);
+
+    let welcome = loop {
+        tokio::select! {
+            _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
+            _ = wait_for_reload(reload_rx) => return SessionOutcome::Reload,
+            _ = &mut hello_deadline => {
+                return SessionOutcome::Disconnected {
+                    was_connected: false,
+                    error: format!("hello handshake timed out after {} seconds", HELLO_TIMEOUT.as_secs()),
+                };
+            }
+            event = frame_rx.recv() => match event {
+                Some(FrameEvent::Message(JsonRpcMessage::Response {
+                    id: JsonRpcId::Number(1),
+                    result,
+                })) => {
+                    match serde_json::from_value::<WelcomeResult>(result) {
+                        Ok(welcome) => break welcome,
+                        Err(err) => {
+                            return SessionOutcome::Disconnected {
+                                was_connected: false,
+                                error: format!("invalid welcome response: {err}"),
+                            };
+                        }
+                    }
+                }
+                Some(FrameEvent::Message(JsonRpcMessage::Error { id, error }))
+                    if id.is_none() || id == Some(JsonRpcId::Number(1)) =>
+                {
+                    if is_unsupported_protocol(&error) {
+                        return SessionOutcome::UpdateRequired(error.message);
+                    }
+                    return SessionOutcome::Disconnected {
+                        was_connected: false,
+                        error: format!("gateway rejected hello ({}): {}", error.code, error.message),
+                    };
+                }
+                Some(FrameEvent::Message(JsonRpcMessage::Notification { method, params })) => {
+                    if method == METHOD_RUNNER_UNPAIRED {
+                        return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store));
+                    }
+                    if method == METHOD_PAIRING_UPDATED {
+                        apply_pairing_updated(data_dir, pairing, status, params).await;
+                    }
+                }
+                Some(FrameEvent::Message(JsonRpcMessage::Request { id, method, .. })) => {
+                    let reply = JsonRpcMessage::error(
+                        Some(id),
+                        ERR_METHOD_NOT_FOUND,
+                        format!("Method not found: {method}"),
+                        None,
+                    );
+                    if let Err(err) = write_frame(send, &reply).await {
+                        return classify_stream_disconnect(
+                            data_dir,
+                            key_store,
+                            conn,
+                            false,
+                            err.to_string(),
+                        )
+                        .await;
+                    }
+                }
+                Some(FrameEvent::Message(_)) => {}
+                Some(FrameEvent::Eof) | None => {
+                    return classify_stream_disconnect(
+                        data_dir,
+                        key_store,
+                        conn,
+                        false,
+                        "gateway closed stream during hello".to_owned(),
+                    )
+                    .await;
+                }
+                Some(FrameEvent::Error(err)) => {
+                    return classify_stream_disconnect(
+                        data_dir,
+                        key_store,
+                        conn,
+                        false,
+                        err.to_string(),
+                    )
+                    .await;
+                }
+            }
+        }
+    };
+
+    if welcome.protocol_version != PROTOCOL_VERSION {
+        return SessionOutcome::UpdateRequired(format!(
+            "gateway selected unsupported protocol version {}",
+            welcome.protocol_version
+        ));
+    }
+
+    if welcome.pairing_state != pairing.state {
+        pairing.state = welcome.pairing_state;
+        if let Err(err) = pairing.save(data_dir) {
+            let mut guard = status.write().await;
+            guard.last_error = Some(err.to_string());
+        }
+    }
+
+    {
+        let mut guard = status.write().await;
+        guard.state = LinkState::Connected;
+        guard.path = conn.path().map(path_kind_str);
+        guard.capacity = Some(initial_capacity);
+        guard.last_error = None;
+        guard.pairing_state = Some(pairing.state);
+    }
+
+    let heartbeat_interval = Duration::from_secs(welcome.heartbeat_interval_secs.max(1));
+    let mut heartbeat_ticker = interval_at(Instant::now() + heartbeat_interval, heartbeat_interval);
+    heartbeat_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let mut next_request_id: u64 = 2;
+    let mut pending_heartbeats: HashSet<u64> = HashSet::new();
+
+    loop {
+        tokio::select! {
+            _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
+            _ = wait_for_reload(reload_rx) => {
+                // Re-read pairing.json and key store: reconnect/idle if identity or pairing
+                // changed, otherwise push updated settings/capacity immediately over this link.
+                let disk_pairing = match PairingRecord::load(data_dir) {
+                    Ok(Some(record)) => record,
+                    Ok(None) | Err(_) => return SessionOutcome::Reload,
+                };
+                let disk_key_matches = matches!(
+                    key_store.load(),
+                    Ok(Some((key, _))) if *key == **active_secret
+                );
+                if !disk_key_matches
+                    || disk_pairing.runner_id != pairing.runner_id
+                    || disk_pairing.runner_name != pairing.runner_name
+                    || disk_pairing.gateway != pairing.gateway
+                {
+                    return SessionOutcome::Reload;
+                }
+                pairing.state = disk_pairing.state;
+                let updated_capacity = compute_effective_capacity(data_dir);
+                let path = conn.path().map(path_kind_str);
+                {
+                    let mut guard = status.write().await;
+                    guard.capacity = Some(updated_capacity);
+                    guard.path = path.clone();
+                    guard.pairing_state = Some(pairing.state);
+                }
+                let req_id = next_request_id;
+                next_request_id = next_request_id.wrapping_add(1).max(2);
+                if let Err(err) = send_heartbeat(send, req_id, updated_capacity, path).await {
+                    return classify_stream_disconnect(
+                        data_dir,
+                        key_store,
+                        conn,
+                        true,
+                        err.to_string(),
+                    )
+                    .await;
+                }
+                pending_heartbeats.insert(req_id);
+            }
+            _ = heartbeat_ticker.tick() => {
+                let cap = compute_effective_capacity(data_dir);
+                let path = conn.path().map(path_kind_str);
+                let req_id = next_request_id;
+                next_request_id = next_request_id.wrapping_add(1).max(2);
+                if let Err(err) = send_heartbeat(send, req_id, cap, path.clone()).await {
+                    return classify_stream_disconnect(
+                        data_dir,
+                        key_store,
+                        conn,
+                        true,
+                        err.to_string(),
+                    )
+                    .await;
+                }
+                pending_heartbeats.insert(req_id);
+                let mut guard = status.write().await;
+                guard.capacity = Some(cap);
+                guard.path = path;
+            }
+            event = frame_rx.recv() => match event {
+                Some(FrameEvent::Message(msg)) => match msg {
+                    JsonRpcMessage::Response { id, result } => {
+                        if let JsonRpcId::Number(num) = id
+                            && pending_heartbeats.remove(&num)
+                        {
+                            let hb_res = if result.is_null() {
+                                Ok(HeartbeatResult::default())
+                            } else {
+                                serde_json::from_value::<HeartbeatResult>(result)
+                            };
+                            if let Ok(hb) = hb_res
+                                && let Some(new_state) = hb.pairing_state
+                                && new_state != pairing.state
+                            {
+                                pairing.state = new_state;
+                                let _ = pairing.save(data_dir);
+                            }
+                            let mut guard = status.write().await;
+                            guard.last_heartbeat_at = Some(now_rfc3339());
+                            guard.path = conn.path().map(path_kind_str);
+                            guard.pairing_state = Some(pairing.state);
+                        }
+                    }
+                    JsonRpcMessage::Error { id, error } => {
+                        if let Some(JsonRpcId::Number(num)) = id {
+                            pending_heartbeats.remove(&num);
+                        }
+                        if is_unsupported_protocol(&error) {
+                            return SessionOutcome::UpdateRequired(error.message);
+                        }
+                        let mut guard = status.write().await;
+                        guard.last_error = Some(format!(
+                            "gateway error ({}): {}",
+                            error.code, error.message
+                        ));
+                    }
+                    JsonRpcMessage::Notification { method, params } => {
+                        if method == METHOD_RUNNER_UNPAIRED {
+                            return SessionOutcome::Unpaired(wipe_local_pairing(
+                                data_dir, key_store,
+                            ));
+                        }
+                        if method == METHOD_PAIRING_UPDATED {
+                            apply_pairing_updated(data_dir, pairing, status, params).await;
+                        }
+                    }
+                    JsonRpcMessage::Request { id, method, .. } => {
+                        let reply = JsonRpcMessage::error(
+                            Some(id),
+                            ERR_METHOD_NOT_FOUND,
+                            format!("Method not found: {method}"),
+                            None,
+                        );
+                        if let Err(err) = write_frame(send, &reply).await {
+                            return classify_stream_disconnect(
+                                data_dir,
+                                key_store,
+                                conn,
+                                true,
+                                err.to_string(),
+                            )
+                            .await;
+                        }
+                    }
+                },
+                Some(FrameEvent::Eof) | None => {
+                    return classify_stream_disconnect(
+                        data_dir,
+                        key_store,
+                        conn,
+                        true,
+                        "gateway closed the link".to_owned(),
+                    )
+                    .await;
+                }
+                Some(FrameEvent::Error(err)) => {
+                    return classify_stream_disconnect(
+                        data_dir,
+                        key_store,
+                        conn,
+                        true,
+                        err.to_string(),
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+}
+
+async fn send_heartbeat(
+    send: &mut factory_link::SendStream,
+    id: u64,
+    capacity: u32,
+    path: Option<String>,
+) -> Result<(), ProtocolError> {
+    let request =
+        JsonRpcMessage::request(id, METHOD_HEARTBEAT, &HeartbeatParams { capacity, path })?;
+    write_frame(send, &request).await
+}
+
+async fn apply_pairing_updated(
+    data_dir: &Path,
+    pairing: &mut PairingRecord,
+    status: &Arc<RwLock<LinkSnapshot>>,
+    params: serde_json::Value,
+) {
+    let Ok(updated) = serde_json::from_value::<PairingUpdatedParams>(params) else {
+        return;
+    };
+    if updated.state != pairing.state {
+        pairing.state = updated.state;
+        if let Err(err) = pairing.save(data_dir) {
+            let mut guard = status.write().await;
+            guard.last_error = Some(err.to_string());
+        }
+    }
+    let mut guard = status.write().await;
+    guard.pairing_state = Some(pairing.state);
+}
+
+fn spawn_frame_reader(recv: RecvStream) -> (mpsc::Receiver<FrameEvent>, JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel(16);
+    let handle = tokio::spawn(async move {
+        let mut reader = BufReader::new(recv);
+        loop {
+            let event = match read_frame(&mut reader).await {
+                Ok(Some(msg)) => FrameEvent::Message(msg),
+                Ok(None) => FrameEvent::Eof,
+                Err(err) => FrameEvent::Error(err),
+            };
+            let is_terminal = !matches!(event, FrameEvent::Message(_));
+            if tx.send(event).await.is_err() || is_terminal {
+                break;
+            }
+        }
+    });
+    (rx, handle)
+}
+
+async fn classify_stream_disconnect(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    conn: &LinkConnection,
+    was_connected: bool,
+    fallback_error: String,
+) -> SessionOutcome {
+    if check_if_refused(conn).await {
+        return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store));
+    }
+    SessionOutcome::Disconnected {
+        was_connected,
+        error: fallback_error,
+    }
+}
+
+async fn map_stream_error(conn: &LinkConnection, err: ProtocolError) -> LinkClientError {
+    if check_if_refused(conn).await {
+        return LinkClientError::Link(LinkError::Refused);
+    }
+    LinkClientError::Protocol(err)
+}
+
+/// Checks whether the underlying QUIC connection was closed by the peer with `NOT_ALLOWED`
+/// ([`LinkError::Refused`]). Called only after the single bidirectional stream has already ended.
+async fn check_if_refused(conn: &LinkConnection) -> bool {
+    matches!(
+        timeout(REFUSAL_PROBE_TIMEOUT, conn.accept_stream()).await,
+        Ok(Err(LinkError::Refused))
+    )
+}
+
+async fn close_endpoint_bounded(endpoint: LinkEndpoint) {
+    let _ = timeout(ENDPOINT_CLOSE_TIMEOUT, endpoint.close()).await;
+}
+
+fn wipe_local_pairing(data_dir: &Path, key_store: &KeyStore) -> Option<String> {
+    let pairing_err = PairingRecord::remove(data_dir).err();
+    let key_err = key_store.delete().err();
+    match (pairing_err, key_err) {
+        (None, None) => None,
+        (Some(p), None) => Some(p.to_string()),
+        (None, Some(k)) => Some(k.to_string()),
+        (Some(p), Some(k)) => Some(format!("{p}; {k}")),
+    }
+}
+
+fn compute_effective_capacity(data_dir: &Path) -> u32 {
+    let settings = Settings::load(data_dir).unwrap_or_default();
+    let resources = capacity::probe(data_dir);
+    capacity::capacity(&settings, &resources)
+}
+
+fn relay_choice_for(gateway: &LinkAddr) -> RelayChoice {
+    match &gateway.relay {
+        Some(url) => RelayChoice::Url(url.clone()),
+        None => RelayChoice::None,
+    }
+}
+
+/// Binds on loopback alone when the gateway has no relay and only loopback direct addresses.
+/// This avoids opening non-loopback UDP sockets (and Windows Firewall prompts) in local tests
+/// and loopback deployments.
+fn bind_addr_for(gateway: &LinkAddr) -> Option<SocketAddr> {
+    if gateway.relay.is_some() || gateway.direct.is_empty() {
+        return None;
+    }
+    if gateway
+        .direct
+        .iter()
+        .all(|addr| addr.is_ipv4() && addr.ip().is_loopback())
+    {
+        return Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    }
+    if gateway
+        .direct
+        .iter()
+        .all(|addr| addr.is_ipv6() && addr.ip().is_loopback())
+    {
+        return Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)));
+    }
+    None
+}
+
+fn path_kind_str(kind: PathKind) -> String {
+    match kind {
+        PathKind::Direct => "direct".to_owned(),
+        PathKind::Relay => "relay".to_owned(),
+    }
+}
+
+fn is_unsupported_protocol(error: &JsonRpcErrorObject) -> bool {
+    if error
+        .message
+        .to_ascii_uppercase()
+        .contains("UNSUPPORTED_PROTOCOL")
+    {
+        return true;
+    }
+    if let Some(data) = &error.data {
+        if data
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|code| code.eq_ignore_ascii_case("UNSUPPORTED_PROTOCOL"))
+        {
+            return true;
+        }
+        if data
+            .as_str()
+            .is_some_and(|text| text.eq_ignore_ascii_case("UNSUPPORTED_PROTOCOL"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn sanitize_runner_name(raw: &str) -> Option<String> {
+    let mut sanitized = String::new();
+    let mut last_dash = false;
+
+    for ch in raw.trim().chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.') {
+            sanitized.push(ch);
+            last_dash = false;
+        } else if (ch == '-' || ch.is_whitespace()) && !sanitized.is_empty() && !last_dash {
+            sanitized.push('-');
+            last_dash = true;
+        }
+        if sanitized.len() >= MAX_RUNNER_NAME_LEN {
+            break;
+        }
+    }
+
+    let trimmed = sanitized.trim_matches(|ch| matches!(ch, '-' | '.'));
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+async fn set_snapshot(status: &Arc<RwLock<LinkSnapshot>>, snapshot: LinkSnapshot) {
+    *status.write().await = snapshot;
+}
+
+async fn wait_for_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *shutdown_rx.borrow_and_update() {
+            return;
+        }
+        if shutdown_rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn wait_for_reload(reload_rx: &mut watch::Receiver<u64>) {
+    if reload_rx.changed().await.is_ok() {
+        let _ = *reload_rx.borrow_and_update();
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+fn now_rfc3339() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format_unix_rfc3339(secs)
+}
+
+/// Formats Unix epoch seconds as an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) using
+/// Howard Hinnant's civil-from-days algorithm.
+fn format_unix_rfc3339(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+#[cfg(test)]
+mod tests;
