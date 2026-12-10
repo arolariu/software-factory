@@ -62,6 +62,7 @@
   let runsUnchecked = $state(0);
   let skillsCount = $state<number | null>(null);
   let mcpCount = $state<number | null>(null);
+  let runnersOnline = $state<number | null>(null);
   let creditsTooltipDismissed = $state(false);
   let railOpen = $state(false);
   let scopeOpen = $state(false);
@@ -79,6 +80,7 @@
   let ManagementPage = $state<typeof import('./settings/Management.svelte').default | null>(null);
   let SkillsPage = $state<typeof import('./settings/SkillsPage.svelte').default | null>(null);
   let McpServersPage = $state<typeof import('./settings/McpServersPage.svelte').default | null>(null);
+  let RunnersPage = $state<typeof import('./settings/RunnersPage.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   let freshness = $state<FreshnessState | null>(null);
@@ -105,6 +107,7 @@
     }
     if (skillsCount !== null && skillsCount > 0) next.skills = { text: String(skillsCount), tone: 'muted' };
     if (mcpCount !== null && mcpCount > 0) next['mcp-servers'] = { text: String(mcpCount), tone: 'muted' };
+    if (runnersOnline !== null && runnersOnline > 0) next.runners = { text: String(runnersOnline), tone: 'muted' };
     return next;
   });
   const weeklyCreditsLabel = $derived.by(() => {
@@ -205,6 +208,7 @@
             runsUnchecked = 0;
             skillsCount = null;
             mcpCount = null;
+            runnersOnline = null;
             stopAccessChecks?.();
             stopAccessChecks = null;
           }
@@ -213,6 +217,14 @@
         const { items } = await response.json() as Partial<ApiDto<'connections'>>;
         if (!Array.isArray(items) || signal.aborted) return;
         connections = items;
+        fetch('/api/runners', { signal })
+          .then(async (res) => {
+            const body = res.ok ? await res.json() as { runners?: { online?: boolean }[] } : null;
+            if (!signal.aborted && Array.isArray(body?.runners)) {
+              runnersOnline = body.runners.filter((runner) => runner.online === true).length;
+            }
+          })
+          .catch(() => {});
         if (items.length > 0) {
           loadShellSummary();
           fetch('/api/skills', { signal })
@@ -302,6 +314,7 @@
       runsUnchecked = 0;
       skillsCount = null;
       mcpCount = null;
+      runnersOnline = null;
       stopAccessChecks?.();
       stopAccessChecks = null;
       navigation.go('/settings');
@@ -408,6 +421,7 @@
     if (route.page === 'settings' && !ManagementPage) void import('./settings/Management.svelte').then((mod) => { ManagementPage = mod.default; });
     if (route.page === 'skills' && !SkillsPage) void import('./settings/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
     if (route.page === 'mcp-servers' && !McpServersPage) void import('./settings/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
+    if (route.page === 'runners' && !RunnersPage) void import('./settings/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
   });
 
   $effect(() => {
@@ -551,6 +565,8 @@
         {#if SkillsPage}<SkillsPage />{/if}
       {:else if route.page === 'mcp-servers'}
         {#if McpServersPage}<McpServersPage />{/if}
+      {:else if route.page === 'runners'}
+        {#if RunnersPage}<RunnersPage />{/if}
       {:else}
         <PlaceholderPage {hrefs} />
       {/if}

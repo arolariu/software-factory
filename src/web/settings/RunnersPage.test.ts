@@ -1,0 +1,724 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import type {
+  ByocSettingsDto,
+  FlowStart,
+  GatewayStatusDto,
+  RunnersResponseDto,
+  RunnerSummaryDto,
+} from '../../shared/api/byoc-schemas.js';
+import { shellContext } from '../shell/context.js';
+import '../portal.css';
+import RunnersPage from './RunnersPage.svelte';
+
+const RUNNER_1 = '11111111-1111-4111-8111-111111111111';
+const RUNNER_2 = '22222222-2222-4222-8222-222222222222';
+const RUNNER_3 = '33333333-3333-4333-8333-333333333333';
+const RUNNER_4 = '44444444-4444-4444-8444-444444444444';
+const PAIRING_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const FLOW_1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+const readyGateway: GatewayStatusDto = {
+  state: 'ready',
+  reason: null,
+  endpointId: 'ab12cd34ef56gh78ij90',
+  directAddresses: ['127.0.0.1:41234'],
+  relayUrl: null,
+};
+
+const defaultSettings: ByocSettingsDto = {
+  version: 1,
+  relayMode: 'none',
+  relayUrl: null,
+  accountSessionLimit: 3,
+};
+
+function makeRunner(overrides: Partial<RunnerSummaryDto> = {}): RunnerSummaryDto {
+  return {
+    id: RUNNER_1,
+    name: 'build-box-1',
+    publicKey: 'pk-1',
+    platform: 'windows',
+    arch: 'x64',
+    version: '0.1.0',
+    state: 'paired',
+    isDefault: true,
+    online: true,
+    linkPath: 'direct',
+    capacity: 4,
+    runningSessions: 1,
+    parkedSessions: 2,
+    copilotGrantState: 'active',
+    activeCopilotFlow: null,
+    lastHeartbeatAt: Date.now() - 30_000,
+    createdAt: Date.now() - 3_600_000,
+    ...overrides,
+  };
+}
+
+function makePayload(overrides: Partial<RunnersResponseDto> = {}): RunnersResponseDto {
+  return {
+    gateway: readyGateway,
+    settings: defaultSettings,
+    runners: [],
+    ...overrides,
+  };
+}
+
+let target: HTMLDivElement;
+let app: ReturnType<typeof mount> | undefined;
+let showToast: ReturnType<typeof vi.fn<(message: string, activate?: () => void) => void>>;
+let refreshSession: ReturnType<typeof vi.fn<() => void>>;
+let consoleErrors: unknown[];
+let unhandledRejections: unknown[];
+const onUnhandled = (event: PromiseRejectionEvent) => {
+  unhandledRejections.push(event.reason);
+};
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+  showToast = vi.fn();
+  refreshSession = vi.fn();
+  consoleErrors = [];
+  unhandledRejections = [];
+  vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+    consoleErrors.push(args);
+  });
+  addEventListener('unhandledrejection', onUnhandled);
+});
+
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = undefined;
+  removeEventListener('unhandledrejection', onUnhandled);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  target.remove();
+  expect(consoleErrors).toEqual([]);
+  expect(unhandledRejections).toEqual([]);
+});
+
+function mountPage() {
+  app = mount(RunnersPage, {
+    target,
+    context: shellContext({ showToast, refreshSession }),
+  });
+}
+
+describe('RunnersPage', () => {
+  it('shows unavailable gateway precondition banner, disables Add runner, and renders empty state', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/runners') {
+        return Response.json(makePayload({
+          gateway: { state: 'unavailable', reason: 'factory-gateway binary not found', endpointId: null, directAddresses: [], relayUrl: null },
+        }));
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    await expect.element(page.getByRole('heading', { name: 'Runners', level: 1 })).toBeVisible();
+    await expect.element(page.getByText('Unavailable', { exact: true })).toBeVisible();
+    await expect.element(page.getByText(/factory-gateway binary not found/)).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Add runner', exact: true })).toBeDisabled();
+    await expect.element(page.getByText(/No runners paired yet/)).toBeVisible();
+  });
+
+  it('shows starting gateway state and retries on initial load failure', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/runners') {
+        calls += 1;
+        if (calls === 1) {
+          return new Response(JSON.stringify({
+            type: 'about:blank', title: 'Sign-in required', status: 401, code: 'AUTH_REQUIRED', requestId: 'r1',
+          }), { status: 401 });
+        }
+        return Response.json(makePayload({
+          gateway: { state: 'starting', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
+        }));
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Sign in from Settings to manage runners.');
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect.element(page.getByText('Starting', { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Add runner', exact: true })).toBeDisabled();
+  });
+
+  it('creates a pairing ticket, copies ticket & CLI command, polls waiting -> needs_copilot -> Copilot approval -> paired', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const now = Date.now();
+    const ticket = 'sf-pair-1.eyJ2IjoxLCJlIjoiYWIxMiJ9';
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    let pairingPoll = 0;
+    let copilotPoll = 0;
+    let currentRunners: RunnerSummaryDto[] = [];
+    const flow: FlowStart = {
+      flowId: FLOW_1,
+      expiresAt: now + 600_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'WXYZ-9876' },
+    };
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-pair' });
+      if (url === '/api/runners') return Response.json(makePayload({ runners: currentRunners }));
+      if (url === '/api/runners/pairings' && init?.method === 'POST') {
+        return Response.json({ pairingId: PAIRING_1, ticket, expiresAt: now + 582_000 }, { status: 201 });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && !init?.method) {
+        pairingPoll += 1;
+        if (pairingPoll === 1) {
+          return Response.json({ pairingId: PAIRING_1, state: 'waiting', expiresAt: now + 580_000, runnerId: null });
+        }
+        currentRunners = [makeRunner({
+          id: RUNNER_2,
+          name: 'work-mac',
+          platform: 'macos',
+          arch: 'arm64',
+          state: 'needs_copilot',
+          isDefault: false,
+          online: true,
+          linkPath: 'relay',
+          copilotGrantState: null,
+        })];
+        return Response.json({ pairingId: PAIRING_1, state: 'needs_copilot', expiresAt: now + 578_000, runnerId: RUNNER_2 });
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant` && init?.method === 'POST') {
+        return Response.json(flow);
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}` && !init?.method) {
+        copilotPoll += 1;
+        return Response.json({ state: copilotPoll === 1 ? 'pending' : 'ready' });
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}/complete` && init?.method === 'POST') {
+        const pairedRunner = makeRunner({
+          id: RUNNER_2,
+          name: 'work-mac',
+          platform: 'macos',
+          arch: 'arm64',
+          state: 'paired',
+          isDefault: true,
+          online: true,
+          linkPath: 'relay',
+          copilotGrantState: 'active',
+        });
+        currentRunners = [pairedRunner];
+        return Response.json(pairedRunner);
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    await expect.element(page.getByText('Ready', { exact: true })).toBeVisible();
+    await expect.element(page.getByText(/ab12…ij90/)).toBeVisible();
+
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await expect.element(page.getByText(/Shown once/)).toBeVisible();
+    await expect.element(page.getByText(ticket, { exact: true })).toBeVisible();
+    await expect.element(page.getByText(`factory-runner pair ${ticket}`)).toBeVisible();
+    await expect.element(page.getByText(/expires in \d{2}:\d{2}/)).toBeVisible();
+    await expect.element(page.getByText('Waiting for runner to connect…')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Copy ticket', exact: true }).click();
+    expect(writeText).toHaveBeenCalledWith(ticket);
+    await page.getByRole('button', { name: 'Copy command', exact: true }).click();
+    expect(writeText).toHaveBeenCalledWith(`factory-runner pair ${ticket}`);
+
+    // First pairing poll -> still waiting
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pairingPoll).toBe(1);
+    await expect.element(page.getByText('Waiting for runner to connect…')).toBeVisible();
+
+    // Second pairing poll -> needs_copilot -> switches inline to Copilot device-code approval
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect.element(page.getByText('WXYZ-9876', { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('link', { name: /GitHub/i })).toHaveAttribute('href', 'https://github.com/login/device');
+
+    // First copilot poll -> pending; second -> ready -> completes automatically
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(copilotPoll).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    await expect.element(page.getByText('Online · relay', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('WXYZ-9876', { exact: true })).not.toBeInTheDocument();
+    expect(showToast).toHaveBeenCalledWith('Copilot approved for runner.');
+    expect(refreshSession).toHaveBeenCalled();
+  });
+
+  it('restores an existing activeCopilotFlow immediately on mount and completes when ready (Review Focus #5)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const activeFlow: FlowStart = {
+      flowId: FLOW_1,
+      expiresAt: Date.now() + 300_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'REST-0R3D' },
+    };
+    let paired = false;
+    let completeCalls = 0;
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-restore' });
+      if (url === '/api/runners') {
+        return Response.json(makePayload({
+          runners: [makeRunner({
+            id: RUNNER_2,
+            name: 'restored-runner',
+            state: paired ? 'paired' : 'needs_copilot',
+            activeCopilotFlow: paired ? null : activeFlow,
+            copilotGrantState: paired ? 'active' : null,
+          })],
+        }));
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}` && !init?.method) {
+        return Response.json({ state: 'ready' });
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}/complete` && init?.method === 'POST') {
+        completeCalls += 1;
+        paired = true;
+        return Response.json(makeRunner({ id: RUNNER_2, name: 'restored-runner', state: 'paired', activeCopilotFlow: null }));
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    // Immediately displays restored device code without clicking Approve Copilot
+    await expect.element(page.getByText('REST-0R3D', { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('link', { name: /GitHub/i })).toHaveAttribute('href', 'https://github.com/login/device');
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(() => expect(completeCalls).toBe(1));
+    await expect.element(page.getByText('REST-0R3D', { exact: true })).not.toBeInTheDocument();
+    expect(showToast).toHaveBeenCalledWith('Copilot approved for runner.');
+  });
+
+  it('cancels an active pairing with DELETE and stops polling, and handles pairing expiry', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const now = Date.now();
+    let pollCalls = 0;
+    let cancelCalls = 0;
+    let mode: 'cancel' | 'expire' = 'cancel';
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-cancel' });
+      if (url === '/api/runners') return Response.json(makePayload());
+      if (url === '/api/runners/pairings' && init?.method === 'POST') {
+        return Response.json({ pairingId: PAIRING_1, ticket: 'sf-pair-1.xyz', expiresAt: now + 60_000 }, { status: 201 });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && !init?.method) {
+        pollCalls += 1;
+        return Response.json({
+          pairingId: PAIRING_1,
+          state: mode === 'expire' ? 'expired' : 'waiting',
+          expiresAt: now + 60_000,
+          runnerId: null,
+        });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && init?.method === 'DELETE') {
+        cancelCalls += 1;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await expect.element(page.getByText('Waiting for runner to connect…')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await vi.waitFor(() => expect(cancelCalls).toBe(1));
+    await expect.element(page.getByText('Waiting for runner to connect…')).not.toBeInTheDocument();
+
+    const pollsAfterCancel = pollCalls;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(pollCalls).toBe(pollsAfterCancel);
+
+    // Start again and let it expire
+    mode = 'expire';
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect.element(page.getByText(/pairing ticket expired/i)).toBeVisible();
+    const pollsAfterExpire = pollCalls;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(pollCalls).toBe(pollsAfterExpire);
+  });
+
+  it('cancels an active Copilot grant flow and handles expired/failed Copilot flows', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const flow: FlowStart = {
+      flowId: FLOW_1,
+      expiresAt: Date.now() + 300_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'CNCL-1111' },
+    };
+    let cancelCalls = 0;
+    let pollResult: 'pending' | 'failed' = 'pending';
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-c' });
+      if (url === '/api/runners') {
+        return Response.json(makePayload({
+          runners: [makeRunner({ id: RUNNER_2, name: 'needs-auth-box', state: 'needs_copilot', isDefault: false, copilotGrantState: null })],
+        }));
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant` && init?.method === 'POST') {
+        return Response.json(flow);
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}` && !init?.method) {
+        return Response.json({ state: pollResult });
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}` && init?.method === 'DELETE') {
+        cancelCalls += 1;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    await page.getByRole('button', { name: 'Approve Copilot', exact: true }).click();
+    await expect.element(page.getByText('CNCL-1111', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel approval', exact: true }).click();
+    await vi.waitFor(() => expect(cancelCalls).toBe(1));
+    await expect.element(page.getByText('CNCL-1111', { exact: true })).not.toBeInTheDocument();
+
+    // Start again and simulate failed status
+    pollResult = 'failed';
+    await page.getByRole('button', { name: 'Approve Copilot', exact: true }).click();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Copilot approval failed. Try again.');
+  });
+
+  it('renders all runner statuses and supports Rename, Set default, Unpair confirmation, and Save relay settings', async () => {
+    let settings: ByocSettingsDto = { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 };
+    let runners: RunnerSummaryDto[] = [
+      makeRunner({ id: RUNNER_1, name: 'win-direct', platform: 'windows', arch: 'x64', isDefault: true, online: true, linkPath: 'direct', capacity: 4, runningSessions: 2, parkedSessions: 1 }),
+      makeRunner({ id: RUNNER_2, name: 'mac-relay', platform: 'macos', arch: 'arm64', isDefault: false, online: true, linkPath: 'relay', capacity: 2, runningSessions: 0, parkedSessions: 0 }),
+      makeRunner({ id: RUNNER_3, name: 'need-cp', platform: 'linux', arch: 'x64', state: 'needs_copilot', isDefault: false, online: false, linkPath: null, copilotGrantState: null }),
+      makeRunner({ id: RUNNER_4, name: 'linux-off', platform: 'linux', arch: 'arm64', state: 'paired', isDefault: false, online: false, linkPath: null, lastHeartbeatAt: Date.now() - 7_200_000 }),
+    ];
+    let failSettingsOnce = true;
+    const savedBodies: unknown[] = [];
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-ops' });
+      if (url === '/api/runners') {
+        return Response.json(makePayload({
+          gateway: { ...readyGateway, relayUrl: settings.relayUrl },
+          settings,
+          runners,
+        }));
+      }
+      if (url === `/api/runners/${RUNNER_2}` && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { name?: string; isDefault?: boolean };
+        runners = runners.map((r) => {
+          if (r.id === RUNNER_2) return { ...r, ...body };
+          if (body.isDefault) return { ...r, isDefault: false };
+          return r;
+        });
+        return Response.json(runners.find((r) => r.id === RUNNER_2)!);
+      }
+      if (url === `/api/runners/${RUNNER_4}` && init?.method === 'DELETE') {
+        runners = runners.filter((r) => r.id !== RUNNER_4);
+        return Response.json({ runnerId: RUNNER_4, state: 'unpaired' });
+      }
+      if (url === '/api/settings/byoc' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { version: number; relayMode: ByocSettingsDto['relayMode']; relayUrl?: string | null; accountSessionLimit?: number };
+        savedBodies.push(body);
+        if (failSettingsOnce) {
+          failSettingsOnce = false;
+          return new Response(JSON.stringify({
+            type: 'about:blank', title: 'Instance settings have changed', status: 409, code: 'SETTINGS_CHANGED', requestId: 'r-set',
+          }), { status: 409 });
+        }
+        settings = {
+          version: settings.version + 1,
+          relayMode: body.relayMode,
+          relayUrl: body.relayMode === 'url' ? (body.relayUrl ?? null) : null,
+          accountSessionLimit: body.accountSessionLimit ?? settings.accountSessionLimit,
+        };
+        return Response.json(settings);
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    await expect.element(page.getByText('Online · direct', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Online · relay', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Needs Copilot', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Offline', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('2 of 4 running · 1 parked')).toBeVisible();
+    await expect.element(page.getByText(/Windows x64 · 0\.1\.0/)).toBeVisible();
+    await expect.element(page.getByText(/macOS arm64 · 0\.1\.0/)).toBeVisible();
+    await expect.element(page.getByText(/Linux arm64 · 0\.1\.0/)).toBeVisible();
+
+    // Rename runner 2
+    const macRow = target.querySelectorAll('.runner-row')[1]!;
+    await page.elementLocator(macRow.querySelector('button[data-action="rename"]')!).click();
+    const renameInput = page.getByLabelText('New runner name');
+    await userEvent.clear(renameInput);
+    await userEvent.type(renameInput, 'mac-studio');
+    await page.getByRole('button', { name: 'Save name', exact: true }).click();
+    await expect.element(page.getByText('mac-studio', { exact: true })).toBeVisible();
+
+    // Set default on runner 2
+    await page.elementLocator(target.querySelectorAll('.runner-row')[1]!.querySelector('button[data-action="set-default"]')!).click();
+    await vi.waitFor(() => expect(target.querySelectorAll('.runner-row')[1]!.textContent).toContain('Default'));
+
+    // Unpair runner 4 with inline confirmation
+    const offRow = target.querySelectorAll('.runner-row')[3]!;
+    await page.elementLocator(offRow.querySelector('button[data-action="unpair"]')!).click();
+    await expect.element(page.getByText(/permanently revoked/i)).toBeVisible();
+    await page.getByRole('button', { name: 'Keep runner', exact: true }).click();
+    await expect.element(page.getByText(/permanently revoked/i)).not.toBeInTheDocument();
+
+    await page.elementLocator(offRow.querySelector('button[data-action="unpair"]')!).click();
+    await page.getByRole('button', { name: 'Confirm unpair', exact: true }).click();
+    await expect.element(page.getByText('linux-off', { exact: true })).not.toBeInTheDocument();
+
+    // Save relay settings: switch to 'n0' -> first save returns 409 error -> then switch to 'url' and save
+    await page.getByLabelText(/n0 public relay/i).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Settings changed elsewhere. Reload and try again.');
+
+    await page.getByLabelText(/Custom iroh-relay URL/i).click();
+    const relayInput = page.getByLabelText('Custom relay URL');
+    await userEvent.type(relayInput, 'https://relay.example.com');
+    const limitInput = page.getByLabelText('Account session limit');
+    await userEvent.clear(limitInput);
+    await userEvent.type(limitInput, '5');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith('BYOC settings saved.'));
+    expect(savedBodies[1]).toEqual({
+      version: 1,
+      relayMode: 'url',
+      relayUrl: 'https://relay.example.com',
+      accountSessionLimit: 5,
+    });
+  });
+
+  it('pauses live polling when document.hidden is true and cleans up all timers and fetches on unmount', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => hidden, configurable: true });
+
+    let listCalls = 0;
+    let lastSignal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      lastSignal = init?.signal ?? undefined;
+      if (url === '/api/runners') {
+        listCalls += 1;
+        return Response.json(makePayload());
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+    await vi.waitFor(() => expect(listCalls).toBe(1));
+
+    // Visible: 10s poll fires
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(listCalls).toBe(2));
+
+    // Hidden: 10s poll skipped
+    hidden = true;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(listCalls).toBe(2);
+
+    // Unmount aborts controller and stops timers
+    hidden = false;
+    await unmount(app!);
+    app = undefined;
+    expect(lastSignal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(listCalls).toBe(2);
+  });
+
+  it('handles pairing directly to paired, expired pairing dismissal, short endpoint ID, and action error states', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const now = Date.now();
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => hidden, configurable: true });
+
+    let pairingStep = 0;
+    let createShouldFail = true;
+    let cancelPairingShouldFail = true;
+    let copilotStep = 0;
+    let runners: RunnerSummaryDto[] = [
+      makeRunner({ id: RUNNER_1, name: 'short-box', isDefault: false, state: 'needs_copilot', lastHeartbeatAt: null, copilotGrantState: null }),
+    ];
+    const flow: FlowStart = {
+      flowId: FLOW_1,
+      expiresAt: now + 120_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'COMP-2222' },
+    };
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-edge' });
+      if (url === '/api/runners') {
+        return Response.json(makePayload({
+          gateway: { state: 'ready', reason: null, endpointId: 'short123', directAddresses: [], relayUrl: 'https://relay.example.com' },
+          settings: { version: 2, relayMode: 'url', relayUrl: 'https://relay.example.com', accountSessionLimit: 4 },
+          runners,
+        }));
+      }
+      if (url === '/api/runners/pairings' && init?.method === 'POST') {
+        if (createShouldFail) {
+          createShouldFail = false;
+          throw new Error('offline');
+        }
+        return Response.json({ pairingId: PAIRING_1, ticket: 'sf-pair-1.direct', expiresAt: now + 60_000 }, { status: 201 });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && !init?.method) {
+        pairingStep += 1;
+        if (pairingStep === 1) return Response.json({ pairingId: PAIRING_1, state: 'paired', expiresAt: now + 60_000, runnerId: RUNNER_1 });
+        if (pairingStep === 2) return Response.json({ pairingId: PAIRING_1, state: 'expired', expiresAt: now + 60_000, runnerId: null });
+        throw new Error('network error');
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && init?.method === 'DELETE') {
+        if (cancelPairingShouldFail) {
+          cancelPairingShouldFail = false;
+          throw new Error('cancel pairing failed');
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url === `/api/runners/${RUNNER_1}/copilot-grant` && init?.method === 'POST') {
+        copilotStep += 1;
+        if (copilotStep === 1) {
+          return new Response(JSON.stringify({ type: 'about:blank', title: 'Flow active', status: 409, code: 'AUTH_FLOW_ACTIVE', requestId: 'r-f' }), { status: 409 });
+        }
+        return Response.json(flow);
+      }
+      if (url === `/api/runners/${RUNNER_1}/copilot-grant/${FLOW_1}` && !init?.method) {
+        if (copilotStep === 2) return Response.json({ state: 'complete' });
+        throw new Error('poll error');
+      }
+      if (url === `/api/runners/${RUNNER_1}/copilot-grant/${FLOW_1}` && init?.method === 'DELETE') {
+        throw new Error('cancel fail');
+      }
+      if (url === `/api/runners/${RUNNER_1}` && init?.method === 'PATCH') {
+        throw new Error('patch fail');
+      }
+      if (url === `/api/runners/${RUNNER_1}` && init?.method === 'DELETE') {
+        throw new Error('delete fail');
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    // Short endpoint ID and relay URL shown
+    await expect.element(page.getByText('Endpoint short123', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Relay https://relay.example.com', { exact: true })).toBeVisible();
+
+    // Switch back to Direct only radio
+    await page.getByLabelText(/Direct only/i).click();
+
+    // Create pairing fails once with non-API error -> shows fallback error
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Could not create a pairing ticket.');
+
+    // Create pairing succeeds -> hidden tab skips poll -> visible poll returns 'paired'
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    hidden = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pairingStep).toBe(0);
+    hidden = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith('Runner paired.'));
+
+    // Expired pairing can be dismissed without DELETE call
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect.element(page.getByText('Expired', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.element(page.getByText('Expired', { exact: true })).not.toBeInTheDocument();
+
+    // Pairing poll failure surfaces error, cancel failure surfaces error, then cancel succeeds
+    await page.getByRole('button', { name: 'Add runner', exact: true }).click();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Pairing status could not be checked.');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Could not cancel the pairing ticket.');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.element(page.getByText('Waiting for runner to connect…')).not.toBeInTheDocument();
+
+    // Rename cancel + rename error + set-default error + unpair error
+    await page.getByRole('button', { name: 'Rename', exact: true }).click();
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.element(page.getByLabelText('New runner name')).not.toBeInTheDocument();
+
+    await page.getByRole('button', { name: 'Rename', exact: true }).click();
+    await page.getByRole('button', { name: 'Save name', exact: true }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Could not rename runner.');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    await page.getByRole('button', { name: 'Set default', exact: true }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Could not set default runner.');
+
+    await page.getByRole('button', { name: 'Unpair', exact: true }).click();
+    await page.getByRole('button', { name: 'Confirm unpair', exact: true }).click();
+    await expect.element(page.getByRole('alert').first()).toHaveTextContent('Could not unpair runner.');
+    await page.getByRole('button', { name: 'Keep runner', exact: true }).click();
+
+    // Copilot grant: start error (409 title), then start -> hidden skip -> complete, then start -> cancel error -> poll error
+    await page.getByRole('button', { name: 'Approve Copilot', exact: true }).click();
+    await expect.element(page.getByText('Flow active', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Approve Copilot', exact: true }).click();
+    await expect.element(page.getByText('COMP-2222', { exact: true })).toBeVisible();
+    hidden = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    hidden = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect.element(page.getByText('COMP-2222', { exact: true })).not.toBeInTheDocument();
+
+    await page.getByRole('button', { name: 'Approve Copilot', exact: true }).click();
+    await expect.element(page.getByText('COMP-2222', { exact: true })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect.element(page.getByText('Copilot approval could not be completed.', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Approve Copilot', exact: true }).click();
+    await expect.element(page.getByText('COMP-2222', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel approval', exact: true }).click();
+    await expect.element(page.getByText('Could not cancel Copilot approval.', { exact: true })).toBeVisible();
+
+    // Background refresh sees runner became paired and removes stale copilot flow
+    runners = [makeRunner({ id: RUNNER_1, name: 'short-box', isDefault: false, state: 'paired', copilotGrantState: 'active' })];
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect.element(page.getByText('COMP-2222', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it('ignores rejected fetches when unmounted mid-request and shows default unavailable reason', async () => {
+    let started = false;
+    const pending = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', vi.fn(() => {
+      started = true;
+      return pending.promise;
+    }));
+    mountPage();
+    await vi.waitFor(() => expect(started).toBe(true));
+    await unmount(app!);
+    app = undefined;
+    pending.reject(new DOMException('aborted', 'AbortError'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(makePayload({
+      gateway: { state: 'unavailable', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
+    }))));
+    mountPage();
+    await expect.element(page.getByText(/factory-gateway is not running on this host/)).toBeVisible();
+  });
+});
