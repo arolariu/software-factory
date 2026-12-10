@@ -177,6 +177,7 @@ function createHarness(options?: {
         gatewayId,
       });
     }),
+    publishPending: vi.fn(async () => {}),
   };
 
   const rotations: Harness['rotations'] = [];
@@ -799,6 +800,7 @@ describe('createByocModule', () => {
             updatedAt: new Date(runner.updatedAt).toISOString(),
           }));
         },
+        publishPending: async () => {},
       },
     });
 
@@ -1492,6 +1494,260 @@ describe('createByocModule', () => {
       customHarness.vault.close();
       customHarness.db.close();
       rmSync(customHarness.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries failed unpair workers/ artifact publications on the periodic retry timer, catches up on gateway ready, and stops cleanly on stop()/close()', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-retry-'));
+    const artifactDir = join(dir, 'artifacts');
+    mkdirSync(join(artifactDir, 'bin'), { recursive: true });
+    const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
+    writeFileSync(join(artifactDir, 'bin', binName), 'stub');
+
+    const db = openDatabase(join(dir, 'factory.sqlite'));
+    migrate(db);
+    db.exec(`
+      INSERT INTO users (id) VALUES ('u-owner');
+      INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
+      VALUES ('ident-owner', 'u-owner', 'github', 'portal:github.com', '42', 'Owner');
+      INSERT INTO management_owner (singleton, provider, host, subject, registration_id)
+      VALUES (1, 'github', 'github.com', '42', 'reg-binding-1');
+      INSERT INTO repositories (id, provider, canonical_host, provider_scope, provider_repo_id, canonical_url)
+      VALUES ('repo-1', 'github', 'github.com', 'org', '101', 'https://github.com/org/repo');
+      INSERT INTO repo_connections (id, repo_id, user_id, identity_id, connected_at)
+      VALUES ('conn-1', 'repo-1', 'u-owner', 'ident-owner', 1);
+    `);
+    const vault = openCredentialVault(join(dir, 'credentials.sqlite'), keyMaterial);
+    const setup = createSetupStore(db);
+    const children: MockChild[] = [];
+    const logs: string[] = [];
+
+    let failUnpairSnapshot = true;
+    const putCalls: Array<{ path: string; state: string; gatewayId: string | null }> = [];
+    const mockBranches = {
+      listForUser: vi.fn(() => [{ connectionId: 'conn-1', state: 'ready' as const, branchName: 'b' } as never]),
+    };
+    const mockArtifacts = {
+      putArtifact: vi.fn(async (_req: { id: string }, _connId: string, input: { repositoryPath: string; bytes: Buffer }) => {
+        const parsed = JSON.parse(input.bytes.toString('utf8')) as { state: string; gatewayId: string | null };
+        if (parsed.state === 'unpaired' && failUnpairSnapshot) {
+          throw new Error('transient github outage');
+        }
+        putCalls.push({ path: input.repositoryPath, state: parsed.state, gatewayId: parsed.gatewayId });
+        return {} as never;
+      }),
+    };
+
+    const mod = createByocModule({
+      db,
+      vault,
+      setup,
+      artifactDir,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device: {
+        start: vi.fn(async () => ({ deviceCode: 'dc', userCode: 'CODE', expiresAt: Date.now() + 900_000, intervalMs: 5_000 })),
+        poll: vi.fn(async () => ({ kind: 'pending' as const })),
+      },
+      verifyIdentity: async () => ({ subject: '42' }),
+      resolveIdentityId: () => 'ident-owner',
+      branches: mockBranches,
+      artifacts: mockArtifacts,
+      spawn: () => {
+        const c = createMockChild();
+        children.push(c);
+        return c;
+      },
+      artifactRetryIntervalMs: 20,
+      onLog: (_lvl, msg) => logs.push(msg),
+    });
+
+    try {
+      mod.start();
+      const child = children[0]!;
+      child.emitStdout({
+        type: 'ready',
+        boundPort: 49600,
+        addr: { id: 'gw-retry', direct: ['127.0.0.1:49600'], relay: null },
+      });
+
+      // Pair runner -> rev 1 published
+      const pairing = mod.createPairing(owner);
+      const secret = decodePairingTicket(pairing.ticket).secret;
+      child.emitStdout({ type: 'conn_opened', connId: 'c1', remoteKey: 'd'.repeat(64), path: 'direct', authenticated: false });
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c1',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'pair.claim',
+          params: { secret, runnerName: 'Retry Box', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
+      });
+      const runnerId = (sendCommandsFor(child, 'c1')[0]!['result'] as { runnerId: string }).runnerId;
+      await wait(15);
+      expect(putCalls).toEqual([{ path: `workers/${runnerId}/meta-1.json`, state: 'needs_copilot', gatewayId: 'gw-retry' }]);
+
+      // Unpair while GitHub fails transiently -> meta-2.json fails initially
+      mod.unpairRunner(owner, runnerId);
+      await wait(15);
+      expect(putCalls).toHaveLength(1);
+
+      // GitHub recovers -> periodic retry timer publishes the unpaired meta-2.json automatically!
+      failUnpairSnapshot = false;
+      await wait(50);
+      expect(putCalls).toEqual([
+        { path: `workers/${runnerId}/meta-1.json`, state: 'needs_copilot', gatewayId: 'gw-retry' },
+        { path: `workers/${runnerId}/meta-2.json`, state: 'unpaired', gatewayId: 'gw-retry' },
+      ]);
+
+      // stop() clears the periodic timer so no further listForUser calls happen
+      mod.stop();
+      const listCountAfterStop = mockBranches.listForUser.mock.calls.length;
+      await wait(55);
+      expect(mockBranches.listForUser.mock.calls.length).toBe(listCountAfterStop);
+    } finally {
+      await mod.close();
+      vault.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('guards periodic artifact retry against overlapping ticks, missing owner, owner lookup errors, and publisher rejections', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-retry-err-'));
+    const artifactDir = join(dir, 'artifacts');
+    mkdirSync(join(artifactDir, 'bin'), { recursive: true });
+    const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
+    writeFileSync(join(artifactDir, 'bin', binName), 'stub');
+
+    const db = openDatabase(join(dir, 'factory.sqlite'));
+    migrate(db);
+    const vault = openCredentialVault(join(dir, 'credentials.sqlite'), keyMaterial);
+    const setup = createSetupStore(db);
+    const children: MockChild[] = [];
+    const logs: string[] = [];
+
+    let releasePending!: () => void;
+    let pendingGate = new Promise<void>((resolve) => { releasePending = resolve; });
+    let pendingEntered!: () => void;
+    let enteredPromise = new Promise<void>((resolve) => { pendingEntered = resolve; });
+    let shouldReject = false;
+    const publishPending = vi.fn(async () => {
+      if (shouldReject) throw new Error('boom');
+      pendingEntered();
+      await pendingGate;
+    });
+
+    // Exercise default resolveOwnerUserId when unclaimed and when owner identity is missing
+    const defaultOwnerMod = createByocModule({
+      db,
+      vault,
+      setup,
+      artifactDir,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device: {
+        start: vi.fn(async () => ({ deviceCode: 'dc', userCode: 'CODE', expiresAt: Date.now() + 900_000, intervalMs: 5_000 })),
+        poll: vi.fn(async () => ({ kind: 'pending' as const })),
+      },
+      verifyIdentity: async () => ({ subject: '42' }),
+      resolveIdentityId: () => null,
+      workerArtifacts: {
+        publishRunner: vi.fn(async () => {}),
+        publishPending: vi.fn(async () => {}),
+      },
+      spawn: () => {
+        const c = createMockChild();
+        children.push(c);
+        return c;
+      },
+      artifactRetryIntervalMs: 15,
+      onLog: (_lvl, msg) => logs.push(msg),
+    });
+
+    let ownerMode: 'none' | 'throw' | 'ok' = 'none';
+    const mod = createByocModule({
+      db,
+      vault,
+      setup,
+      artifactDir,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device: {
+        start: vi.fn(async () => ({ deviceCode: 'dc', userCode: 'CODE', expiresAt: Date.now() + 900_000, intervalMs: 5_000 })),
+        poll: vi.fn(async () => ({ kind: 'pending' as const })),
+      },
+      verifyIdentity: async () => ({ subject: '42' }),
+      resolveIdentityId: () => 'ident-owner',
+      resolveOwnerUserId: () => {
+        if (ownerMode === 'none') return null;
+        if (ownerMode === 'throw') throw new Error('db closed');
+        return 'u-owner';
+      },
+      workerArtifacts: {
+        publishRunner: vi.fn(async () => {}),
+        publishPending,
+      },
+      spawn: () => {
+        const c = createMockChild();
+        children.push(c);
+        return c;
+      },
+      artifactRetryIntervalMs: 15,
+      onLog: (_lvl, msg) => logs.push(msg),
+    });
+
+    try {
+      // Unclaimed DB -> default resolveOwnerUserId returns null
+      defaultOwnerMod.start();
+      await wait(25);
+      // Claimed owner without matching identity row -> default resolveOwnerUserId returns null
+      db.exec(`
+        INSERT INTO management_owner (singleton, provider, host, subject, registration_id)
+        VALUES (1, 'github', 'github.com', '42', 'reg-binding-1');
+      `);
+      await wait(25);
+      await defaultOwnerMod.close();
+
+      mod.start();
+      // Owner unclaimed -> skipped cleanly
+      await wait(25);
+      expect(publishPending).not.toHaveBeenCalled();
+
+      // Owner lookup throws -> logs sanitized warning
+      ownerMode = 'throw';
+      await wait(25);
+      expect(logs).toContain('Runner artifact retry could not resolve owner');
+
+      // Owner present -> starts single-flight publishPending; overlapping tick is skipped
+      ownerMode = 'ok';
+      await enteredPromise;
+      await wait(35);
+      expect(publishPending).toHaveBeenCalledTimes(1);
+
+      // Reject path logs sanitized warning
+      shouldReject = true;
+      releasePending();
+      await wait(30);
+      expect(logs).toContain('Runner artifact retry worker failed');
+
+      // Hold a fresh in-flight retry across close()
+      shouldReject = false;
+      pendingGate = new Promise<void>((resolve) => { releasePending = resolve; });
+      enteredPromise = new Promise<void>((resolve) => { pendingEntered = resolve; });
+      await enteredPromise;
+      const closing = mod.close();
+      releasePending();
+      await closing;
+    } finally {
+      releasePending();
+      await defaultOwnerMod.close();
+      await mod.close();
+      vault.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

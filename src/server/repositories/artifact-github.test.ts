@@ -3224,4 +3224,203 @@ describe('artifact-github', () => {
     });
     expect(f.effects.get(staleWorker.id)?.state).toBe('uncertain');
   });
+
+  it('reconciles landed uncertain workers/ commits before attachments/ and jobs/ writes without drifting, and never blocks them on conflicting workers/', async () => {
+    // Case A: landed workers/ commit reconciled before an attachments/ write
+    const fAtt = createFixture();
+    await fAtt.service.ensureBranch(alice, 'conn-1');
+    const workerBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 1, runnerId: 'r1' }), 'utf8');
+    let landedWorkerShaA = '';
+    fAtt.hooks.onPatchRef = (b, body) => {
+      landedWorkerShaA = String(body['sha']);
+      fAtt.refs.set(b, landedWorkerShaA);
+      return new Response('timeout', { status: 504 });
+    };
+    await expect(fAtt.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:1',
+      repositoryPath: 'workers/r1/meta-1.json',
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      bytes: workerBytes,
+      commitMessage: 'rev 1',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    fAtt.hooks.onPatchRef = undefined;
+
+    const landedWorkerEffA = fAtt.effects.findByKey('alice', 'conn-1', 'runner:r1', 'put_artifact', 'runner-meta:r1:1')!;
+    expect(landedWorkerEffA.state).toBe('uncertain');
+    expect(fAtt.branches.get('conn-1')?.lastFactoryCommitSha).not.toBe(landedWorkerShaA);
+
+    const attRes = await fAtt.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-after-worker',
+      namespace: 'attachments',
+      requestId: 'att-after-worker-1',
+      repositoryPath: 'attachments/11111111-1111-4111-8111-111111111111.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Upload after landed worker',
+    });
+    expect(attRes.effect.state).toBe('confirmed');
+    expect(fAtt.effects.get(landedWorkerEffA.id)?.state).toBe('confirmed');
+    expect(fAtt.branches.get('conn-1')).toMatchObject({
+      state: 'ready',
+      reasonCode: null,
+      lastFactoryCommitSha: attRes.effect.commitSha,
+    });
+    // Attachment commit parent must be the reconciled worker commit SHA
+    expect(fAtt.commits.get(attRes.effect.commitSha!)?.parents).toEqual([landedWorkerShaA]);
+
+    // Conflicting uncertain workers/ effect does not block attachments/ write
+    const conflictWorker = fAtt.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      operation: 'put_artifact',
+      requestId: 'runner-meta:r1:conflict',
+      repositoryPath: 'workers/r1/meta-1.json',
+      branchName,
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      sizeBytes: workerBytes.length,
+      contentDigest: sha256(workerBytes),
+      host: 'github.com',
+    });
+    fAtt.effects.begin(conflictWorker.id, branchName);
+    fAtt.effects.recordCandidate(conflictWorker.id, fakeSha('bad-worker-blob'), attRes.effect.commitSha!);
+    fAtt.effects.uncertain(conflictWorker.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: fAtt.clock.now,
+    });
+    const attAfterConflict = await fAtt.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-after-worker',
+      namespace: 'attachments',
+      requestId: 'att-after-worker-2',
+      repositoryPath: 'attachments/22222222-2222-4222-8222-222222222222.png',
+      displayName: 'shot2.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Upload despite conflicting worker',
+    });
+    expect(attAfterConflict.effect.state).toBe('confirmed');
+    expect(fAtt.effects.get(conflictWorker.id)?.state).toBe('uncertain');
+
+    // Case B: landed workers/ commit reconciled before a jobs/ write (and unlanded worker does not block jobs/)
+    const fJobs = createFixture();
+    await fJobs.service.ensureBranch(alice, 'conn-1');
+    let landedWorkerShaB = '';
+    fJobs.hooks.onPatchRef = (b, body) => {
+      landedWorkerShaB = String(body['sha']);
+      fJobs.refs.set(b, landedWorkerShaB);
+      return new Response('timeout', { status: 504 });
+    };
+    await expect(fJobs.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:1',
+      repositoryPath: 'workers/r1/meta-1.json',
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      bytes: workerBytes,
+      commitMessage: 'rev 1',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    fJobs.hooks.onPatchRef = undefined;
+
+    const landedWorkerEffB = fJobs.effects.findByKey('alice', 'conn-1', 'runner:r1', 'put_artifact', 'runner-meta:r1:1')!;
+    const jobRes = await fJobs.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'job-after-worker',
+      namespace: 'jobs',
+      requestId: 'job-after-worker-1',
+      repositoryPath: 'jobs/nightly.yaml',
+      displayName: 'nightly.yaml',
+      mimeType: 'application/x-yaml',
+      bytes: Buffer.from('schedule: nightly\n'),
+      commitMessage: 'Add job after landed worker',
+    });
+    expect(jobRes.effect.state).toBe('confirmed');
+    expect(fJobs.effects.get(landedWorkerEffB.id)?.state).toBe('confirmed');
+    expect(fJobs.branches.get('conn-1')).toMatchObject({
+      state: 'ready',
+      reasonCode: null,
+      lastFactoryCommitSha: jobRes.effect.commitSha,
+    });
+    expect(fJobs.commits.get(jobRes.effect.commitSha!)?.parents).toEqual([landedWorkerShaB]);
+  });
+
+  it('enforces immutable existing-path digest check for workers/: rejects different bytes with ATTACHMENT_CONFLICT and confirms identical bytes idempotently', async () => {
+    const f = createFixture();
+    const firstBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 1, runnerId: 'r1', name: 'Original' }), 'utf8');
+    const firstRes = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:1',
+      repositoryPath: 'workers/r1/meta-1.json',
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      bytes: firstBytes,
+      commitMessage: 'chore(byoc): record runner metadata rev 1',
+    });
+    expect(firstRes.effect.state).toBe('confirmed');
+    const headBefore = f.refs.get(branchName)!;
+    const originalBlobSha = firstRes.effect.blobSha!;
+
+    // Different bytes at the same workers/ path (e.g. after restoring an older SQLite backup) -> fails effect & throws ATTACHMENT_CONFLICT without overwriting!
+    const differentBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 1, runnerId: 'r1', name: 'Diverged' }), 'utf8');
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:1-after-restore',
+      repositoryPath: 'workers/r1/meta-1.json',
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      bytes: differentBytes,
+      commitMessage: 'chore(byoc): record runner metadata rev 1',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+
+    const failedEff = f.effects.findByKey('alice', 'conn-1', 'runner:r1', 'put_artifact', 'runner-meta:r1:1-after-restore')!;
+    expect(failedEff.state).toBe('failed');
+    expect(f.refs.get(branchName)).toBe(headBefore);
+    expect(await f.service.readArtifactBlob(alice, 'conn-1', firstRes.effect)).toEqual(firstBytes);
+
+    // Non-file collision (directory at workers/r1/meta-1.json) -> fails effect & throws ATTACHMENT_CONFLICT
+    f.hooks.onGetContent = (p) => (p === 'workers/r1/meta-1.json'
+      ? Response.json({ type: 'dir', sha: fakeSha('dir') })
+      : undefined);
+    await expect(f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:1-dir',
+      repositoryPath: 'workers/r1/meta-1.json',
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      bytes: firstBytes,
+      commitMessage: 'rev 1 dir collision',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    expect(f.effects.findByKey('alice', 'conn-1', 'runner:r1', 'put_artifact', 'runner-meta:r1:1-dir')?.state).toBe('failed');
+    f.hooks.onGetContent = undefined;
+
+    // Identical bytes at the same workers/ path with a fresh requestId -> confirms idempotently with existing blobSha & baseCommitSha (no new commit)
+    const idempotentRes = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:r1',
+      namespace: 'workers',
+      requestId: 'runner-meta:r1:1-same-bytes',
+      repositoryPath: 'workers/r1/meta-1.json',
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      bytes: firstBytes,
+      commitMessage: 'chore(byoc): record runner metadata rev 1',
+    });
+    expect(idempotentRes.effect).toMatchObject({
+      state: 'confirmed',
+      blobSha: originalBlobSha,
+      commitSha: headBefore,
+    });
+    expect(f.refs.get(branchName)).toBe(headBefore);
+  });
 });

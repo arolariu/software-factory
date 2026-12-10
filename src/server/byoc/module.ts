@@ -44,6 +44,7 @@ import { createWorkerArtifactPublisher, type WorkerArtifactPublisher } from './w
 const DEFAULT_CLOSE_DELAY_MS = 50;
 const DEFAULT_PAIRING_SWEEP_INTERVAL_MS = 10_000;
 const DEFAULT_COPILOT_POLL_INTERVAL_MS = 1_000;
+const DEFAULT_ARTIFACT_RETRY_INTERVAL_MS = 30_000;
 const DEFAULT_INSTANCE_NAME = 'Software Factory';
 const HTTPS_RELAY_URL = /^https:\/\/[^\s]+$/;
 
@@ -71,6 +72,7 @@ export interface ByocModuleOptions {
   device: ReturnType<typeof createGitHubDeviceFlow>;
   verifyIdentity: (tokens: Tokens) => Promise<{ subject: string }>;
   resolveIdentityId: (userId: string, host: string, subject: string) => string | null;
+  resolveOwnerUserId?: () => string | null;
   branches?: Pick<ArtifactBranchStore, 'listForUser'>;
   artifacts?: Pick<ArtifactGitHubService, 'putArtifact'>;
   workerArtifacts?: WorkerArtifactPublisher;
@@ -80,6 +82,7 @@ export interface ByocModuleOptions {
   closeDelayMs?: number;
   pairingSweepIntervalMs?: number;
   copilotPollIntervalMs?: number;
+  artifactRetryIntervalMs?: number;
   shutdownTimeoutMs?: number;
   backoffBaseMs?: number;
   onLog?: (level: 'warn' | 'error', message: string) => void;
@@ -143,10 +146,31 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
   const closeDelayMs = options.closeDelayMs ?? DEFAULT_CLOSE_DELAY_MS;
   const pairingSweepIntervalMs = options.pairingSweepIntervalMs ?? DEFAULT_PAIRING_SWEEP_INTERVAL_MS;
   const copilotPollIntervalMs = options.copilotPollIntervalMs ?? DEFAULT_COPILOT_POLL_INTERVAL_MS;
+  const artifactRetryIntervalMs = options.artifactRetryIntervalMs ?? DEFAULT_ARTIFACT_RETRY_INTERVAL_MS;
   const instanceName = options.instanceName ?? DEFAULT_INSTANCE_NAME;
   const onLog = options.onLog;
 
   const store = createByocStore(options.db, options.vault, now);
+  const selectOwnerUserId = options.db.prepare<[string, string, string, string, string], { user_id: string }>(
+    `SELECT user_id FROM identities
+     WHERE provider = ? AND issuer IN (?, ?) AND subject = ?
+     ORDER BY CASE WHEN issuer = ? THEN 0 ELSE 1 END
+     LIMIT 1`,
+  );
+  const resolveOwnerUserId = options.resolveOwnerUserId ?? (() => {
+    const ownerAccount = options.setup.owner();
+    if (!ownerAccount) return null;
+    const portalIssuer = `portal:${ownerAccount.host}`;
+    return (
+      selectOwnerUserId.get(
+        ownerAccount.provider,
+        portalIssuer,
+        ownerAccount.host,
+        ownerAccount.subject,
+        portalIssuer,
+      )?.user_id ?? null
+    );
+  });
   const copilotFlows = createRunnerCopilotFlows({
     store,
     setup: options.setup,
@@ -167,6 +191,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     options.workerArtifacts ??
     (options.branches && options.artifacts
       ? createWorkerArtifactPublisher({
+          store,
           branches: options.branches,
           artifacts: options.artifacts,
           now,
@@ -183,7 +208,9 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
   let lastAllowPairing = false;
   let pairingSweepTimer: ReturnType<typeof setInterval> | null = null;
   let copilotPollTimer: ReturnType<typeof setInterval> | null = null;
+  let artifactRetryTimer: ReturnType<typeof setInterval> | null = null;
   let pollPending: Promise<void> | undefined;
+  let artifactRetryPending: Promise<void> | undefined;
 
   function trackBackground(promise: Promise<void>): void {
     const wrapped = promise
@@ -543,6 +570,9 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
       if (boundPort > 0 && options.pinnedPort == null) {
         store.saveGatewayPort(boundPort);
       }
+      if (started) {
+        triggerPendingArtifacts();
+      }
     },
     onConnOpened: (event) => {
       activeConnections.set(event.connId, {
@@ -576,6 +606,26 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     return copilotFlows.pollNext();
   }
 
+  function triggerPendingArtifacts(): void {
+    if (!workerArtifacts || artifactRetryPending) return;
+    let ownerUserId: string | null;
+    try {
+      ownerUserId = resolveOwnerUserId();
+    } catch {
+      onLog?.('warn', 'Runner artifact retry could not resolve owner');
+      return;
+    }
+    if (!ownerUserId) return;
+    artifactRetryPending = workerArtifacts
+      .publishPending({ id: ownerUserId }, gateway.status().endpointId)
+      .catch(() => {
+        onLog?.('warn', 'Runner artifact retry worker failed');
+      })
+      .finally(() => {
+        artifactRetryPending = undefined;
+      });
+  }
+
   function stop(): void {
     started = false;
     if (pairingSweepTimer !== null) {
@@ -585,6 +635,10 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     if (copilotPollTimer !== null) {
       clearInterval(copilotPollTimer);
       copilotPollTimer = null;
+    }
+    if (artifactRetryTimer !== null) {
+      clearInterval(artifactRetryTimer);
+      artifactRetryTimer = null;
     }
     resetConnections();
   }
@@ -612,6 +666,13 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
           });
       }, copilotPollIntervalMs);
       copilotPollTimer.unref();
+
+      if (workerArtifacts) {
+        artifactRetryTimer = setInterval(() => {
+          triggerPendingArtifacts();
+        }, artifactRetryIntervalMs);
+        artifactRetryTimer.unref();
+      }
     },
 
     stop,
@@ -620,6 +681,9 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
       stop();
       if (pollPending) {
         await pollPending;
+      }
+      if (artifactRetryPending) {
+        await artifactRetryPending;
       }
       await gateway.stop();
       if (backgroundTasks.size > 0) {
