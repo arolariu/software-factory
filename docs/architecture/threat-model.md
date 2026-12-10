@@ -53,6 +53,50 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 | B9 | (7), (8) and (9) | Pushes, model calls, egress | Push guard; a token per push |
 | B10 | Untrusted text and agents | Platform text, agent output, tool results, customizations | Fences; owner-only comments; schema checks |
 
+Artifact branch storage and screenshot preview cross B1 and B6:
+- Each connected repository's artifact branch
+  (`software-factory-artifacts-<owner-alias>`) is an **orphan branch**
+  (`parents: []`, rooted at `manifest.json` with zero source files and no
+  `.github/workflows/`), so artifact commits never trigger repository CI
+  workflows. Because other repository collaborators (or the public on public
+  repositories) can read this branch, secrets, tokens, prompts and raw
+  transcripts MUST NEVER be written to it; `ArtifactStore` accepts only
+  explicit validated non-secret payloads (`manifest.json`, validated image
+  bytes, and in later phases schema-checked `jobs/` YAML and hash-pinned
+  non-secret `workers/` files).
+- GitHub App `contents: write` remains optional on repository connect: a
+  write-only `403` (missing permission or branch ruleset refusal) or `409`
+  (0-commit empty repository) degrades only `artifact_branches` to
+  `unavailable` and never breaks read connections.
+- Writes use Git Data API commits (`POST /git/blobs`, `POST /git/trees`,
+  `POST /git/commits` with `parents: [last_factory_commit_sha]`) paired with
+  an atomic GraphQL `updateRefs` expected-head compare-and-swap
+  (`beforeOid: last_factory_commit_sha`, `afterOid: commitSha`,
+  `force: false`). Any external forward commit, force-push, or rewind to an
+  ancestor fails the expected-head check atomically and transitions the branch
+  to `drifted` (`EXTERNAL_COMMITS_DETECTED`); unexpected pre-existing content
+  marks `FOREIGN_BRANCH_CONTENT`; deletion marks `BRANCH_DELETED`. All factory
+  writes pause while `drifted` until the owner explicitly acknowledges drift,
+  cleans up a foreign branch or re-initializes it. The factory never
+  force-pushes, resets or deletes remote branch history, and treats every
+  remote read (`manifest.json` capped at 64 KiB and schema-checked, plus
+  attachment blobs) as untrusted data.
+- Screenshot preview (`GET /api/connections/:id/attachments/:key/preview`)
+  accepts only an owned confirmed `artifact_effects.id`
+  (`namespace = 'attachments'`) for the current connection, reads the exact
+  recorded blob/commit with the owner grant, verifies git-blob SHA and SHA-256
+  digest, re-validates the image bytes and responds with a fixed image MIME
+  type, `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`; a
+  client cannot choose a provider URL. Issue publication binds neutralized
+  Markdown destinations under `attachments/` to confirmed receipts for that
+  owner, connection and upload batch. Uploads accept only validated PNG, JPEG,
+  GIF or WebP bytes, up to 10 MiB per image and 10 per batch, at deterministic
+  paths (`attachments/<uuid>.<ext>`). Pinned GitHub URLs carry no token;
+  viewing a private image still requires GitHub authorization, and unreferenced
+  uploads are retained rather than automatically deleted. The live
+  private-repository rendering and zero-CI-trigger smoke proof remains required
+  before acceptance.
+
 ## Data flows
 
 [T1](diagrams/t1-trust-boundaries-and-data-flows.md) draws every flow, each edge naming the data or token it carries. Throughout: tokens and secrets travel only as [ADR 0022][a0022]'s custody table allows, never in events, logs or prompts; platform, agent, tool and plugin text travels as untrusted data and reaches agents only fenced; each platform write is one ledger effect ([ADR 0018][a0018]) with neutralized text and a marker; MCP secrets go only from the vault to the factory MCP gateway and the server it calls ([S9][s9]).
@@ -103,6 +147,8 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B6.9 | I | A leaked Azure DevOps token works for about an hour | One token per push; push guard; issuances recorded; Azure DevOps may reject it early | [ADR 0015][a0015] rule 16 | Accepted risk (AR5) |
 | B6.10 | R | The owner can't tell what was written in their name | Ledger rows with markers; request ids; issuance records | [ADR 0018][a0018] | Proposed |
 | B6.11 | S | Device-code phishing: the owner approves a code someone else started | Only codes the portal shows; GitHub and Entra name the App | [ADR 0022][a0022] | Proposed |
+| B6.12 | T, I, D | A screenshot or artifact upload targets another repository, carries malformed bytes, or repeats blindly after an unknown write | Owner connection and CSRF checks; decoded image and batch limits (10 MiB / 10 images); POSIX path and namespace checks (`attachments/<uuid>.<ext>`); `artifact_effects` ledger and evidence-based reconciliation, never a blind retry | [Issue #91 decision](../plans/issue-91/adr.md) | Proposed |
+| B6.13 | T, I, E | External commits or foreign files on the artifact branch steer factory state, artifact commits trigger CI workflows, or secrets leak onto a contributor-readable branch | Orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`); non-secret payload allowlist; 64 KiB schema-checked `manifest.json`; CAS Git Data API writes (`force: false`) that pause on drift (`drifted`) until explicit owner recovery; never force-push or auto-trust external commits | [Issue #91 decision](../plans/issue-91/adr.md); [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md) | Proposed |
 | B7.1 | S | A stranger's runner pairs | A single-use ticket valid 10 minutes; both keys verified | [ADR 0008][a0008] | Proposed |
 | B7.2 | S, E | A stolen runner key asks for tokens | Only for a lease held at its epoch in a live run; unpairing refuses the key and rotates its grant | [ADR 0009][a0009] | Proposed |
 | B7.3 | E | A runner asks for a push token for another branch | The push names branch and head; the broker checks the lease and reserves `push_branch` | [ADR 0015][a0015] rule 15 | Proposed |

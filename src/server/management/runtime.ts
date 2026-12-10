@@ -109,13 +109,14 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     const stop = () => { clearInterval(timer); lifecycle.abort(); configured?.stop(); };
     const syncConnection = configured
       ? (requester: { id: string }, connectionId: string) => {
-          void Promise.resolve().then(() => configured.portal.modules.operations.sync(requester, connectionId)).catch(() => {});
+          void Promise.resolve().then(() => configured.syncConnectionReadOnly(requester, connectionId)).catch(() => {});
         }
       : undefined;
     return {
       origin, setup, authorization, portal: configured?.portal, settings, stores, generateSkill,
       disconnectRepository: configured?.identity.disconnectRepository,
       syncConnection,
+      initializeArtifactBranch: configured?.initializeArtifactBranch,
       start() {
         configured?.start();
         if (authorization) timer = setInterval(() => {

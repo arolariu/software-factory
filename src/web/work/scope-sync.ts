@@ -183,24 +183,25 @@ async function waitForSyncOperation(operationId: string, signal: AbortSignal): P
 }
 
 export async function syncConnections(
-  targets: readonly Connection[], signal: AbortSignal, detailed: true,
+  targets: readonly Connection[], signal: AbortSignal, detailed: true, options?: { trigger?: 'manual' | 'automatic' },
 ): Promise<SyncConnectionsResult>;
 export async function syncConnections(
-  targets: readonly Connection[], signal: AbortSignal, detailed?: false,
+  targets: readonly Connection[], signal: AbortSignal, detailed?: false, options?: { trigger?: 'manual' | 'automatic' },
 ): Promise<string>;
 export async function syncConnections(
-  targets: readonly Connection[], signal: AbortSignal, detailed = false,
+  targets: readonly Connection[], signal: AbortSignal, detailed = false, options?: { trigger?: 'manual' | 'automatic' },
 ): Promise<string | SyncConnectionsResult> {
   const { csrfToken } = await readPortal<ApiDto<'csrf'>>('/api/auth/csrf', signal);
   const operations: { connectionId: string; operationId: string }[] = [];
   const outcomes: SyncConnectionsResult['outcomes'] = [];
+  const payload = JSON.stringify(options?.trigger === 'automatic' ? { trigger: 'automatic' } : {});
   let ok = 0;
   for (const conn of targets) {
     try {
       const res = await readPortal<{ operationId?: string }>(`/api/connections/${encodeURIComponent(conn.id)}/sync`, signal, {
         method: 'POST',
         headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
-        body: '{}',
+        body: payload,
       });
       ok += 1;
       if (res.operationId) {

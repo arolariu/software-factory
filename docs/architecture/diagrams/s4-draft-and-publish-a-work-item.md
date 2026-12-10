@@ -98,6 +98,49 @@ sequenceDiagram
   Drafts-->>Portal: Published, with the link to the work item
 ```
 
+The current GitHub issue composer also supports the proposed
+[issue #91 artifact-branch attachment decision](../../plans/issue-91/adr.md)
+via `ArtifactStore`, independently of the planned draft service above:
+
+```mermaid
+sequenceDiagram
+  actor Owner
+  participant Portal
+  participant Store as Factory ArtifactStore (repositories)
+  participant GitHub
+  Owner->>Portal: Paste, drop or select screenshot
+  Portal->>Store: POST /api/connections/:id/attachments (batchId, requestId)
+  Store->>Store: Decode and validate PNG/JPEG/GIF/WebP + batch limits (10 MiB / 10)
+  Store->>Store: Reserve put_artifact effect (attachments/<uuid>.<ext>) and check artifact_branches ready
+  Store->>GitHub: CAS Git Data API commit (parents [last_factory_commit_sha], PATCH ref force false)
+  alt Remote head moved externally (422)
+    Store->>Store: Mark artifact_branches drifted (EXTERNAL_COMMITS_DETECTED) and pause writes
+    Store-->>Portal: 409 ARTIFACT_BRANCH_DRIFTED (explicit owner recovery required)
+  else Fast-forward succeeded
+    Store->>GitHub: Re-read blob at commitSha and verify git-blob SHA and SHA-256 digest
+    Store->>Store: Confirm artifact_effects row and advance last_factory_commit_sha
+    Store-->>Portal: Commit-pinned GitHub URL (/raw/<commitSha>/attachments/<uuid>.<ext>) and preview receipt
+  end
+  Portal->>Store: GET /api/connections/:id/attachments/:key/preview (authenticated same-origin)
+  Store->>GitHub: Read recorded blob at pinned commitSha
+  Store->>Store: Verify blob SHA, SHA-256 digest and re-validate image bytes
+  Store-->>Portal: Validated image (Cache-Control no-store, X-Content-Type-Options nosniff)
+  Owner->>Portal: Remove references or create issue
+  Portal->>Store: POST /api/connections/:id/issues (Markdown + referenced receipt ids)
+  Store->>Store: Verify ownership, active batch and canonical attachments/ URLs after neutralization
+  Store->>GitHub: Publish neutralized issue body
+```
+
+Uploads are stored on the owner-scoped orphan branch
+`software-factory-artifacts-<owner-alias>` (rooted at `manifest.json`, zero
+`.github/workflows/`) and limited to 10 MiB each and 10 per batch. Unknown
+writes stay `uncertain` until provider evidence confirms them; orphaned uploads
+are retained and history is never force-pushed or rewritten. GitHub must
+authorize private-image viewers, and a live private-rendering and
+zero-CI-trigger smoke proof remains required before acceptance. The planned
+exactly-once draft publication above is separate from the current create-issue
+route.
+
 ## Legend
 
 | Look | Meaning |

@@ -31,7 +31,7 @@ it('redeems only through the selected GHE.com app and verifies the exact reposit
   expect(url.searchParams.get('redirect_uri')).toBe(callback);
   const target = registry.repository('https://tenant.ghe.com/org/repo', 'github').target;
   expect(await createOAuthTransport(fetcher, () => 1_000).redeem({ ...basic, target })).toEqual({
-    subject: '42', label: 'owner', avatarUrl: 'https://avatar.example/a', tokens,
+    subject: '42', label: 'owner', login: 'owner', avatarUrl: 'https://avatar.example/a', tokens,
     repo: { id: '234', scope: '41', name: 'Repo', host: 'tenant.ghe.com', url: 'https://tenant.ghe.com/Org/Repo' },
   });
   expect(fetcher.mock.calls.map(([dest]) => dest)).toEqual([
@@ -202,4 +202,38 @@ it('rejects malformed GitHub repository names, missing installation repo access,
   );
   expect(verified.id).toBe('repo-guid');
   expect(adoFetch.mock.calls[0]?.[0]).toBe('https://dev.azure.com/org//_apis/git/repositories/Repo?api-version=7.1');
+});
+
+it('captures GitHub login separately from display name and supports profile login backfill', async () => {
+  const portalReg = registry.registration('tenant.ghe.com', 'portal');
+  const verifyFetch = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ id: 1, name: 'Alex Olariu', login: 'arolariu' }))
+    .mockResolvedValueOnce(Response.json({ id: 2, name: 'No Login', login: '   ' }));
+  const transport = createOAuthTransport(verifyFetch);
+  const first = await transport.verifyIdentity(portalReg, tokens, null);
+  expect(first.label).toBe('Alex Olariu');
+  expect(first.login).toBe('arolariu');
+  const second = await transport.verifyIdentity(portalReg, tokens, null);
+  expect(second.label).toBe('No Login');
+  expect(second.login).toBeNull();
+
+  const adoReg = registry.registration('azure-devops', 'repository');
+  const profileFetch = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ id: 1, login: '  Arolariu  ' }))
+    .mockResolvedValueOnce(Response.json({ id: 1, name: 'Alex Olariu' }))
+    .mockResolvedValueOnce(Response.json({ id: 'guid', displayName: 'Entra User' }))
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(new Response('', { status: 404 }))
+    .mockResolvedValueOnce(new Response('', { status: 429, headers: { 'retry-after': '12' } }))
+    .mockResolvedValueOnce(new Response('', { status: 401 }))
+    .mockRejectedValueOnce(new Error('network down'));
+  const profileTransport = createOAuthTransport(profileFetch);
+  expect(await profileTransport.fetchProfileLogin(portalReg, 'ghu_token')).toEqual({ login: 'Arolariu' });
+  expect(await profileTransport.fetchProfileLogin(portalReg, 'ghu_token')).toEqual({ login: null });
+  expect(await profileTransport.fetchProfileLogin(adoReg, 'entra-token')).toEqual({ login: null });
+  await expect(profileTransport.fetchProfileLogin(portalReg, 'ghu_token')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(profileTransport.fetchProfileLogin(portalReg, 'ghu_token')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(profileTransport.fetchProfileLogin(portalReg, 'ghu_token')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+  await expect(profileTransport.fetchProfileLogin(portalReg, 'ghu_token')).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  await expect(profileTransport.fetchProfileLogin(portalReg, 'ghu_token')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });

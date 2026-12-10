@@ -96,6 +96,11 @@ case "$target" in
   *) fail "Unsupported desktop target $target" ;;
 esac
 koffi_package="@koromix/koffi-$node_platform-$node_arch"
+sharp_package="@img/sharp-$node_platform-$node_arch"
+sharp_libvips_package=
+if [[ $node_platform != win32 ]]; then
+  sharp_libvips_package="@img/sharp-libvips-$node_platform-$node_arch"
+fi
 
 host=$(uname -s)
 arch=$(uname -m)
@@ -260,6 +265,14 @@ for directory in "$stage/node_modules/$koffi_package"/*; do
   [[ $(basename -- "$directory") == "$koffi_abi" ]] ||
     rm -rf -- "$directory"
 done
+for directory in "$stage/node_modules/@img"/sharp-*; do
+  [[ -d $directory ]] || continue
+  base=$(basename -- "$directory")
+  if [[ $base != "${sharp_package#@img/}" ]] &&
+    [[ -z $sharp_libvips_package || $base != "${sharp_libvips_package#@img/}" ]]; then
+    rm -rf -- "$directory"
+  fi
+done
 
 rustc_binary=$(rustup which --toolchain "$rust_toolchain" rustc)
 cargo_binary=$(rustup which --toolchain "$rust_toolchain" cargo)
@@ -283,8 +296,21 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
   fail "The staged product is missing $copilot_package"
 [[ -f $stage/node_modules/$koffi_package/$koffi_abi/koffi.node ]] ||
   fail "The staged product is missing $koffi_package"
+[[ -d $stage/node_modules/$sharp_package ]] ||
+  fail "The staged product is missing $sharp_package"
+[[ -z $sharp_libvips_package || -d $stage/node_modules/$sharp_libvips_package ]] ||
+  fail "The staged product is missing $sharp_libvips_package"
 [[ -f $stage/$node_executable ]] ||
   fail 'The staged native runtime is incomplete'
+(
+  cd "$stage"
+  "$stage/$node_executable" --input-type=module -e '
+    import sharp from "sharp";
+    await sharp({
+      create: { width: 1, height: 1, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } },
+    }).png().toBuffer();
+  '
+) || fail 'The staged sharp native runtime failed its smoke check'
 
 tauri_args=(
   --config src-tauri/app/tauri.conf.json

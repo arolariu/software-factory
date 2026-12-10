@@ -5,6 +5,7 @@ import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { costBuckets } from '../../shared/analytics.js';
+import { ATTACHMENT_MAX_BYTES } from '../../shared/attachments.js';
 import { buildApp } from '../build-app.js';
 import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
 import { openDatabase } from '../persistence/open.js';
@@ -832,6 +833,115 @@ it('serves sparse revision-checked issue updates with auth, CSRF, and exact wire
   });
 });
 
+it('guards attachment owner commands and validates their wire contracts', async () => {
+  const f = fixtures();
+  const input = { requestId: 'request', batchId: 'batch', displayName: 'screen.png',
+    mimeType: 'image/png', contentBase64: 'aGVsbG8=' };
+  const result = { id: 'attachment', url: `https://github.com/org/repo/raw/${'a'.repeat(40)}/attachments/image.png`,
+    previewUrl: '/api/connections/c/attachments/attachment/preview',
+    mimeType: 'image/png' as const, sizeBytes: 5, displayName: 'screen.png' };
+  const uploadAttachment = vi.fn(() => result);
+  const recheckAttachment = vi.fn(() => result);
+  const cancelAttachment = vi.fn(() => undefined);
+  const abandonAttachmentBatch = vi.fn(() => undefined);
+  const app = await server({
+    ...f,
+    repositories: { ...f.repositories, uploadAttachment, recheckAttachment, cancelAttachment, abandonAttachmentBatch },
+  });
+  const url = '/api/connections/c/attachments';
+  expect((await app.inject({ method: 'POST', url, payload: input })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'POST', url, headers: { cookie }, payload: input })).statusCode).toBe(403);
+  // Pre-parse onRequest rejects unauthenticated / cross-origin callers before buffering or parsing invalid/oversized JSON.
+  const unauthInvalidJson = await app.inject({
+    method: 'POST', url, headers: { 'content-type': 'application/json' }, payload: '{not-valid-json',
+  });
+  expect(unauthInvalidJson.statusCode).toBe(401);
+  expect(unauthInvalidJson.headers['cache-control']).toBe('no-store');
+  const badCsrfOversized = await app.inject({
+    method: 'POST', url,
+    headers: { cookie, 'content-type': 'application/json' },
+    payload: 'x'.repeat(Math.ceil(ATTACHMENT_MAX_BYTES / 3) * 4 + 16384),
+  });
+  expect(badCsrfOversized.statusCode).toBe(403);
+  expect(badCsrfOversized.headers['cache-control']).toBe('no-store');
+  expect((await app.inject({ method: 'POST', url, headers, payload: { ...input, contentBase64: '%' } })).statusCode).toBe(400);
+  expect(uploadAttachment).not.toHaveBeenCalled();
+  const uploaded = await app.inject({ method: 'POST', url, headers, payload: input });
+  expect(uploaded.statusCode).toBe(201);
+  expect(uploaded.json()).toEqual(result);
+  expect(uploaded.headers['cache-control']).toBe('no-store');
+  expect(uploadAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', input);
+  const maxInput = { ...input, contentBase64: Buffer.alloc(ATTACHMENT_MAX_BYTES).toString('base64') };
+  expect((await app.inject({ method: 'POST', url, headers, payload: maxInput })).statusCode).toBe(201);
+  expect((await app.inject({ method: 'POST', url, headers,
+    payload: { ...input, contentBase64: `${maxInput.contentBase64}AAAA` } })).statusCode).toBe(400);
+  expect((await app.inject({ method: 'POST', url: `${url}/attachment/recheck`, headers })).json()).toEqual(result);
+  expect(recheckAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'attachment');
+  expect((await app.inject({ method: 'POST', url: `${url}/attachment/cancel`, headers: { cookie } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: `${url}/attachment/cancel`, headers })).statusCode).toBe(204);
+  expect(cancelAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'attachment');
+  expect((await app.inject({ method: 'POST', url: `${url}/batches/batch-1/abandon`, headers: { cookie } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: `${url}/batches/batch-1/abandon`, headers })).statusCode).toBe(204);
+  expect(abandonAttachmentBatch).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'batch-1');
+});
+
+it('serves authenticated receipt previews with fixed image type and restrictive headers', async () => {
+  const f = fixtures();
+  const bytes = Buffer.from([1, 2, 3]);
+  const previewAttachment = vi.fn(() => ({ bytes, mimeType: 'image/png' as const }));
+  const app = await server({ ...f, repositories: { ...f.repositories, previewAttachment } });
+  const url = '/api/connections/c/attachments/receipt/preview';
+  const anonymous = await app.inject({ method: 'GET', url });
+  expect(anonymous.statusCode).toBe(401);
+  expect(anonymous.headers['cache-control']).toBe('no-store');
+  expect(anonymous.headers['x-content-type-options']).toBe('nosniff');
+  expect(previewAttachment).not.toHaveBeenCalled();
+  expect((await app.inject({ method: 'GET', url: `${url}?url=https://evil.example`, headers: { cookie } })).statusCode).toBe(400);
+  for (const extra of [
+    { origin: 'https://evil.example' },
+    { origin: 'null' },
+    { 'sec-fetch-site': 'cross-site' },
+    { 'sec-fetch-site': 'same-site' },
+    { origin, 'sec-fetch-site': 'cross-site' },
+  ]) {
+    const denied = await app.inject({ method: 'GET', url, headers: { cookie, ...extra } });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.headers['cache-control']).toBe('no-store');
+    expect(denied.headers['x-content-type-options']).toBe('nosniff');
+  }
+  expect(previewAttachment).not.toHaveBeenCalled();
+  const response = await app.inject({ method: 'GET', url, headers: { cookie } });
+  expect(response.statusCode).toBe(200);
+  expect(response.rawPayload).toEqual(bytes);
+  expect(response.headers).toMatchObject({
+    'content-type': 'image/png', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+  });
+  expect(previewAttachment).toHaveBeenCalledExactlyOnceWith(requester, 'c', 'receipt');
+  expect((await app.inject({ method: 'GET', url, headers: { cookie, origin, 'sec-fetch-site': 'same-origin' } })).statusCode).toBe(200);
+  expect((await app.inject({ method: 'GET', url, headers: { cookie, 'sec-fetch-site': 'none' } })).statusCode).toBe(200);
+  expect((await app.inject({ method: 'HEAD', url, headers: { cookie } })).statusCode).toBe(404);
+});
+
+it('does not expose malformed previews or inaccessible receipts', async () => {
+  const f = fixtures();
+  const previewAttachment = vi.fn((_: unknown, _connection: string, id: string) => {
+    if (id === 'bad-type') return { bytes: Buffer.from('text'), mimeType: 'text/html' as 'image/png' };
+    if (id === 'empty') return { bytes: Buffer.alloc(0), mimeType: 'image/png' as const };
+    throw new ApiFailure('NOT_FOUND');
+  });
+  const app = await server({ ...f, repositories: { ...f.repositories, previewAttachment } });
+  const url = '/api/connections/c/attachments/other/preview';
+  const missing = await app.inject({ method: 'GET', url, headers: { cookie } });
+  expect(missing.statusCode).toBe(404);
+  expect(missing.headers['cache-control']).toBe('no-store');
+  expect(missing.headers['x-content-type-options']).toBe('nosniff');
+  for (const id of ['bad-type', 'empty']) {
+    const invalid = await app.inject({ method: 'GET', url: `/api/connections/c/attachments/${id}/preview`, headers: { cookie } });
+    expect(invalid.statusCode).toBe(500);
+    expect(invalid.headers['x-content-type-options']).toBe('nosniff');
+  }
+});
+
 it('serves draft enhancements with stable classified failures, without creating issues', async () => {
   const f = fixtures();
   const result = { title: 'Complete title', body: '## Summary\nDetails', labels: ['bug'] };
@@ -1219,4 +1329,111 @@ it('returns CAPABILITY_UNAVAILABLE when optional repository or insights ports ar
   } finally {
     await localApp.close();
   }
+});
+
+it('serves artifact branch read/initialize/recheck/acknowledge-drift routes and triggers eager post-connect initialization', async () => {
+  const f = fixtures();
+  const branchStatus: ApiDto<'artifactBranchStatus'> = {
+    connectionId: 'c',
+    branchName: 'software-factory-artifacts-alice',
+    ownerAlias: 'alice',
+    state: 'ready',
+    reasonCode: null,
+    rootCommitSha: 'a'.repeat(40),
+    lastFactoryCommitSha: 'b'.repeat(40),
+    observedHeadSha: 'b'.repeat(40),
+    lastVerifiedAt: '2026-12-09T00:00:00.000Z',
+  };
+  const getArtifactBranch = vi.fn<() => ApiDto<'artifactBranchStatus'> | null>(() => branchStatus);
+  const ensureArtifactBranch = vi.fn(() => branchStatus);
+  const recheckArtifactBranch = vi.fn(() => branchStatus);
+  const acknowledgeArtifactBranchDrift = vi.fn(() => branchStatus);
+  const initializeArtifactBranch = vi.fn();
+  const app = await server({
+    ...f,
+    repositories: {
+      ...f.repositories,
+      getArtifactBranch,
+      ensureArtifactBranch,
+      recheckArtifactBranch,
+      acknowledgeArtifactBranchDrift,
+      initializeArtifactBranch,
+    },
+  });
+
+  // GET /api/connections/:id/artifacts/branch requires session, returns no-store, supports status and null.
+  expect((await app.inject({ method: 'GET', url: '/api/connections/c/artifacts/branch' })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'HEAD', url: '/api/connections/c/artifacts/branch', headers: { cookie } })).statusCode).toBe(404);
+  const readStatus = await app.inject({ method: 'GET', url: '/api/connections/c/artifacts/branch', headers: { cookie } });
+  expect(readStatus.statusCode).toBe(200);
+  expect(readStatus.headers['cache-control']).toBe('no-store');
+  expect(readStatus.json()).toEqual(branchStatus);
+  expect(getArtifactBranch).toHaveBeenCalledExactlyOnceWith(requester, 'c');
+
+  getArtifactBranch.mockReturnValueOnce(null);
+  const readNull = await app.inject({ method: 'GET', url: '/api/connections/c/artifacts/branch', headers: { cookie } });
+  expect(readNull.statusCode).toBe(200);
+  expect(readNull.headers['cache-control']).toBe('no-store');
+  expect(readNull.json()).toBeNull();
+
+  // POST endpoints enforce session + CSRF + Origin and return ArtifactBranchStatus.
+  for (const [suffix, fn] of [
+    ['initialize', ensureArtifactBranch],
+    ['recheck', recheckArtifactBranch],
+    ['acknowledge-drift', acknowledgeArtifactBranchDrift],
+  ] as const) {
+    const url = `/api/connections/c/artifacts/branch/${suffix}`;
+    expect((await app.inject({ method: 'POST', url })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url, headers: { cookie } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url, headers: { ...headers, origin: 'https://evil.example' } })).statusCode).toBe(403);
+    expect(fn).not.toHaveBeenCalled();
+
+    const ok = await app.inject({ method: 'POST', url, headers });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers['cache-control']).toBe('no-store');
+    expect(ok.json()).toEqual(branchStatus);
+    expect(fn).toHaveBeenCalledExactlyOnceWith(requester, 'c');
+  }
+
+  // OAuth callback triggers async initializeArtifactBranch when connectionId is returned.
+  f.identity.completeAuthorization.mockReturnValueOnce({ redirectTo: '/issues', connectionId: 'conn-42' } as { redirectTo: string; sessionId?: string });
+  const cb = await app.inject({ url: '/auth/github/callback?state=s&code=c', headers: { cookie } });
+  expect(cb.statusCode).toBe(303);
+  expect(cb.headers.location).toBe('/issues');
+  expect(initializeArtifactBranch).toHaveBeenCalledExactlyOnceWith(requester, 'conn-42');
+
+  // OAuth callback without connectionId does not trigger initializeArtifactBranch.
+  f.identity.completeAuthorization.mockReturnValueOnce({ redirectTo: '/settings/copilot' });
+  expect((await app.inject({ url: '/auth/github/callback?state=s&code=c', headers: { cookie } })).statusCode).toBe(303);
+  expect(initializeArtifactBranch).toHaveBeenCalledTimes(1);
+
+  // Without optional artifact ports, all 4 endpoints return 409 CAPABILITY_UNAVAILABLE.
+  await app.close();
+  const bare = await server(fixtures());
+  expect((await bare.inject({ method: 'GET', url: '/api/connections/c/artifacts/branch', headers: { cookie } })).json())
+    .toMatchObject({ status: 409, code: 'CAPABILITY_UNAVAILABLE' });
+  for (const suffix of ['initialize', 'recheck', 'acknowledge-drift']) {
+    expect((await bare.inject({ method: 'POST', url: `/api/connections/c/artifacts/branch/${suffix}`, headers })).json())
+      .toMatchObject({ status: 409, code: 'CAPABILITY_UNAVAILABLE' });
+  }
+});
+
+it('keeps automatic sync recovery read-only without provisioning artifact branches', async () => {
+  const f = fixtures();
+  const app = await server(f);
+  const autoRes = await app.inject({
+    method: 'POST', url: '/api/connections/c/sync', headers, payload: { trigger: 'automatic' },
+  });
+  expect(autoRes.statusCode).toBe(202);
+  expect(f.operations.sync).toHaveBeenLastCalledWith(requester, 'c', { provisionArtifactBranch: false });
+
+  const manualRes = await app.inject({
+    method: 'POST', url: '/api/connections/c/sync', headers, payload: {},
+  });
+  expect(manualRes.statusCode).toBe(202);
+  expect(f.operations.sync).toHaveBeenLastCalledWith(requester, 'c');
+
+  expect((await app.inject({
+    method: 'POST', url: '/api/connections/c/sync', headers, payload: { trigger: 'bogus' },
+  })).statusCode).toBe(400);
 });

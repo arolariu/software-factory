@@ -2,8 +2,8 @@
   import { splitMarkdownSegments } from '../markdown.js';
   import MermaidDiagram from './MermaidDiagram.svelte';
 
-  const { markdown }: { markdown: string } = $props();
-  const segments = $derived(splitMarkdownSegments(markdown));
+  const { markdown, images }: { markdown: string; images?: ReadonlyMap<string, string> } = $props();
+  const segments = $derived(splitMarkdownSegments(markdown, images));
 </script>
 
 <div class="markdown-preview">

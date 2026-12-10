@@ -275,6 +275,16 @@ _Avoid_: Integration; adapter (reserved for runtimes)
 The one interface both connectors implement: sync and reads, writes that each carry a reserved effect (work items, links, comments, branches, pull requests), pull-request status, and git credentials per purpose. Runtimes, drafts and the run engine reach a platform only through it.
 _Avoid_: Provider interface, platform adapter
 
+**Artifact branch**:
+The owner-scoped orphan Git branch (`software-factory-artifacts-<owner-alias>`, `parents: []`, zero source code or workflow files from the default branch) that the factory creates, publishes and maintains on a connected repository for durable, non-secret repository artifacts: a root `manifest.json`, work-item `attachments/`, and reserved `jobs/` and `workers/` namespaces. Bound to the connection in `artifact_branches` so later handle renames never strand artifacts; it never holds secrets, tokens, prompts or transcripts.
+_Avoid_: Attachment branch, metadata branch
+
+**Artifact store**:
+The platform-neutral repository-storage port (`ArtifactStore`, owned by `repositories`, moving under `connectors` per ADR 0015) that provisions, inspects and writes to a connection's artifact branch using serialized compare-and-swap Git Data API commits and the `artifact_effects` ledger.
+
+**Branch drift**:
+A divergence detected between a connection's recorded `last_factory_commit_sha` and the remote artifact branch: unexpected external commits (`EXTERNAL_COMMITS_DETECTED`), a missing, malformed or mismatched `manifest.json` (`FOREIGN_BRANCH_CONTENT`), or a deleted branch (`BRANCH_DELETED`). Factory writes pause while `drifted` until the owner explicitly acknowledges drift, cleans up a foreign branch, or re-initializes it; the factory never force-pushes or rewrites branch history.
+
 **Reconciliation marker**:
 Hidden text the factory adds to a write on a platform, naming the effect and its run or draft, so that after a crash the factory finds the write instead of repeating it.
 _Avoid_: Fingerprint, tag
