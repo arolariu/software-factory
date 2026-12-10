@@ -120,9 +120,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       const access = identity.readGrant(connectionId, requester);
       if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
       if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
-      if (connection.provider !== 'github') return { connection, token: '' };
+      if (connection.provider !== 'github') return { connection, token: '', subject: connection.subject };
       const { accessToken } = await identity.readTokens(connection.grantId, requester);
-      return { connection, token: accessToken };
+      return { connection, token: accessToken, subject: connection.subject };
     },
   });
   const artifactAttachments = createArtifactAttachmentService({

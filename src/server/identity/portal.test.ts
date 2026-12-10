@@ -1050,14 +1050,28 @@ it('uploads, previews and publishes a receipt through the private repository bou
         return Response.json({ sha: commit }, { status: 201 });
       }
       if (request.pathname === '/graphql' && method === 'POST') {
-        const body = JSON.parse(String(init?.body)) as { variables: { refName: string; beforeOid: string; afterOid: string } };
-        expect(body.variables).toMatchObject({
-          refName: 'refs/heads/software-factory-artifacts-alice',
-          beforeOid: baseCommit,
-          afterOid: commit,
+        const body = JSON.parse(String(init?.body)) as {
+          query?: string;
+          variables?: {
+            input?: {
+              branch?: { repositoryNameWithOwner?: string; branchName?: string };
+              expectedHeadOid?: string;
+              fileChanges?: { additions?: Array<{ path: string; contents: string }> };
+            };
+          };
+        };
+        expect(String(body.query)).toContain('createCommitOnBranch');
+        const input = body.variables?.input;
+        expect(input?.branch).toEqual({
+          repositoryNameWithOwner: 'me/disposable',
+          branchName: 'software-factory-artifacts-alice',
         });
+        expect(input?.expectedHeadOid).toBe(baseCommit);
+        const addition = input?.fileChanges?.additions?.[0];
+        expect(addition?.contents).toBe(image.toString('base64'));
+        uploadedPath = addition?.path;
         headSha = commit;
-        return Response.json({ data: { updateRefs: { clientMutationId: null } } });
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: commit } } } });
       }
       if (request.pathname.endsWith('/git/refs/heads/software-factory-artifacts-alice') && method === 'PATCH') {
         const body = JSON.parse(String(init?.body)) as { sha: string; force: boolean };
