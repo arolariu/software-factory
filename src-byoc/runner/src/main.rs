@@ -124,24 +124,13 @@ async fn run_config(action: ConfigAction) -> ExitCode {
                 return ExitCode::from(2);
             }
 
-            let current = match Settings::load(&data_dir) {
-                Ok(settings) => settings,
-                Err(err) => {
-                    eprintln!("error: {err}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let next = match current.apply_patch(patch) {
+            let next = match Settings::update(&data_dir, patch) {
                 Ok(next) => next,
                 Err(err) => {
                     eprintln!("error: {err}");
                     return ExitCode::FAILURE;
                 }
             };
-            if let Err(err) = next.save(&data_dir) {
-                eprintln!("error: {err}");
-                return ExitCode::FAILURE;
-            }
 
             let reloaded = ControlClient::notify_reload(&data_dir).await;
             if json {

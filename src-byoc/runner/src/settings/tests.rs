@@ -230,3 +230,84 @@ fn reset_removes_settings_file_and_succeeds_when_missing() {
     // Calling reset again when already absent succeeds cleanly.
     Settings::reset(data.path()).unwrap();
 }
+
+#[test]
+fn concurrent_updates_to_distinct_fields_do_not_lose_edits() {
+    use std::sync::{Arc, Barrier};
+
+    let data = tempfile::tempdir().unwrap();
+    let dir = Arc::new(data.path().to_path_buf());
+    let barrier = Arc::new(Barrier::new(4));
+
+    let d1 = Arc::clone(&dir);
+    let b1 = Arc::clone(&barrier);
+    let t1 = std::thread::spawn(move || {
+        b1.wait();
+        Settings::update(
+            &d1,
+            SettingsPatch {
+                capacity: Some(Some(6)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+
+    let d2 = Arc::clone(&dir);
+    let b2 = Arc::clone(&barrier);
+    let t2 = std::thread::spawn(move || {
+        b2.wait();
+        Settings::update(
+            &d2,
+            SettingsPatch {
+                cpus_per_session: Some(Some(3.5)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+
+    let d3 = Arc::clone(&dir);
+    let b3 = Arc::clone(&barrier);
+    let t3 = std::thread::spawn(move || {
+        b3.wait();
+        Settings::update(
+            &d3,
+            SettingsPatch {
+                memory_gib_per_session: Some(Some(8)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+
+    let d4 = Arc::clone(&dir);
+    let b4 = Arc::clone(&barrier);
+    let t4 = std::thread::spawn(move || {
+        b4.wait();
+        Settings::update(
+            &d4,
+            SettingsPatch {
+                mount_paths: Some(Some(MountPathStyle::Native)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+
+    t1.join().unwrap();
+    t2.join().unwrap();
+    t3.join().unwrap();
+    t4.join().unwrap();
+
+    let final_settings = Settings::load(data.path()).unwrap();
+    assert_eq!(
+        final_settings,
+        Settings {
+            capacity: Some(6),
+            cpus_per_session: Some(3.5),
+            memory_gib_per_session: Some(8),
+            mount_paths: Some(MountPathStyle::Native),
+        }
+    );
+}

@@ -19,6 +19,23 @@ pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_impl(path, bytes, true)
 }
 
+/// Acquires an exclusive advisory OS lock on `path`, creating parent directories and the lock
+/// file if needed. The lock is released when the returned `File` is dropped.
+pub fn acquire_lock(path: &Path) -> io::Result<fs::File> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        create_parent_dir(parent, true)?;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 fn write_impl(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let file_name = path
         .file_name()

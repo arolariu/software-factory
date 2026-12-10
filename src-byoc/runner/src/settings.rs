@@ -14,6 +14,7 @@ use thiserror::Error;
 use crate::{atomic, engine::MountPathStyle};
 
 const FILE_NAME: &str = "settings.json";
+const LOCK_FILE: &str = "settings.lock";
 const DEFAULT_CPUS_PER_SESSION: f64 = 2.0;
 const DEFAULT_MEMORY_GIB_PER_SESSION: u32 = 3;
 
@@ -127,8 +128,24 @@ impl Settings {
         Ok(next)
     }
 
+    /// Atomically loads, patches, validates, and saves `settings.json` while holding a
+    /// per-data-directory interprocess lock (`settings.lock`) so concurrent CLI and UI edits do
+    /// not lose updates.
+    pub fn update(data: &Path, patch: SettingsPatch) -> Result<Settings, SettingsError> {
+        let _lock = Self::lock(data)?;
+        let current = Self::load(data)?;
+        let next = current.apply_patch(patch)?;
+        next.save_unlocked(data)?;
+        Ok(next)
+    }
+
     /// Validates and atomically writes `settings.json` in the data directory.
     pub fn save(&self, data: &Path) -> Result<(), SettingsError> {
+        let _lock = Self::lock(data)?;
+        self.save_unlocked(data)
+    }
+
+    fn save_unlocked(&self, data: &Path) -> Result<(), SettingsError> {
         let path = Self::path(data);
         self.validate()
             .map_err(|(field, problem)| SettingsError::Invalid {
@@ -146,15 +163,24 @@ impl Settings {
         atomic::write_atomic(&path, &bytes).map_err(|source| SettingsError::Write { path, source })
     }
 
-    /// Removes `settings.json` from the data directory so future loads use defaults. Succeeds
-    /// when the file is already absent.
+    /// Removes `settings.json` from the data directory while holding `settings.lock` so future
+    /// loads use defaults. Succeeds when the file is already absent.
     pub fn reset(data: &Path) -> Result<(), SettingsError> {
+        let _lock = Self::lock(data)?;
         let path = Self::path(data);
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(source) => Err(SettingsError::Write { path, source }),
         }
+    }
+
+    fn lock(data: &Path) -> Result<fs::File, SettingsError> {
+        let lock_path = data.join(LOCK_FILE);
+        atomic::acquire_lock(&lock_path).map_err(|source| SettingsError::Write {
+            path: lock_path,
+            source,
+        })
     }
 
     /// CPUs for each session: 2 by default.

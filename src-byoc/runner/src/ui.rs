@@ -675,34 +675,23 @@ async fn handle_api_settings_put(
         }
     };
 
-    let current = match Settings::load(&state.data_dir) {
-        Ok(settings) => settings,
-        Err(SettingsError::Invalid { field, problem, .. }) => {
+    let data_dir = state.data_dir.clone();
+    let updated = tokio::task::spawn_blocking(move || Settings::update(&data_dir, patch)).await;
+    let next = match updated {
+        Ok(Ok(next)) => next,
+        Ok(Err(SettingsError::Invalid { field, problem, .. })) => {
             return settings_validation_error(field, &problem);
         }
-        Err(err) => {
+        Ok(Err(err)) => {
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
         }
-    };
-
-    let next = match current.apply_patch(patch) {
-        Ok(next) => next,
-        Err(SettingsError::Invalid { field, problem, .. }) => {
-            return settings_validation_error(field, &problem);
-        }
-        Err(err) => {
-            return json_error(StatusCode::BAD_REQUEST, &err.to_string());
+        Err(_) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "settings update task failed",
+            );
         }
     };
-
-    if let Err(err) = next.save(&state.data_dir) {
-        return match err {
-            SettingsError::Invalid { field, problem, .. } => {
-                settings_validation_error(field, &problem)
-            }
-            other => json_error(StatusCode::INTERNAL_SERVER_ERROR, &other.to_string()),
-        };
-    }
 
     let reloaded = ControlClient::notify_reload(&state.data_dir).await;
     json_ok(&serde_json::json!({
@@ -719,8 +708,18 @@ async fn handle_api_settings_reset(
         return json_error(status, msg);
     }
 
-    if let Err(err) = Settings::reset(&state.data_dir) {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+    let data_dir = state.data_dir.clone();
+    match tokio::task::spawn_blocking(move || Settings::reset(&data_dir)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+        }
+        Err(_) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "settings reset task failed",
+            );
+        }
     }
 
     let reloaded = ControlClient::notify_reload(&state.data_dir).await;
