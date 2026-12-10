@@ -4,6 +4,8 @@
 pub mod atomic;
 pub mod canonical;
 pub mod capacity;
+pub mod control;
+pub mod daemon;
 pub mod doctor;
 pub mod engine;
 pub mod factory_tools;

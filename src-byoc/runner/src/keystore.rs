@@ -14,6 +14,7 @@ use std::{
     fmt, fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize};
@@ -93,12 +94,13 @@ pub trait OsKeyringAdapter: Send + Sync {
 }
 
 /// Stores and retrieves the runner's 32-byte Ed25519 secret key according to platform policy.
+#[derive(Clone)]
 pub struct KeyStore {
     data_dir: PathBuf,
     account: String,
     use_os_keyring: bool,
     allow_file_fallback: bool,
-    adapter: Box<dyn OsKeyringAdapter>,
+    adapter: Arc<dyn OsKeyringAdapter>,
 }
 
 impl fmt::Debug for KeyStore {
@@ -145,7 +147,7 @@ impl KeyStore {
             account: account_name_for_dir(data_dir),
             use_os_keyring,
             allow_file_fallback,
-            adapter,
+            adapter: Arc::from(adapter),
         }
     }
 
