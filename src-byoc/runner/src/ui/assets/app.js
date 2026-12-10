@@ -691,8 +691,11 @@ async function onServiceAction(action) {
   }
 }
 
-function parseOptionalInt(raw, field) {
-  const trimmed = raw.trim();
+function parseOptionalInt(inputEl, field) {
+  if (inputEl.validity && inputEl.validity.badInput) {
+    return { ok: false, field, message: "must be a whole number" };
+  }
+  const trimmed = inputEl.value.trim();
   if (!trimmed) {
     return { ok: true, value: null };
   }
@@ -703,8 +706,11 @@ function parseOptionalInt(raw, field) {
   return { ok: true, value: num };
 }
 
-function parseOptionalFloat(raw, field) {
-  const trimmed = raw.trim();
+function parseOptionalFloat(inputEl, field) {
+  if (inputEl.validity && inputEl.validity.badInput) {
+    return { ok: false, field, message: "must be a valid number" };
+  }
+  const trimmed = inputEl.value.trim();
   if (!trimmed) {
     return { ok: true, value: null };
   }
@@ -724,9 +730,9 @@ async function onSettingsSave(event) {
   els.settingsFeedback.textContent = "";
   els.settingsFeedback.className = "feedback-line";
 
-  const cap = parseOptionalInt(els.inputCapacity.value, "capacity");
-  const cpus = parseOptionalFloat(els.inputCpus.value, "cpusPerSession");
-  const mem = parseOptionalInt(els.inputMemory.value, "memoryGibPerSession");
+  const cap = parseOptionalInt(els.inputCapacity, "capacity");
+  const cpus = parseOptionalFloat(els.inputCpus, "cpusPerSession");
+  const mem = parseOptionalInt(els.inputMemory, "memoryGibPerSession");
   const mount = els.inputMountPaths.value || null;
 
   let clientInvalid = false;
