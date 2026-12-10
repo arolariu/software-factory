@@ -202,6 +202,7 @@ it('distinguishes unmeasured metrics from rounded estimates', async () => {
     model: 'estimated',
     averageCreditsPerRun: 1 / 3,
     premiumRequests: null,
+    unmeasuredSessions: 0,
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({
     ...summary,
@@ -211,6 +212,7 @@ it('distinguishes unmeasured metrics from rounded estimates', async () => {
   })));
   render();
 
+  await page.getByRole('button', { name: 'Table' }).click();
   const button = page.getByRole('button', { name: 'Drill into model estimated' });
   await expect.element(button).toBeVisible();
   const row = button.element().closest('tr')!;
