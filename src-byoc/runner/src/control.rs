@@ -31,7 +31,7 @@ use thiserror::Error;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Mutex, RwLock, watch},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::timeout,
 };
 use zeroize::Zeroizing;
@@ -50,7 +50,8 @@ const CLIENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CLIENT_UNPAIR_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const SERVER_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
-const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const SERVER_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_CONTROL_FILE_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
 
@@ -405,9 +406,12 @@ impl ControlServer {
 
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
+            let mut connections = JoinSet::new();
             loop {
                 let stream = tokio::select! {
+                    biased;
                     _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                    Some(_) = connections.join_next(), if !connections.is_empty() => continue,
                     accepted = listener.accept() => match accepted {
                         Ok((stream, _peer)) => stream,
                         Err(_) => continue,
@@ -415,7 +419,7 @@ impl ControlServer {
                 };
 
                 let conn_state = Arc::clone(&state);
-                tokio::spawn(async move {
+                connections.spawn(async move {
                     let service = service_fn(move |req: Request<Incoming>| {
                         let req_state = Arc::clone(&conn_state);
                         async move { Ok::<_, Infallible>(handle_request(req, req_state).await) }
@@ -428,6 +432,19 @@ impl ControlServer {
                         .await;
                 });
             }
+
+            // Stop accepting new connections and drain in-flight HTTP handlers and detached
+            // unpair mutations while the caller (daemon) still holds `runner.lock`.
+            drop(listener);
+            let _ = timeout(SERVER_DRAIN_TIMEOUT, async {
+                while connections.join_next().await.is_some() {}
+            })
+            .await;
+            connections.abort_all();
+            while connections.join_next().await.is_some() {}
+
+            // Wait for any detached `unpair_task` that survived a client disconnect.
+            let _ = timeout(SERVER_DRAIN_TIMEOUT, state.unpair_lock.lock()).await;
         });
 
         Ok(Self {
@@ -523,10 +540,11 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ControlState>) -> Res
 }
 
 async fn handle_unpair(state: Arc<ControlState>) -> Response<Full<Bytes>> {
-    // Run the unpair inside a dedicated task so an HTTP client disconnect or timeout cannot
-    // cancel local credential cleanup mid-flight.
+    // Acquire the unpair lock before spawning so `ControlServer::shutdown()` reliably observes
+    // any in-flight unpair even if the HTTP client disconnects mid-flight.
+    let guard = state.unpair_lock.clone().lock_owned().await;
     let unpair_task = tokio::spawn(async move {
-        let _guard = state.unpair_lock.lock().await;
+        let _guard = guard;
         let result = unpair_runner(&state.data_dir, &state.key_store).await;
         trigger_reload(&state.reload_tx);
         result

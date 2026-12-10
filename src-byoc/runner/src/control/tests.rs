@@ -543,6 +543,71 @@ async fn notify_unpair_returns_daemon_error_on_post_delivery_timeout_instead_of_
 }
 
 #[tokio::test]
+async fn server_shutdown_drains_in_flight_unpair_before_returning() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+
+    // Seed a pairing against a closed loopback gateway so `unpair_runner` takes a moment to
+    // notice the unreachable peer while we trigger `server.shutdown()`.
+    let gw = LinkEndpoint::bind_on(
+        generate_secret(),
+        RelayChoice::None,
+        true,
+        Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+    )
+    .await
+    .unwrap();
+    let offline_addr = gw.addr().await.unwrap();
+    gw.close().await;
+
+    let secret = Zeroizing::new(generate_secret());
+    key_store.store(&secret).unwrap();
+    PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: "runner-drain-unpair".to_owned(),
+        instance_name: "Test Factory".to_owned(),
+        runner_name: "workstation".to_owned(),
+        gateway: offline_addr,
+        paired_at: "2026-12-10T12:00:00Z".to_owned(),
+        state: PairingState::Paired,
+    }
+    .save(dir.path())
+    .unwrap();
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (reload_tx, _reload_rx) = watch::channel(0u64);
+    let server = ControlServer::start(
+        dir.path().to_path_buf(),
+        key_store.clone(),
+        status,
+        reload_tx,
+    )
+    .await
+    .unwrap();
+    server.control_file().save(dir.path()).unwrap();
+
+    let unpair_dir = dir.path().to_path_buf();
+    let unpair_call = tokio::spawn(async move { ControlClient::notify_unpair(&unpair_dir).await });
+    // Let the client deliver POST /control/unpair before initiating server shutdown.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    server.shutdown().await;
+
+    // By the time `ControlServer::shutdown()` returns (before `daemon.rs` drops `runner.lock`),
+    // local credential cleanup must already be complete.
+    assert_eq!(PairingRecord::load(dir.path()).unwrap(), None);
+    assert!(key_store.load().unwrap().is_none());
+    let outcome = unpair_call.await.unwrap();
+    assert_eq!(
+        outcome,
+        ControlUnpairOutcome::Handled(UnpairOutcome {
+            notified_factory: false,
+            was_paired: true,
+        })
+    );
+}
+
+#[tokio::test]
 async fn hung_control_server_times_out_within_client_bound() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
