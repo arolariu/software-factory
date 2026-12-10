@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { stringify } from 'yaml';
 import {
   classifyJobPath,
   containsForbiddenSecret,
@@ -386,5 +387,29 @@ describe('jobs-schema', () => {
     expect(() =>
       serializeJobRunYaml(makeRunDoc({ summary: `Token ${fakeGhu}` })),
     ).toThrow(/secret/i);
+
+    // Regression: YAML line wrapping at column 120 must not bypass secret detection.
+    const wrappedPlainPemDoc = makeJobDoc({
+      description: `${'x'.repeat(92)} ${fakePemHeader} trailing`,
+    });
+    expect(containsForbiddenSecret(stringify(wrappedPlainPemDoc, { lineWidth: 120 }))).toBe(false);
+    expect(() => serializeJobYaml(wrappedPlainPemDoc)).toThrow(/secret/i);
+
+    const wrappedQuotedTokenDoc = makeJobDoc({
+      description: `\t${'y'.repeat(94)}=${fakeGhp}`,
+    });
+    expect(containsForbiddenSecret(stringify(wrappedQuotedTokenDoc, { lineWidth: 120 }))).toBe(false);
+    expect(() => serializeJobYaml(wrappedQuotedTokenDoc)).toThrow(/secret/i);
+
+    // Nested arrays/objects (e.g. run drafts) are also inspected before YAML serialization.
+    const nestedDraftSecretDoc = makeRunDoc({
+      drafts: [
+        {
+          ...makeRunDoc().drafts[0]!,
+          body: `\t${'y'.repeat(94)}=${fakeGhp}`,
+        },
+      ],
+    });
+    expect(() => serializeJobRunYaml(nestedDraftSecretDoc)).toThrow(/secret/i);
   });
 });

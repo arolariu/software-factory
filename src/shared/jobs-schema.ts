@@ -292,7 +292,23 @@ function assertValidJobRunDoc(raw: unknown): JobRunYamlDocument {
   return raw;
 }
 
+function containsForbiddenSecretInValue(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return containsForbiddenSecret(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some(containsForbiddenSecretInValue);
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.values(value).some(containsForbiddenSecretInValue);
+  }
+  return false;
+}
+
 function serializeStrictYaml(doc: unknown, maxBytes: number): Buffer {
+  if (containsForbiddenSecretInValue(doc)) {
+    throw new Error('Refusing to serialize job YAML containing a forbidden secret pattern.');
+  }
   const text = stringify(doc, { lineWidth: 120 });
   if (containsForbiddenSecret(text)) {
     throw new Error('Refusing to serialize job YAML containing a forbidden secret pattern.');

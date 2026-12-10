@@ -202,7 +202,7 @@ export function nextScheduledRuns(expr: string, timezone: string, fromDate = new
       }
       cursorMs += MINUTE_MS;
     } else if (!parsed.hours.has(parts.hour)) {
-      const stepMinutes = 30 - (parts.minute % 30);
+      const stepMinutes = 15 - (parts.minute % 15);
       cursorMs += stepMinutes * MINUTE_MS;
     } else {
       cursorMs += MINUTE_MS;

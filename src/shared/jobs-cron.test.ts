@@ -104,6 +104,23 @@ describe('jobs-cron', () => {
         Date.parse('2026-03-08T08:00:00Z'),
       ),
     ).toEqual([Date.parse('2026-03-08T07:30:00Z')]);
+
+    // Sub-hour DST spring-forward: 2026-09-27 in Pacific/Chatham jumps 02:45 -> 03:45 (at 2026-09-26T14:00:00Z).
+    // Starting right before 02:30 local (13:44Z -> cursor 13:45Z = 02:30) must not overshoot 03:50 local.
+    expect(
+      nextScheduledRuns('50 3 * * *', 'Pacific/Chatham', new Date('2026-09-26T13:44:00Z'), 2),
+    ).toEqual(['Sun Sep 27 03:50 Chatham', 'Mon Sep 28 03:50 Chatham']);
+    expect(
+      nextScheduledRuns('50 3 * * *', 'Pacific/Chatham', new Date('2026-09-26T13:15:00Z'), 1),
+    ).toEqual(['Sun Sep 27 03:50 Chatham']);
+    expect(
+      dueSlotsInWindow(
+        '50 3 * * *',
+        'Pacific/Chatham',
+        Date.parse('2026-09-26T13:45:00Z'),
+        Date.parse('2026-09-26T14:15:00Z'),
+      ),
+    ).toEqual([Date.parse('2026-09-26T14:05:00Z')]);
   });
 
   it('deduplicates repeated fall-back wall times across both wide and narrow windows', () => {
