@@ -403,7 +403,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
   );
   const beginBatchPublishStmt = db.prepare<[number, string, string, string]>(
     `UPDATE attachment_batches SET state = 'publishing', updated_at = ?
-      WHERE user_id = ? AND connection_id = ? AND batch_id = ? AND state IN ('active', 'publishing')`,
+      WHERE user_id = ? AND connection_id = ? AND batch_id = ? AND state = 'active'`,
   );
   const revertBatchPublishStmt = db.prepare<[number, string, string, string]>(
     `UPDATE attachment_batches SET state = 'active', updated_at = ?
@@ -628,7 +628,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
     },
     isAttachmentBatchPublishable(userId, connectionId, batchId) {
       const row = getBatchStmt.get(userId, connectionId, batchId);
-      return row !== undefined && (row.state === 'active' || row.state === 'publishing');
+      return row !== undefined && row.state === 'active';
     },
     beginAttachmentBatchPublish(userId, connectionId, batchId) {
       return beginBatchPublishStmt.run(now(), userId, connectionId, batchId).changes > 0;

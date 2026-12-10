@@ -1143,13 +1143,14 @@ it('uploads, previews and publishes a receipt through the private repository bou
   }
 }, 15_000);
 
-it('revalidates connection generation and authorization at issue write dispatch and preserves uncertain batch recovery', async () => {
+it('revalidates connection generation and authorization at issue write dispatch and reconciles uncertain/concurrent batch publications', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   try {
     const { server, headers, connection, data, transport } = world;
     let issuePosts = 0;
     let failFirstIssueWith502 = false;
     let bumpGenerationDuringRepoRead = false;
+    let remoteIssues: Array<Record<string, unknown>> = [];
     transport.mockImplementation(async (href, init) => {
       const url = new URL(String(href));
       const method = init?.method ?? 'GET';
@@ -1160,40 +1161,83 @@ it('revalidates connection generation and authorization at issue write dispatch 
         }
         return Response.json({ id: 91 });
       }
+      if (url.pathname === '/repos/me/disposable/issues' && method === 'GET') {
+        return Response.json(remoteIssues);
+      }
       if (url.pathname === '/repos/me/disposable/issues' && method === 'POST') {
         issuePosts += 1;
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { title?: string; body?: string };
         if (failFirstIssueWith502) {
           failFirstIssueWith502 = false;
           return new Response('bad gateway', { status: 502 });
         }
-        return Response.json({
-          number: 101, title: 'Recovered', html_url: 'https://github.com/me/disposable/issues/101',
+        const created = {
+          number: 100 + issuePosts, title: parsed.title ?? 'Recovered', body: parsed.body ?? '',
+          html_url: `https://github.com/me/disposable/issues/${100 + issuePosts}`,
           created_at: '2026-12-03T22:00:00.000Z',
-        }, { status: 201 });
+        };
+        remoteIssues = [created, ...remoteIssues];
+        return Response.json(created, { status: 201 });
       }
       return new Response('', { status: 404 });
     });
 
-    // PR #109 Thread 10: uncertain publication failure (502) keeps batch in 'publishing' so retry recovers cleanly.
     const row = data.prepare('SELECT user_id FROM repo_connections WHERE id = ?').get(connection.id) as { user_id: string };
+
+    // Case 1: uncertain 502 where issue did NOT land -> GET /issues proves absence -> retry posts cleanly.
     data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
-      VALUES (?, ?, 'batch-recover', 'active', NULL, 1, 1)`).run(row.user_id, connection.id);
+      VALUES (?, ?, 'batch-absent', 'active', NULL, 1, 1)`).run(row.user_id, connection.id);
     failFirstIssueWith502 = true;
-    const uncertain = await server.inject({
+    const uncertainAbsent = await server.inject({
       method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
-      payload: { title: 'Recovered', attachmentBatchId: 'batch-recover', attachmentReceiptIds: [] },
+      payload: { title: 'Absent recovery', attachmentBatchId: 'batch-absent', attachmentReceiptIds: [] },
     });
-    expect(uncertain.statusCode).toBe(502);
-    expect(data.prepare("SELECT state FROM attachment_batches WHERE batch_id = 'batch-recover'").get())
+    expect(uncertainAbsent.statusCode).toBe(502);
+    expect(data.prepare("SELECT state FROM attachment_batches WHERE batch_id = 'batch-absent'").get())
       .toEqual({ state: 'publishing' });
 
-    const recovered = await server.inject({
+    const recoveredAbsent = await server.inject({
       method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
-      payload: { title: 'Recovered', attachmentBatchId: 'batch-recover', attachmentReceiptIds: [] },
+      payload: { title: 'Absent recovery', attachmentBatchId: 'batch-absent', attachmentReceiptIds: [] },
     });
-    expect(recovered.statusCode).toBe(201);
-    expect(data.prepare("SELECT state, issue_url FROM attachment_batches WHERE batch_id = 'batch-recover'").get())
-      .toEqual({ state: 'published', issue_url: 'https://github.com/me/disposable/issues/101' });
+    expect(recoveredAbsent.statusCode).toBe(201);
+    expect(data.prepare("SELECT state FROM attachment_batches WHERE batch_id = 'batch-absent'").get())
+      .toEqual({ state: 'published' });
+
+    // Case 2: uncertain 502 where issue DID land on GitHub -> retry reconciles and returns existing issue with NO duplicate POST.
+    data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+      VALUES (?, ?, 'batch-landed', 'publishing', NULL, 1, 1)`).run(row.user_id, connection.id);
+    remoteIssues = [{
+      number: 555, title: 'Already landed', body: '', html_url: 'https://github.com/me/disposable/issues/555',
+      created_at: '2026-12-03T22:00:00.000Z',
+    }];
+    const postsBeforeReconcile = issuePosts;
+    const reconciled = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+      payload: { title: 'Already landed', attachmentBatchId: 'batch-landed', attachmentReceiptIds: [] },
+    });
+    expect(reconciled.statusCode).toBe(201);
+    expect(reconciled.json().issue.key).toBe('555');
+    expect(issuePosts).toBe(postsBeforeReconcile);
+    expect(data.prepare("SELECT state, issue_url FROM attachment_batches WHERE batch_id = 'batch-landed'").get())
+      .toEqual({ state: 'published', issue_url: 'https://github.com/me/disposable/issues/555' });
+
+    // Case 3: two concurrent POST /issues on the same batch serialize so only one posts and the second fails with 400.
+    data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+      VALUES (?, ?, 'batch-race', 'active', NULL, 1, 1)`).run(row.user_id, connection.id);
+    const postsBeforeRace = issuePosts;
+    const [r1, r2] = await Promise.all([
+      server.inject({
+        method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+        payload: { title: 'Single flight', attachmentBatchId: 'batch-race', attachmentReceiptIds: [] },
+      }),
+      server.inject({
+        method: 'POST', url: `/api/connections/${connection.id}/issues`, headers,
+        payload: { title: 'Single flight', attachmentBatchId: 'batch-race', attachmentReceiptIds: [] },
+      }),
+    ]);
+    expect([r1.statusCode, r2.statusCode].sort()).toEqual([201, 400]);
+    expect(issuePosts).toBe(postsBeforeRace + 1);
 
     // PR #109 Thread 3: generation bump during GET /repos/... aborts before POST /issues hits the wire.
     const postsBeforeStale = issuePosts;
