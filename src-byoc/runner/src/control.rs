@@ -48,6 +48,7 @@ pub const CONTROL_FILE: &str = "control.json";
 const TOKEN_BYTES: usize = 32;
 const CLIENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const CLIENT_UNPAIR_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const SERVER_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CONTROL_FILE_BYTES: usize = 16 * 1024;
@@ -172,7 +173,13 @@ impl ControlClient {
     /// Reads the live [`LinkSnapshot`] from a running daemon, or returns `None` when no daemon is
     /// running or `control.json` is missing, invalid, or stale.
     pub async fn query_status(data_dir: &Path) -> Option<LinkSnapshot> {
-        let (status, body) = send_request(data_dir, Method::GET, "/control/status").await?;
+        let (status, body) = send_request(
+            data_dir,
+            Method::GET,
+            "/control/status",
+            CLIENT_REQUEST_TIMEOUT,
+        )
+        .await?;
         if status != StatusCode::OK {
             return None;
         }
@@ -184,17 +191,33 @@ impl ControlClient {
     /// Returns `true` only when a live daemon authenticated and accepted the request.
     pub async fn notify_reload(data_dir: &Path) -> bool {
         matches!(
-            send_request(data_dir, Method::POST, "/control/reload").await,
+            send_request(
+                data_dir,
+                Method::POST,
+                "/control/reload",
+                CLIENT_REQUEST_TIMEOUT,
+            )
+            .await,
             Some((status, _)) if status.is_success()
         )
     }
 
     /// Signals a running daemon to execute a clean unpair and reload back to idle `unpaired`.
     ///
+    /// Uses a longer request timeout than status/reload so the daemon's best-effort gateway unpair
+    /// notification (`UNPAIR_TIMEOUT` + `ENDPOINT_CLOSE_TIMEOUT`) can finish when the gateway is
+    /// offline, while keeping the 1 s connect timeout so stale `control.json` files fail fast.
+    ///
     /// Returns `true` only when a live daemon authenticated and completed the request.
     pub async fn notify_unpair(data_dir: &Path) -> bool {
         matches!(
-            send_request(data_dir, Method::POST, "/control/unpair").await,
+            send_request(
+                data_dir,
+                Method::POST,
+                "/control/unpair",
+                CLIENT_UNPAIR_REQUEST_TIMEOUT,
+            )
+            .await,
             Some((status, _)) if status.is_success()
         )
     }
@@ -204,6 +227,7 @@ async fn send_request(
     data_dir: &Path,
     method: Method,
     path: &'static str,
+    request_timeout: Duration,
 ) -> Option<(StatusCode, Bytes)> {
     let control = ControlFile::load(data_dir).ok()??;
     let addr: SocketAddr = control.addr.parse().ok()?;
@@ -214,7 +238,7 @@ async fn send_request(
     let token = Zeroizing::new(control.token);
     let host = addr.to_string();
 
-    timeout(CLIENT_REQUEST_TIMEOUT, async move {
+    timeout(request_timeout, async move {
         let stream = timeout(CLIENT_CONNECT_TIMEOUT, TcpStream::connect(addr))
             .await
             .ok()?

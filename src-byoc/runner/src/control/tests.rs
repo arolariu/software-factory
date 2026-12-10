@@ -243,6 +243,15 @@ async fn stale_control_json_returns_none_without_hanging() {
         "stale control.json notify_reload took {elapsed:?}, expected < 2s"
     );
 
+    let started = Instant::now();
+    let unpaired = ControlClient::notify_unpair(dir.path()).await;
+    let elapsed = started.elapsed();
+    assert!(!unpaired);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "stale control.json notify_unpair took {elapsed:?}, expected < 2s"
+    );
+
     // Non-loopback address in control.json is rejected immediately without dialing.
     let foreign = ControlFile {
         pid: 1,
@@ -365,6 +374,71 @@ async fn unpair_endpoint_notifies_gateway_wipes_local_state_and_triggers_reload(
     assert_eq!(*reload_rx.borrow(), 2);
 
     server.shutdown().await;
+}
+
+#[tokio::test]
+async fn notify_unpair_succeeds_against_unreachable_gateway_and_fails_fast_on_stale_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+
+    // Bind a loopback gateway endpoint, capture its address, and close it so the gateway is
+    // offline/unreachable when `unpair_runner` attempts its 5 s best-effort notification.
+    let gateway_endpoint = LinkEndpoint::bind_on(
+        generate_secret(),
+        RelayChoice::None,
+        true,
+        Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+    )
+    .await
+    .unwrap();
+    let offline_addr = gateway_endpoint.addr().await.unwrap();
+    gateway_endpoint.close().await;
+
+    let runner_secret = Zeroizing::new(generate_secret());
+    key_store.store(&runner_secret).unwrap();
+    let record = PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: "runner-offline-unpair".to_owned(),
+        instance_name: "Test Factory".to_owned(),
+        runner_name: "workstation".to_owned(),
+        gateway: offline_addr,
+        paired_at: "2026-12-10T12:00:00Z".to_owned(),
+        state: PairingState::Paired,
+    };
+    record.save(dir.path()).unwrap();
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (reload_tx, reload_rx) = watch::channel(0u64);
+    let server = ControlServer::start(
+        dir.path().to_path_buf(),
+        key_store.clone(),
+        status,
+        reload_tx,
+    )
+    .await
+    .unwrap();
+    server.control_file().save(dir.path()).unwrap();
+
+    assert!(
+        ControlClient::notify_unpair(dir.path()).await,
+        "notify_unpair must wait long enough for offline gateway unpair to finish"
+    );
+    assert_eq!(PairingRecord::load(dir.path()).unwrap(), None);
+    assert!(key_store.load().unwrap().is_none());
+    assert_eq!(*reload_rx.borrow(), 1);
+
+    // After the server shuts down, `control.json` points to a stale closed loopback port and
+    // `notify_unpair` must still fail fast via the 1 s connect timeout.
+    server.shutdown().await;
+
+    let started = Instant::now();
+    let unpaired = ControlClient::notify_unpair(dir.path()).await;
+    let elapsed = started.elapsed();
+    assert!(!unpaired);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "stale control.json notify_unpair took {elapsed:?}, expected < 2s"
+    );
 }
 
 #[tokio::test]
