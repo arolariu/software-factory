@@ -1,59 +1,39 @@
-export type JobRuntime = 'byoc' | 'factory_managed' | 'github_managed';
-export type ReasoningEffort = 'low' | 'medium' | 'high';
-export type OutputPolicy = 'report_only' | 'draft_issues' | 'draft_pr';
-export type JobStatus = 'active' | 'paused';
-export type ExecutionOutcome = 'succeeded' | 'needs_decision' | 'running' | 'failed';
+import type {
+  ArtifactBranchDriftFileDto,
+  ArtifactBranchDriftResponse,
+  JobDto,
+  JobExecutionDto,
+  JobInstructionVersionDto,
+  JobRepositoryStatusDto,
+} from '../../shared/api/job-schemas.js';
+import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
+import type { JobContractDocument, JobRunDraft } from '../../shared/jobs-schema.js';
+import type { CreateJobInput } from './jobs-client.js';
+
+export {
+  describeCron,
+  nextScheduledRuns,
+  parseCron,
+  validateTimezone,
+  type ParsedCron,
+} from '../../shared/jobs-cron.js';
+
+export type JobRuntime = JobContractDocument['runtime'];
+export type ReasoningEffort = JobContractDocument['reasoningEffort'];
+export type OutputPolicy = JobContractDocument['outputPolicy'];
+export type JobStatus = JobDto['status'];
+export type ExecutionOutcome = JobExecutionDto['outcome'];
 export type AttentionFamily = 'decision' | 'working' | 'ready' | 'waiting' | 'failed';
 
-export interface StagedDraft {
-  id: string;
-  kind: 'issue' | 'pr';
-  title: string;
-  summary: string;
-  repository: string;
-  status: 'pending' | 'published' | 'discarded';
-}
-
-export interface JobExecution {
-  number: number;
-  startedAt: string;
-  durationSec: number;
-  credits: number | null;
-  version: number;
-  outcome: ExecutionOutcome;
-  summary: string;
-  errorDetail?: string;
-  drafts?: StagedDraft[];
-}
-
-export interface InstructionVersion {
-  version: number;
-  savedAt: string;
-  note: string;
-  body: string;
-}
-
-export interface JobContract {
-  cron: string;
-  timezone: string;
-  targetRepo: string;
-  targetBranch: string;
-  model: string;
-  reasoningEffort: ReasoningEffort;
-  runtime: JobRuntime;
-  skills: string[];
-  mcpServers: string[];
-  outputPolicy: OutputPolicy;
-}
-
-export interface ScheduledJob extends JobContract {
-  id: string;
-  name: string;
-  description: string;
-  status: JobStatus;
-  versions: InstructionVersion[];
-  executions: JobExecution[];
-}
+export type StagedDraft = JobRunDraft;
+export type JobExecution = JobExecutionDto;
+export type InstructionVersion = JobInstructionVersionDto;
+export type JobContract = JobContractDocument;
+export type ScheduledJob = JobDto;
+export type JobRepositoryStatus = JobRepositoryStatusDto;
+export type ArtifactBranchDrift = ArtifactBranchDriftResponse;
+export type ArtifactBranchDriftFile = ArtifactBranchDriftFileDto;
+export type { ArtifactBranchStatus };
 
 export interface JobTemplate {
   id: string;
@@ -90,8 +70,6 @@ export const availableTimezones: readonly string[] = [
   'America/Los_Angeles',
 ];
 
-export const FACTORY_WIDE_REPO = 'Factory-wide (all repositories)';
-
 export const runtimeLabels: Record<JobRuntime, string> = {
   byoc: 'BYOC Runner',
   factory_managed: 'Factory-managed',
@@ -113,7 +91,7 @@ export const starterTemplates: readonly JobTemplate[] = [
     cron: '30 7 * * 1-5',
     timezone: 'UTC',
     reasoningEffort: 'medium',
-    runtime: 'byoc',
+    runtime: 'factory_managed',
     outputPolicy: 'draft_issues',
     instructions: `# Nightly CI Failure Triage
 
@@ -149,7 +127,7 @@ export const starterTemplates: readonly JobTemplate[] = [
     id: 'tpl-pr-digest',
     name: 'Daily PR & Review Digest',
     slug: 'daily-pr-digest',
-    description: 'Summarize open pull requests waiting on review, held CI checks, and 7-day credit burn across connected repositories.',
+    description: 'Summarize open pull requests waiting on review, held CI checks, and recent repository activity on the target branch.',
     cron: '0 8 * * *',
     timezone: 'UTC',
     reasoningEffort: 'low',
@@ -157,9 +135,9 @@ export const starterTemplates: readonly JobTemplate[] = [
     outputPolicy: 'report_only',
     instructions: `# Daily PR & Review Digest
 
-1. List open pull requests across connected repositories sorted by age and review wait time.
+1. List open pull requests in the target repository sorted by age and review wait time.
 2. Flag PRs with failing checks, merge conflicts, or unanswered review questions.
-3. Include a concise summary of recent credit usage and stalled work.
+3. Include a concise summary of recent commits and stalled work on the target branch.
 4. Produce a report only — take no write actions on any platform.`,
   },
   {
@@ -196,135 +174,102 @@ export const starterTemplates: readonly JobTemplate[] = [
   },
 ];
 
-export const JOBS_STORAGE_KEY = 'factory.jobs.v1';
-
-export function loadJobsState(): ScheduledJob[] {
-  try {
-    const raw = localStorage.getItem(JOBS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (Array.isArray(parsed)) return parsed as ScheduledJob[];
-  } catch {
-    // Return empty state when storage is unavailable or corrupted.
-  }
-  return [];
+export function slugifyJobName(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
 }
 
-export function saveJobsState(jobs: readonly ScheduledJob[]): void {
-  try {
-    localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(jobs));
-  } catch {
-    // Ignore storage quota or private-mode restrictions.
+export function nextAvailableJobSlug(baseSlug: string, existingNames: readonly string[]): string {
+  const taken = new Set(existingNames.map((n) => n.toLowerCase()));
+  let slug = baseSlug;
+  let suffix = 2;
+  while (taken.has(slug.toLowerCase())) {
+    slug = `${baseSlug}-${suffix}`;
+    suffix += 1;
   }
+  return slug;
 }
 
-function parseField(part: string, min: number, max: number): Set<number> | null {
-  const out = new Set<number>();
-  for (const segment of part.split(',')) {
-    const trimmed = segment.trim();
-    if (!trimmed) return null;
-    const [rangePart, stepPart] = trimmed.split('/');
-    const step = stepPart === undefined ? 1 : Number.parseInt(stepPart, 10);
-    if (!Number.isInteger(step) || step <= 0) return null;
-    let start = min;
-    let end = max;
-    if (rangePart !== '*') {
-      if (rangePart!.includes('-')) {
-        const [a, b] = rangePart!.split('-').map((v) => Number.parseInt(v, 10));
-        if (a === undefined || b === undefined || !Number.isInteger(a) || !Number.isInteger(b) || a < min || b > max || a > b) return null;
-        start = a;
-        end = b;
-      } else {
-        const val = Number.parseInt(rangePart!, 10);
-        if (!Number.isInteger(val) || val < min || val > max) return null;
-        start = val;
-        end = stepPart === undefined ? val : max;
-      }
-    }
-    for (let value = start; value <= end; value += step) out.add(value);
-  }
-  return out.size > 0 ? out : null;
+export function buildTemplateCreateInput(
+  template: JobTemplate,
+  existingNames: readonly string[],
+  defaultModel = '',
+  targetBranch = 'main',
+): CreateJobInput {
+  return {
+    name: nextAvailableJobSlug(template.slug, existingNames),
+    description: template.description,
+    contract: {
+      cron: template.cron,
+      timezone: template.timezone,
+      targetBranch,
+      model: defaultModel,
+      reasoningEffort: template.reasoningEffort,
+      runtime: template.runtime,
+      skills: [],
+      mcpServers: [],
+      outputPolicy: template.outputPolicy,
+    },
+    instructions: template.instructions,
+    versionNote: `Created from ${template.name} template`,
+  };
 }
 
-export interface ParsedCron {
-  minutes: Set<number>;
-  hours: Set<number>;
-  doms: Set<number>;
-  months: Set<number>;
-  dows: Set<number>;
+export function isRepoReadyForJobs(repo: JobRepositoryStatus): boolean {
+  return repo.provider === 'github' && repo.artifactBranch?.state === 'ready';
 }
 
-export function parseCron(expr: string): ParsedCron | null {
-  const parts = expr.trim().split(/\s+/);
-  if (parts.length !== 5) return null;
-  const minutes = parseField(parts[0]!, 0, 59);
-  const hours = parseField(parts[1]!, 0, 23);
-  const doms = parseField(parts[2]!, 1, 31);
-  const months = parseField(parts[3]!, 1, 12);
-  const dows = parseField(parts[4]!, 0, 6);
-  if (!minutes || !hours || !doms || !months || !dows) return null;
-  return { minutes, hours, doms, months, dows };
+export function canInitializeRepoBranch(repo: JobRepositoryStatus): boolean {
+  if (repo.provider !== 'github') return false;
+  const branch = repo.artifactBranch;
+  return !branch
+    || branch.state === 'pending'
+    || (branch.state === 'drifted' && branch.reasonCode === 'BRANCH_DELETED');
 }
 
-const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
-
-export function describeCron(expr: string): { valid: boolean; text: string } {
-  const parsed = parseCron(expr);
-  if (!parsed) return { valid: false, text: 'Enter 5 cron fields: min hour day month weekday' };
-  const parts = expr.trim().split(/\s+/);
-  const [min, hour, dom, month, dow] = parts as [string, string, string, string, string];
-  const hhmm = /^\d+$/.test(hour) && /^\d+$/.test(min)
-    ? `${hour.padStart(2, '0')}:${min.padStart(2, '0')}`
-    : null;
-  if (hhmm && dom === '*' && month === '*') {
-    if (dow === '*') return { valid: true, text: `Daily at ${hhmm}` };
-    if (dow === '1-5') return { valid: true, text: `Weekdays at ${hhmm}` };
-    if (/^[0-6]$/.test(dow)) return { valid: true, text: `Every ${dayNames[Number(dow)]} at ${hhmm}` };
-  }
-  if (/^\*\/(\d+)$/.test(hour) && /^\d+$/.test(min) && dom === '*' && month === '*' && dow === '*') {
-    const step = hour.slice(2);
-    return { valid: true, text: `Every ${step} hours at :${min.padStart(2, '0')}` };
-  }
-  return { valid: true, text: `Custom schedule (${expr.trim()})` };
+export function canRecheckRepoBranch(repo: JobRepositoryStatus): boolean {
+  if (repo.provider !== 'github' || !repo.artifactBranch) return false;
+  const { state } = repo.artifactBranch;
+  return state === 'ready' || state === 'provisioning' || state === 'needs_recovery' || state === 'drifted';
 }
 
-export function nextScheduledRuns(expr: string, timezone: string, fromDate = new Date(), count = 3): string[] {
-  const parsed = parseCron(expr);
-  if (!parsed) return [];
-  const results: string[] = [];
-  const cursor = new Date(fromDate.getTime());
-  cursor.setUTCSeconds(0, 0);
-  cursor.setUTCMinutes(cursor.getUTCMinutes() + 1);
-  const limit = 60 * 24 * 35;
-  for (let i = 0; i < limit && results.length < count; i++) {
-    const m = cursor.getUTCMinutes();
-    const h = cursor.getUTCHours();
-    const d = cursor.getUTCDate();
-    const mo = cursor.getUTCMonth() + 1;
-    const w = cursor.getUTCDay();
-    if (parsed.months.has(mo) && parsed.doms.has(d) && parsed.dows.has(w) && parsed.hours.has(h) && parsed.minutes.has(m)) {
-      const day = dayNames[w]!;
-      const mon = monthNames[mo - 1]!;
-      const hh = String(h).padStart(2, '0');
-      const mm = String(m).padStart(2, '0');
-      const tzTag = timezone === 'UTC' ? '' : ` ${timezone.split('/').at(-1)}`;
-      results.push(`${day} ${mon} ${d} ${hh}:${mm}${tzTag}`);
-    }
-    cursor.setUTCMinutes(cursor.getUTCMinutes() + 1);
-  }
-  return results;
+export function canReviewRepoDrift(repo: JobRepositoryStatus): boolean {
+  return repo.provider === 'github'
+    && repo.artifactBranch?.state === 'drifted'
+    && repo.artifactBranch.reasonCode === 'EXTERNAL_COMMITS_DETECTED';
+}
+
+export function repoBranchTone(repo: JobRepositoryStatus): AttentionFamily {
+  if (repo.provider !== 'github' || !repo.artifactBranch) return 'waiting';
+  const { state } = repo.artifactBranch;
+  if (state === 'ready') return 'ready';
+  if (state === 'provisioning') return 'working';
+  if (state === 'drifted' || state === 'needs_recovery') return 'failed';
+  return 'waiting';
+}
+
+export function repoBranchLabel(repo: JobRepositoryStatus): string {
+  if (repo.provider !== 'github') return 'GitHub required';
+  if (!repo.artifactBranch || repo.artifactBranch.state === 'pending') return 'Branch not initialized';
+  const { state } = repo.artifactBranch;
+  if (state === 'ready') return 'Branch ready';
+  if (state === 'provisioning') return 'Branch initializing';
+  if (state === 'drifted') return 'Branch drifted';
+  if (state === 'needs_recovery') return 'Needs recovery';
+  return 'Branch unavailable';
 }
 
 export function pendingDraftCount(job: ScheduledJob): number {
   let total = 0;
   for (const run of job.executions) {
-    if (!run.drafts) continue;
     for (const draft of run.drafts) {
       if (draft.status === 'pending') total += 1;
     }
   }
   return total;
+}
+
+export function hasRunningExecution(jobs: readonly ScheduledJob[]): boolean {
+  return jobs.some((job) => job.executions.some((run) => run.outcome === 'running'));
 }
 
 export function jobAttention(job: ScheduledJob): { family: AttentionFamily; label: string; pendingDrafts: number } {
@@ -391,7 +336,7 @@ export function formatShortDate(iso: string): string {
 
 export function runTileMetric(run: JobExecution): string {
   if (run.outcome === 'needs_decision') {
-    const count = run.drafts?.filter((d) => d.status === 'pending').length ?? 1;
+    const count = run.drafts.filter((d) => d.status === 'pending').length || 1;
     return `${count} ${count === 1 ? 'draft' : 'drafts'}`;
   }
   if (run.outcome === 'failed') return 'failed';
@@ -422,8 +367,26 @@ export function runAriaLabel(run: JobExecution): string {
   return `Execution #${run.number}, ${run.outcome.replace('_', ' ')}, ${formatRunCredits(run)}`;
 }
 
+export function runNowTitle(running: boolean, branchReady: boolean): string {
+  if (running) return 'A run is already active for this job';
+  if (!branchReady) return 'Initialize or recover the repository artifact branch before running';
+  return 'Trigger an immediate manual run';
+}
+
+export function externalRefLinks(ref: JobExecution['externalRef']): Array<{ label: string; url: string }> {
+  if (!ref) return [];
+  const links: Array<{ label: string; url: string }> = [];
+  if (ref.pullUrl) links.push({ label: ref.pullNumber ? `PR #${ref.pullNumber}` : 'View PR', url: ref.pullUrl });
+  if (ref.issueUrl) links.push({ label: ref.issueNumber ? `Issue #${ref.issueNumber}` : 'Tracking issue', url: ref.issueUrl });
+  if (ref.taskUrl) links.push({ label: 'Agent task', url: ref.taskUrl });
+  return links;
+}
+
+export function publishedDraftLabel(draft: StagedDraft): string {
+  return draft.publishedNumber ? `Issue #${draft.publishedNumber}` : 'View on GitHub';
+}
+
 export interface FactoryCatalogs {
-  repos: string[];
   models: string[];
   skills: string[];
   mcpServers: string[];
@@ -441,11 +404,8 @@ export async function loadFactoryCatalogs(
   readModels: (accountId: string, signal: AbortSignal) => Promise<{ models: Array<{ id: string; policy: string }> | null }>,
   signal: AbortSignal,
 ): Promise<FactoryCatalogs> {
-  const result: FactoryCatalogs = { repos: [FACTORY_WIDE_REPO], models: [], skills: [], mcpServers: [] };
+  const result: FactoryCatalogs = { models: [], skills: [], mcpServers: [] };
   await Promise.allSettled([
-    readNamedItems('/api/connections', signal).then((names) => {
-      if (names) result.repos = [FACTORY_WIDE_REPO, ...names];
-    }),
     readNamedItems('/api/settings/skills', signal).then((names) => {
       if (names) result.skills = names;
     }),
@@ -465,43 +425,4 @@ export async function loadFactoryCatalogs(
     }),
   ]);
   return result;
-}
-
-export function createJobFromTemplate(
-  template: JobTemplate,
-  existingNames: readonly string[],
-  defaultRepo = FACTORY_WIDE_REPO,
-  defaultModel = '',
-): ScheduledJob {
-  const taken = new Set(existingNames.map((n) => n.toLowerCase()));
-  let slug = template.slug;
-  let suffix = 2;
-  while (taken.has(slug.toLowerCase())) {
-    slug = `${template.slug}-${suffix}`;
-    suffix += 1;
-  }
-  const now = new Date().toISOString();
-  return {
-    id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    name: slug,
-    description: template.description,
-    status: 'active',
-    cron: template.cron,
-    timezone: template.timezone,
-    targetRepo: template.runtime === 'factory_managed' ? FACTORY_WIDE_REPO : defaultRepo,
-    targetBranch: 'main',
-    model: defaultModel,
-    reasoningEffort: template.reasoningEffort,
-    runtime: template.runtime,
-    skills: [],
-    mcpServers: [],
-    outputPolicy: template.outputPolicy,
-    versions: [{
-      version: 1,
-      savedAt: now,
-      note: `Created from ${template.name} template`,
-      body: template.instructions,
-    }],
-    executions: [],
-  };
 }

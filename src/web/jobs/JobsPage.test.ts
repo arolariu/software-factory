@@ -1,99 +1,442 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type {
+  ArtifactBranchDriftResponse,
+  JobDto,
+  JobExecutionDto,
+  JobRepositoryStatusDto,
+  JobsListResponse,
+  JobsSyncResponse,
+} from '../../shared/api/job-schemas.js';
 import JobsPage from './JobsPage.svelte';
-import { FACTORY_WIDE_REPO, JOBS_STORAGE_KEY, type ScheduledJob } from './jobs-model.js';
 import '../portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 
-function seedStoredJobs(): ScheduledJob[] {
+function makeRepo(overrides: Partial<JobRepositoryStatusDto> = {}): JobRepositoryStatusDto {
+  return {
+    connectionId: 'conn-1',
+    repositoryId: 'repo-1',
+    name: 'org/repo-a',
+    provider: 'github',
+    host: 'github.com',
+    artifactBranch: {
+      connectionId: 'conn-1',
+      branchName: 'software-factory-artifacts-owner',
+      ownerAlias: 'owner',
+      state: 'ready',
+      reasonCode: null,
+      rootCommitSha: 'a'.repeat(40),
+      lastFactoryCommitSha: 'b'.repeat(40),
+      observedHeadSha: 'b'.repeat(40),
+      lastVerifiedAt: '2026-12-10T09:00:00Z',
+    },
+    syncedHeadSha: 'b'.repeat(40),
+    lastSyncedAt: '2026-12-10T09:00:00Z',
+    syncErrorCode: null,
+    ...overrides,
+  };
+}
+
+function makeExecution(overrides: Partial<JobExecutionDto> = {}): JobExecutionDto {
+  return {
+    runKey: 'manual-20261209T073000Z-abcdef',
+    number: 1,
+    trigger: 'manual',
+    scheduledSlot: null,
+    version: 1,
+    claimedByInstanceId: 'inst-1',
+    leaseExpiresAt: '2026-12-09T08:15:00Z',
+    startedAt: '2026-12-09T07:30:00Z',
+    finishedAt: '2026-12-09T07:31:34Z',
+    durationSec: 94,
+    runtime: 'factory_managed',
+    model: 'claude-sonnet-4.6',
+    reasoningEffort: 'medium',
+    outputPolicy: 'draft_issues',
+    credits: 1.5,
+    outcome: 'succeeded',
+    summary: 'Completed successfully.',
+    errorDetail: null,
+    externalRef: null,
+    inputSnapshot: null,
+    output: null,
+    drafts: [],
+    ...overrides,
+  };
+}
+
+function makeSeededJobs(): JobDto[] {
+  const ciContract = {
+    cron: '30 7 * * 1-5',
+    timezone: 'UTC',
+    targetBranch: 'main',
+    model: 'claude-sonnet-4.6',
+    reasoningEffort: 'medium' as const,
+    runtime: 'byoc' as const,
+    skills: ['ci-triage'],
+    mcpServers: ['github-mcp'],
+    outputPolicy: 'draft_issues' as const,
+  };
+  const digestContract = {
+    cron: '0 8 * * *',
+    timezone: 'UTC',
+    targetBranch: 'main',
+    model: '',
+    reasoningEffort: 'low' as const,
+    runtime: 'factory_managed' as const,
+    skills: [],
+    mcpServers: [],
+    outputPolicy: 'report_only' as const,
+  };
   return [
     {
-      id: 'job-ci',
+      id: 'ci-triage',
+      connectionId: 'conn-1',
+      repositoryId: 'repo-1',
+      targetRepo: 'org/repo-a',
       name: 'ci-triage',
       description: 'Inspect CI failures and stage draft issues.',
       status: 'active',
-      cron: '30 7 * * 1-5',
-      timezone: 'UTC',
-      targetRepo: 'org/repo-a',
-      targetBranch: 'main',
-      model: 'claude-sonnet-4.6',
-      reasoningEffort: 'medium',
-      runtime: 'byoc',
-      skills: ['ci-triage'],
-      mcpServers: ['github-mcp'],
-      outputPolicy: 'draft_issues',
+      currentVersion: 2,
+      createdAt: '2026-12-01T07:00:00Z',
+      updatedAt: '2026-12-08T07:00:00Z',
+      contract: ciContract,
       versions: [
-        { version: 1, savedAt: '2026-12-01T07:00:00Z', note: 'Initial', body: '# Triage\n\nCheck workflows.' },
-        { version: 2, savedAt: '2026-12-08T07:00:00Z', note: 'Added repro', body: '# Triage\n\nCheck workflows.\nInclude repro command.' },
+        {
+          version: 1,
+          savedAt: '2026-12-01T07:00:00Z',
+          note: 'Initial',
+          contractSnapshot: ciContract,
+          instructions: '# Triage\n\nCheck workflows.',
+        },
+        {
+          version: 2,
+          savedAt: '2026-12-08T07:00:00Z',
+          note: 'Added repro',
+          contractSnapshot: ciContract,
+          instructions: '# Triage\n\nCheck workflows.\nInclude repro command.',
+        },
       ],
       executions: [
-        { number: 1, startedAt: '2026-12-08T07:30:00Z', durationSec: 18, credits: 0, version: 1, outcome: 'failed', summary: 'Runner offline.', errorDetail: 'Runner heartbeat missed.' },
-        {
+        makeExecution({
+          runKey: 'sched-20261208T0730Z',
+          number: 1,
+          trigger: 'schedule',
+          scheduledSlot: '2026-12-08T07:30:00Z',
+          startedAt: '2026-12-08T07:30:00Z',
+          durationSec: 18,
+          credits: 0,
+          version: 1,
+          outcome: 'failed',
+          summary: 'Runner offline.',
+          errorDetail: 'Runner heartbeat missed.',
+        }),
+        makeExecution({
+          runKey: 'sched-20261209T0730Z',
           number: 2,
+          trigger: 'schedule',
+          scheduledSlot: '2026-12-09T07:30:00Z',
           startedAt: '2026-12-09T07:30:00Z',
           durationSec: 94,
           credits: 1.5,
           version: 2,
           outcome: 'needs_decision',
           summary: 'Staged 2 draft work items.',
+          inputSnapshot: {
+            targetBranch: 'main',
+            instructionsDigest: '1234567890abcdef',
+            contextSummary: '12 open PRs, 3 failed workflow runs on main',
+            contextDigest: 'fedcba0987654321',
+          },
+          externalRef: {
+            issueNumber: 88,
+            issueUrl: 'https://github.com/org/repo-a/issues/88',
+            taskId: 'task-1',
+            taskUrl: 'https://github.com/org/repo-a/tasks/task-1',
+            pullNumber: 91,
+            pullUrl: 'https://github.com/org/repo-a/pull/91',
+          },
+          output: {
+            reportMarkdown: '### Failure Summary\n\nFound **2** flakes.<script>alert(1)</script>',
+            truncated: true,
+          },
           drafts: [
-            { id: 'd1', kind: 'issue', title: 'Timeout in e2e suite', summary: 'Fails on main.', repository: 'org/repo-a', status: 'pending' },
-            { id: 'd2', kind: 'issue', title: 'Timer leak in worker', summary: 'Observed twice.', repository: 'org/repo-a', status: 'pending' },
+            {
+              id: 'draft-1',
+              kind: 'issue',
+              title: 'Timeout in e2e suite',
+              summary: 'Fails on main.',
+              body: 'Full body 1',
+              labels: ['ci'],
+              status: 'pending',
+              publishedAt: null,
+              publishedUrl: null,
+              publishedNumber: null,
+            },
+            {
+              id: 'draft-2',
+              kind: 'pr',
+              title: 'Timer leak in worker',
+              summary: 'Observed twice.',
+              body: 'Full body 2',
+              labels: [],
+              status: 'pending',
+              publishedAt: null,
+              publishedUrl: null,
+              publishedNumber: null,
+            },
           ],
-        },
+        }),
       ],
     },
     {
-      id: 'job-digest',
+      id: 'pr-digest',
+      connectionId: 'conn-1',
+      repositoryId: 'repo-1',
+      targetRepo: 'org/repo-a',
       name: 'pr-digest',
       description: 'Daily open PR digest.',
       status: 'paused',
-      cron: '0 8 * * *',
-      timezone: 'UTC',
-      targetRepo: FACTORY_WIDE_REPO,
-      targetBranch: 'main',
-      model: '',
-      reasoningEffort: 'low',
-      runtime: 'factory_managed',
-      skills: [],
-      mcpServers: [],
-      outputPolicy: 'report_only',
-      versions: [{ version: 1, savedAt: '2026-12-05T08:00:00Z', note: 'Initial', body: '# Digest' }],
+      currentVersion: 1,
+      createdAt: '2026-12-05T08:00:00Z',
+      updatedAt: '2026-12-05T08:00:00Z',
+      contract: digestContract,
+      versions: [{
+        version: 1,
+        savedAt: '2026-12-05T08:00:00Z',
+        note: 'Initial',
+        contractSnapshot: digestContract,
+        instructions: '# Digest',
+      }],
       executions: [],
     },
   ];
 }
 
-function stubLiveApis() {
-  vi.stubGlobal('fetch', vi.fn((url: string | URL) => {
-    const href = String(url);
-    if (href.includes('/api/connections')) return Promise.resolve(new Response(JSON.stringify({ items: [{ name: 'org/repo-a' }] }), { status: 200 }));
-    if (href.includes('/api/settings/skills')) return Promise.resolve(new Response(JSON.stringify({ items: [{ name: 'ci-triage' }, { name: 'dep-audit' }] }), { status: 200 }));
-    if (href.includes('/api/settings/mcp-servers')) return Promise.resolve(new Response(JSON.stringify({ items: [{ name: 'github-mcp' }, { name: 'playwright-mcp' }] }), { status: 200 }));
-    if (href.includes('/api/copilot/accounts') && !href.includes('/catalog')) {
-      return Promise.resolve(new Response(JSON.stringify({ defaultAccountId: 'acc-1', items: [{ id: 'acc-1', state: 'connected' }] }), { status: 200 }));
+interface MockServerState {
+  jobs: JobDto[];
+  repositories: JobRepositoryStatusDto[];
+  driftByConn?: Record<string, ArtifactBranchDriftResponse>;
+  nextError?: { pathMatch: string; method?: string; status: number; code: string; title: string } | undefined;
+  onSync?: () => JobsSyncResponse;
+  onRun?: (connId: string, jobId: string) => JobExecutionDto;
+}
+
+function installMockApi(state: MockServerState) {
+  const calls: Array<{ method: string; url: string; body: Record<string, unknown> | null }> = [];
+  const spy = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : null;
+    calls.push({ method, url, body });
+
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-tok' });
+    if (url.includes('/api/settings/skills')) {
+      return Response.json({ items: [{ name: 'ci-triage' }, { name: 'dep-audit' }] });
     }
-    if (href.includes('/api/auth/csrf')) return Promise.resolve(new Response(JSON.stringify({ csrfToken: 'tok' }), { status: 200 }));
-    if (href.includes('/catalog')) {
-      return Promise.resolve(new Response(JSON.stringify({
+    if (url.includes('/api/settings/mcp-servers')) {
+      return Response.json({ items: [{ name: 'github-mcp' }, { name: 'playwright-mcp' }] });
+    }
+    if (url === '/api/copilot/accounts') {
+      return Response.json({ defaultAccountId: 'acc-1', items: [{ id: 'acc-1', state: 'connected' }] });
+    }
+    if (url.includes('/catalog')) {
+      return Response.json({
         models: [
           { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', policy: 'enabled', reasoning: ['low', 'medium', 'high'], defaultReasoning: 'medium' },
           { id: 'claude-haiku-4.5', name: 'Claude Haiku 4.5', policy: 'enabled', reasoning: ['low'], defaultReasoning: 'low' },
         ],
         quota: null,
         credits: null,
-      }), { status: 200 }));
+      });
     }
-    return Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200 }));
-  }));
+
+    if (state.nextError && url.includes(state.nextError.pathMatch) && (!state.nextError.method || state.nextError.method === method)) {
+      const err = state.nextError;
+      state.nextError = undefined;
+      return Response.json({ type: 'about:blank', status: err.status, code: err.code, title: err.title }, { status: err.status });
+    }
+
+    if (url === '/api/jobs' && method === 'GET') {
+      const res: JobsListResponse = { items: state.jobs, repositories: state.repositories };
+      return Response.json(res);
+    }
+
+    if (url === '/api/jobs/sync' && method === 'POST') {
+      if (state.onSync) return Response.json(state.onSync());
+      const res: JobsSyncResponse = { items: state.jobs, repositories: state.repositories, syncedCount: state.repositories.length };
+      return Response.json(res);
+    }
+
+    const createMatch = /^\/api\/connections\/([^/]+)\/jobs$/.exec(url);
+    if (createMatch && method === 'POST' && body) {
+      const connId = decodeURIComponent(createMatch[1]!);
+      const repo = state.repositories.find((r) => r.connectionId === connId);
+      const now = '2026-12-10T10:00:00Z';
+      const contract = body['contract'] as JobDto['contract'];
+      const name = String(body['name']);
+      const created: JobDto = {
+        id: name,
+        connectionId: connId,
+        repositoryId: repo?.repositoryId ?? 'repo-1',
+        targetRepo: repo?.name ?? 'org/repo-a',
+        name,
+        description: String(body['description'] ?? ''),
+        status: 'active',
+        currentVersion: 1,
+        createdAt: now,
+        updatedAt: now,
+        contract,
+        versions: [{
+          version: 1,
+          savedAt: now,
+          note: String(body['versionNote'] ?? 'Initial version'),
+          contractSnapshot: contract,
+          instructions: String(body['instructions']),
+        }],
+        executions: [],
+      };
+      state.jobs = [created, ...state.jobs];
+      return Response.json(created, { status: 201 });
+    }
+
+    const contractMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)\/contract$/.exec(url);
+    if (contractMatch && method === 'PATCH' && body) {
+      const jobId = decodeURIComponent(contractMatch[2]!);
+      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const updated: JobDto = {
+        ...existing,
+        updatedAt: '2026-12-10T10:05:00Z',
+        contract: body['contract'] as JobDto['contract'],
+      };
+      state.jobs = state.jobs.map((j) => (j.id === jobId ? updated : j));
+      return Response.json(updated);
+    }
+
+    const versionMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)\/versions$/.exec(url);
+    if (versionMatch && method === 'POST' && body) {
+      const jobId = decodeURIComponent(versionMatch[2]!);
+      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const nextVersion = existing.currentVersion + 1;
+      const updated: JobDto = {
+        ...existing,
+        currentVersion: nextVersion,
+        updatedAt: '2026-12-10T10:06:00Z',
+        versions: [
+          ...existing.versions,
+          {
+            version: nextVersion,
+            savedAt: '2026-12-10T10:06:00Z',
+            note: String(body['note'] ?? ''),
+            contractSnapshot: existing.contract,
+            instructions: String(body['instructions']),
+          },
+        ],
+      };
+      state.jobs = state.jobs.map((j) => (j.id === jobId ? updated : j));
+      return Response.json(updated, { status: 201 });
+    }
+
+    const statusMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)\/status$/.exec(url);
+    if (statusMatch && method === 'POST' && body) {
+      const jobId = decodeURIComponent(statusMatch[2]!);
+      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const updated: JobDto = {
+        ...existing,
+        status: body['status'] as JobDto['status'],
+        updatedAt: '2026-12-10T10:07:00Z',
+      };
+      state.jobs = state.jobs.map((j) => (j.id === jobId ? updated : j));
+      return Response.json(updated);
+    }
+
+    const deleteMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)$/.exec(url);
+    if (deleteMatch && method === 'DELETE') {
+      const jobId = decodeURIComponent(deleteMatch[2]!);
+      state.jobs = state.jobs.filter((j) => j.id !== jobId);
+      return Response.json({ deleted: true });
+    }
+
+    const runMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)\/run$/.exec(url);
+    if (runMatch && method === 'POST') {
+      const connId = decodeURIComponent(runMatch[1]!);
+      const jobId = decodeURIComponent(runMatch[2]!);
+      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const run = state.onRun
+        ? state.onRun(connId, jobId)
+        : makeExecution({
+          runKey: 'manual-20261210T101000Z-112233',
+          number: existing.executions.length + 1,
+          version: existing.currentVersion,
+          outcome: 'running',
+          durationSec: 0,
+          credits: null,
+          finishedAt: null,
+          summary: 'Job execution started.',
+        });
+      state.jobs = state.jobs.map((j) => (j.id === jobId ? { ...j, executions: [...j.executions, run] } : j));
+      return Response.json(run, { status: 202 });
+    }
+
+    const draftMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)\/runs\/([^/]+)\/drafts\/([^/]+)\/(publish|discard)$/.exec(url);
+    if (draftMatch && method === 'POST') {
+      const jobId = decodeURIComponent(draftMatch[2]!);
+      const runKey = decodeURIComponent(draftMatch[3]!);
+      const draftId = decodeURIComponent(draftMatch[4]!);
+      const action = draftMatch[5]!;
+      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const updated: JobDto = {
+        ...existing,
+        executions: existing.executions.map((run) => {
+          if (run.runKey !== runKey) return run;
+          const nextDrafts = run.drafts.map((d) => {
+            if (d.id !== draftId) return d;
+            return action === 'publish'
+              ? {
+                ...d,
+                status: 'published' as const,
+                publishedAt: '2026-12-10T10:12:00Z',
+                publishedUrl: 'https://github.com/org/repo-a/issues/142',
+                publishedNumber: 142,
+              }
+              : { ...d, status: 'discarded' as const };
+          });
+          const pending = nextDrafts.some((d) => d.status === 'pending');
+          return {
+            ...run,
+            drafts: nextDrafts,
+            outcome: pending ? 'needs_decision' : 'succeeded',
+          };
+        }),
+      };
+      state.jobs = state.jobs.map((j) => (j.id === jobId ? updated : j));
+      return Response.json(updated);
+    }
+
+    const driftMatch = /^\/api\/connections\/([^/]+)\/artifacts\/branch\/drift$/.exec(url);
+    if (driftMatch && method === 'GET') {
+      const connId = decodeURIComponent(driftMatch[1]!);
+      return Response.json(state.driftByConn?.[connId] ?? { baseSha: null, headSha: null, files: [], valid: true });
+    }
+
+    const branchActionMatch = /^\/api\/connections\/([^/]+)\/artifacts\/branch\/(initialize|recheck|acknowledge-drift)$/.exec(url);
+    if (branchActionMatch && method === 'POST') {
+      const connId = decodeURIComponent(branchActionMatch[1]!);
+      const readyBranch = makeRepo({ connectionId: connId }).artifactBranch!;
+      state.repositories = state.repositories.map((r) => (r.connectionId === connId ? { ...r, artifactBranch: readyBranch } : r));
+      return Response.json(readyBranch);
+    }
+
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal('fetch', spy);
+  return { spy, calls };
 }
 
 beforeEach(async () => {
-  localStorage.removeItem(JOBS_STORAGE_KEY);
-  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200 }))));
   await page.viewport(1440, 900);
   target = document.createElement('div');
   document.body.append(target);
@@ -103,111 +446,125 @@ afterEach(async () => {
   if (app) await unmount(app);
   app = undefined;
   target.remove();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  localStorage.removeItem(JOBS_STORAGE_KEY);
 });
 
-it('starts empty with no mock jobs, handles failed API reads, and guides the owner to templates or a new blank job', async () => {
-  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(null, { status: 500 }))));
+it('loads persisted jobs from GET /api/jobs without localStorage, supports Sync, and guides initialization when no branch is ready', async () => {
+  const getItemSpy = vi.spyOn(Storage.prototype, 'getItem');
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+
+  const uninitializedRepo = makeRepo({
+    connectionId: 'conn-init',
+    name: 'org/uninit-repo',
+    artifactBranch: null,
+  });
+  const syncedJob: JobDto = {
+    ...makeSeededJobs()[1]!,
+    id: 'remote-job',
+    connectionId: 'conn-init',
+    targetRepo: 'org/uninit-repo',
+    name: 'remote-job',
+    status: 'active',
+  };
+  const state: MockServerState = {
+    jobs: [],
+    repositories: [uninitializedRepo],
+    onSync: () => {
+      state.jobs = [syncedJob];
+      return { items: state.jobs, repositories: state.repositories, syncedCount: 1 };
+    },
+  };
+  const { calls } = installMockApi(state);
+
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'Jobs', level: 1 })).toBeVisible();
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
-  await expect.element(page.getByText('Select a scheduled job or start from a template')).toBeVisible();
+  expect(calls.some((c) => c.method === 'GET' && c.url === '/api/jobs')).toBe(true);
+  expect(getItemSpy).not.toHaveBeenCalled();
+  expect(setItemSpy).not.toHaveBeenCalled();
 
-  // Open blank job form, submit non-slug name, close via Cancel then Escape, switch register tabs.
+  // Opening New job when no repo branch is ready shows inline Initialize artifact branch guidance and disables Create job.
+  await page.getByRole('button', { name: 'Browse starter templates' }).click();
+  await expect.element(page.getByText(/A connected GitHub repository with a ready artifact branch is required/i)).toBeVisible();
+  await page.getByRole('button', { name: 'Initialize artifact branch' }).nth(1).click();
+  expect(calls.some((c) => c.method === 'POST' && c.url === '/api/connections/conn-init/artifacts/branch/initialize')).toBe(true);
+  await expect.element(page.getByRole('button', { name: 'Create job from template' })).toBeEnabled();
+  await page.getByRole('tab', { name: /My Jobs/ }).click();
+
+  // Open blank job form, cancel via button and Escape, then trigger Sync (both error and success).
   await page.getByRole('button', { name: 'Create blank job' }).click();
-  await page.getByLabelText('Job name').fill('!!!');
-  await page.getByRole('button', { name: 'Create job' }).click();
-  await expect.element(page.getByText(/Enter a job name/i)).toBeVisible();
   await page.getByRole('button', { name: 'Cancel' }).click();
-  await page.getByRole('button', { name: 'Create blank job' }).click();
+  await page.getByRole('button', { name: 'New blank job' }).click();
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   await expect.element(page.getByText('Select a scheduled job or start from a template')).toBeVisible();
 
-  await page.getByRole('tab', { name: /Starter Templates/ }).click();
-  await page.getByRole('tab', { name: /My Jobs/ }).click();
+  state.nextError = { pathMatch: '/api/jobs/sync', method: 'POST', status: 502, code: 'PROVIDER_ERROR', title: 'Provider failed' };
+  await page.getByRole('button', { name: 'Sync' }).click();
+  await expect.element(page.getByText('Provider failed')).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss' }).first().click();
 
-  // Browse templates (both BYOC and Factory-managed), clone one, inspect Output tab with 0 executions, delete last job.
-  await page.getByRole('button', { name: 'Browse starter templates' }).click();
-  await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
-  await expect.element(page.getByText('No skills or MCP (BYOC only)')).toBeVisible();
-  await page.getByRole('button', { name: /Weekly Dependency & CVE Audit/ }).click();
-  await page.getByRole('button', { name: 'Use this template' }).click();
-  await expect.element(page.getByRole('heading', { name: 'weekly-dep-audit', level: 2 })).toBeVisible();
-  await expect.element(page.getByText(/No executions recorded yet/i)).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Run now' })).toBeDisabled();
-  await page.getByRole('tab', { name: 'Output' }).click();
-  await expect.element(page.getByText('No run output yet')).toBeVisible();
-
-  // Invalid cron editing on existing job & deleting the last job returns to empty state.
-  await page.getByLabelText('Schedule & timezone').fill('bad');
-  await expect.element(page.getByText('Invalid cron')).toBeVisible();
-  await page.getByRole('button', { name: 'Delete' }).click();
-  await page.getByRole('button', { name: 'Confirm delete' }).click();
-  await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
+  await page.getByRole('button', { name: 'Sync' }).click();
+  expect(calls.some((c) => c.method === 'POST' && c.url === '/api/jobs/sync')).toBe(true);
+  await expect.element(page.getByRole('heading', { name: 'remote-job', level: 2 })).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss' }).click();
 });
 
-it('inspects stored executions including Draft PR, resolves staged drafts, and versions and diffs instructions', async () => {
-  stubLiveApis();
-  const seeded = seedStoredJobs();
-  seeded[0]!.executions[1]!.drafts![1]!.kind = 'pr';
-  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(seeded));
+it('renders Run Output (sanitized markdown, contextSummary, externalRef links) and resolves drafts via backend APIs', async () => {
+  const state: MockServerState = {
+    jobs: makeSeededJobs(),
+    repositories: [makeRepo()],
+  };
+  const { calls } = installMockApi(state);
 
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
 
+  // Inspect Execution #1 (failed)
   await page.getByRole('button', { name: /Execution #1/ }).click();
   await expect.element(page.getByText(/Runner offline/i)).toBeVisible();
   await page.getByRole('button', { name: 'Inspect output' }).click();
   await expect.element(page.getByText(/Runner heartbeat missed/i)).toBeVisible();
 
+  // Inspect Execution #2 (needs_decision) with markdown report, contextSummary, externalRef, and drafts
   await page.getByRole('button', { name: /Execution #2/ }).click();
   await page.getByRole('button', { name: 'Review 2 drafts' }).click();
-  await expect.element(page.getByText('Draft PR', { exact: true }).first()).toBeVisible();
+  await expect.element(page.getByText('Failure Summary')).toBeVisible();
+  await expect.element(page.getByText(/12 open PRs, 3 failed workflow runs on main/)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: /PR #91/ })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: /Issue #88/ })).toBeVisible();
+  await expect.element(page.getByText(/truncated/i)).toBeVisible();
+  // Ensure script tag from reportMarkdown was stripped by DOMPurify
+  expect(target.querySelector('script')).toBeNull();
+
+  // Publish draft-1 and discard draft-2 via backend endpoints
   await page.getByRole('button', { name: 'Publish to GitHub' }).first().click();
-  await expect.element(page.getByText('Draft published to target repository.')).toBeVisible();
+  expect(calls.some((c) => c.method === 'POST' && c.url.includes('/drafts/draft-1/publish'))).toBe(true);
+  await expect.element(page.getByRole('link', { name: /Issue #142/ })).toBeVisible();
+
   await page.getByRole('button', { name: 'Discard' }).first().click();
+  expect(calls.some((c) => c.method === 'POST' && c.url.includes('/drafts/draft-2/discard'))).toBe(true);
   await expect.element(page.getByText('Draft discarded.')).toBeVisible();
-  await page.getByRole('button', { name: 'Dismiss' }).click();
-
-  await page.getByRole('tab', { name: /Instructions \(v2\)/ }).click();
-  await page.getByRole('button', { name: 'v1', exact: true }).click();
-  await expect.element(page.getByText(/Viewing historical version v1/i)).toBeVisible();
-  await page.getByRole('button', { name: 'v2', exact: true }).click();
-  const editor = page.getByLabelText('Session instructions in Markdown');
-  await editor.fill('# Temp');
-  await page.getByRole('button', { name: 'Discard' }).click();
-  await editor.fill('# Updated CI Triage\n\nCheck main workflows.');
-  await page.getByLabelText('Version change note').fill('');
-  await page.getByRole('button', { name: 'Save as v3' }).click();
-  await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
-
-  await page.getByRole('tab', { name: /Diff v2 → v3/ }).click();
-  await expect.element(page.getByRole('region', { name: 'Instruction line diff' })).toBeVisible();
-  await page.getByLabelText('Compare against:').selectOptions('1');
-  await expect.element(page.getByRole('tab', { name: /Diff v1 → v3/ })).toBeVisible();
 });
 
-it('edits live contract controls from real catalogs, filters all statuses, creates a blank job, and deletes with two-step confirmation', async () => {
-  stubLiveApis();
-  const seeded = seedStoredJobs();
-  seeded.push({
-    ...seeded[1]!,
-    id: 'job-failed',
-    name: 'failed-job',
-    status: 'active',
-    executions: [{ number: 1, startedAt: '2026-12-09T07:30:00Z', durationSec: 12, credits: null, version: 1, outcome: 'failed', summary: 'Failed' }],
-  });
-  localStorage.setItem(JOBS_STORAGE_KEY, JSON.stringify(seeded));
+it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pauses, filters, creates, and deletes jobs', async () => {
+  const state: MockServerState = {
+    jobs: makeSeededJobs(),
+    repositories: [makeRepo()],
+  };
+  const { calls } = installMockApi(state);
 
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'dep-audit', exact: true })).toBeVisible();
 
-  // Add & remove loadout items, change select controls, save BYOC contract, then switch to Factory and save.
+  // targetRepo is read-only (displayed as text, not an editable select)
+  await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-a');
+
+  // Edit contract fields and save via PATCH .../contract
   await page.getByLabelText('Timezone').selectOptions('Europe/Bucharest');
   await page.getByLabelText('Model & reasoning effort').selectOptions('claude-haiku-4.5');
-  await page.getByLabelText('Target repository & output policy').selectOptions(FACTORY_WIDE_REPO);
+  await page.getByLabelText('Target branch').fill('release');
   await page.getByRole('button', { name: 'Daily 08:00' }).click();
   await page.getByRole('button', { name: 'High' }).click();
   await page.getByRole('button', { name: 'dep-audit', exact: true }).click();
@@ -216,30 +573,68 @@ it('edits live contract controls from real catalogs, filters all statuses, creat
   await page.getByRole('button', { name: 'github-mcp', exact: true }).click();
   await page.getByRole('button', { name: 'Draft PR', exact: true }).click();
   await page.getByRole('button', { name: 'Save contract' }).click();
+
+  const patchCall = calls.find((c) => c.method === 'PATCH' && c.url === '/api/connections/conn-1/jobs/ci-triage/contract');
+  expect(patchCall).toBeDefined();
+  expect(patchCall?.body?.['expectedUpdatedAt']).toBe('2026-12-08T07:00:00Z');
+  expect((patchCall?.body?.['contract'] as Record<string, unknown>)?.['targetBranch']).toBe('release');
   await expect.element(page.getByText('Saved execution contract for ci-triage.')).toBeVisible();
 
+  // Revert contract, switch to Factory runtime, and surface JOB_CHANGED conflict notice cleanly
   await page.getByRole('button', { name: 'Low' }).click();
   await page.getByRole('button', { name: 'Revert' }).click();
   await expect.element(page.getByText('Reverted unsaved contract changes.')).toBeVisible();
 
   await page.getByRole('button', { name: 'Factory', exact: true }).click();
-  await expect.element(page.getByText(/Skills and MCP tools attach to BYOC Runner sessions only/i)).toBeVisible();
+  state.nextError = { pathMatch: '/contract', method: 'PATCH', status: 409, code: 'JOB_CHANGED', title: 'Job has changed' };
   await page.getByRole('button', { name: 'Save contract' }).click();
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  await expect.element(page.getByText(/Click Sync to load the latest version/i)).toBeVisible();
 
+  // Edit instructions, discard temp edit, save as v3 via POST .../versions, and inspect diff
+  await page.getByRole('button', { name: 'v1', exact: true }).click();
+  await expect.element(page.getByText(/Viewing historical version v1/i)).toBeVisible();
+  await page.getByRole('button', { name: 'v2', exact: true }).click();
+  const editor = page.getByLabelText('Session instructions in Markdown');
+  await editor.fill('# Temp');
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await editor.fill('# Updated CI Triage\n\nCheck release workflows.');
+  await page.getByLabelText('Version change note').fill('');
+  await page.getByRole('button', { name: 'Save as v3' }).click();
+  const verCall = calls.find((c) => c.method === 'POST' && c.url === '/api/connections/conn-1/jobs/ci-triage/versions');
+  expect(verCall?.body?.['expectedVersion']).toBe(2);
+  await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
+
+  await editor.fill('# Updated CI Triage\n\nCheck release workflows.\nAdd retry note.');
+  await page.getByLabelText('Version change note').fill('Add retry note');
+  await page.getByRole('button', { name: 'Save as v4' }).click();
+  await expect.element(page.getByText('Saved ci-triage instructions as v4.')).toBeVisible();
+
+  await page.getByRole('tab', { name: /Diff v3 → v4/ }).click();
+  await expect.element(page.getByRole('region', { name: 'Instruction line diff' })).toBeVisible();
+  await page.getByLabelText('Compare against:').selectOptions('1');
+  await expect.element(page.getByRole('tab', { name: /Diff v1 → v4/ })).toBeVisible();
+  await page.getByRole('tab', { name: /Instructions \(v4\)/ }).click();
+
+  // Invalid cron in contract editor shows inline error
+  await page.getByLabelText('Schedule & timezone').fill('bad');
+  await expect.element(page.getByText('Invalid cron')).toBeVisible();
+  await page.getByRole('button', { name: 'Revert' }).click();
+
+  // Expand / collapse studio, Escape no-op & non-Escape key, Pause / Resume via POST .../status
   await page.getByRole('button', { name: 'Expand' }).click();
   await expect.element(page.getByRole('button', { name: 'Show contract' })).toBeVisible();
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   await expect.element(page.getByRole('button', { name: 'Expand' })).toBeVisible();
-  // Escape when nothing is open is a no-op; non-Escape keys are ignored.
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
 
   await page.getByRole('button', { name: 'Pause' }).click();
-  await expect.element(page.getByText('Paused ci-triage.')).toBeVisible();
+  expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/status') && c.body?.['status'] === 'paused')).toBe(true);
   await page.getByRole('button', { name: 'Resume' }).click();
-  await expect.element(page.getByText('Resumed ci-triage.')).toBeVisible();
+  expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/status') && c.body?.['status'] === 'active')).toBe(true);
 
-  // Filter jobs across every status option, then clear empty filter state.
+  // Filter register statuses across all modes & clear empty filter
   await page.getByLabelText('Status filter').selectOptions('decision');
   await page.getByLabelText('Status filter').selectOptions('failed');
   await page.getByLabelText('Status filter').selectOptions('paused');
@@ -248,16 +643,18 @@ it('edits live contract controls from real catalogs, filters all statuses, creat
   await expect.element(page.getByText('No jobs match this filter')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
 
-  // Select another job (with empty model so "Select a model…" placeholder renders).
+  // Select second job (0 executions) and inspect Output tab empty state
   await page.getByRole('button', { name: /pr-digest/ }).click();
   await expect.element(page.getByRole('heading', { name: 'pr-digest', level: 2 })).toBeVisible();
+  await page.getByRole('tab', { name: 'Output' }).click();
+  await expect.element(page.getByText('No run output yet')).toBeVisible();
 
-  // Create a new blank job with validation, select controls, and empty branch/instructions fallback.
+  // Create a new blank job with validation, duplicate check, API error, and empty branch/instructions fallback
   await page.getByRole('button', { name: 'New job' }).click();
-  await page.getByLabelText('New job timezone').selectOptions('Europe/London');
-  await page.getByLabelText('Model & reasoning effort').selectOptions('claude-haiku-4.5');
-  await page.getByLabelText('New job reasoning effort').selectOptions('high');
-  await page.getByLabelText('Target repository & branch').selectOptions('org/repo-a');
+  await page.getByLabelText('Job name').fill('!!!');
+  await page.getByRole('button', { name: 'Create job' }).click();
+  await expect.element(page.getByText(/Enter a job name/i)).toBeVisible();
+
   await page.getByLabelText('Job name').fill('ci-triage');
   await page.getByRole('button', { name: 'Create job' }).click();
   await expect.element(page.getByText(/already exists/i)).toBeVisible();
@@ -272,16 +669,254 @@ it('edits live contract controls from real catalogs, filters all statuses, creat
   await page.getByLabelText(/Session instructions \(Markdown · saved as v1\)/).fill('');
   await page.getByRole('button', { name: 'Factory-managed' }).click();
   await page.getByRole('button', { name: 'Report only' }).click();
+  state.nextError = { pathMatch: '/jobs', method: 'POST', status: 409, code: 'JOB_NAME_TAKEN', title: 'Taken' };
+  await page.getByRole('button', { name: 'Create job' }).click();
+  await expect.element(page.getByText(/already exists on this repository/i)).toBeVisible();
+
   await page.getByRole('button', { name: 'Create job' }).click();
   await expect.element(page.getByRole('heading', { name: 'security-sweep', level: 2 })).toBeVisible();
 
-  // Two-step delete confirmation & Escape cancel.
+  // Delete via two-step confirm (Cancel, Escape, then Confirm delete)
   await page.getByRole('button', { name: 'Delete' }).click();
-  await expect.element(page.getByRole('button', { name: 'Confirm delete' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('button', { name: 'Delete' }).click();
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-  await expect.element(page.getByRole('button', { name: 'Delete' })).toBeVisible();
-
   await page.getByRole('button', { name: 'Delete' }).click();
   await page.getByRole('button', { name: 'Confirm delete' }).click();
+  expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/connections/conn-1/jobs/security-sweep')).toBe(true);
   await expect.element(page.getByText('Deleted job security-sweep.')).toBeVisible();
+
+  // Quick-fill recipe in New job form & Starter Templates CTA create repo-scoped jobs via POST
+  await page.getByRole('button', { name: 'New job' }).click();
+  await page.getByRole('button', { name: 'Nightly CI Failure Triage' }).click();
+  await expect.element(page.getByRole('heading', { name: 'nightly-ci-triage', level: 2 })).toBeVisible();
+
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
+  await page.getByRole('button', { name: 'Use this template' }).click();
+  await expect.element(page.getByRole('heading', { name: 'daily-pr-digest', level: 2 })).toBeVisible();
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('button', { name: 'Create job from template' }).click();
+  await expect.element(page.getByRole('heading', { name: 'daily-pr-digest-2', level: 2 })).toBeVisible();
+});
+
+it('triggers Run now, displays live running tile, polls GET /api/jobs every 5s until completion, and surfaces CAPABILITY_UNAVAILABLE', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const baseJob = makeSeededJobs()[1]!;
+  baseJob.status = 'active';
+  baseJob.executions = [makeExecution({ runKey: 'sched-20261209T0800Z', number: 1, outcome: 'succeeded', summary: 'Prior run.' })];
+  const state: MockServerState = {
+    jobs: [baseJob],
+    repositories: [makeRepo()],
+  };
+  const { calls } = installMockApi(state);
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'pr-digest', level: 2 })).toBeVisible();
+
+  // First test CAPABILITY_UNAVAILABLE error handling on Run now
+  state.nextError = { pathMatch: '/run', method: 'POST', status: 409, code: 'CAPABILITY_UNAVAILABLE', title: 'Capability unavailable' };
+  await page.getByRole('button', { name: 'Run now' }).click();
+  await expect.element(page.getByText(/Check preconditions/i)).toBeVisible();
+
+  // Now trigger a real run
+  await page.getByRole('button', { name: 'Run now' }).click();
+  expect(calls.some((c) => c.method === 'POST' && c.url === '/api/connections/conn-1/jobs/pr-digest/run')).toBe(true);
+  await expect.element(page.getByRole('button', { name: /Execution #2, running/ })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Run now' })).toBeDisabled();
+
+  // Transient poll error on first tick recovers cleanly on the next 5-second tick
+  state.nextError = { pathMatch: '/api/jobs', method: 'GET', status: 503, code: 'TEMPORARILY_UNAVAILABLE', title: 'Busy' };
+  await vi.advanceTimersByTimeAsync(5000);
+
+  const pollsBefore = calls.filter((c) => c.method === 'GET' && c.url === '/api/jobs').length;
+
+  // Complete the run on the backend before the next 5-second poll fires
+  state.jobs = [{
+    ...state.jobs[0]!,
+    executions: [
+      state.jobs[0]!.executions[0]!,
+      {
+        ...state.jobs[0]!.executions[1]!,
+        outcome: 'succeeded',
+        durationSec: 42,
+        credits: 0.8,
+        finishedAt: '2026-12-10T10:10:42Z',
+        summary: 'Digest report complete.',
+      },
+    ],
+  }];
+
+  await vi.advanceTimersByTimeAsync(5000);
+  const pollsAfter = calls.filter((c) => c.method === 'GET' && c.url === '/api/jobs').length;
+  expect(pollsAfter).toBe(pollsBefore + 1);
+  await expect.element(page.getByText('Digest report complete.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Run now' })).toBeEnabled();
+
+  // Polling stops once no job has a running execution
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/jobs').length).toBe(pollsAfter);
+});
+
+it('loads drift diffs on Review drift and enables Acknowledge drift only when valid === true', async () => {
+  const driftedRepo = makeRepo({
+    connectionId: 'conn-drift',
+    name: 'org/drifted-repo',
+    artifactBranch: {
+      connectionId: 'conn-drift',
+      branchName: 'software-factory-artifacts-owner',
+      ownerAlias: 'owner',
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      rootCommitSha: 'a'.repeat(40),
+      lastFactoryCommitSha: 'b'.repeat(40),
+      observedHeadSha: 'c'.repeat(40),
+      lastVerifiedAt: '2026-12-10T09:00:00Z',
+    },
+  });
+  const recoveryRepo = makeRepo({
+    connectionId: 'conn-rec',
+    name: 'org/recovery-repo',
+    artifactBranch: {
+      connectionId: 'conn-rec',
+      branchName: null,
+      ownerAlias: null,
+      state: 'needs_recovery',
+      reasonCode: 'OWNER_ALIAS_UNAVAILABLE',
+      rootCommitSha: null,
+      lastFactoryCommitSha: null,
+      observedHeadSha: null,
+      lastVerifiedAt: null,
+    },
+  });
+
+  const invalidDrift: ArtifactBranchDriftResponse = {
+    baseSha: 'b'.repeat(40),
+    headSha: 'c'.repeat(40),
+    valid: false,
+    files: [{
+      path: 'jobs/ci-triage/job.yaml',
+      status: 'modified',
+      patch: '-cron: "0 8 * * *"\n+cron: "invalid"',
+      valid: false,
+      validationError: 'Invalid cron expression: "invalid".',
+    }],
+  };
+  const validDrift: ArtifactBranchDriftResponse = {
+    baseSha: 'b'.repeat(40),
+    headSha: 'd'.repeat(40),
+    valid: true,
+    files: [{
+      path: 'jobs/ci-triage/job.yaml',
+      status: 'modified',
+      patch: '--- a/jobs/ci-triage/job.yaml\n+++ b/jobs/ci-triage/job.yaml\n name: ci-triage\n\n-status: active\n+status: paused',
+      valid: true,
+      validationError: null,
+    }],
+  };
+
+  const state: MockServerState = {
+    jobs: [],
+    repositories: [driftedRepo, recoveryRepo],
+    driftByConn: { 'conn-drift': invalidDrift },
+  };
+  const { calls } = installMockApi(state);
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText('org/drifted-repo')).toBeVisible();
+
+  // Review invalid drift -> Acknowledge drift must be disabled; Escape closes drift panel
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  expect(calls.some((c) => c.method === 'GET' && c.url === '/api/connections/conn-drift/artifacts/branch/drift')).toBe(true);
+  await expect.element(page.getByText('jobs/ci-triage/job.yaml')).toBeVisible();
+  await expect.element(page.getByText(/Invalid cron expression/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).not.toBeInTheDocument();
+
+  // Empty drift file list renders calm message and Close button dismisses it
+  state.driftByConn!['conn-drift'] = { baseSha: null, headSha: null, files: [], valid: true };
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await expect.element(page.getByText(/No changed job files found/i)).toBeVisible();
+  await page.getByRole('button', { name: 'Close' }).click();
+
+  // Switch to valid drift -> Acknowledge drift is enabled and calls POST .../acknowledge-drift
+  state.driftByConn!['conn-drift'] = validDrift;
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Acknowledge drift' }).click();
+  expect(calls.some((c) => c.method === 'POST' && c.url === '/api/connections/conn-drift/artifacts/branch/acknowledge-drift')).toBe(true);
+
+  // Recheck on needs_recovery repo
+  await page.getByRole('button', { name: 'Recheck' }).click();
+  expect(calls.some((c) => c.method === 'POST' && c.url === '/api/connections/conn-rec/artifacts/branch/recheck')).toBe(true);
+});
+
+it('handles initial 401/500 responses and empty catalogs gracefully', async () => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(null, { status: 401 }))));
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'Jobs', level: 1 })).toBeVisible();
+  await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
+
+  // Empty repos guidance in New job form & Starter Templates links to Settings
+  await page.getByRole('button', { name: 'Create blank job' }).click();
+  await expect.element(page.getByText(/Connect a GitHub repository/i)).toBeVisible();
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await expect.element(page.getByText(/Connect a GitHub repository/i)).toBeVisible();
+  await unmount(app);
+  app = undefined;
+
+  // Non-401 initial load failure surfaces alert banner
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json({ code: 'INTERNAL_ERROR', title: 'Server down' }, { status: 500 }))));
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText('Server down')).toBeVisible();
+  await unmount(app);
+  app = undefined;
+
+  // Empty catalogs (no models/skills/MCP) on a BYOC job with a non-ready branch, plus deleting the last job and initializing from New job form
+  const uninitRepo = makeRepo({ connectionId: 'conn-empty', name: 'org/empty-repo', artifactBranch: null });
+  const soleJob: JobDto = {
+    ...makeSeededJobs()[0]!,
+    id: 'sole-byoc',
+    connectionId: 'conn-empty',
+    targetRepo: 'org/empty-repo',
+    name: 'sole-byoc',
+    contract: { ...makeSeededJobs()[0]!.contract, model: '', skills: [], mcpServers: [] },
+    executions: [],
+  };
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/jobs') return Response.json({ items: soleJob ? [soleJob] : [], repositories: [uninitRepo] });
+    if (url === '/api/jobs/sync') return Response.json({ items: [soleJob], repositories: [uninitRepo], syncedCount: 2 });
+    if (url.endsWith('/artifacts/branch/initialize')) {
+      uninitRepo.artifactBranch = makeRepo({ connectionId: 'conn-empty' }).artifactBranch;
+      return Response.json(uninitRepo.artifactBranch);
+    }
+    if (init?.method === 'DELETE') return Response.json({ deleted: true });
+    return Response.json({ items: [] });
+  }));
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'sole-byoc', level: 2 })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Run now' })).toBeDisabled();
+  await expect.element(page.getByText(/No skills in this factory yet/i)).toBeVisible();
+  await expect.element(page.getByText(/No MCP servers configured yet/i)).toBeVisible();
+  await expect.element(page.getByText(/Link a Copilot account/i)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Sync' }).click();
+  await expect.element(page.getByText('Synced 2 repositories from GitHub.')).toBeVisible();
+
+  // Initialize from inside New job guidance banner
+  await page.getByRole('button', { name: 'New job' }).click();
+  await page.getByRole('button', { name: 'Initialize artifact branch' }).nth(1).click();
+  await expect.element(page.getByRole('button', { name: 'Create job' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  // Deleting the sole job returns to empty register + empty inspector
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Confirm delete' }).click();
+  await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
+  await page.getByRole('button', { name: 'Open Starter Templates' }).click();
+  await expect.element(page.getByRole('heading', { name: 'Nightly CI Failure Triage', level: 2 })).toBeVisible();
 });
