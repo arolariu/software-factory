@@ -138,6 +138,7 @@ pub struct RunningUi {
     pub auth_url: String,
     shutdown_tx: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
+    launch_redirect_file: Arc<StdMutex<Option<PathBuf>>>,
 }
 
 impl fmt::Debug for RunningUi {
@@ -178,6 +179,7 @@ impl RunningUi {
 impl Drop for RunningUi {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
+        remove_launch_redirect_file(&self.launch_redirect_file);
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -189,6 +191,7 @@ struct UiState {
     key_store: KeyStore,
     service: ServiceController,
     launch_token: StdMutex<Option<Zeroizing<String>>>,
+    launch_redirect_file: Arc<StdMutex<Option<PathBuf>>>,
     cookie_name: String,
     session_id: Zeroizing<String>,
     csrf_token: Zeroizing<String>,
@@ -213,6 +216,8 @@ impl UiState {
         };
         if bool::from(provided.as_bytes().ct_eq(expected.as_bytes())) {
             let _burned = guard.take();
+            drop(guard);
+            remove_launch_redirect_file(&self.launch_redirect_file);
             true
         } else {
             false
@@ -244,12 +249,14 @@ pub async fn start_ui(
 
     let auth_url = format!("http://{addr}/auth?token={}", launch_token.as_str());
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let launch_redirect_file = Arc::new(StdMutex::new(None));
 
     let state = Arc::new(UiState {
-        data_dir,
+        data_dir: data_dir.clone(),
         key_store,
         service,
         launch_token: StdMutex::new(Some(launch_token)),
+        launch_redirect_file: Arc::clone(&launch_redirect_file),
         cookie_name: format!("{COOKIE_NAME_PREFIX}_{}", addr.port()),
         session_id,
         csrf_token,
@@ -263,6 +270,7 @@ pub async fn start_ui(
         doctor_build_lock: Mutex::new(()),
     });
 
+    let server_redirect_file = Arc::clone(&launch_redirect_file);
     let task = tokio::spawn(async move {
         let mut connections = JoinSet::new();
         loop {
@@ -301,14 +309,32 @@ pub async fn start_ui(
             connections.abort_all();
             while connections.join_next().await.is_some() {}
         }
+        remove_launch_redirect_file(&server_redirect_file);
     });
 
-    if options.open_browser
-        && let Err(err) = open_in_browser(&auth_url)
-    {
-        let _ = shutdown_tx.send(true);
-        task.abort();
-        return Err(UiError::OpenBrowser(err));
+    if options.open_browser {
+        // Write a private (`0600` in the `0700` data dir) redirect file so the one-time launch
+        // token is never exposed in `xdg-open` / browser process arguments (`/proc`).
+        let redirect_path = match create_private_launch_redirect(&data_dir, &auth_url) {
+            Ok(path) => path,
+            Err(err) => {
+                let _ = shutdown_tx.send(true);
+                task.abort();
+                return Err(UiError::OpenBrowser(err));
+            }
+        };
+        {
+            let mut guard = launch_redirect_file
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = Some(redirect_path.clone());
+        }
+        if let Err(err) = open_launch_file(&redirect_path) {
+            remove_launch_redirect_file(&launch_redirect_file);
+            let _ = shutdown_tx.send(true);
+            task.abort();
+            return Err(UiError::OpenBrowser(err));
+        }
     }
 
     Ok(RunningUi {
@@ -316,7 +342,71 @@ pub async fn start_ui(
         auth_url,
         shutdown_tx,
         task: Some(task),
+        launch_redirect_file,
     })
+}
+
+pub(crate) fn create_private_launch_redirect(
+    data_dir: &std::path::Path,
+    auth_url: &str,
+) -> io::Result<PathBuf> {
+    validate_browser_url(auth_url)?;
+    let mut rand_bytes = [0u8; 16];
+    getrandom::fill(&mut rand_bytes).map_err(|err| io::Error::other(err.to_string()))?;
+    let path = data_dir.join(format!("ui-launch-{}.html", hex::encode(rand_bytes)));
+    let html = Zeroizing::new(format!(
+        "<!DOCTYPE html>\n\
+         <html lang=\"en\">\n\
+         <head>\n\
+           <meta charset=\"utf-8\">\n\
+           <meta http-equiv=\"refresh\" content=\"0;url={auth_url}\">\n\
+           <title>Opening Software Factory Runner</title>\n\
+         </head>\n\
+         <body><p>Opening Software Factory Runner…</p></body>\n\
+         </html>\n"
+    ));
+    crate::atomic::write_private_atomic(&path, html.as_bytes())?;
+    Ok(path)
+}
+
+fn remove_launch_redirect_file(slot: &StdMutex<Option<PathBuf>>) {
+    let path = slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(path) = path {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn open_launch_file(path: &std::path::Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("rundll32.exe")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(path).spawn().map(|_| ())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open").arg(path).spawn().map(|_| ())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "opening a browser is not supported on this operating system",
+        ))
+    }
 }
 
 /// Opens `url` in the system's default browser (`cmd /c start "" <url>` on Windows, `open <url>`

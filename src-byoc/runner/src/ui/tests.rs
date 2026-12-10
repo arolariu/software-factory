@@ -709,6 +709,57 @@ async fn api_state_and_pair_errors_never_expose_secrets() {
 }
 
 #[tokio::test]
+async fn private_launch_redirect_file_hides_token_from_path_and_cleans_up_on_auth_and_shutdown() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let (ui1, _, _, _) = start_test_ui(dir1.path()).await;
+
+    let token_part = ui1.auth_url.split("token=").nth(1).unwrap();
+    let launch_path1 = super::create_private_launch_redirect(dir1.path(), &ui1.auth_url).unwrap();
+    assert!(launch_path1.is_file());
+    assert!(
+        !launch_path1.to_string_lossy().contains(token_part),
+        "launch file path must not contain the launch token"
+    );
+    let html = std::fs::read_to_string(&launch_path1).unwrap();
+    assert!(html.contains(&format!("content=\"0;url={}\"", ui1.auth_url)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&launch_path1)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    // Register the redirect file on the running UI and verify redeeming `/auth` removes it.
+    *ui1.launch_redirect_file.lock().unwrap() = Some(launch_path1.clone());
+    let _ = authenticate(&ui1).await;
+    assert!(
+        !launch_path1.exists(),
+        "launch redirect file must be removed immediately after token redemption"
+    );
+    ui1.shutdown();
+    ui1.wait().await.unwrap();
+
+    // Unredeemed redirect file must also be removed on UI shutdown.
+    let dir2 = tempfile::tempdir().unwrap();
+    let (ui2, _, _, _) = start_test_ui(dir2.path()).await;
+    let launch_path2 = super::create_private_launch_redirect(dir2.path(), &ui2.auth_url).unwrap();
+    assert!(launch_path2.is_file());
+    *ui2.launch_redirect_file.lock().unwrap() = Some(launch_path2.clone());
+    ui2.shutdown();
+    ui2.wait().await.unwrap();
+    assert!(
+        !launch_path2.exists(),
+        "unredeemed launch redirect file must be removed on shutdown"
+    );
+}
+
+#[tokio::test]
 async fn concurrent_ui_instances_use_distinct_port_scoped_cookies() {
     let dir1 = tempfile::tempdir().unwrap();
     let dir2 = tempfile::tempdir().unwrap();
