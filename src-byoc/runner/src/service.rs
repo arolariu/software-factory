@@ -353,11 +353,11 @@ where
 
     let temp_path = unique_temp_path(parent, file_name).map_err(map_err)?;
     let mut src_file = fs::File::open(&canonical_source).map_err(map_err)?;
-    let mut tmp_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp_path)
-        .map_err(map_err)?;
+    let mut tmp_options = OpenOptions::new();
+    tmp_options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut tmp_options, 0o600);
+    let mut tmp_file = tmp_options.open(&temp_path).map_err(map_err)?;
     let mut guard = TempFileGuard::new(&temp_path);
 
     io::copy(&mut src_file, &mut tmp_file).map_err(map_err)?;
