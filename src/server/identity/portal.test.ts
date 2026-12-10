@@ -3962,3 +3962,244 @@ it('hydrates intervening remote run takeovers after putArtifact fast-forwards so
   }
 }, 15_000);
 
+it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned epoch 2 while stepping down remotely taken-over r2', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    // Local active owned run r2 on issue #82 (epoch 1)
+    const r2Id = world.seed(82);
+    expect(runStore.run(r2Id)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
+
+    const r1Id = 'run-mirrored-cas-race-r1';
+    const makeSnapBytes = (
+      runId: string,
+      issueNumber: number,
+      epoch: number,
+      deviceId: string,
+      deviceName: string,
+      version: number,
+    ) => Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId,
+        deviceName,
+        epoch,
+        claimedAt: recentIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: version,
+      updatedAt: nowIso,
+      createdAt: recentIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: String(issueNumber),
+        parentIssueNumber: issueNumber,
+        title: `Run #${issueNumber}`,
+        issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'working',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: null,
+      },
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      reviewRounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+    }), 'utf8');
+
+    const r1V1Bytes = makeSnapBytes(r1Id, 81, 1, 'device-remote-b', 'Work-Laptop', 1);
+    const r2RemoteTakeoverBytes = makeSnapBytes(r2Id, 82, 2, 'device-remote-c', 'Remote-Desktop', 3);
+    const r1V1Sha = gitBlobSha(r1V1Bytes);
+    const r2RemoteTakeoverSha = gitBlobSha(r2RemoteTakeoverBytes);
+
+    runStore.hydrateMirroredRun({
+      run: {
+        id: r1Id, requesterId: requester.id, connectionId: connection.id, repoId: ownedRow.repo_id,
+        identityId: ownedRow.identity_id, connectionGeneration: 1, copilotAccountId: '',
+        repoOwner: 'me', repoName: 'disposable', providerRepoId: '91', defaultBranch: 'main',
+        requesterLogin: 'me', requesterGithubId: '42', workItemKey: '81', parentIssueNumber: 81,
+        title: 'Run #81', issueUrl: 'https://github.com/me/disposable/issues/81',
+        workMode: 'github_managed', customInstructions: null,
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false, pull: null,
+        nextPollAt: Date.now(), createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+        ownerDeviceId: 'device-remote-b', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+        snapshotVersion: 1, remoteBlobSha: r1V1Sha,
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    });
+
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+    const head3 = '3'.repeat(40);
+    const treeSha = '9'.repeat(40);
+
+    let remoteHead = head1;
+    let graphqlCalls = 0;
+    const treeByHead = new Map<string, Array<{ path: string; sha: string; size: number }>>([
+      [head1, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${r1Id}.json`, sha: r1V1Sha, size: r1V1Bytes.length },
+      ]],
+      [head2, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${r1Id}.json`, sha: r1V1Sha, size: r1V1Bytes.length },
+        { path: `runs/${r2Id}.json`, sha: r2RemoteTakeoverSha, size: r2RemoteTakeoverBytes.length },
+      ]],
+    ]);
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [r1V1Sha, r1V1Bytes],
+      [r2RemoteTakeoverSha, r2RemoteTakeoverBytes],
+    ]);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: remoteHead } }, { headers: { etag: `"etag-${remoteHead.slice(0, 4)}"` } });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${head2}` && method === 'GET') {
+        return Response.json({ sha: head2, tree: { sha: treeSha }, parents: [{ sha: head1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({ sha: treeSha, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${head1}...${head2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: head1 },
+          commits: [{ sha: head2, parents: [{ sha: head1 }] }],
+          files: [{ filename: `runs/${r2Id}.json`, status: 'added', sha: r2RemoteTakeoverSha }],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && url.searchParams.get('recursive') === '1') {
+        const sha = url.pathname.split('/').at(-1)!;
+        const entries = treeByHead.get(sha);
+        if (!entries) return new Response('', { status: 404 });
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: entries.map((entry) => ({ ...entry, type: 'blob' })),
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        graphqlCalls += 1;
+        const body = JSON.parse(String(init?.body)) as {
+          variables: { input: { expectedHeadOid: string; fileChanges: { additions: Array<{ path: string; contents: string }> } } };
+        };
+        if (graphqlCalls === 1) {
+          expect(body.variables.input.expectedHeadOid).toBe(head1);
+          // Another device took over unrelated r2 at head2!
+          remoteHead = head2;
+          return Response.json({ errors: [{ message: `Expected branch to point to ${head1}, got ${head2}` }] });
+        }
+        expect(body.variables.input.expectedHeadOid).toBe(head2);
+        const addition = body.variables.input.fileChanges.additions[0]!;
+        const r1V2Bytes = Buffer.from(addition.contents, 'base64');
+        const r1V2Sha = gitBlobSha(r1V2Bytes);
+        blobs.set(r1V2Sha, r1V2Bytes);
+        treeByHead.set(head3, [
+          { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+          { path: `runs/${r1Id}.json`, sha: r1V2Sha, size: r1V2Bytes.length },
+          { path: `runs/${r2Id}.json`, sha: r2RemoteTakeoverSha, size: r2RemoteTakeoverBytes.length },
+        ]);
+        remoteHead = head3;
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: head3 } } } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const res = await server.inject({
+      method: 'POST',
+      url: `/api/runs/${r1Id}/takeover`,
+      headers,
+      payload: { requestId: 'takeover-r1-cas-race', expectedEpoch: 1, copilotAccountId, intent: 'resume' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      run: { runId: r1Id, state: 'working' },
+      ownership: { syncMode: 'owned', epoch: 2 },
+    });
+    expect(graphqlCalls).toBe(2);
+
+    expect(runStore.run(r1Id)).toMatchObject({
+      syncMode: 'owned',
+      ownershipEpoch: 2,
+    });
+    expect(runStore.run(r2Id)).toMatchObject({
+      syncMode: 'mirrored',
+      ownershipEpoch: 2,
+      ownerDeviceId: 'device-remote-c',
+      ownerDeviceName: 'Remote-Desktop',
+    });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+

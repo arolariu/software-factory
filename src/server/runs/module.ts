@@ -243,7 +243,6 @@ export function createRuns(deps: {
     async commitSnapshot(requester, run, { bytes, commitMessage, expectedHeadSha }) {
       const path = runSnapshotPath(run.id);
       let fastForwardedHeadSha: string | null = null;
-      let committedHeadSha: string | null = null;
       let result: PutMetadataBatchResult;
       try {
         result = await artifacts.putMetadataBatch(requester, run.connectionId, {
@@ -259,7 +258,6 @@ export function createRuns(deps: {
             return [{ repositoryPath: path, bytes }];
           },
         });
-        committedHeadSha = result.commitSha;
       } catch (error) {
         if (fastForwardedHeadSha === null && error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED') {
           fastForwardedHeadSha = artifacts.getBranchStatus(requester, run.connectionId)?.lastFactoryCommitSha ?? null;
@@ -267,7 +265,9 @@ export function createRuns(deps: {
         throw error;
       } finally {
         if (fastForwardedHeadSha !== null) {
-          await metadataSync?.hydrateConnection?.(requester, run.connectionId, committedHeadSha ?? fastForwardedHeadSha)
+          // Hydrate the pre-commit fast-forwarded head so intervening remote changes step down
+          // without self-hydrating our just-committed snapshot before store.claimTakeover() runs.
+          await metadataSync?.hydrateConnection?.(requester, run.connectionId, fastForwardedHeadSha)
             .catch(() => {});
         }
       }

@@ -1585,13 +1585,13 @@ it('hydrates remote metadata when readRemoteSnapshot detects headChanged or comm
   await runs.port.takeoverPreview!(alice, runId);
   expect(events).toEqual([`hydrate:${head2}`, `list:${head2}`]);
 
-  // 2b: takeover with unrelated fast-forward during putMetadataBatch succeeds AND hydrates committed head4 AFTER putMetadataBatch exits
+  // 2b: takeover with unrelated fast-forward during putMetadataBatch succeeds AND hydrates pre-commit head3 (NOT committed head4) AFTER putMetadataBatch exits
   events.length = 0;
   headChanged = false;
   await runs.port.takeover!(alice, runId, {
     requestId: 'req-unrelated-ff', expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'resume',
   });
-  expect(events).toEqual([`list:${head2}`, `put:enter:${head2}`, 'put:exit', `hydrate:${head4}`]);
+  expect(events).toEqual([`list:${head2}`, `put:enter:${head2}`, 'put:exit', `hydrate:${head3}`]);
   expect(store.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
 });
 
