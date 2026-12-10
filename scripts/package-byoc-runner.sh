@@ -178,6 +178,7 @@ Security & unsigned build notice
 EOF
 
 mkdir -p -- "$output"
+output=$(cd -- "$output" && pwd)
 archive_name="factory-runner-$version-$target.$archive_ext"
 archive_path="$output/$archive_name"
 sha256_path="$archive_path.sha256"

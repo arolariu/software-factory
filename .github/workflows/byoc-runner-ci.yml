@@ -333,6 +333,7 @@ jobs:
       - name: Combine checksums and create draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           export LC_ALL=C
@@ -378,6 +379,7 @@ jobs:
           EOF
 
           gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
             --draft \
             --title "BYOC Runner $tag" \
             --notes-file "$notes_file" \
