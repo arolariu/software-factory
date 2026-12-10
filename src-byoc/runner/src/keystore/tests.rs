@@ -430,6 +430,18 @@ fn linux_platform_error_classification_separates_unavailable_from_locked() {
         classify_linux_platform_error("Crypto error: decryption failed"),
         KeyringProbeError::LockedOrFailed(_)
     ));
+    assert!(matches!(
+        classify_linux_platform_error(
+            "zbus error: org.freedesktop.DBus.Error.AccessDenied: Rejected send message to org.freedesktop.secrets"
+        ),
+        KeyringProbeError::LockedOrFailed(_)
+    ));
+    assert!(matches!(
+        classify_linux_platform_error(
+            "zbus error: org.freedesktop.Secret.Error.IsLocked: object /org/freedesktop/secrets/collection/login is locked"
+        ),
+        KeyringProbeError::LockedOrFailed(_)
+    ));
 }
 
 #[test]

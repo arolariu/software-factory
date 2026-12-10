@@ -458,7 +458,6 @@ pub(crate) fn classify_linux_platform_error(message: &str) -> KeyringProbeError 
         || lower.contains("dbus_session_bus_address")
         || lower.contains("serviceunknown")
         || lower.contains("namehasnoowner")
-        || lower.contains("org.freedesktop.secrets")
         || lower.contains("spawn.execfailed")
         || lower.contains("unable to autolaunch")
         || lower.contains("cannot launch daemon")
