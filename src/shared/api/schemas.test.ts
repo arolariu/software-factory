@@ -1,6 +1,7 @@
 import Value from 'typebox/value';
 import { expect, expectTypeOf, it } from 'vitest';
 import { ATTACHMENT_MAX_COUNT } from '../attachments.js';
+import { InstanceSettings, UpdateInstanceSettings } from './management-schemas.js';
 import { ApiSchemas as s, type ApiDto } from './schemas.js';
 
 it('bounds publication receipts by the shared attachment limit without changing legacy requests', () => {
@@ -617,5 +618,40 @@ it('validates cross-device ownership, createdInFactory, takeoverPreview, and tak
     { ...takeover, extra: true },
   ]) {
     expect(Value.Check(s.takeoverRun, invalid), JSON.stringify(invalid)).toBe(false);
+  }
+});
+
+it('validates management InstanceSettings and UpdateInstanceSettings with instanceId and deviceLabel', () => {
+  const settings = {
+    version: 1,
+    repositoryEnabled: true,
+    githubClientId: 'factory-client',
+    teamRuns: 'all',
+    visualEvidenceEnabled: false,
+    instanceId: '11111111-1111-4111-8111-111111111111',
+    deviceLabel: 'Alex-Desktop',
+  };
+  expect(Value.Check(InstanceSettings, settings)).toBe(true);
+  expect(Value.Check(InstanceSettings, { ...settings, copilotEnabled: true })).toBe(true);
+  for (const invalid of [
+    { ...settings, instanceId: undefined },
+    { ...settings, instanceId: '' },
+    { ...settings, instanceId: 'x'.repeat(129) },
+    { ...settings, deviceLabel: undefined },
+    { ...settings, deviceLabel: '' },
+    { ...settings, deviceLabel: 'x'.repeat(65) },
+    { ...settings, extra: true },
+  ]) {
+    expect(Value.Check(InstanceSettings, invalid), JSON.stringify(invalid)).toBe(false);
+  }
+
+  expect(Value.Check(UpdateInstanceSettings, { version: 1, repositoryEnabled: true })).toBe(true);
+  expect(Value.Check(UpdateInstanceSettings, { version: 1, repositoryEnabled: true, deviceLabel: 'Work-Laptop' })).toBe(true);
+  for (const invalid of [
+    { version: 1, repositoryEnabled: true, deviceLabel: '' },
+    { version: 1, repositoryEnabled: true, deviceLabel: 'x'.repeat(65) },
+    { version: 1, repositoryEnabled: true, instanceId: 'cannot-set' },
+  ]) {
+    expect(Value.Check(UpdateInstanceSettings, invalid), JSON.stringify(invalid)).toBe(false);
   }
 });

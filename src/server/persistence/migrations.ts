@@ -38,6 +38,7 @@ const migrations: readonly Migration[] = [
   { version: 27, sql: readMigration('./20261209083000-runs-insights-scope.sql') },
   { version: 28, sql: readMigration('./20261209170000-identity-login.sql') },
   { version: 29, sql: readMigration('./20261209170100-repositories-artifact-branch-store.sql') },
+  { version: 30, sql: readMigration('./20261210120000-management-factory-instance.sql') },
 ];
 
 const requiredTables = [
@@ -45,7 +46,7 @@ const requiredTables = [
   'portal_sessions', 'oauth_intents', 'delegated_grants', 'connection_access', 'copilot_defaults', 'legacy_portal_claims',
   'repository_sources', 'repository_rows', 'repository_sync',
   'management_owner', 'management_pairing', 'management_claims', 'management_pair_attempts',
-  'management_flows', 'management_flow_admission', 'management_settings', 'management_audit',
+  'management_flows', 'management_flow_admission', 'management_settings', 'management_audit', 'factory_instance',
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
   'run_review_rounds', 'run_effects', 'run_requests', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
