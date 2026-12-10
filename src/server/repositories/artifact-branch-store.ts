@@ -42,6 +42,10 @@ export interface ArtifactBranchStore {
     connectionId: string,
     patch: { reasonCode: ArtifactBranchReasonCode; observedHeadSha: string | null; etag?: string | null },
   ): ArtifactBranchRecord | undefined;
+  advanceHead(
+    connectionId: string,
+    patch: { commitSha: string; etag?: string | null; manifestVersion?: number },
+  ): ArtifactBranchRecord | undefined;
   advanceFactoryHead(
     connectionId: string,
     patch: { commitSha: string; etag?: string | null },
@@ -172,9 +176,10 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
       WHERE connection_id = ? AND owner_alias IS NOT NULL AND branch_name IS NOT NULL
       RETURNING *`,
   );
-  const setAdvanceHead = db.prepare<[string, string, string | null, number, number, string], Row>(
+  const setAdvanceHead = db.prepare<[string, string, string | null, number | null, number, number, string], Row>(
     `UPDATE artifact_branches
-      SET last_factory_commit_sha = ?, observed_head_sha = ?, etag = ?, last_verified_at = ?, updated_at = ?
+      SET last_factory_commit_sha = ?, observed_head_sha = ?, etag = ?,
+          manifest_version = COALESCE(?, manifest_version), last_verified_at = ?, updated_at = ?
       WHERE connection_id = ? AND state = 'ready'
       RETURNING *`,
   );
@@ -255,6 +260,30 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
     return toRecord(inserted);
   }).immediate;
 
+  function advanceHead(
+    connectionId: string,
+    patch: { commitSha: string; etag?: string | null; manifestVersion?: number },
+  ): ArtifactBranchRecord | undefined {
+    if (!isValidSha(patch.commitSha)) return undefined;
+    if (
+      patch.manifestVersion !== undefined &&
+      (!Number.isInteger(patch.manifestVersion) || patch.manifestVersion < 1)
+    ) {
+      return undefined;
+    }
+    const at = now();
+    const row = setAdvanceHead.get(
+      patch.commitSha,
+      patch.commitSha,
+      patch.etag ?? null,
+      patch.manifestVersion ?? null,
+      at,
+      at,
+      connectionId,
+    );
+    return row && toRecord(row);
+  }
+
   return {
     get(connectionId) {
       const row = byId.get(connectionId);
@@ -304,11 +333,9 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
       const row = setDrifted.get(patch.reasonCode, patch.observedHeadSha, patch.etag ?? null, at, at, connectionId);
       return row && toRecord(row);
     },
+    advanceHead,
     advanceFactoryHead(connectionId, patch) {
-      if (!isValidSha(patch.commitSha)) return undefined;
-      const at = now();
-      const row = setAdvanceHead.get(patch.commitSha, patch.commitSha, patch.etag ?? null, at, at, connectionId);
-      return row && toRecord(row);
+      return advanceHead(connectionId, patch);
     },
     recordVerification(connectionId, patch) {
       if (!isValidSha(patch.observedHeadSha)) return undefined;

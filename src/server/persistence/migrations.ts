@@ -39,6 +39,7 @@ const migrations: readonly Migration[] = [
   { version: 28, sql: readMigration('./20261209170000-identity-login.sql') },
   { version: 29, sql: readMigration('./20261209170100-repositories-artifact-branch-store.sql') },
   { version: 30, sql: readMigration('./20261210120000-management-factory-instance.sql') },
+  { version: 31, sql: readMigration('./20261210120100-repositories-branch-metadata-sync.sql') },
 ];
 
 const requiredTables = [
@@ -53,6 +54,7 @@ const requiredTables = [
   'run_cost_checkpoints',
   'repository_issue_updates',
   'artifact_branches', 'artifact_effects', 'attachment_batches',
+  'work_item_metadata', 'synced_artifact_blobs', 'artifact_metadata_outbox',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
 ];
@@ -66,6 +68,7 @@ const requiredIndexes = [
   'runs_insights_scope', 'run_sessions_insights_scope', 'run_sessions_insights_order',
   'repository_issue_updates_unsettled',
   'artifact_effects_unsettled',
+  'artifact_metadata_outbox_due',
 ];
 
 export const schemaVersion = migrations.length;
