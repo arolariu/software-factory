@@ -468,15 +468,21 @@ function createFixture(options?: {
         let cursor: MockGitCommit | undefined = commits.get(head);
         let depth = 0;
         let reachedBase = false;
+        const chain: MockGitCommit[] = [];
         while (cursor && depth <= 300) {
           if (cursor.sha === base) { reachedBase = true; break; }
+          chain.push(cursor);
           if (cursor.parents.length !== 1) break;
           cursor = commits.get(cursor.parents[0]!);
           depth += 1;
         }
         if (!reachedBase) {
-          return json({ status: 'diverged', base_commit: { sha: base }, total_commits: depth, files: [] });
+          return json({ status: 'diverged', base_commit: { sha: base }, total_commits: depth, commits: [], files: [] });
         }
+        const orderedCommits = chain.reverse().map((entry) => ({
+          sha: entry.sha,
+          parents: entry.parents.map((parentSha) => ({ sha: parentSha })),
+        }));
         const baseFiles = commits.get(base)!.files;
         const headFiles = commits.get(head)!.files;
         const files: Array<{ filename: string; status: string; sha?: string }> = [];
@@ -496,6 +502,7 @@ function createFixture(options?: {
           status: depth === 0 ? 'identical' : 'ahead',
           base_commit: { sha: base },
           total_commits: depth,
+          commits: orderedCommits,
           files,
         });
       }
@@ -3923,6 +3930,7 @@ describe('artifact-github', () => {
       status: 'ahead',
       base_commit: { sha: initNoSha.lastFactoryCommitSha },
       total_commits: 1,
+      commits: [{ sha: noShaHead, parents: [{ sha: initNoSha.lastFactoryCommitSha }] }],
       files: [{ filename: 'work-items/42.json', status: 'added' }], // sha intentionally omitted
     });
     noShaF.setEtag('W/"etag-nosha"');
@@ -3938,6 +3946,7 @@ describe('artifact-github', () => {
       status: 'ahead',
       base_commit: { sha: noShaHead },
       total_commits: 1,
+      commits: [{ sha: badWiHead, parents: [{ sha: noShaHead }] }],
       files: [{ filename: 'work-items/42.json', status: 'modified' }],
     });
     noShaF.setEtag('W/"etag-badwi"');
@@ -3948,5 +3957,327 @@ describe('artifact-github', () => {
       lastFactoryCommitSha: noShaHead,
       observedHeadSha: badWiHead,
     });
+  });
+
+  it('Task 4 Fix Round 1.1: putArtifact post-422 conflict, transient error, foreign drift, and CAS exhaustion preserve failed artifact_effects state', async () => {
+    // 1. Post-422 safe fast-forward finds attachment path already exists -> effect is failed (not uncertain) + ATTACHMENT_CONFLICT
+    const fConflict = createFixture();
+    fConflict.enableCompare(true);
+    const init1 = await fConflict.service.ensureBranch(alice, 'conn-1');
+    const manifest1 = fConflict.blobs.get(fConflict.commits.get(init1.lastFactoryCommitSha!)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+    const attPath = 'attachments/11111111-1111-4111-8111-111111111111.png';
+    fConflict.hooks.onPatchRef = () => {
+      fConflict.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: manifest1,
+        [attPath]: samplePng,
+      }, [init1.lastFactoryCommitSha!]);
+      return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'beforeOid mismatch' }] }, { status: 200 });
+    };
+    await expect(fConflict.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-r1-1',
+      namespace: 'attachments',
+      requestId: 'req-post422-conflict',
+      repositoryPath: attPath,
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Race same attachment path',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    expect(fConflict.effects.findByKey('alice', 'conn-1', 'batch-r1-1', 'put_artifact', 'req-post422-conflict')?.state)
+      .toBe('failed');
+
+    // 2. Post-422 transient 5xx on api.ref -> effect is failed (not uncertain) + PROVIDER_ERROR (not ATTACHMENT_UNCERTAIN)
+    const fTransientRef = createFixture();
+    fTransientRef.enableCompare(true);
+    await fTransientRef.service.ensureBranch(alice, 'conn-1');
+    fTransientRef.hooks.onPatchRef = () => {
+      fTransientRef.hooks.onGetRef = () => new Response('upstream error', { status: 502 });
+      return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'beforeOid mismatch' }] }, { status: 200 });
+    };
+    await expect(fTransientRef.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-r1-2',
+      namespace: 'attachments',
+      requestId: 'req-post422-ref502',
+      repositoryPath: 'attachments/22222222-2222-4222-8222-222222222222.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Race then ref 502',
+    })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(fTransientRef.effects.findByKey('alice', 'conn-1', 'batch-r1-2', 'put_artifact', 'req-post422-ref502')?.state)
+      .toBe('failed');
+    expect(fTransientRef.branches.get('conn-1')?.state).toBe('ready');
+
+    // 3. Post-422 transient 5xx during trySafeNamespaceFastForward (Compare 503) -> failed + PROVIDER_ERROR
+    const fTransientFf = createFixture();
+    fTransientFf.enableCompare(true);
+    const init3 = await fTransientFf.service.ensureBranch(alice, 'conn-1');
+    const manifest3 = fTransientFf.blobs.get(fTransientFf.commits.get(init3.lastFactoryCommitSha!)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+    fTransientFf.hooks.onPatchRef = () => {
+      fTransientFf.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: manifest3,
+        'runs/r1.json': JSON.stringify(sampleRunSnapshot('r1')),
+      }, [init3.lastFactoryCommitSha!]);
+      fTransientFf.hooks.onCompare = () => new Response('service unavailable', { status: 503 });
+      return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'beforeOid mismatch' }] }, { status: 200 });
+    };
+    await expect(fTransientFf.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-r1-3',
+      namespace: 'attachments',
+      requestId: 'req-post422-ff503',
+      repositoryPath: 'attachments/33333333-3333-4333-8333-333333333333.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Race then compare 503',
+    })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(fTransientFf.effects.findByKey('alice', 'conn-1', 'batch-r1-3', 'put_artifact', 'req-post422-ff503')?.state)
+      .toBe('failed');
+
+    // 3b. Post-422 transient 5xx on api.pathBlob after safe fast-forward -> failed + PROVIDER_ERROR
+    const fTransientBlob = createFixture();
+    fTransientBlob.enableCompare(true);
+    const init3b = await fTransientBlob.service.ensureBranch(alice, 'conn-1');
+    const manifest3b = fTransientBlob.blobs.get(fTransientBlob.commits.get(init3b.lastFactoryCommitSha!)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+    const attPath3b = 'attachments/33333333-3333-4333-8333-33333333333b.png';
+    fTransientBlob.hooks.onPatchRef = () => {
+      fTransientBlob.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: manifest3b,
+        'runs/r1.json': JSON.stringify(sampleRunSnapshot('r1')),
+      }, [init3b.lastFactoryCommitSha!]);
+      fTransientBlob.hooks.onGetContent = (p) => (p === attPath3b ? new Response('boom', { status: 502 }) : undefined);
+      return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'beforeOid mismatch' }] }, { status: 200 });
+    };
+    await expect(fTransientBlob.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-r1-3b',
+      namespace: 'attachments',
+      requestId: 'req-post422-pathblob502',
+      repositoryPath: attPath3b,
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Race then pathBlob 502',
+    })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(fTransientBlob.effects.findByKey('alice', 'conn-1', 'batch-r1-3b', 'put_artifact', 'req-post422-pathblob502')?.state)
+      .toBe('failed');
+
+    // 4. Post-422 foreign content (evil.txt alongside valid manifest.json) -> FOREIGN_BRANCH_CONTENT + failed effect + no redundant ref/manifest calls
+    const fForeign = createFixture();
+    fForeign.enableCompare(true);
+    const init4 = await fForeign.service.ensureBranch(alice, 'conn-1');
+    const manifest4 = fForeign.blobs.get(fForeign.commits.get(init4.lastFactoryCommitSha!)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+    let refReadsAfterCas = 0;
+    let evilHead = '';
+    fForeign.hooks.onPatchRef = () => {
+      evilHead = fForeign.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: manifest4,
+        'evil.txt': 'nope',
+      }, [init4.lastFactoryCommitSha!]);
+      fForeign.hooks.onGetRef = () => {
+        refReadsAfterCas += 1;
+        return undefined;
+      };
+      return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'beforeOid mismatch' }] }, { status: 200 });
+    };
+    await expect(fForeign.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-r1-4',
+      namespace: 'attachments',
+      requestId: 'req-post422-foreign',
+      repositoryPath: 'attachments/44444444-4444-4444-8444-444444444444.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Race with foreign file',
+    })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+    expect(fForeign.effects.findByKey('alice', 'conn-1', 'batch-r1-4', 'put_artifact', 'req-post422-foreign')?.state)
+      .toBe('failed');
+    expect(fForeign.branches.get('conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      observedHeadSha: evilHead,
+    });
+    expect(refReadsAfterCas).toBe(1);
+
+    // 5. Post-422 CAS retry exhaustion across 3 safe fast-forward races -> failed effect + ATTACHMENT_CONFLICT
+    const fExhaust = createFixture();
+    fExhaust.enableCompare(true);
+    const init5 = await fExhaust.service.ensureBranch(alice, 'conn-1');
+    const manifest5 = fExhaust.blobs.get(fExhaust.commits.get(init5.lastFactoryCommitSha!)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+    let latestHead = init5.lastFactoryCommitSha!;
+    let casCalls = 0;
+    const accumulatedFiles: Record<string, Buffer | string> = {
+      [ARTIFACT_MANIFEST_PATH]: manifest5,
+    };
+    fExhaust.hooks.onPatchRef = () => {
+      casCalls += 1;
+      accumulatedFiles[`runs/race-${casCalls}.json`] = JSON.stringify(sampleRunSnapshot(`race-${casCalls}`));
+      latestHead = fExhaust.seedBranch(branchName, { ...accumulatedFiles }, [latestHead]);
+      return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'beforeOid mismatch' }] }, { status: 200 });
+    };
+    await expect(fExhaust.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'batch-r1-5',
+      namespace: 'attachments',
+      requestId: 'req-post422-exhaust',
+      repositoryPath: 'attachments/55555555-5555-4555-8555-555555555555.png',
+      displayName: 'shot.png',
+      mimeType: 'image/png',
+      bytes: samplePng,
+      commitMessage: 'Exhaust CAS retries',
+    })).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+    expect(casCalls).toBe(3);
+    expect(fExhaust.effects.findByKey('alice', 'conn-1', 'batch-r1-5', 'put_artifact', 'req-post422-exhaust')?.state)
+      .toBe('failed');
+  });
+
+  it('Task 4 Fix Round 1.2: safe-namespace fast-forward verifies linear Compare commit chain without ancestry walk and rejects merge commits at depth 21..250', async () => {
+    // 1. Mature branch with 30 historical commits: fast-forward makes only 1 GET /git/commits (for verifySafeTreeAt) and 0 default-branch compares
+    const f = createFixture();
+    f.enableCompare(true);
+    const init = await f.service.ensureBranch(alice, 'conn-1');
+    const manifestBytes = f.blobs.get(f.commits.get(init.lastFactoryCommitSha!)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+    let head = init.lastFactoryCommitSha!;
+    const matureFiles: Record<string, Buffer | string> = {
+      [ARTIFACT_MANIFEST_PATH]: manifestBytes,
+    };
+    for (let i = 1; i <= 30; i += 1) {
+      matureFiles[`runs/hist-${i}.json`] = JSON.stringify(sampleRunSnapshot(`hist-${i}`));
+      head = f.seedBranch(branchName, { ...matureFiles }, [head]);
+    }
+    f.branches.advanceHead('conn-1', { commitSha: head, etag: 'W/"etag-mature"' });
+
+    // Land 2 new safe commits on top of the 30-commit branch
+    matureFiles['work-items/101.json'] = JSON.stringify(sampleWorkItemMetadata('101'));
+    const c31 = f.seedBranch(branchName, { ...matureFiles }, [head]);
+    matureFiles['work-items/102.json'] = JSON.stringify(sampleWorkItemMetadata('102'));
+    const c32 = f.seedBranch(branchName, { ...matureFiles }, [c31]);
+    f.setEtag('W/"etag-mature-ff"');
+
+    const reqStart = f.requests.length;
+    const res = await f.service.inspectBranchWithDelta(alice, 'conn-1');
+    expect(res).toMatchObject({
+      fastForwarded: true,
+      headChanged: true,
+      headSha: c32,
+      status: { state: 'ready', lastFactoryCommitSha: c32 },
+    });
+    const ffRequests = f.requests.slice(reqStart);
+    const commitLookups = ffRequests.filter((r) => r.method === 'GET' && r.path.startsWith('/git/commits/'));
+    expect(commitLookups.map((r) => r.path)).toEqual([`/git/commits/${c32}`]);
+    const defaultBranchCompares = ffRequests.filter((r) => r.method === 'GET' && r.path.startsWith('/compare/main...'));
+    expect(defaultBranchCompares).toHaveLength(0);
+
+    // 2. Merge commit sitting at depth 25 (between 21 and 250) in Compare commits -> rejected as FOREIGN_BRANCH_CONTENT
+    const mergeFixture = createFixture();
+    const initM = await mergeFixture.service.ensureBranch(alice, 'conn-1');
+    const baseM = initM.lastFactoryCommitSha!;
+    const manifestM = mergeFixture.blobs.get(mergeFixture.commits.get(baseM)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+    const wiBytes = Buffer.from(JSON.stringify(sampleWorkItemMetadata('42')), 'utf8');
+    const syntheticCommits: Array<{ sha: string; parents: Array<{ sha: string }> }> = [];
+    let prevSha = baseM;
+    for (let i = 1; i <= 25; i += 1) {
+      const nextSha = fakeSha(`depth-${i}`);
+      const parents = i === 1
+        ? [{ sha: prevSha }, { sha: fakeSha('merged-main-tip') }] // merge commit 25 commits behind head!
+        : [{ sha: prevSha }];
+      syntheticCommits.push({ sha: nextSha, parents });
+      prevSha = nextSha;
+    }
+    const mergeHead = mergeFixture.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: manifestM,
+      'work-items/42.json': wiBytes,
+    }, [prevSha]);
+    syntheticCommits.push({ sha: mergeHead, parents: [{ sha: prevSha }] });
+    mergeFixture.hooks.onCompare = () => Response.json({
+      status: 'ahead',
+      base_commit: { sha: baseM },
+      total_commits: syntheticCommits.length,
+      commits: syntheticCommits,
+      files: [{ filename: 'work-items/42.json', status: 'added', sha: gitBlobSha(wiBytes) }],
+    });
+    mergeFixture.setEtag('W/"etag-deep-merge"');
+
+    const mergeRes = await mergeFixture.service.inspectBranchWithDelta(alice, 'conn-1');
+    expect(mergeRes.fastForwarded).toBe(false);
+    expect(mergeRes.status).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      lastFactoryCommitSha: baseM,
+      observedHeadSha: mergeHead,
+    });
+
+    // 3. Non-linear parent chain in Compare response -> rejected as EXTERNAL_COMMITS_DETECTED
+    const brokenChain = createFixture();
+    const initB = await brokenChain.service.ensureBranch(alice, 'conn-1');
+    const baseB = initB.lastFactoryCommitSha!;
+    const manifestB = brokenChain.blobs.get(brokenChain.commits.get(baseB)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+    const brokenHead = brokenChain.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: manifestB,
+      'work-items/42.json': wiBytes,
+    }, [baseB]);
+    brokenChain.hooks.onCompare = () => Response.json({
+      status: 'ahead',
+      base_commit: { sha: baseB },
+      total_commits: 1,
+      commits: [{ sha: brokenHead, parents: [{ sha: fakeSha('wrong-parent') }] }],
+      files: [{ filename: 'work-items/42.json', status: 'added', sha: gitBlobSha(wiBytes) }],
+    });
+    brokenChain.setEtag('W/"etag-broken-chain"');
+
+    const brokenRes = await brokenChain.service.inspectBranchWithDelta(alice, 'conn-1');
+    expect(brokenRes.fastForwarded).toBe(false);
+    expect(brokenRes.status).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      lastFactoryCommitSha: baseB,
+      observedHeadSha: brokenHead,
+    });
+  });
+
+  it('Task 4 Fix Round 1.3: putMetadataBatch enforces 25-file and 4 MiB caps after prepending manifest.json on v1 upgrade', async () => {
+    const f = createFixture();
+    const originalCreatedAt = '2026-12-01T08:00:00.000Z';
+    f.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: sampleV1ManifestText('7', 'arolariu', originalCreatedAt),
+    });
+    await f.service.ensureBranch(alice, 'conn-1');
+    expect(f.branches.get('conn-1')?.manifestVersion).toBe(1);
+
+    // 1. 25 files + upgradeManifestIfV1 on v1 branch -> 26 additions -> INVALID_REQUEST before createCommitOnBranch
+    const files25 = Array.from({ length: 25 }, (_, i) => ({
+      repositoryPath: `work-items/${i + 1}.json`,
+      bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata(String(i + 1))), 'utf8'),
+    }));
+    const gqlBefore25 = f.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/graphql')).length;
+    await expect(f.service.putMetadataBatch(alice, 'conn-1', {
+      files: files25,
+      commitMessage: 'Too many files with v1 manifest upgrade',
+      upgradeManifestIfV1: true,
+    })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(f.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/graphql')).length).toBe(gqlBefore25);
+    expect(f.branches.get('conn-1')?.manifestVersion).toBe(1);
+
+    // 2. 8 x 512 KiB (= 4 MiB exact) + upgradeManifestIfV1 on v1 branch -> exceeds 4 MiB after prepending manifest.json -> INVALID_REQUEST before createCommitOnBranch
+    const exact512KiB = Buffer.alloc(512 * 1024, 'a');
+    const files4MiB = Array.from({ length: 8 }, (_, i) => ({
+      repositoryPath: `runs/big-${i + 1}.json`,
+      bytes: exact512KiB,
+    }));
+    const gqlBefore4MiB = f.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/graphql')).length;
+    await expect(f.service.putMetadataBatch(alice, 'conn-1', {
+      files: files4MiB,
+      commitMessage: 'Exceeds 4 MiB with v1 manifest upgrade',
+      upgradeManifestIfV1: true,
+    })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(f.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/graphql')).length).toBe(gqlBefore4MiB);
+    expect(f.branches.get('conn-1')?.manifestVersion).toBe(1);
+
+    // 3. 24 files + upgradeManifestIfV1 on v1 branch -> 25 additions total -> succeeds and upgrades manifest to v2
+    const okResult = await f.service.putMetadataBatch(alice, 'conn-1', {
+      files: files25.slice(0, 24),
+      commitMessage: 'Fits exactly 25 additions with v1 manifest upgrade',
+      upgradeManifestIfV1: true,
+    });
+    expect(okResult.blobs).toHaveLength(25);
+    expect(f.branches.get('conn-1')?.manifestVersion).toBe(2);
   });
 });

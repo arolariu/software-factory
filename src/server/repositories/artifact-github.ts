@@ -594,6 +594,7 @@ export function createArtifactGitHubService({
       status: string;
       baseCommitSha: string | null;
       totalCommits: number;
+      commits: Array<{ sha: string; parents: string[] }>;
       files: Array<{ filename: string; status: string; sha: string | null }>;
     } | null> {
       let data: Record<string, unknown>;
@@ -609,8 +610,23 @@ export function createArtifactGitHubService({
       const totalCommits = typeof data['total_commits'] === 'number' && Number.isInteger(data['total_commits'])
         ? data['total_commits']
         : -1;
+      const rawCommits = data['commits'];
       const rawFiles = data['files'];
-      if (!Array.isArray(rawFiles)) return null;
+      if (!Array.isArray(rawCommits) || !Array.isArray(rawFiles)) return null;
+      const commits: Array<{ sha: string; parents: string[] }> = [];
+      for (const entry of rawCommits) {
+        const rec = object(entry);
+        const commitSha = rec['sha'];
+        const rawParents = rec['parents'];
+        if (!sha(commitSha) || !Array.isArray(rawParents)) return null;
+        const parents: string[] = [];
+        for (const parentEntry of rawParents) {
+          const parentSha = object(parentEntry)['sha'];
+          if (!sha(parentSha)) return null;
+          parents.push(parentSha);
+        }
+        commits.push({ sha: commitSha, parents });
+      }
       const files = rawFiles.map((entry) => {
         const rec = object(entry);
         return {
@@ -619,7 +635,7 @@ export function createArtifactGitHubService({
           sha: sha(rec['sha']) ? rec['sha'] : null,
         };
       });
-      return { status, baseCommitSha, totalCommits, files };
+      return { status, baseCommitSha, totalCommits, commits, files };
     }
 
     async function listFileCommits(branch: string, repositoryPath: string): Promise<unknown[] | null> {
@@ -896,7 +912,6 @@ export function createArtifactGitHubService({
     baseSha: string,
     headSha: string,
     etag: string | null,
-    defaultBranch: string | null,
   ): Promise<SafeFastForwardOutcome> {
     const verified = await readManifestAt(api, headSha, {
       ownerAlias,
@@ -905,8 +920,6 @@ export function createArtifactGitHubService({
     if (!verified) return { kind: 'foreign', etag };
     const treeCheck = await verifySafeTreeAt(api, headSha);
     if (!treeCheck.safe) return { kind: 'foreign', etag };
-    const orphanOk = await verifyOrphanAncestry(api, treeCheck.commit, defaultBranch);
-    if (!orphanOk) return { kind: 'foreign', etag };
 
     const diff = await api.compare(baseSha, headSha);
     if (
@@ -918,6 +931,23 @@ export function createArtifactGitHubService({
       || diff.files.length < 1
       || diff.files.length > MAX_COMPARE_FILES
     ) {
+      return { kind: 'drifted', etag };
+    }
+
+    if (diff.commits.some((commit) => commit.parents.length > 1)) {
+      return { kind: 'foreign', etag };
+    }
+    if (diff.commits.length !== diff.totalCommits) {
+      return { kind: 'drifted', etag };
+    }
+    let expectedParentSha = baseSha;
+    for (const commit of diff.commits) {
+      if (commit.parents.length !== 1 || commit.parents[0] !== expectedParentSha) {
+        return { kind: 'drifted', etag };
+      }
+      expectedParentSha = commit.sha;
+    }
+    if (expectedParentSha !== headSha) {
       return { kind: 'drifted', etag };
     }
 
@@ -1570,7 +1600,6 @@ export function createArtifactGitHubService({
             afterPutReconcile.lastFactoryCommitSha,
             headSha,
             etag,
-            repo.defaultBranch,
           );
         } catch (error) {
           throw providerFailure(error);
@@ -1986,7 +2015,6 @@ export function createArtifactGitHubService({
           responseLimit(Math.max(effect.sizeBytes, RUN_SNAPSHOT_MAX_BYTES)),
         );
         let repoNodeId: string | null = null;
-        let repoDefaultBranch: string | null = null;
         try {
           const repo = await api.verifyRepository();
           if (repo.pushAllowed === false) {
@@ -1994,7 +2022,6 @@ export function createArtifactGitHubService({
             throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, undefined, effect.id);
           }
           repoNodeId = repo.nodeId;
-          repoDefaultBranch = repo.defaultBranch;
           if (!repoNodeId) throw new Error('Missing GitHub repository node_id');
           if (input.namespace === 'attachments') {
             const existing = await api.pathBlob(effect.repositoryPath, baseCommitSha);
@@ -2009,6 +2036,7 @@ export function createArtifactGitHubService({
 
         let verifying = false;
         let patchDispatched = false;
+        let effectSettled = false;
         let currentBaseSha = baseCommitSha;
         try {
           for (let attempt = 1; ; attempt += 1) {
@@ -2025,37 +2053,72 @@ export function createArtifactGitHubService({
             try {
               await api.updateRefCas(repoNodeId, branchName, currentBaseSha, commitSha);
             } catch (casError) {
-              if (
-                casError instanceof ProviderFailure
-                && casError.status === 422
-                && !casError.rulesetBlocked
-                && attempt < MAX_CAS_ATTEMPTS
-              ) {
+              if (casError instanceof ProviderFailure && casError.status === 422) {
+                patchDispatched = false;
+                if (casError.rulesetBlocked) {
+                  effects.fail(effect.id, evidence(effect.repositoryPath, branchName, 'path_absent'));
+                  effectSettled = true;
+                  branches.markUnavailable(connectionId, 'RULESET_BLOCKED');
+                  throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, undefined, effect.id);
+                }
                 const remote = await api.ref(branchName);
-                if (remote && remote !== 'not_modified' && remote.sha !== currentBaseSha) {
+                if (remote === null) {
+                  effects.fail(effect.id, evidence(effect.repositoryPath, branchName, 'path_absent'));
+                  effectSettled = true;
+                  branches.markDrifted(connectionId, {
+                    reasonCode: 'BRANCH_DELETED',
+                    observedHeadSha: null,
+                    etag: null,
+                  });
+                  throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED', undefined, undefined, effect.id);
+                }
+                if (remote !== 'not_modified' && remote.sha !== currentBaseSha) {
+                  const etag = normalizeEtag(remote.etag);
                   const ff = await trySafeNamespaceFastForward(
                     api,
                     connection,
                     branch.ownerAlias,
                     currentBaseSha,
                     remote.sha,
-                    normalizeEtag(remote.etag),
-                    repoDefaultBranch,
+                    etag,
                   );
-                  if (ff.kind === 'fast_forwarded') {
-                    branches.advanceHead(connectionId, {
-                      commitSha: remote.sha,
-                      etag: ff.etag,
-                      manifestVersion: ff.manifestVersion,
+                  if (ff.kind !== 'fast_forwarded') {
+                    effects.fail(effect.id, evidence(effect.repositoryPath, branchName, 'path_absent'));
+                    effectSettled = true;
+                    branches.markDrifted(connectionId, {
+                      reasonCode: ff.kind === 'foreign' ? 'FOREIGN_BRANCH_CONTENT' : 'EXTERNAL_COMMITS_DETECTED',
+                      observedHeadSha: remote.sha,
+                      etag,
                     });
-                    currentBaseSha = remote.sha;
-                    if (input.namespace === 'attachments') {
-                      const existing = await api.pathBlob(effect.repositoryPath, currentBaseSha);
-                      if (existing) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
-                    }
-                    continue;
+                    throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED', undefined, undefined, effect.id);
                   }
+                  branches.advanceHead(connectionId, {
+                    commitSha: remote.sha,
+                    etag: ff.etag,
+                    manifestVersion: ff.manifestVersion,
+                  });
+                  currentBaseSha = remote.sha;
+                  if (input.namespace === 'attachments') {
+                    const existing = await api.pathBlob(effect.repositoryPath, currentBaseSha);
+                    if (existing) {
+                      effects.fail(effect.id, evidence(null, branchName, 'provider_unavailable'));
+                      effectSettled = true;
+                      throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+                    }
+                  }
+                  if (attempt < MAX_CAS_ATTEMPTS) continue;
+                  effects.fail(effect.id, evidence(effect.repositoryPath, branchName, 'path_absent'));
+                  effectSettled = true;
+                  throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
                 }
+                effects.fail(effect.id, evidence(effect.repositoryPath, branchName, 'path_absent'));
+                effectSettled = true;
+                branches.markDrifted(connectionId, {
+                  reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+                  observedHeadSha: remote !== 'not_modified' ? remote.sha : branch.observedHeadSha,
+                  etag: remote !== 'not_modified' ? normalizeEtag(remote.etag) : null,
+                });
+                throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED', undefined, undefined, effect.id);
               }
               throw casError;
             }
@@ -2076,6 +2139,7 @@ export function createArtifactGitHubService({
             return { effect: confirmed, branch: updatedBranch, connection };
           }
         } catch (error) {
+          if (effectSettled) throw error;
           if (isEffectFailure(error)) {
             effects.uncertain(effect.id, evidence(null, branchName, 'provider_unavailable'));
             throw error;
@@ -2095,38 +2159,6 @@ export function createArtifactGitHubService({
             if (classified.kind === 'read_failed') throw providerFailure(classified.error, effect.id);
             branches.markUnavailable(connectionId, classified.reason);
             throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, undefined, effect.id);
-          }
-          if (patchDispatched && error instanceof ProviderFailure && error.status === 422) {
-            effects.fail(effect.id, evidence(effect.repositoryPath, branchName, 'path_absent'));
-            if (error.rulesetBlocked) {
-              branches.markUnavailable(connectionId, 'RULESET_BLOCKED');
-              throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, undefined, effect.id);
-            }
-            let observedHeadSha: string | null = branch.observedHeadSha;
-            let etag: string | null = null;
-            let reasonCode: 'EXTERNAL_COMMITS_DETECTED' | 'FOREIGN_BRANCH_CONTENT' | 'BRANCH_DELETED' =
-              'EXTERNAL_COMMITS_DETECTED';
-            try {
-              const remote = await api.ref(branchName);
-              if (remote === null) {
-                reasonCode = 'BRANCH_DELETED';
-                observedHeadSha = null;
-              } else if (remote !== 'not_modified') {
-                observedHeadSha = remote.sha;
-                etag = normalizeEtag(remote.etag);
-                const manifestOk = branch.ownerAlias
-                  ? await readManifestAt(api, remote.sha, {
-                    ownerAlias: branch.ownerAlias,
-                    repositoryId: connection.repositoryId,
-                  })
-                  : null;
-                reasonCode = manifestOk ? 'EXTERNAL_COMMITS_DETECTED' : 'FOREIGN_BRANCH_CONTENT';
-              }
-            } catch {
-              // Keep best-effort EXTERNAL_COMMITS_DETECTED drift state.
-            }
-            branches.markDrifted(connectionId, { reasonCode, observedHeadSha, etag });
-            throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED', undefined, undefined, effect.id);
           }
           if (patchDispatched && error instanceof ProviderFailure && error.status === 404) {
             effects.fail(effect.id, evidence(effect.repositoryPath, branchName, 'path_absent'));
@@ -2165,14 +2197,12 @@ export function createArtifactGitHubService({
         let currentBranch: ArtifactBranchRecord = await ensureReadyBranchForWrite(requester, connection, token);
 
         const api = client(connection, token, requester, connectionId, responseLimit(RUN_SNAPSHOT_MAX_BYTES));
-        let repoDefaultBranch: string | null = null;
         try {
           const repo = await api.verifyRepository();
           if (repo.pushAllowed === false) {
             branches.markUnavailable(connectionId, 'MISSING_WRITE_PERMISSION');
             throw new ApiFailure('CAPABILITY_UNAVAILABLE');
           }
-          repoDefaultBranch = repo.defaultBranch;
         } catch (error) {
           if (error instanceof ApiFailure) throw error;
           throw providerFailure(error);
@@ -2216,6 +2246,11 @@ export function createArtifactGitHubService({
               additions = [{ repositoryPath: ARTIFACT_MANIFEST_PATH, bytes: manifestBytes }, ...activeFiles];
             }
             upgradedManifestVersion = ARTIFACT_MANIFEST_SCHEMA_VERSION;
+          }
+
+          const totalAdditionBytes = additions.reduce((sum, file) => sum + file.bytes.length, 0);
+          if (additions.length > MAX_METADATA_BATCH_FILES || totalAdditionBytes > MAX_METADATA_BATCH_BYTES) {
+            throw new ApiFailure('INVALID_REQUEST');
           }
 
           try {
@@ -2295,7 +2330,6 @@ export function createArtifactGitHubService({
                     expectedHeadOid,
                     remote.sha,
                     etag,
-                    repoDefaultBranch,
                   );
                 } catch (ffError) {
                   throw providerFailure(ffError);
