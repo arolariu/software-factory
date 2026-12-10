@@ -153,17 +153,28 @@ export function createRunReads(deps: {
   const visibleRuns = (requester: Requester, active: boolean) =>
     store.runs(requester.id, { active }, null, everyRun).filter((run) => deps.access(run.connectionId, requester) === 'valid');
 
-  function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[]): Row {
-    const pieceCounts: Row['pieceCounts'] = {};
-    for (const { state } of pieces) pieceCounts[state] = (pieceCounts[state] ?? 0) + 1;
-    return {
-      runId: run.id, workItemKey: run.workItemKey, title: run.title, issueUrl: run.issueUrl, state: run.state, workMode: run.workMode,
-      pieceCounts,
-      liveSessions: sessions.filter(({ active, providerState }) => active && providerState !== null && liveStates.has(providerState))
-        .length,
-      usage: creditUsage(durableUsage(sessions, store.costCheckpoints(run.id))), updatedAt: iso(run.updatedAt),
-    };
-  }
+function ownershipView(run: RunRecord): NonNullable<Row['ownership']> {
+  return {
+    syncMode: run.syncMode,
+    deviceId: run.ownerDeviceId,
+    deviceName: run.ownerDeviceName,
+    epoch: run.ownershipEpoch,
+  };
+}
+
+function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[],
+  costs: readonly ReturnType<RunStore['costCheckpoints']>[number][]): Row {
+  const pieceCounts: Row['pieceCounts'] = {};
+  for (const { state } of pieces) pieceCounts[state] = (pieceCounts[state] ?? 0) + 1;
+  return {
+    runId: run.id, workItemKey: run.workItemKey, title: run.title, issueUrl: run.issueUrl, state: run.state, workMode: run.workMode,
+    pieceCounts,
+    liveSessions: sessions.filter(({ active, providerState }) => active && providerState !== null && liveStates.has(providerState))
+      .length,
+    usage: creditUsage(durableUsage(sessions, costs)), updatedAt: iso(run.updatedAt),
+    ownership: ownershipView(run),
+  };
+}
 
   function pieceView(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[],
     notes: ReadonlyMap<string, ActivityRecord>, closedPrs: ReadonlyMap<string, Detail['pieces'][number]['previousPrs']>):
@@ -200,7 +211,7 @@ export function createRunReads(deps: {
       const page = runs.slice(0, limit);
       const last = page.at(-1);
       return {
-        items: page.map((run) => row(run, store.pieces(run.id), store.sessions(run.id))),
+        items: page.map((run) => row(run, store.pieces(run.id), store.sessions(run.id), store.costCheckpoints(run.id))),
         nextCursor: runs.length > limit && last ? encode(last) : null,
       };
     },
@@ -210,14 +221,20 @@ export function createRunReads(deps: {
       const revisions = store.revisions(runId);
       const pieces = store.pieces(runId);
       const sessions = store.sessions(runId);
-      const costs = durableUsage(sessions, store.costCheckpoints(runId));
+      const checkpoints = store.costCheckpoints(runId);
+      const costs = durableUsage(sessions, checkpoints);
       const notes = store.latestNotes(runId);
       const closedPrs = store.closedPrs(runId);
       const latest = revisions.at(-1);
       const previous = revisions.at(-2);
       const observed = sessions.flatMap(({ observedAt }) => observedAt === null ? [] : [observedAt]);
+      const collision = isTerminal(run.state) || run.state === 'stopping'
+        ? undefined
+        : store.collidingActiveRun(run.repoId, run.workItemKey, run.id);
       return {
-        run: row(run, pieces, sessions),
+        run: row(run, pieces, sessions, checkpoints),
+        ownership: ownershipView(run),
+        duplicateCollisionRunId: collision && visible(requester, collision) ? collision.id : null,
         conflictStage: (() => {
           const stage = store.conflictStage(runId);
           return stage === undefined ? null : {

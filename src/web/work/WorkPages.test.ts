@@ -858,9 +858,14 @@ it('updates the run action when the overview arrives and disables it after a fai
   const name = 'Open run for PR contoso/catalog-api#84';
   await expect.element(page.getByRole('button', { name })).toBeDisabled();
   delayedRuns.resolve(Response.json({ runs: [
-    { runId: 'run-84', connectionId: 'c1', pull: { number: 84, url: samplePull.url }, createdAt: '2026-12-02', updatedAt: '2026-12-02' },
+    {
+      runId: 'run-84', connectionId: 'c1', state: 'working',
+      pull: { number: 84, url: samplePull.url }, createdAt: '2026-12-02', updatedAt: '2026-12-02',
+      ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+    },
   ] }));
   await expect.element(page.getByRole('link', { name })).toHaveAttribute('href', '/runs/run-84');
+  await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Closed', exact: true }).click();
   await expect.element(page.getByRole('button', { name })).toBeDisabled();

@@ -57,6 +57,7 @@ export function createRunCommands(deps: {
     let stateChanged = false;
     const outcome = store.atomic(() => {
       const run = owned(requester, runId);
+      if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       const signed = fingerprint(kind, runId, input);
       const receipt = store.receipt(requester.id, input.requestId, kind, signed);
       if (receipt) return { operationId: receipt.operationId };
@@ -196,6 +197,7 @@ export function createRunCommands(deps: {
       const outcome = store.atomic(() => {
         const existing = store.receipt(requester.id, input.startRequestId, 'start', signed);
         if (existing) return existing;
+        if (store.activeRunForIssue(run.repoId, run.workItemKey)) throw new ApiFailure('RUN_ALREADY_ACTIVE');
         const runId = store.createRun({
           ...run,
           ...(localInstance && {
@@ -288,7 +290,8 @@ export function createRunCommands(deps: {
     // A stop carries no request ID, so each one is a new request with its own operation.
     stop(requester: Requester, runId: string): ApiDto<'operationAccepted'> {
       const outcome = store.atomic(() => {
-        owned(requester, runId);
+        const run = owned(requester, runId);
+        if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
         if (!store.transition(runId, nonterminal, 'stopping')) throw new ApiFailure('ACTION_UNAVAILABLE');
         store.schedule(runId, now());
         const { operationId } = store.recordRequest(requester.id, `stop:${newId()}`, 'stop', fingerprint('stop', runId, {}), runId);

@@ -3,6 +3,7 @@
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import { isMirroredRun, mirroredDeviceLabel } from './control-room-client.js';
   import { usageText, workModeText } from './labels.js';
   import { readRuns } from './run-api.js';
   import RunView from './RunView.svelte';
@@ -65,7 +66,13 @@
               <span>{`#${row.workItemKey} ${row.title}`}</span>
             </button>
             <!-- One cell holds the mode and the chip, so the chip keeps its own width instead of filling a grid column. -->
-            <span class="meta"><span>{workModeText(row.workMode)}</span> <StatusChip status={runStatus(row.state)} /></span>
+            <span class="meta">
+              <span>{workModeText(row.workMode)}</span>
+              <StatusChip status={runStatus(row.state)} />
+              {#if isMirroredRun(row.ownership, row.state)}
+                <span class="chip mirrored-badge">{mirroredDeviceLabel(row.ownership)}</span>
+              {/if}
+            </span>
             <span class="meta" data-numeric>{usageText(row.usage)}</span>
           </div>
           {#if open}<RunView runId={row.runId} {lifetime} {onAccessLost} />{/if}

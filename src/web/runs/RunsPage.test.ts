@@ -265,6 +265,35 @@ it('keeps completed status primary and labels a waiting merge after a skipped co
   expect(target.textContent).not.toContain('Conflicts resolved');
 });
 
+it('renders Active on <deviceName> badge and disables bulk selection for active mirrored runs', async () => {
+  const mirroredOverview: RunsOverview = {
+    ...overview,
+    runs: [
+      {
+        ...overview.runs[0]!,
+        runId: 'run-mirrored-named',
+        workItemKey: '101',
+        title: 'Named remote run',
+        ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+      },
+      {
+        ...overview.runs[0]!,
+        runId: 'run-mirrored-anon',
+        workItemKey: '102',
+        title: 'Unnamed remote run',
+        ownership: { syncMode: 'mirrored', deviceId: 'dev-c', deviceName: null, epoch: 1 },
+      },
+    ],
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(mirroredOverview)));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+
+  await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Active on another device', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('checkbox', { name: 'Select run #101' })).toBeDisabled();
+  await expect.element(page.getByRole('checkbox', { name: 'Select run #102' })).toBeDisabled();
+});
+
 it('shows signed-out panel on 401 and retry panel on load error', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
   instance = mount(RunsPage, { target, context: shellContext({}) });

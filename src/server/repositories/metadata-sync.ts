@@ -93,12 +93,13 @@ export interface MetadataSyncOptions {
     userId: string,
     runId: string,
   ) => RunBranchSnapshot | null;
+  onRunSnapshotSynced?: (runId: string, blobSha: string) => void;
   runHydrator?: (
     requester: Requester,
     connection: RepositoryAccess,
     snapshot: RunBranchSnapshot,
     blobSha: string,
-  ) => void | Promise<void>;
+  ) => string | void | Promise<string | void>;
   hasActivePortalSession?: () => boolean;
   wrapWork?: <T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>;
   now?: () => number;
@@ -186,6 +187,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     resolveOwnerAlias,
     listWorkItemRuns,
     runSerializer,
+    onRunSnapshotSynced,
     runHydrator,
     hasActivePortalSession,
     wrapWork,
@@ -424,7 +426,15 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         });
         return;
       }
-      await runHydrator!(requester, connection!, parsed, entry.blobSha);
+      const outcome = await runHydrator!(requester, connection!, parsed, entry.blobSha);
+      if (outcome === 'invalid') {
+        skippedInvalid += 1;
+        console.warn('Skipped invalid run snapshot blob.', {
+          connectionId,
+          repositoryPath: entry.repositoryPath,
+        });
+        return;
+      }
       syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
       runsHydrated += 1;
     }
@@ -643,6 +653,8 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           const flushedUpdatedAt = workItemUpdatedAt.get(item.repositoryPath);
           if (flushedUpdatedAt !== undefined) {
             metadata.updateWorkItemRemoteBlobSha(group.connectionId, item.entityKey, blobSha, flushedUpdatedAt);
+          } else if (item.entityKind === 'run') {
+            onRunSnapshotSynced?.(item.entityKey, blobSha);
           }
         }
         if (published.length > 0) {

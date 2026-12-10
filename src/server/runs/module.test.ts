@@ -1121,4 +1121,89 @@ it('integrates directly with MetadataSyncService to refresh work-items/<key>.jso
   expect(flushedFiles.map((file) => file.repositoryPath)).toEqual([`runs/${started99.runId}.json`]);
 });
 
+it('refreshes mirrored runs read-only via metadataSync, rejects mirrored merge, and links mirrored runs on issueRows', async () => {
+  const world = syncFixture();
+  const { runs, store, ports, clock, metadataSync } = world;
+  const mirroredId = 'mirrored-refresh-run';
+  const refreshConnection = vi.fn(async () => {
+    store.hydrateMirroredRun({
+      run: {
+        id: mirroredId,
+        requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+        copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+        requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
+        title: 'Mirrored issue 42', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        state: 'ready_for_review', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false,
+        pull: { number: 84, url: 'https://github.com/org/repo/pull/84', headSha: 'a'.repeat(40), draft: false },
+        nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now + 1000,
+        ownerDeviceId: 'device-b', ownerDeviceName: 'Work-Laptop',
+        ownershipEpoch: 2, snapshotVersion: 2, remoteBlobSha: 'd'.repeat(40),
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    });
+  });
+  (metadataSync as unknown as { refreshConnection: typeof refreshConnection }).refreshConnection = refreshConnection;
+
+  store.hydrateMirroredRun({
+    run: {
+      id: mirroredId,
+      requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+      copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+      requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
+      title: 'Mirrored issue 42', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+      customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false,
+      pull: { number: 84, url: 'https://github.com/org/repo/pull/84', headSha: 'a'.repeat(40), draft: true },
+      nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+      ownerDeviceId: 'device-b', ownerDeviceName: 'Work-Laptop',
+      ownershipEpoch: 2, snapshotVersion: 1, remoteBlobSha: 'c'.repeat(40),
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+
+  // issueRows links the mirrored active run and disables launch.
+  const annotate = runs.issueRows(alice, 'conn');
+  expect(annotate({
+    key: '42', title: 'Issue 42', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
+    createdAt: new Date(clock.now).toISOString(), assignees: [], revision: null, taskId: null, linkedPr: null,
+    launch: { available: true },
+  })).toMatchObject({
+    run: { runId: mirroredId, relation: 'parent' },
+    launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
+  });
+
+  // listWorkItemRuns includes the mirrored run.
+  expect(runs.listWorkItemRuns('conn', '42')).toEqual([
+    expect.objectContaining({ runId: mirroredId, relation: 'parent', state: 'working' }),
+  ]);
+
+  // Refresh calls read-only metadataSync.refreshConnection without invoking engine/GitHub ports.
+  const portCallsBefore = ports.calls.length;
+  const refreshed = await runs.port.refresh!(alice, mirroredId);
+  expect(refreshConnection).toHaveBeenCalledExactlyOnceWith(alice, 'conn');
+  expect(ports.calls.length).toBe(portCallsBefore);
+  expect(refreshed.run.state).toBe('ready_for_review');
+  expect(refreshed.ownership).toEqual({
+    syncMode: 'mirrored', deviceId: 'device-b', deviceName: 'Work-Laptop', epoch: 2,
+  });
+
+  // Merging a mirrored run rejects with RUN_MIRRORED.
+  await expect(runs.port.merge!(alice, mirroredId, {
+    requestId: 'merge-mirrored', method: 'squash', expectedHeadSha: 'a'.repeat(40),
+  })).rejects.toMatchObject({ code: 'RUN_MIRRORED' });
+});
+
 

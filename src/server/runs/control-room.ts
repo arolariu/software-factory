@@ -444,6 +444,12 @@ export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
     planRevisions: revisions.length,
     createdAt: iso(run.createdAt),
     updatedAt: iso(run.updatedAt),
+    ownership: {
+      syncMode: run.syncMode,
+      deviceId: run.ownerDeviceId,
+      deviceName: run.ownerDeviceName,
+      epoch: run.ownershipEpoch,
+    },
   };
 }
 

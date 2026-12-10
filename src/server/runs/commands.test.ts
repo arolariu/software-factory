@@ -516,6 +516,75 @@ it('numbers later conflict relaunches separately and refuses an active resolver 
   expect(store.conflictAttempts(runId)).toHaveLength(2);
 });
 
+it('rejects mutating commands on mirrored runs with RUN_MIRRORED and blocks duplicate starts when a mirrored run is active', async () => {
+  const { store, commands } = fixture();
+  const mirroredId = 'run-mirrored-cmd';
+  store.hydrateMirroredRun({
+    run: {
+      id: mirroredId,
+      requesterId: 'alice',
+      connectionId: 'conn',
+      repoId: 'repo',
+      identityId: 'identity',
+      connectionGeneration: 1,
+      copilotAccountId: '',
+      repoOwner: 'org',
+      repoName: 'repo',
+      providerRepoId: '7',
+      defaultBranch: 'main',
+      requesterLogin: 'alice',
+      requesterGithubId: '14',
+      workItemKey: '42',
+      parentIssueNumber: 42,
+      title: 'Mirrored run on device B',
+      issueUrl: 'https://github.com/org/repo/issues/42',
+      workMode: 'github_managed',
+      customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'awaiting_approval',
+      resumeState: null,
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: null,
+      planCorrectionUsed: false,
+      pull: { number: 84, url: 'https://github.com/org/repo/pull/84', headSha: 'a'.repeat(40), draft: true },
+      nextPollAt: 1_000,
+      createdAt: 1_000,
+      updatedAt: 1_000,
+      ownerDeviceId: 'device-b',
+      ownerDeviceName: 'MacBook-Pro',
+      ownershipEpoch: 1,
+      snapshotVersion: 1,
+      remoteBlobSha: 'b'.repeat(40),
+    },
+    revisions: [{
+      runId: mirroredId, revision: 1, plan, headSha: 'a'.repeat(40), outsideFiles: 0,
+      decision: null, feedback: null, decidedAt: null, createdAt: 1_000,
+    }],
+    pieces: [],
+    sessions: [],
+    reviewRounds: [],
+    costCheckpoints: [],
+    conflictStage: null,
+    conflictAttempts: [],
+    effects: [],
+    activity: [],
+  });
+
+  expect(() => commands.decide(alice, mirroredId, { requestId: 'm-dec', revision: 1, decision: 'approve' }))
+    .toThrow('RUN_MIRRORED');
+  expect(() => commands.act(alice, mirroredId, { requestId: 'm-act', action: 'recheck' }))
+    .toThrow('RUN_MIRRORED');
+  expect(() => commands.stop(alice, mirroredId))
+    .toThrow('RUN_MIRRORED');
+  await expect(commands.start(alice, 'conn', startRun({ startRequestId: 'm-start', workItemKey: '42' })))
+    .rejects.toThrow('RUN_ALREADY_ACTIVE');
+});
+
 it('rejects conflict relaunches without a retryable stage or pull request', () => {
   const { db, store, commands } = fixture();
   const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));

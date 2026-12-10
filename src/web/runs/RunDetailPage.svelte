@@ -10,7 +10,9 @@
   import StatusChip from '../status/StatusChip.svelte';
   import { plural } from '../work/scope-sync.js';
   import ConflictRecovery from './ConflictRecovery.svelte';
-  import { formatCreditsCompact, pendingFamily, type RunDetail } from './control-room-client.js';
+  import {
+    formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, type RunDetail,
+  } from './control-room-client.js';
   import { mergeReasonText, pullStatus, reasonText, workModeText } from './labels.js';
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
@@ -254,6 +256,9 @@
   {:else}
     {@const detail = loader.data}
     {@const run = detail.run}
+    {@const ownership = detail.ownership ?? run.ownership}
+    {@const mirrored = ownership?.syncMode === 'mirrored'}
+    {@const mirroredActive = isMirroredRun(ownership, run.state)}
     {@const revisions = revisionsOf(detail)}
     {@const pendingItems = detail.pendingItems ?? []}
     {@const headerChip = runStatus(run.state, { attention: detail.attention, pieces: detail.pieces })}
@@ -276,6 +281,9 @@
         <div class="title-row">
           <h1><span class="mono-num" data-numeric>{`#${run.workItemKey}`}</span><span>{` ${run.title}`}</span></h1>
           <StatusChip status={headerChip} />
+          {#if mirroredActive}
+            <span class="chip mirrored-badge">{mirroredDeviceLabel(ownership)}</span>
+          {/if}
         </div>
         <p class="meta-line muted">
           {#if detail.meta}<span>{`${detail.meta.repoName} · `}</span>{/if}
@@ -322,13 +330,19 @@
           </a>
         {/if}
         <button type="button" onclick={checkGitHubNow} disabled={busy}>Check GitHub status</button>
-        {#if detail.actions.stop.available}
+        {#if !mirrored && detail.actions.stop.available}
           <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
         {/if}
       </div>
     </header>
 
-    {#if confirming === 'stop'}
+    {#if mirroredActive}
+      <div class="sheet notice mirrored-notice" role="status">
+        <p>{`${mirroredDeviceLabel(ownership)} — read-only on this device`}</p>
+      </div>
+    {/if}
+
+    {#if !mirrored && confirming === 'stop'}
       <div class="sheet confirm-banner" role="alertdialog" aria-label="Confirm stopping run">
         <p><strong>Stop this run?</strong> Software Factory posts no further requests to Copilot, waits for any active session to finish, and leaves the pull request open.</p>
         <div class="inline-actions">
@@ -353,7 +367,7 @@
       {/each}
     </ol>
 
-    <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} pending={conflictRetryPending !== null} onretry={retryConflicts} />
+    <ConflictRecovery {detail} busy={busy || detail === conflictRetrySnapshot} pending={conflictRetryPending !== null} readonly={mirrored} onretry={retryConflicts} />
 
     {#if pendingItems.length > 0}
       <section class="pending-stack" aria-label="What needs you">
@@ -382,35 +396,37 @@
               <p class="consequence muted">
                 {`Approve notes your approval on the pull request and asks Copilot to implement piece 1 of ${currentPlan.pieces.length}.`}
               </p>
-              {#if requestingChanges}
-                <form class="feedback-form" onsubmit={(e) => submitChanges(e, currentPlan.revision)}>
-                  <label for={`${uid}-feedback`}>What should the planner change?</label>
-                  <textarea id={`${uid}-feedback`} rows="3" bind:value={feedback} required placeholder="Describe the revision needed before implementation starts…"></textarea>
-                  <div class="inline-actions">
-                    <button type="submit" class="primary" disabled={busy || !feedback.trim()}>Send revision request</button>
-                    <button type="button" onclick={() => { requestingChanges = false; feedback = ''; }} disabled={busy}>Cancel</button>
+              {#if !mirrored}
+                {#if requestingChanges}
+                  <form class="feedback-form" onsubmit={(e) => submitChanges(e, currentPlan.revision)}>
+                    <label for={`${uid}-feedback`}>What should the planner change?</label>
+                    <textarea id={`${uid}-feedback`} rows="3" bind:value={feedback} required placeholder="Describe the revision needed before implementation starts…"></textarea>
+                    <div class="inline-actions">
+                      <button type="submit" class="primary" disabled={busy || !feedback.trim()}>Send revision request</button>
+                      <button type="button" onclick={() => { requestingChanges = false; feedback = ''; }} disabled={busy}>Cancel</button>
+                    </div>
+                  </form>
+                {:else if confirming === 'reject'}
+                  <div class="inline-confirm">
+                    <p>Rejecting ends this run and leaves the pull request as it is.</p>
+                    <div class="inline-actions">
+                      <button type="button" class="danger-solid" onclick={() => rejectPlan(currentPlan.revision)} disabled={busy}>Confirm reject</button>
+                      <button type="button" onclick={() => { confirming = null; }} disabled={busy}>Cancel</button>
+                    </div>
                   </div>
-                </form>
-              {:else if confirming === 'reject'}
-                <div class="inline-confirm">
-                  <p>Rejecting ends this run and leaves the pull request as it is.</p>
+                {:else}
                   <div class="inline-actions">
-                    <button type="button" class="danger-solid" onclick={() => rejectPlan(currentPlan.revision)} disabled={busy}>Confirm reject</button>
-                    <button type="button" onclick={() => { confirming = null; }} disabled={busy}>Cancel</button>
+                    {#if detail.actions.approve.available}
+                      <button type="button" class="primary" onclick={() => approvePlan(currentPlan.revision)} disabled={busy}>Approve plan</button>
+                    {/if}
+                    {#if detail.actions.requestChanges.available}
+                      <button type="button" onclick={openRequestChanges} disabled={busy}>Request changes…</button>
+                    {/if}
+                    {#if detail.actions.reject.available}
+                      <button type="button" class="danger-action" onclick={() => { confirming = 'reject'; }} disabled={busy}>Reject plan</button>
+                    {/if}
                   </div>
-                </div>
-              {:else}
-                <div class="inline-actions">
-                  {#if detail.actions.approve.available}
-                    <button type="button" class="primary" onclick={() => approvePlan(currentPlan.revision)} disabled={busy}>Approve plan</button>
-                  {/if}
-                  {#if detail.actions.requestChanges.available}
-                    <button type="button" onclick={openRequestChanges} disabled={busy}>Request changes…</button>
-                  {/if}
-                  {#if detail.actions.reject.available}
-                    <button type="button" class="danger-action" onclick={() => { confirming = 'reject'; }} disabled={busy}>Reject plan</button>
-                  {/if}
-                </div>
+                {/if}
               {/if}
             </article>
           {:else if item.type === 'merge_ready' && detail.pull}
@@ -429,7 +445,7 @@
               <p class="consequence muted">
                 {livePull ? mergeSummaryText(livePull) : pendingCopy(item, detail.attention?.note ?? null)}
               </p>
-              {#if detail.actions.merge?.available && mergeSha}
+              {#if !mirrored && detail.actions.merge?.available && mergeSha}
                 {#if confirming === 'merge' && confirmMergeSha}
                   <div class="inline-confirm">
                     <p>{`Merge PR #${detail.pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
@@ -467,7 +483,7 @@
                   {/if}
                 </div>
               </div>
-              {#if targetPiece && targetPiece.actions.retryPiece.available}
+              {#if !mirrored && targetPiece && targetPiece.actions.retryPiece.available}
                 {#if confirmingSkipPieceId === targetPiece.id}
                   <div class="inline-confirm">
                     <p>{`Skip piece ${targetPiece.ordinal}? Software Factory marks this piece skipped and moves the run forward without implementing it.`}</p>
@@ -517,14 +533,14 @@
                     <span>{item.actionLabel}</span>
                     <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
                   </a>
-                {:else if item.type === 'retry_planning' && detail.actions.retryPlanning.available}
+                {:else if !mirrored && item.type === 'retry_planning' && detail.actions.retryPlanning.available}
                   <button type="button" onclick={() => runCommand('retry_planning')} disabled={busy}>Retry planning</button>
-                {:else if item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
+                {:else if !mirrored && item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
                   {#if item.id === 'visual-evidence' && detail.actions.retryVisualEvidence?.available}
                     <button type="button" class="primary" onclick={() => runCommand('retry_visual_evidence')} disabled={busy}>Retry with Copilot</button>
                   {/if}
                   <button type="button" onclick={() => runCommand('recheck')} disabled={busy}>Recheck</button>
-                {:else if item.type === 'retry_review' && item.pieceId}
+                {:else if !mirrored && item.type === 'retry_review' && item.pieceId}
                   {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
                   {#if targetPiece?.actions.retryReview.available}
                     <button type="button" onclick={() => pieceCommand('retry_review', targetPiece)} disabled={busy}>Retry review</button>
@@ -533,7 +549,7 @@
                   <a class="control-link" href="/settings/factory">Open Settings</a>
                 {:else if item.type === 'reconnect'}
                   <a class="control-link" href="/settings/repository">Reconnect</a>
-                {:else if (item.type === 'pull_closed' || item.type === 'plan_incompatible') && detail.actions.stop.available}
+                {:else if !mirrored && (item.type === 'pull_closed' || item.type === 'plan_incompatible') && detail.actions.stop.available}
                   <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
                 {/if}
               </div>
@@ -620,14 +636,14 @@
                         </td>
                         <td class="nowrap">{pieceCreditsText(detail.sessions, piece.id, detail.costs)}</td>
                         <td class="nowrap">
-                          {#if piece.actions.retryPiece.available}
+                          {#if !mirrored && piece.actions.retryPiece.available}
                             <div class="inline-actions">
                               <button type="button" onclick={() => pieceCommand('retry_piece', piece)} disabled={busy}>Retry piece</button>
                               {#if piece.actions.skipPiece?.available}
                                 <button type="button" class="danger-action" onclick={() => { confirmingSkipPieceId = piece.id; }} disabled={busy}>Skip</button>
                               {/if}
                             </div>
-                          {:else if piece.actions.retryReview.available}
+                          {:else if !mirrored && piece.actions.retryReview.available}
                             <button type="button" onclick={() => pieceCommand('retry_review', piece)} disabled={busy}>Retry review</button>
                           {:else if piece.pr}
                             <a class="control-link" href={piece.pr.url} target="_blank" rel="noreferrer">Open PR</a>

@@ -474,6 +474,48 @@ it('renders the 6-station strip, pinned plan approval, all 5 tabs, in-place piec
   await expect.element(page.getByText('No activity entries match this filter.')).toBeVisible();
 });
 
+it('shows read-only notice and hides mutating controls on an active mirrored run', async () => {
+  const mirroredDetail: RunDetail = {
+    ...sampleDetail,
+    ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+    run: {
+      ...sampleDetail.run,
+      ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+    },
+    pendingItems: [
+      ...sampleDetail.pendingItems!,
+      {
+        id: 'merge', kind: 'decision', type: 'merge_ready', label: 'Ready to merge', detail: 'PR #84',
+        pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:40:00.000Z', actionLabel: 'Review & merge', externalUrl: null,
+      },
+      {
+        id: 'retry-p2', kind: 'action', type: 'retry_piece', label: 'Retry piece', detail: 'Piece 2 · Timeout telemetry',
+        pieceId: 'p2', pieceOrdinal: 2, since: '2026-12-03T11:45:00.000Z', actionLabel: 'Retry piece', externalUrl: null,
+      },
+    ],
+    actions: {
+      approve: ok, requestChanges: ok, reject: ok, retryPlanning: ok, recheck: ok, merge: ok, stop: ok,
+    },
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: null });
+    return Response.json(mirroredDetail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Active on Work-Laptop — read-only on this device', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: 'Approve plan' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Request changes…' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Reject plan' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Merge pull request' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Retry piece' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Skip piece' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Stop run' })).not.toBeInTheDocument();
+});
+
 it('renders running and failed conflict-stage outcomes without offering merge', async () => {
   const outcomes = [
     {

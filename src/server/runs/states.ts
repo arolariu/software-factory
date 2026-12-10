@@ -24,6 +24,7 @@ const availability = (...reasons: (string | null)[]): Availability => {
 };
 const terminalReason = (state: RunState) => check(!isTerminal(state), 'TERMINAL');
 const haltReason = (state: RunState) => terminalReason(state) ?? check(state !== 'stopping', 'ALREADY_STOPPING');
+const mirroredReason = (run: Pick<RunRecord, 'syncMode'>) => check(run.syncMode !== 'mirrored', 'RUN_MIRRORED');
 // A run held because its pull request was closed without merging can only be stopped.
 export function isPullClosed({ state, attentionCode }: Pick<RunRecord, 'state' | 'attentionCode'>): boolean {
   return state === 'needs_attention' && attentionCode === 'PULL_CLOSED';
@@ -56,6 +57,7 @@ export function runActions(input: {
   const { run, revisions, pieces, resolverActive = false, visualFixActive = false } = input;
   const ended = terminalReason(run.state);
   const halted = haltReason(run.state);
+  const mirrored = mirroredReason(run);
   const awaiting = check(run.state === 'awaiting_approval', 'NOT_AWAITING_APPROVAL');
   const latestRevision = Math.max(0, ...revisions.map(({ revision }) => revision));
   const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
@@ -63,24 +65,24 @@ export function runActions(input: {
     (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null) || run.attentionCode === 'VISUAL_EVIDENCE_INVALID';
   const conflictRetry = run.attentionCode?.startsWith('CONFLICT_') === true;
   return {
-    approve: availability(ended, awaiting),
-    requestChanges: availability(ended, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),
-    reject: availability(ended, awaiting),
-    retryPlanning: availability(halted, check(run.state === 'needs_attention' && planningAttention.has(run.attentionCode), 'NOT_NEEDED')),
-    retryConflicts: availability(halted, pullClosedReason(run),
+    approve: availability(ended, mirrored, awaiting),
+    requestChanges: availability(ended, mirrored, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),
+    reject: availability(ended, mirrored, awaiting),
+    retryPlanning: availability(halted, mirrored, check(run.state === 'needs_attention' && planningAttention.has(run.attentionCode), 'NOT_NEEDED')),
+    retryConflicts: availability(halted, mirrored, pullClosedReason(run),
       check(run.workMode === 'github_managed', 'NOT_NEEDED'),
       check(!resolverActive, 'SESSION_ACTIVE'),
       check(run.state === 'needs_attention' && conflictRetry, 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),
-    retryVisualEvidence: availability(halted, pullClosedReason(run),
+    retryVisualEvidence: availability(halted, mirrored, pullClosedReason(run),
       check(run.workMode === 'github_managed', 'NOT_NEEDED'),
       check(!resolverActive && !visualFixActive, 'SESSION_ACTIVE'),
       check(run.state === 'needs_attention' && run.attentionCode === 'VISUAL_EVIDENCE_INVALID', 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),
-    recheck: availability(halted, pullClosedReason(run), check(
+    recheck: availability(halted, mirrored, pullClosedReason(run), check(
       run.state === 'needs_recovery' || uncertain || (run.state === 'needs_attention' && conflictRecheck), 'NOTHING_TO_RECHECK')),
-    merge: availability(halted, check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'), check(run.pull !== null, 'NO_PULL_REQUEST')),
-    stop: availability(halted),
+    merge: availability(halted, mirrored, check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'), check(run.pull !== null, 'NO_PULL_REQUEST')),
+    stop: availability(halted, mirrored),
   };
 }
 
@@ -88,15 +90,16 @@ export function pieceActions(input: { run: RunRecord; piece: PieceRecord; implem
   Record<'retryPiece' | 'retryReview' | 'skipPiece', Availability> {
   const { run, piece, implementerActive, reviewerActive } = input;
   const halted = haltReason(run.state);
+  const mirrored = mirroredReason(run);
   const pullClosed = pullClosedReason(run);
   const retryable = piece.state === 'failed' || piece.state === 'closed' || piece.blocker === 'implementer_failed' ||
     piece.blocker === 'prerequisite_closed';
   const skippable = retryable || piece.blocker === 'reviewer_failed' || piece.blocker === 'effect_uncertain';
   return {
-    retryPiece: availability(halted, pullClosed, check(!implementerActive, 'SESSION_ACTIVE'), check(retryable, 'NOT_NEEDED')),
-    retryReview: availability(halted, pullClosed, check(!reviewerActive, 'SESSION_ACTIVE'),
+    retryPiece: availability(halted, mirrored, pullClosed, check(!implementerActive, 'SESSION_ACTIVE'), check(retryable, 'NOT_NEEDED')),
+    retryReview: availability(halted, mirrored, pullClosed, check(!reviewerActive, 'SESSION_ACTIVE'),
       check(piece.blocker === 'reviewer_failed', 'NOT_NEEDED')),
-    skipPiece: availability(halted, pullClosed, check(!implementerActive && !reviewerActive, 'SESSION_ACTIVE'),
+    skipPiece: availability(halted, mirrored, pullClosed, check(!implementerActive && !reviewerActive, 'SESSION_ACTIVE'),
       check(skippable, 'NOT_NEEDED')),
   };
 }

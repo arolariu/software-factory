@@ -2,7 +2,11 @@ import { createHmac } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { runSnapshotPath } from '../../shared/artifacts.js';
-import { RUN_SNAPSHOT_MAX_ACTIVITY, type RunBranchSnapshot } from '../../shared/branch-metadata.js';
+import {
+  RUN_SNAPSHOT_MAX_ACTIVITY,
+  type RunBranchSnapshot,
+  type WorkItemBranchMetadata,
+} from '../../shared/branch-metadata.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from '../management/instance.js';
@@ -11,7 +15,7 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import type { MetadataSyncService } from '../repositories/metadata-sync.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
-import { createRunCapabilities, type CatalogModel } from './capabilities.js';
+import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
 import { createRunCommands } from './commands.js';
 import { createRunEngine } from './engine.js';
 import { documentPaths } from './github-managed/documents.js';
@@ -19,14 +23,15 @@ import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
 import { createRunReads } from './reads.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
+import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
-import { RunAccessLost, type AccessLostCode } from './types.js';
+import { RunAccessLost, type AccessLostCode, type RunState } from './types.js';
 
 export interface RunsOptions { settings(): TeamRunSettings }
 export type RunMetadataSync = Pick<
   MetadataSyncService,
   'enqueueRunSnapshot' | 'recordCreatedWorkItem' | 'notifyWorkItemRunChanged'
->;
+> & Partial<Pick<MetadataSyncService, 'refreshConnection'>>;
 type IssueRow = ApiDto<'issue'>['issue'];
 
 const noDefaults: ApiDto<'runDefaults'> = {
@@ -112,6 +117,63 @@ export function createRuns(deps: {
       });
     }
     return pending.length;
+  }
+
+  const parentWorkItemRunsStmt = db.prepare<[string, string], { id: string; state: RunState; created_at: number }>(
+    'SELECT id, state, created_at FROM runs WHERE connection_id = ? AND work_item_key = ? ORDER BY created_at DESC, id ASC LIMIT 200',
+  );
+  const pieceWorkItemRunsStmt = db.prepare<[string, number, string], { id: string; state: RunState; created_at: number }>(`
+    SELECT DISTINCT r.id, r.state, r.created_at
+    FROM run_pieces p
+    JOIN runs r ON r.id = p.run_id
+    WHERE r.connection_id = ? AND p.issue_number = ? AND r.work_item_key <> ?
+    ORDER BY r.created_at DESC, r.id ASC
+    LIMIT 200
+  `);
+
+  function listWorkItemRuns(connectionId: string, workItemKey: string): WorkItemBranchMetadata['runs'] {
+    const byId = new Map<string, { runId: string; relation: 'parent' | 'piece'; state: RunState; createdAt: number }>();
+    for (const row of parentWorkItemRunsStmt.all(connectionId, workItemKey)) {
+      byId.set(row.id, { runId: row.id, relation: 'parent', state: row.state, createdAt: row.created_at });
+    }
+    if (/^[1-9][0-9]*$/.test(workItemKey)) {
+      const issueNumber = Number(workItemKey);
+      if (Number.isSafeInteger(issueNumber)) {
+        for (const row of pieceWorkItemRunsStmt.all(connectionId, issueNumber, workItemKey)) {
+          if (!byId.has(row.id)) {
+            byId.set(row.id, { runId: row.id, relation: 'piece', state: row.state, createdAt: row.created_at });
+          }
+        }
+      }
+    }
+    return [...byId.values()]
+      .sort((a, b) => b.createdAt - a.createdAt || a.runId.localeCompare(b.runId))
+      .slice(0, 200)
+      .map(({ runId, relation, state, createdAt }) => ({
+        runId,
+        relation,
+        state,
+        startedAt: new Date(createdAt).toISOString(),
+      }));
+  }
+
+  function hydrateRemoteRunSnapshot(input: {
+    snapshot: RunBranchSnapshot;
+    blobSha: string;
+    connection: RunConnection;
+    requesterId: string;
+    onSteppedDown?: (runId: string) => void;
+  }): HydrateRunBlobResult {
+    return hydrateRunSnapshot({
+      snapshot: input.snapshot,
+      blobSha: input.blobSha,
+      connection: input.connection,
+      requesterId: input.requesterId,
+      localInstanceId: factoryInstance.get().instanceId,
+      store,
+      ...(input.onSteppedDown && { onSteppedDown: input.onSteppedDown }),
+      now,
+    });
   }
 
   async function models(requester: Requester, accountId: string): Promise<CatalogModel[]> {
@@ -316,11 +378,16 @@ export function createRuns(deps: {
     async refresh(requester, runId) {
       const run = visibleRun(requester, runId);
       clearRunCaches(runId);
+      if (run.syncMode === 'mirrored') {
+        await metadataSync?.refreshConnection?.(requester, run.connectionId);
+        return reads.detail(requester, runId);
+      }
       if (!isTerminal(run.state)) await engine.refreshRun(runId);
       return reads.detail(requester, runId);
     },
     async merge(requester, runId, input) {
-      visibleRun(requester, runId);
+      const run = visibleRun(requester, runId);
+      if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       clearRunCaches(runId);
       const outcome = await engine.mergeRun(requester.id, runId, input);
       return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
@@ -350,6 +417,9 @@ export function createRuns(deps: {
       }),
     serializeRunForBranch,
     enqueueStartupBackfill,
+    markSnapshotSynced: (runId: string, blobSha: string) => store.markSnapshotSynced(runId, blobSha),
+    hydrateRunSnapshot: hydrateRemoteRunSnapshot,
+    listWorkItemRuns,
     // Names each issue's nonterminal run and keeps Start run from an issue that has one or is a piece of one. An issue says
     // `run: null` only where runs are offered on the connection, so the portal offers Start run only there.
     issueRows(requester: Requester, connectionId: string): (row: IssueRow) => IssueRow {

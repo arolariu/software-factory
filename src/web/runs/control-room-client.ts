@@ -7,10 +7,23 @@ import { readPortal } from '../portal-read.js';
 export type RunsOverview = ApiDto<'runsOverview'>;
 export type TimeRange = AnalyticsTimeRange;
 export type ControlRoomRun = RunsOverview['runs'][number];
+export type RunOwnership = NonNullable<ControlRoomRun['ownership']>;
 export type PendingItem = ControlRoomRun['pendingItems'][number];
 export type RunStage = ControlRoomRun['stage'];
 export type RunDetail = ApiDto<'runDetail'>;
 type PullRequestRow = NonNullable<ApiDto<'pullRequests'>['items']>[number];
+
+export function isMirroredRun(
+  ownership: RunOwnership | undefined,
+  state?: ControlRoomRun['state'],
+): boolean {
+  return ownership?.syncMode === 'mirrored' && (state === undefined || !isRunTerminal(state));
+}
+
+export function mirroredDeviceLabel(ownership: RunOwnership | undefined): string {
+  const name = ownership?.deviceName?.trim();
+  return name ? `Active on ${name}` : 'Active on another device';
+}
 
 export const timeRanges: readonly { id: TimeRange; label: string }[] = analyticsTimeWindows;
 

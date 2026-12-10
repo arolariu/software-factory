@@ -2374,3 +2374,427 @@ it('still returns 201 from createIssue when recordCreatedWorkItem throws, withou
     await world.close();
   }
 });
+
+it('hydrates cross-device runs across portal views, skips invalid sibling blobs, refreshes mirrored runs read-only, rejects mirrored writes, steps down owned runs, and runs startup backfill', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, transport, auth, data, principal: requester } = world;
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+
+    const makeRunBlob = (overrides: Record<string, unknown> = {}) => ({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId: 'run-remote-88',
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-mac',
+        deviceName: 'MacBook-Pro',
+        epoch: 2,
+        claimedAt: recentIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 1,
+      updatedAt: nowIso,
+      createdAt: recentIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: '88',
+        parentIssueNumber: 88,
+        title: 'Cross-device mirrored run',
+        issueUrl: 'https://github.com/me/disposable/issues/88',
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: 'Follow strict checks',
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'awaiting_approval',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: { number: 188, url: 'https://github.com/me/disposable/pull/188', headSha: 'a'.repeat(40), draft: true },
+      },
+      revisions: [{
+        revision: 1,
+        plan: {
+          schemaVersion: 2,
+          issueNumber: 88,
+          summary: 'Cross-device plan',
+          pieces: [{ id: 'p1', title: 'Implement change', scope: 'core', acceptanceChecks: ['tests'], dependsOn: [] }],
+        },
+        headSha: 'a'.repeat(40),
+        outsideFiles: 0,
+        decision: null,
+        feedback: null,
+        decidedAt: null,
+        createdAt: recentIso,
+      }],
+      pieces: [],
+      sessions: [{
+        id: 'sess-remote-planner',
+        pieceId: null,
+        role: 'planner',
+        workMode: 'github_managed',
+        model: 'claude-sonnet-5',
+        modelSource: 'configured',
+        reasoningEffort: null,
+        sessionId: 'task-remote-88',
+        sessionUrl: 'https://github.com/me/disposable/copilot/tasks/task-remote-88',
+        headSha: 'a'.repeat(40),
+        pendingTurnId: null,
+        providerState: 'completed',
+        observedAt: nowIso,
+        readMarker: null,
+        turnEndedAt: nowIso,
+        active: false,
+        usageSource: 'tasks_api',
+        usage: { aiCredits: 4.5, premiumRequests: 2 },
+        createdAt: recentIso,
+        updatedAt: nowIso,
+      }],
+      reviewRounds: [],
+      costCheckpoints: [{
+        stage: 'planning',
+        runSessionId: 'sess-remote-planner',
+        source: 'tasks_api',
+        sourceId: 'task-remote-88',
+        usage: { aiCredits: 4.5, premiumRequests: 2 },
+        sourceCoverage: { aiCredits: 4.5, premiumRequests: 2 },
+        observationMarker: 1,
+        createdAt: recentIso,
+        updatedAt: nowIso,
+      }],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [{
+        id: 'eff-remote-1',
+        pieceId: null,
+        kind: 'post_comment',
+        subject: 'plan:1',
+        state: 'in_flight',
+        providerRef: null,
+        problemCode: null,
+        attempts: 1,
+        reservedAt: recentIso,
+        updatedAt: nowIso,
+      }],
+      activity: [{ pieceId: null, kind: 'note', label: 'Opened plan', occurredAt: nowIso }],
+      ...overrides,
+    });
+
+    // Seed artifact branch ready + cached issue #88 so Issues endpoint returns it.
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    const treeSha = '3'.repeat(40);
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const run1Bytes = Buffer.from(JSON.stringify(makeRunBlob()), 'utf8');
+    const run1BlobSha = gitBlobSha(run1Bytes);
+    const badJsonBytes = Buffer.from('{malformed json', 'utf8');
+    const badJsonSha = gitBlobSha(badJsonBytes);
+    const wrongRepoBytes = Buffer.from(JSON.stringify(makeRunBlob({
+      runId: 'run-wrong-repo',
+      repository: { repositoryId: '999', owner: 'other', name: 'other', defaultBranch: 'main' },
+    })), 'utf8');
+    const wrongRepoSha = gitBlobSha(wrongRepoBytes);
+    const oversizedSha = 'f'.repeat(40);
+
+    // Seed a locally owned run that will later be stepped down AND another unsynced owned run for startup backfill.
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare('SELECT repo_id, identity_id FROM repo_connections WHERE id = ?')
+      .get(connection.id) as { repo_id: string; identity_id: string };
+    const localSteppedRunId = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId: 'copilot-1',
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '90',
+      parentIssueNumber: 90,
+      title: 'Local run to step down',
+      issueUrl: 'https://github.com/me/disposable/issues/90',
+      workMode: 'github_managed',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'local-device',
+      ownerDeviceName: 'Local-PC',
+    });
+    auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, localSteppedRunId, 1, { urgent: true });
+
+    const localBackfillRunId = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId: 'copilot-1',
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '91',
+      parentIssueNumber: 91,
+      title: 'Pre-existing local run',
+      issueUrl: 'https://github.com/me/disposable/issues/91',
+      workMode: 'github_managed',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'local-device',
+      ownerDeviceName: 'Local-PC',
+    });
+
+    const stepDownBytes = Buffer.from(JSON.stringify(makeRunBlob({
+      runId: localSteppedRunId,
+      workItem: { key: '90', parentIssueNumber: 90, title: 'Taken over run 90', issueUrl: 'https://github.com/me/disposable/issues/90' },
+      ownership: {
+        deviceId: 'device-remote-mac',
+        deviceName: 'MacBook-Pro',
+        epoch: 2,
+        claimedAt: nowIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 2,
+      status: {
+        state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      },
+      revisions: [],
+      sessions: [],
+      costCheckpoints: [],
+      effects: [],
+    })), 'utf8');
+    const stepDownSha = gitBlobSha(stepDownBytes);
+
+    const run1UpdatedBytes = Buffer.from(JSON.stringify(makeRunBlob({
+      snapshotVersion: 2,
+      status: {
+        state: 'ready_for_review',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: { number: 188, url: 'https://github.com/me/disposable/pull/188', headSha: 'a'.repeat(40), draft: false },
+      },
+    })), 'utf8');
+    const run1UpdatedSha = gitBlobSha(run1UpdatedBytes);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, commit1, commit1, commit1, Date.now(), Date.now());
+
+    // Seed cached open issue #88 in repository_sources / repository_rows for GET /issues.
+    data.prepare(`
+      INSERT OR REPLACE INTO repository_sources (connection_id, source, generation, revision, fetched_at, failed)
+      VALUES (?, 'work_items', 1, 'rev-1', ?, 0)
+    `).run(connection.id, Date.now());
+    data.prepare(`
+      INSERT INTO repository_rows (connection_id, source, view_state, ordinal, payload)
+      VALUES (?, 'work_items', 'open', 0, ?)
+    `).run(connection.id, JSON.stringify({
+      key: '88', title: 'Cross-device mirrored run', url: 'https://github.com/me/disposable/issues/88',
+      state: 'open', author: null, createdAt: recentIso, assignees: [], revision: null, taskId: null, linkedPr: null,
+      launch: { available: true },
+    }));
+
+    let remoteHead = commit1;
+    let pullEndpointCalls = 0;
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [run1BlobSha, run1Bytes],
+      [badJsonSha, badJsonBytes],
+      [wrongRepoSha, wrongRepoBytes],
+      [stepDownSha, stepDownBytes],
+      [run1UpdatedSha, run1UpdatedBytes],
+    ]);
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.includes('/pulls/')) {
+        pullEndpointCalls += 1;
+        return new Response('', { status: 500 });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: remoteHead } }, { headers: { etag: `"etag-${remoteHead.slice(0, 4)}"` } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${remoteHead}` && method === 'GET') {
+        return Response.json({ sha: remoteHead, tree: { sha: treeSha }, parents: [{ sha: commit1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${commit1}...${commit2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead',
+          ahead_by: 1,
+          behind_by: 0,
+          total_commits: 1,
+          base_commit: { sha: commit1 },
+          commits: [{ sha: commit2, parents: [{ sha: commit1 }] }],
+          files: [{ filename: 'runs/run-remote-88.json', status: 'modified', sha: run1UpdatedSha }],
+        });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({
+          sha: treeSha, truncated: false,
+          tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit1}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: 'runs/run-remote-88.json', type: 'blob', sha: run1BlobSha, size: run1Bytes.length },
+            { path: 'runs/run-bad-json.json', type: 'blob', sha: badJsonSha, size: badJsonBytes.length },
+            { path: 'runs/run-wrong-repo.json', type: 'blob', sha: wrongRepoSha, size: wrongRepoBytes.length },
+            { path: 'runs/run-oversized.json', type: 'blob', sha: oversizedSha, size: 600 * 1024 },
+            { path: `runs/${localSteppedRunId}.json`, type: 'blob', sha: stepDownSha, size: stepDownBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit2}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: 'runs/run-remote-88.json', type: 'blob', sha: run1UpdatedSha, size: run1UpdatedBytes.length },
+          ],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. Hydrate connection: valid runs hydrate, invalid sibling blobs skipped without crashing, local run steps down & cancels outbox.
+    const hydrated = await auth.metadataSync.hydrateConnection(requester, connection.id, commit1);
+    expect(hydrated).toEqual({ workItemsHydrated: 0, runsHydrated: 2, skippedInvalid: 3 });
+
+    // Invalid sibling runs were never written to SQLite.
+    expect(runStore.run('run-bad-json')).toBeUndefined();
+    expect(runStore.run('run-wrong-repo')).toBeUndefined();
+    expect(runStore.run('run-oversized')).toBeUndefined();
+
+    // Locally owned run stepped down to mirrored and its queued local outbox item was cancelled!
+    expect(runStore.run(localSteppedRunId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    const remainingOutbox = data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, localSteppedRunId);
+    expect(remainingOutbox).toEqual([]);
+
+    // 2. Verify hydrated mirrored run appears across Runs Overview, Run Detail, Connection Runs, Insights (with costs!), and Issues.
+    const overviewRes = await server.inject({ url: '/api/runs?range=7d', headers });
+    expect(overviewRes.statusCode).toBe(200);
+    expect(overviewRes.json().runs).toContainEqual(expect.objectContaining({
+      runId: 'run-remote-88',
+      ownership: { syncMode: 'mirrored', deviceId: 'device-remote-mac', deviceName: 'MacBook-Pro', epoch: 2 },
+    }));
+
+    const detailRes = await server.inject({ url: '/api/runs/run-remote-88', headers });
+    expect(detailRes.statusCode).toBe(200);
+    expect(detailRes.json()).toMatchObject({
+      ownership: { syncMode: 'mirrored', deviceId: 'device-remote-mac', deviceName: 'MacBook-Pro', epoch: 2 },
+      duplicateCollisionRunId: null,
+      costTotals: { aiCredits: 4.5, premiumRequests: 2, unmeasuredSessions: 0 },
+    });
+
+    const insightsRes = await server.inject({ url: '/api/insights?range=7d', headers });
+    expect(insightsRes.statusCode).toBe(200);
+    expect(insightsRes.json().totals).toMatchObject({ runs: 1, credits: 4.5, premiumRequests: 2 });
+
+    const issuesRes = await server.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers });
+    expect(issuesRes.statusCode).toBe(200);
+    expect(issuesRes.json().items[0]).toMatchObject({
+      key: '88',
+      run: { runId: 'run-remote-88', relation: 'parent' },
+      launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
+    });
+
+    // 3. Mutating commands on a mirrored run return 409 RUN_MIRRORED.
+    const decideRes = await server.inject({
+      method: 'POST', url: '/api/runs/run-remote-88/plan-decisions', headers,
+      payload: { requestId: 'mirrored-dec', revision: 1, decision: 'approve' },
+    });
+    expect(decideRes.statusCode).toBe(409);
+    expect(decideRes.json().code).toBe('RUN_MIRRORED');
+
+    const actRes = await server.inject({
+      method: 'POST', url: '/api/runs/run-remote-88/actions', headers,
+      payload: { requestId: 'mirrored-act', action: 'recheck' },
+    });
+    expect(actRes.statusCode).toBe(409);
+    expect(actRes.json().code).toBe('RUN_MIRRORED');
+
+    const stopRes = await server.inject({
+      method: 'POST', url: '/api/runs/run-remote-88/stop', headers,
+      payload: { confirmed: true },
+    });
+    expect(stopRes.statusCode).toBe(409);
+    expect(stopRes.json().code).toBe('RUN_MIRRORED');
+
+    const mergeRes = await server.inject({
+      method: 'POST', url: '/api/runs/run-remote-88/merge', headers,
+      payload: { requestId: 'mirrored-merge', method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    });
+    expect(mergeRes.statusCode).toBe(409);
+    expect(mergeRes.json().code).toBe('RUN_MIRRORED');
+
+    // 4. POST /api/runs/:id/refresh on mirrored run refreshes read-only from artifact branch without invoking engine/PR APIs.
+    remoteHead = commit2;
+    const refreshRes = await server.inject({ method: 'POST', url: '/api/runs/run-remote-88/refresh', headers });
+    expect(refreshRes.statusCode).toBe(200);
+    expect(refreshRes.json().run.state).toBe('ready_for_review');
+    expect(pullEndpointCalls).toBe(0);
+
+    // 5. Startup backfill enqueues pre-existing unsynced owned run (localBackfillRunId) and ignores mirrored runs.
+    auth.start();
+    const backfilled = data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run'",
+    ).all(connection.id) as Array<{ entity_key: string }>;
+    expect(backfilled.map((r) => r.entity_key)).toEqual([localBackfillRunId]);
+  } finally {
+    await world.close();
+  }
+}, 15_000);

@@ -131,6 +131,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       return { connection, token: accessToken };
     },
   });
+  let teamRuns: ReturnType<typeof createRuns> | undefined;
   const metadataSync = createMetadataSyncService({
     db,
     metadata: metadataStore,
@@ -139,6 +140,29 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     instance: factoryInstance,
     resolveConnection: identity.repositoryContext,
     resolveOwnerAlias: identity.resolveOwnerAlias,
+    ...(runs && {
+      listWorkItemRuns: (connectionId, workItemKey) =>
+        teamRuns?.listWorkItemRuns(connectionId, workItemKey) ?? [],
+      runSerializer: (_connection, _userId, runId) =>
+        teamRuns?.serializeRunForBranch(runId)?.snapshot ?? null,
+      onRunSnapshotSynced: (runId, blobSha) => {
+        teamRuns?.markSnapshotSynced(runId, blobSha);
+      },
+      runHydrator: (requester, connection, snapshot, blobSha) => {
+        if (!teamRuns) return 'ignored';
+        const runConnection = identity.repositoryContext(connection.id, requester);
+        if (!runConnection) return 'ignored';
+        return teamRuns.hydrateRunSnapshot({
+          snapshot,
+          blobSha,
+          connection: runConnection,
+          requesterId: requester.id,
+          onSteppedDown: (runId) => {
+            metadataStore.cancelOutbox(connection.id, 'run', runId);
+          },
+        });
+      },
+    }),
     wrapWork: (signal, work) => workerSignal.run(signal, work),
   });
   const artifactAttachments = createArtifactAttachmentService({
@@ -209,7 +233,10 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     readCopilotToken: identity.readCopilotToken,
     ...(draftWorkItemField && { draft: draftWorkItemField }),
   });
-  const teamRuns = runs && createRuns({ db, options: runs, fetcher: request, cursorKey, identity, ...(catalog && { catalog }) });
+  teamRuns = runs && createRuns({
+    db, options: runs, fetcher: request, cursorKey, identity,
+    instance: factoryInstance, metadataSync, ...(catalog && { catalog }),
+  });
   const launchRuntime = launch && 'approvedTarget' in launch ? createGitHubCloudAdmission(launch.approvedTarget, {
     resolveConnection: identity.repositoryContext,
     resolveAccount: identity.copilotLaunchAccount,
@@ -821,6 +848,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         metadataSync.enqueueWorkItemBackfill();
       } catch {
         console.error('Work-item metadata backfill failed.');
+      }
+      try {
+        teamRuns?.enqueueStartupBackfill();
+      } catch {
+        console.error('Run metadata backfill failed.');
       }
       metadataSync.start();
       if (teamRuns) {
