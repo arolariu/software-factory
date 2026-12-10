@@ -616,7 +616,8 @@
     return runAction(`Could not acknowledge drift for ${review.repoName}.`, async () => {
       await acknowledgeBranchDrift(review.connectionId);
       driftReview = null;
-      await refreshJobs();
+      const result = await syncJobs(review.connectionId);
+      applySnapshot(result.items, result.repositories);
       statusNotice = `Acknowledged artifact branch drift for ${review.repoName}.`;
     });
   }

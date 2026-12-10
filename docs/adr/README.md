@@ -37,6 +37,7 @@ issue view from normalized close reasons, amending ADR 0015.
 | [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Agents and platform text are untrusted at every boundary | proposed, 2026-11-29 | Decides 0013's OS-level isolation and 0017 rule 10's sandbox; the [threat model](../architecture/threat-model.md) | The owner signs accepted risks AR1 to AR9; spikes G-1 (extended) and TR-1 to TR-3 |
 | [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Exact SDK, Copilot runtime and protocol versions, each moved by one tested pull request | proposed, 2026-11-29 | Details 0010 rule 9; changes 0017's MCP handshake | Spikes F1 and G-2 |
 | [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Owner-initiated in-portal pull request merge | accepted, 2026-12-03 | Amends 0011 rule 7 and 0012 rules 17 & 22 | — |
+| [0027](0027-scheduled-jobs-on-the-artifact-branch.md) | Scheduled Copilot jobs live on the repository artifact branch with owner-verified multi-instance sync and Git-CAS slot claims | proposed, 2026-12-10 | Amends 0004 and 0018; amends [2026-12-09 artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md) and [issue #91 decision](../plans/issue-91/adr.md); aligns with 0010–0012, 0015, 0020–0024 | Owner review; Azure DevOps Phase 2 adapter and BYOC gateway follow-ups |
 
 The [issue 77 visual-evidence decision](../plans/issue-77/adr.md) is proposed:
 it amends 0014, 0018 and 0023 with draft placeholders and real PR completion evidence.

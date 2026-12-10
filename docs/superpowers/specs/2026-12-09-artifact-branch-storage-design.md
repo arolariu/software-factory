@@ -1,8 +1,12 @@
 # Repository-Backed Artifact Branch Storage Architecture
 
 **Date:** 2026-12-09  
-**Status:** Approved (2026-12-09)  
-**Relates to:** PR #92 (issue #91), ADRs 0004, 0008, 0009, 0011, 0015, 0016, 0018, 0020, 0021, 0022, 0023, and `docs/plans/issue-77/adr.md`
+**Status:** Approved (2026-12-09); amended 2026-12-10 by [ADR 0027](../../adr/0027-scheduled-jobs-on-the-artifact-branch.md) and [`2026-12-10-scheduled-jobs-artifact-branch-design.md`](2026-12-10-scheduled-jobs-artifact-branch-design.md)  
+**Relates to:** PR #92 (issue #91), ADRs 0004, 0008, 0009, 0011, 0015, 0016, 0018, 0020, 0021, 0022, 0023, 0027, and `docs/plans/issue-77/adr.md`
+
+> **Amendment (2026-12-10 · ADR 0027):** Two Phase 1 assumptions below are refined by [`2026-12-10-scheduled-jobs-artifact-branch-design.md`](2026-12-10-scheduled-jobs-artifact-branch-design.md) and [ADR 0027](../../adr/0027-scheduled-jobs-on-the-artifact-branch.md) (proposed):
+> 1. **Owner-verified multi-instance fast-forward & signed commits:** Existing-branch commits use GitHub GraphQL `createCommitOnBranch` (`expectedHeadOid` CAS) so user-to-server tokens produce GitHub-verified signed commits (`verified === true`). Multiple instances of the same owner may fast-forward automatically when every commit in the range is GitHub-verified, matches the connection's owner `subject`, preserves immutability (`manifest.json`, `attachments/*`, `jobs/*/versions/v*.yaml`), and passes strict YAML schema validation; unverified, collaborator, or malformed commits still fail closed as `drifted`.
+> 2. **Per-job `jobs/` folder layout:** The `jobs/` namespace is refined from flat `jobs/<job-id>.yaml` files to `jobs/<job-id>/{job.yaml, versions/vN.yaml, runs/<run-key>.yaml}`, storing job contracts, immutable instruction versions, Git-CAS slot claims, and neutralized execution records/staged drafts.
 
 ---
 
