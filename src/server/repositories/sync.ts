@@ -16,6 +16,10 @@ interface Access {
   deny(id: string, requester: Requester, generation: number): void;
   recordVerification(id: string, requester: Requester, generation: number): void;
 }
+export interface ArtifactBranchSyncHooks {
+  inspect(requester: Requester, connectionId: string): Promise<void>;
+  ensure(requester: Requester, connectionId: string): Promise<void>;
+}
 interface Options {
   db: SQLite.Database;
   cursorKey: Uint8Array;
@@ -23,6 +27,7 @@ interface Options {
   provider(connection: RepositoryAccess, requester: Requester): RepositoryProvider | Promise<RepositoryProvider>;
   now?: () => number;
   automaticSync?: RepositoryAutoSyncPolicy;
+  artifactBranchHooks?: ArtifactBranchSyncHooks;
 }
 export interface RepositoryAutoSyncPolicy { enabled: boolean; cooldownMs: number }
 type Source = 'work_items' | 'pull_requests';
@@ -33,7 +38,7 @@ type Snapshot<Row> =
 type Paging = { cursor?: string; limit?: string };
 type Job = {
   id: string; connection_id: string; user_id: string; generation: number; state: OperationView['state'];
-  problem_code: string | null; sources: string | null;
+  problem_code: string | null; sources: string | null; provision_artifact_branch: number;
 };
 const catalog = ['work_items', 'pull_requests'] as const;
 const sessionsUnavailable = { name: 'sessions', state: 'unavailable' } as const;
@@ -136,8 +141,12 @@ export function parseRepositoryAutoSyncPolicy(env: Partial<Pick<NodeJS.ProcessEn
 
 export function createRepositoryService({
   db, cursorKey, access, provider, now = Date.now, automaticSync = defaultRepositoryAutoSyncPolicy,
+  artifactBranchHooks,
 }: Options) {
   const byJob = db.prepare<[string], Job>('SELECT * FROM repository_sync WHERE id=?');
+  const hasArtifactBranch = db.prepare<[string, string], { found: number }>(
+    'SELECT 1 AS found FROM artifact_branches WHERE connection_id=? AND user_id=?',
+  );
   const source = db.prepare<[string, Source, number], {
     revision: string | null; fetched_at: number | null; failed: number;
   }>('SELECT revision,fetched_at,failed FROM repository_sources WHERE connection_id=? AND source=? AND generation=?');
@@ -164,17 +173,28 @@ export function createRepositoryService({
     access.resolve(original.id, principal)?.generation === original.generation &&
     access.readGrant(original.id, principal) !== 'denied';
 
-  function queueSync(requester: Requester, id: string, followUp = true) {
+  function queueSync(
+    requester: Requester,
+    id: string,
+    options: { followUp?: boolean; provisionArtifactBranch?: boolean } = {},
+  ) {
+    const followUp = options.followUp ?? true;
+    const provision = options.provisionArtifactBranch === true ? 1 : 0;
     const { found } = connection(id, requester);
     const job = db.transaction(() => {
       const queued = activeJob.get(id, found.generation);
       if (queued) {
         if (followUp && queued.state === 'running') followUpSyncs.add(queued.id);
+        if (provision === 1) {
+          db.prepare('UPDATE repository_sync SET provision_artifact_branch=1 WHERE id=?').run(queued.id);
+        }
         return { operationId: queued.id, created: false };
       }
       const operationId = randomUUID();
-      db.prepare("INSERT INTO repository_sync VALUES (?,?,?,?,'queued',NULL,NULL,?)")
-        .run(operationId, id, requester.id, found.generation, now());
+      db.prepare(`INSERT INTO repository_sync
+        (id,connection_id,user_id,generation,state,problem_code,sources,created_at,provision_artifact_branch)
+        VALUES (?,?,?,?,'queued',NULL,NULL,?,?)`)
+        .run(operationId, id, requester.id, found.generation, now(), provision);
       return { operationId, created: true };
     }).immediate();
     return job;
@@ -188,7 +208,7 @@ export function createRepositoryService({
       const retriggeredAt = automaticTriggers.get(id);
       if (retriggeredAt !== undefined && now() - retriggeredAt < automaticSync.cooldownMs) return;
       try {
-        const queued = queueSync(requester, id, false);
+        const queued = queueSync(requester, id, { followUp: false, provisionArtifactBranch: false });
         if (!queued.created) return;
         automaticTriggers.set(id, now());
         automaticJobs.add(queued.operationId);
@@ -437,8 +457,11 @@ export function createRepositoryService({
         }
       }, () => confirmed);
     },
-    sync(requester: Requester, id: string) {
-      return { operationId: queueSync(requester, id).operationId };
+    sync(requester: Requester, id: string, options?: { provisionArtifactBranch?: boolean }) {
+      const provisionArtifactBranch = options?.provisionArtifactBranch ?? true;
+      const queued = queueSync(requester, id, { followUp: true, provisionArtifactBranch });
+      if (provisionArtifactBranch) automaticJobs.delete(queued.operationId);
+      return { operationId: queued.operationId };
     },
     read(requester: Requester, id: string): OperationView {
       const job = byJob.get(id);
@@ -468,6 +491,18 @@ export function createRepositoryService({
         }
         if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
         const outcome = storeResults(job, original, requester, results);
+        if (artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
+          const hasRow = hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;
+          try {
+            if (hasRow) {
+              await artifactBranchHooks.inspect(requester, job.connection_id);
+            } else if (job.provision_artifact_branch === 1) {
+              await artifactBranchHooks.ensure(requester, job.connection_id);
+            }
+          } catch {
+            // Artifact branch checks are non-fatal to issue/PR sync snapshots.
+          }
+        }
         reportAutomaticOutcome(job, outcome.state, outcome.state === 'completed' ? null : 'PROVIDER_ERROR', outcome.terminal);
       } catch (error) {
         if (signal?.aborted) return true;

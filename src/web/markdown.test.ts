@@ -11,6 +11,20 @@ it('keeps provider HTML to the portal allowlist', () => {
   )).toBe('<p title="t">Provider <a href="https://example.com">link</a></p>');
 });
 
+it('renders only explicitly mapped receipt images through same-origin preview routes', () => {
+  const pinned = 'https://github.com/o/r/raw/abc/image.png';
+  const proxy = '/api/connections/c/attachments/a/preview';
+  const markdown = `![screen](${pinned}) ![foreign](https://example.com/image.png)`;
+  expect(splitMarkdownSegments(markdown)[0]).not.toMatchObject({ html: expect.stringContaining('<img') });
+  const rendered = splitMarkdownSegments(markdown, new Map([[pinned, proxy]]))[0];
+  expect(rendered).toMatchObject({ html: expect.stringContaining(`src="${proxy}"`) });
+  expect(rendered).not.toMatchObject({ html: expect.stringContaining('example.com/image.png') });
+  expect(splitMarkdownSegments(markdown, new Map([[pinned, '//evil.example/image']]))[0])
+    .not.toMatchObject({ html: expect.stringContaining('<img') });
+  expect(sanitizeHtml(`<a href="${proxy}">link</a><img src="${pinned}" onerror="alert(1)">`, new Map([[pinned, proxy]])))
+    .toBe(`<a>link</a><img src="${proxy}">`);
+});
+
 it('preserves headings and splits tagged or untagged Mermaid fences from markdown', () => {
   const md = [
     '## Architecture',

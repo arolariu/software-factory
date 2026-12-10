@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../digest.js';
+import { fallbackOwnerAliasFromHash } from '../../shared/artifacts.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
 import { ApiFailure } from '../http/problems.js';
@@ -32,6 +33,7 @@ let vault: ReturnType<typeof openCredentialVault>;
 let now: number;
 const redeem = vi.fn(async (): Promise<VerifiedAuthorization> => authorization);
 const refresh = vi.fn(async () => authorization.tokens);
+const fetchProfileLogin = vi.fn(async (): Promise<{ login: string | null }> => ({ login: null }));
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-identity-'));
@@ -41,6 +43,7 @@ beforeEach(() => {
   now = 1_000;
   redeem.mockReset().mockResolvedValue(authorization);
   refresh.mockReset().mockResolvedValue(authorization.tokens);
+  fetchProfileLogin.mockReset().mockResolvedValue({ login: null });
 });
 
 afterEach(() => {
@@ -50,7 +53,7 @@ afterEach(() => {
 });
 
 function service(hosts = [github, enterprise]) {
-  return createIdentity({ db, vault, origin, registry: createRegistry(hosts), redeem, refresh, now: () => now });
+  return createIdentity({ db, vault, origin, registry: createRegistry(hosts), redeem, refresh, fetchProfileLogin, now: () => now });
 }
 
 async function signIn(identity = service(), hostId = 'github.com') {
@@ -382,7 +385,9 @@ it('preserves v1 connection ownership after exact portal proof without adopting 
         VALUES ('legacy-connection','legacy-repo','legacy-owner','legacy-identity',0);
     `);
     migrate(legacyDb);
-    const identity = createIdentity({ db: legacyDb, vault, origin, registry: createRegistry([github]), redeem, refresh, now: () => now });
+    const identity = createIdentity({
+      db: legacyDb, vault, origin, registry: createRegistry([github]), redeem, refresh, fetchProfileLogin, now: () => now,
+    });
     const signed = await signIn(identity);
     expect(signed.requester.id).toBe('legacy-owner');
     expect(identity.connections(signed.requester).items[0]?.id).toBe('legacy-connection');
@@ -398,7 +403,7 @@ it('rejects device-flow authorization redirects, unbound persistence, missing va
   const deviceIdentity = createIdentity({
     db, vault, origin,
     registry: createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'device-app', copilotEnabled: true }]),
-    redeem, refresh, now: () => now,
+    redeem, refresh, fetchProfileLogin, now: () => now,
   });
   const anon = deviceIdentity.csrf(undefined);
   expect(() => deviceIdentity.beginAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, anon.sessionId!, null))
@@ -407,7 +412,7 @@ it('rejects device-flow authorization redirects, unbound persistence, missing va
   const azureIdentity = createIdentity({
     db, vault, origin,
     registry: createRegistry([github], { tenantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', registration: reg('entra') }),
-    redeem, refresh, now: () => now,
+    redeem, refresh, fetchProfileLogin, now: () => now,
   });
   const signed = await signIn(azureIdentity);
   expect(azureIdentity.isRequesterSession(sha256Hex(signed.session), signed.requester)).toBe(true);
@@ -461,4 +466,77 @@ it('ignores connect denials without a connection and fails unknown disconnects',
     .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
 
   expect(() => identity.disconnectRepository('missing-connection', signed.requester)).toThrow('NOT_FOUND');
+});
+
+it('resolves stored owner login without calling GitHub and preserves non-null login across re-sign-in', async () => {
+  const identity = service();
+  redeem.mockResolvedValueOnce({ ...authorization, label: 'Alex Olariu', login: 'arolariu' });
+  const signed = await signIn(identity);
+  expect(await identity.resolveOwnerAlias(signed.requester)).toEqual({ ownerAlias: 'arolariu', source: 'stored' });
+  expect(fetchProfileLogin).not.toHaveBeenCalled();
+
+  // Subsequent sign-in with null login preserves existing stored login via COALESCE.
+  redeem.mockResolvedValueOnce({ ...authorization, label: 'Alex Olariu Updated', login: null });
+  const reSigned = await signIn(identity);
+  expect(reSigned.requester).toEqual(signed.requester);
+  expect(await identity.resolveOwnerAlias(reSigned.requester)).toEqual({ ownerAlias: 'arolariu', source: 'stored' });
+  expect(fetchProfileLogin).not.toHaveBeenCalled();
+});
+
+it('fails closed on transient /user errors when backfilling a pre-migration NULL login', async () => {
+  const identity = service();
+  redeem.mockResolvedValueOnce({ ...authorization, label: 'Alex Olariu', login: null });
+  const signed = await signIn(identity);
+  fetchProfileLogin.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  await expect(identity.resolveOwnerAlias(signed.requester)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  const stored = db.prepare<[string], { login: string | null }>(
+    "SELECT login FROM identities WHERE user_id=? AND issuer LIKE 'portal:%'",
+  ).get(signed.requester.id);
+  expect(stored?.login).toBeNull();
+});
+
+it('backfills NULL login from /user and caches it on identities.login', async () => {
+  const identity = service();
+  redeem.mockResolvedValueOnce({ ...authorization, label: 'Alex Olariu', login: null });
+  const signed = await signIn(identity);
+  fetchProfileLogin.mockResolvedValueOnce({ login: 'Arolariu' });
+  expect(await identity.resolveOwnerAlias(signed.requester)).toEqual({ ownerAlias: 'arolariu', source: 'backfilled' });
+  expect(fetchProfileLogin).toHaveBeenCalledTimes(1);
+  const stored = db.prepare<[string], { login: string | null }>(
+    "SELECT login FROM identities WHERE user_id=? AND issuer LIKE 'portal:%'",
+  ).get(signed.requester.id);
+  expect(stored?.login).toBe('Arolariu');
+  expect(await identity.resolveOwnerAlias(signed.requester)).toEqual({ ownerAlias: 'arolariu', source: 'stored' });
+  expect(fetchProfileLogin).toHaveBeenCalledTimes(1);
+});
+
+it('falls back deterministically when /user returns 200 without login or unusable characters', async () => {
+  const identity = service();
+  redeem.mockResolvedValueOnce({ ...authorization, subject: '77', label: 'Alex Olariu', login: null });
+  const first = await signIn(identity);
+  fetchProfileLogin.mockResolvedValueOnce({ login: null });
+  expect(await identity.resolveOwnerAlias(first.requester)).toEqual({ ownerAlias: 'alex-olariu', source: 'fallback' });
+
+  redeem.mockResolvedValueOnce({ ...authorization, subject: '88', label: '!!!', login: null });
+  const second = await signIn(identity);
+  fetchProfileLogin.mockResolvedValueOnce({ login: null });
+  expect(await identity.resolveOwnerAlias(second.requester)).toEqual({
+    ownerAlias: fallbackOwnerAliasFromHash(sha256Hex('88')),
+    source: 'fallback',
+  });
+
+  // Stored or backfilled login that sanitizes to null also falls back deterministically.
+  redeem.mockResolvedValueOnce({ ...authorization, subject: '99', label: 'Clean Name', login: '---' });
+  const third = await signIn(identity);
+  expect(await identity.resolveOwnerAlias(third.requester)).toEqual({ ownerAlias: 'clean-name', source: 'fallback' });
+
+  redeem.mockResolvedValueOnce({ ...authorization, subject: '100', label: 'Backfill Fallback', login: null });
+  const fourth = await signIn(identity);
+  fetchProfileLogin.mockResolvedValueOnce({ login: '!!!' });
+  expect(await identity.resolveOwnerAlias(fourth.requester)).toEqual({ ownerAlias: 'backfill-fallback', source: 'fallback' });
+
+  // Missing portal identity or revoked portal grant fail with AUTH_REQUIRED / ACCESS_DENIED.
+  await expect(identity.resolveOwnerAlias({ id: 'missing-user' })).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  db.prepare("UPDATE delegated_grants SET revoked_at=? WHERE user_id=? AND purpose='portal'").run(now, first.requester.id);
+  await expect(identity.resolveOwnerAlias(first.requester)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
 });

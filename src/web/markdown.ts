@@ -14,15 +14,35 @@ function isMermaidFence(token: Token): token is Token & { type: 'code'; text: st
 }
 
 // Provider and skill text is untrusted, so only plain structure and http(s) links survive.
-export function sanitizeHtml(html: string): string {
-  return DOMPurify.sanitize(html, {
-    ALLOWED_TAGS: [
-      'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'del', 'sup', 'sub',
-      'p', 'br', 'strong', 'em', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'a',
-      'table', 'thead', 'tbody', 'tr', 'th', 'td',
-    ],
-    ALLOWED_ATTR: ['href', 'title'], ALLOWED_URI_REGEXP: /^https?:\/\//i, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+export function sanitizeHtml(html: string, images?: ReadonlyMap<string, string>): string {
+  const allowed = new Map([...images ?? []].filter(([, url]) =>
+    /^\/api\/connections\/[^/\\?#]+\/attachments\/[^/\\?#]+\/preview$/.test(url)));
+  if (allowed.size) DOMPurify.addHook('uponSanitizeElement', (node, data) => {
+    if (data.tagName !== 'img' || !(node instanceof Element)) return;
+    const url = allowed.get(node.getAttribute('src') ?? '');
+    if (!url) node.parentNode?.removeChild(node);
+    else node.setAttribute('src', url);
   });
+  if (allowed.size) DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
+    if (data.attrName === 'href' && !/^https?:\/\//i.test(data.attrValue)) data.keepAttr = false;
+  });
+  try {
+    return DOMPurify.sanitize(html, {
+      ALLOWED_TAGS: [
+        'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'del', 'sup', 'sub',
+        'p', 'br', 'strong', 'em', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'a',
+        'table', 'thead', 'tbody', 'tr', 'th', 'td', ...(allowed.size ? ['img'] : []),
+      ],
+      ALLOWED_ATTR: ['href', 'title', ...(allowed.size ? ['src', 'alt'] : [])],
+      ALLOWED_URI_REGEXP: allowed.size
+        ? /^(?:https?:\/\/|\/api\/connections\/[^/\\?#]+\/attachments\/[^/\\?#]+\/preview$)/i
+        : /^https?:\/\//i,
+      ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+    });
+  } finally {
+    if (allowed.size) DOMPurify.removeHook('uponSanitizeElement');
+    if (allowed.size) DOMPurify.removeHook('uponSanitizeAttribute');
+  }
 }
 
 export function sanitizeSvg(svg: string): string {
@@ -39,14 +59,14 @@ export function safeMarkdown(markdown: string): string {
 
 // Splits markdown into sanitized HTML chunks and raw Mermaid sources so diagrams render safely without
 // exposing arbitrary class names or HTML from untrusted provider text.
-export function splitMarkdownSegments(markdown: string): MarkdownSegment[] {
+export function splitMarkdownSegments(markdown: string, images?: ReadonlyMap<string, string>): MarkdownSegment[] {
   const tokens = marked.lexer(markdown);
   const segments: MarkdownSegment[] = [];
   let buffer: Token[] = [];
   const flush = () => {
     if (buffer.length === 0) return;
     const list = Object.assign([...buffer], { links: tokens.links });
-    const html = sanitizeHtml(marked.parser(list));
+    const html = sanitizeHtml(marked.parser(list), images);
     if (html.trim()) segments.push({ kind: 'html', html });
     buffer = [];
   };

@@ -107,10 +107,15 @@ export function createIdentityStore({ db, registry, now }: StoreOptions) {
     if (!current && owner === null && !legacy) db.prepare('INSERT INTO users VALUES (?)').run(userId);
     if (legacy) db.prepare('DELETE FROM legacy_portal_claims WHERE identity_id=?').run(legacy.id);
     const id = current?.id ?? randomUUID();
-    db.prepare(`INSERT INTO identities (id,user_id,provider,issuer,subject,display_name,avatar_url) VALUES (?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name, avatar_url=excluded.avatar_url`)
-      .run(id, userId, provider, issuer, proof.subject, proof.label, proof.avatarUrl);
-    return { id, user_id: userId, provider, issuer, subject: proof.subject, display_name: proof.label, avatar_url: proof.avatarUrl };
+    const login = proof.login?.trim() ? proof.login.trim() : null;
+    db.prepare(`INSERT INTO identities (id,user_id,provider,issuer,subject,display_name,avatar_url,login) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name, avatar_url=excluded.avatar_url,
+        login=COALESCE(excluded.login, identities.login)`)
+      .run(id, userId, provider, issuer, proof.subject, proof.label, proof.avatarUrl, login);
+    return {
+      id, user_id: userId, provider, issuer, subject: proof.subject,
+      display_name: proof.label, avatar_url: proof.avatarUrl, login: login ?? current?.login ?? null,
+    };
   }
 
   function persistConnection(person: Person, registration: Registration, pending: Intent, repo: VerifiedRepository, grantId: string) {

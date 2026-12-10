@@ -1,4 +1,5 @@
 import type { ApiDto, ApiSchemas, AuthorizationIntent } from '../../shared/api/schemas.js';
+import type { AttachmentMimeType, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
 
 export interface Requester { id: string }
 type Result<T> = T | Promise<T>;
@@ -20,7 +21,7 @@ export interface PortalModules {
     githubHosts(): Result<ApiDto<'hosts'>['items']>;
     me: Read<'me'>;
     beginAuthorization(provider: AuthorizationProvider, intent: AuthorizationIntent, sessionId: string, requester: Requester | null): Result<ApiDto<'authorizationStarted'>>;
-    completeAuthorization(provider: AuthorizationProvider, sessionId: string, input: { state: string; code: string | null }): Result<{ redirectTo: string; sessionId?: string }>;
+    completeAuthorization(provider: AuthorizationProvider, sessionId: string, input: { state: string; code: string | null }): Result<{ redirectTo: string; sessionId?: string; connectionId?: string }>;
     logout(requester: Requester, sessionId: string): Result<void>;
     copilotAccounts: Read<'copilotAccounts'>;
     copilotCatalog?: Read<'copilotCatalog', [string]>;
@@ -36,6 +37,17 @@ export interface PortalModules {
     updateIssue?: Read<'issueUpdated', [string, string, ApiDto<'updateIssue'>]>;
     draftIssue?: Read<'draftedIssue', [string, ApiDto<'draftIssue'>, AbortSignal?]>;
     draftIssueField?: Read<'draftedIssueField', [string, ApiDto<'draftIssueField'>, AbortSignal?]>;
+    uploadAttachment?: (requester: Requester, connectionId: string, input: AttachmentUploadRequest) => Result<AttachmentUploadResponse>;
+    recheckAttachment?: (requester: Requester, connectionId: string, attachmentId: string) => Result<AttachmentUploadResponse>;
+    cancelAttachment?: (requester: Requester, connectionId: string, attachmentId: string) => Result<void>;
+    abandonAttachmentBatch?: (requester: Requester, connectionId: string, batchId: string) => Result<void>;
+    previewAttachment?: (requester: Requester, connectionId: string, attachmentId: string) =>
+      Result<{ bytes: Buffer; mimeType: AttachmentMimeType }>;
+    getArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'> | null>;
+    ensureArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
+    recheckArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
+    acknowledgeArtifactBranchDrift?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
+    initializeArtifactBranch?: (requester: Requester, connectionId: string) => void | Promise<void>;
     pullRequests: Read<'pullRequests', [string, ApiDto<'prQuery'>]>;
     closeIssue: Read<'issueClosed', [string, string, ApiDto<'closeIssue'>]>;
   };
@@ -54,7 +66,7 @@ export interface PortalModules {
   operations: {
     read: Read<'operation', [string]>;
     authorizeEffect(requester: Requester, effect: GatedEffect): Result<void>;
-    sync: Read<'operationAccepted', [string]>;
+    sync(requester: Requester, connectionId: string, options?: { provisionArtifactBranch?: boolean }): Result<ApiDto<'operationAccepted'>>;
     input: Read<'operationAccepted', [string, ApiDto<'taskInput'>]>;
     archive: Read<'operationAccepted', [string]>;
     remove: Read<'operationAccepted', [string]>;

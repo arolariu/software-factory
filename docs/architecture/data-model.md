@@ -35,7 +35,7 @@ Every table the factory has or plans, by owner module, with its key columns, sou
 | Table | Holds | Key columns | Source | Status | Retention |
 |---|---|---|---|---|---|
 | `users` | The local user: the owner's row (ADR 0011) | `id` PK | 001 | built | Kept |
-| `identities` | A GitHub or Azure DevOps account of the user | `id` PK, `user_id`; UK `(provider, issuer, subject)` | 001, 002 | built | Kept |
+| `identities` | A GitHub or Azure DevOps account of the user; nullable `login` captures the GitHub handle for owner-scoped artifact branch aliases | `id` PK, `user_id`, `login`; UK `(provider, issuer, subject)` | 001, 002, `20261209170000-identity-login` | built | Kept |
 | `portal_sessions` | Browser sessions: hash, CSRF token, expiry; gains `created_at`, `last_seen_at`, `absolute_expires_at` | `session_hash` PK, `user_id`, `identity_id`, `expires_at` | 002, identity spec | built; columns proposed | Deleted after `expires_at` |
 | `delegated_grants` | GitHub grants, tokens in the vault; `purpose` (`portal`, `repository`, `copilot`) becomes `kind` (`owner`, `runner`) with `runner_id`, `state` | `id` PK, `user_id`, `identity_id`, `host_id`, `credential_ref`, `revoked_at`, `superseded_by` | 002, identity spec | built; change proposed | Kept; no vault entry once revoked or retired |
 | `azure_devops_grants` | One organization grant per Azure DevOps organization; `state` `active`, `needs_renewal`, `revoked` | `id`, `organization`, `tenant_id`, `entra_object_id`, `credential_ref`, `state` | [Connectors spec](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) | proposed | Kept until the owner deletes it |
@@ -66,7 +66,38 @@ Every table the factory has or plans, by owner module, with its key columns, sou
 | `repo_snapshots` | A JSON snapshot per connection and kind | PK `(connection_id, kind)` | 001 | built; use not confirmed | Replaced by each sync |
 | `repository_sources` | Sync state per source: generation, revision, failure | PK `(connection_id, source)` | 003 | built; `metadata` source proposed (ADR 0015) | Replaced by each sync |
 | `repository_rows` | Synced rows per source and view; gains a stable `item_key` (events spec) so a poll updates one row | PK `(connection_id, source, view_state, ordinal)`; UK `(connection_id, source, item_key)` proposed | 003 | built; key proposed | Updated by each sync and poll |
-| `repository_sync` | Sync operations and their receipts | `id` PK, `connection_id`, `generation`, `state` | 003 | built | 30 days after it ends (proposed) |
+| `repository_sync` | Sync operations and their receipts (including `provision_artifact_branch` for explicit owner Sync intent) | `id` PK, `connection_id`, `generation`, `state`, `provision_artifact_branch` | 003, `20261209170100-repositories-artifact-branch-store` | built | 30 days after it ends (proposed) |
+| `artifact_branches` | Per-connection binding and health state for the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) | `connection_id` PK, `user_id`, `host`, `owner_alias`, `branch_name`, `manifest_version`, `state`, `reason_code`, `root_commit_sha`, `last_factory_commit_sha`, `observed_head_sha`, `etag`, `last_verified_at` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | With its connection |
+| `artifact_effects` | Idempotent receipt and bounded reconciliation evidence for artifact-branch provisioning (`init_branch`) and namespace writes (`put_artifact`); payload bytes remain in the target repository | `id` PK, UK `(user_id, connection_id, scope_id, operation, request_id)`, `namespace`, `branch_name`, `repository_path`, `content_digest`, `state`, `attempts`, `blob_sha`, `commit_sha`, `reference_url` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | Kept as receipt history |
+| `attachment_batches` | Persisted owner/connection-bound composer batch lifecycle (`active`, `publishing`, `published`, `abandoned`) preventing reuse of receipts after publication or abandonment while preserving uncertain-publication recovery | PK `(user_id, connection_id, batch_id)`, `state`, `issue_url`, `created_at`, `updated_at` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | Kept as receipt history |
+
+`artifact_branches` binds each connection to one owner-scoped orphan branch
+(`software-factory-artifacts-<owner-alias>`) derived from the owner's portal
+identity (`identities.login`), tracking `state` (`pending`, `provisioning`,
+`ready`, `drifted`, `unavailable`, `needs_recovery`), deterministic
+`reason_code` values (`MISSING_WRITE_PERMISSION`, `EMPTY_REPOSITORY`,
+`RULESET_BLOCKED`, `PLATFORM_UNSUPPORTED`, `EXTERNAL_COMMITS_DETECTED`,
+`FOREIGN_BRANCH_CONTENT`, `BRANCH_DELETED`, `OWNER_ALIAS_UNAVAILABLE`,
+`PROVISIONING_UNCERTAIN`), commit SHAs (`root_commit_sha`,
+`last_factory_commit_sha`, `observed_head_sha`) and conditional-read `etag`
+(ADR 0020).
+
+For `artifact_effects`, `operation` is `init_branch` (`namespace = 'manifest'`,
+`repository_path = 'manifest.json'`) or `put_artifact` (`namespace` in
+`attachments`, `jobs` or `workers`, with POSIX path validation). Bounded
+evidence distinguishes a rejected write (`path_absent`) from an unknown
+provider outcome (`provider_unavailable`) and retains candidate blob/commit
+SHAs before verification (`path_confirmed`). Only a rejected write with an
+observed absent path can be released for retry; unknown writes stay
+`uncertain`. Candidate commits are verified independently of branch head
+movement. Receipts transition through `reserved`, `in_flight`, `confirmed`,
+`uncertain`, `failed` and `abandoned` (with `artifact_effects_unsettled`
+indexing `in_flight`/`uncertain` rows per connection), and retries are bounded
+to three attempts. In Phase 1, work-item screenshots are limited to 10 MiB
+each and 10 per upload batch (`scope_id = batchId`) and stored under
+`attachments/<uuid>.<ext>` on `software-factory-artifacts-<owner-alias>`, not
+in SQLite. Confirmed but unreferenced uploads remain as orphans on that branch;
+no automatic deletion or history rewrite is attempted.
 
 Work item JSON payloads in `repository_rows` may include a nullable
 `closeReason` (`completed`, `not_planned` or `reopened`). The lifecycle
@@ -179,6 +210,7 @@ A foreign key into another module's table never cascades (ADR 0021 rule 13). Ref
 | `connection_access` (`connectors`) | `(grant_id, user_id, identity_id, purpose)` | `delegated_grants` (`identity`) | FK, to be dropped |
 | `repo_connections` (`connectors`) | `azure_devops_grant_id` | `azure_devops_grants` (`identity`) | FK, proposed |
 | `runs`, `drafts`, `poll_cursors`, `credential_issuances`, `tasks` | `connection_id` | `repo_connections` (`connectors`) | FK |
+| `artifact_branches`, `artifact_effects` (`connectors`) | `connection_id`; `user_id` | `repo_connections`; `users` (`identity`) | FK |
 | Runtime tables, `run_loadouts`, `run_loadout_items`, `run_loadout_files`, `credential_issuances` | `run_id` | `runs` (`runs`) | FK |
 | `mcp_tool_listings`; `github_managed_passes` | `found_in_run_id`; `effect_id`, `session_id` | `runs`; `run_effects`, `run_sessions` | FK, proposed |
 | `drafts` | `publish_effect_id` | `run_effects` (`runs`) | FK |
@@ -213,6 +245,13 @@ Cross-module writes go through ports: Needs you items through `runs`, audit rows
 | One live lease per run session; one default runner | Partial UKs (proposed here) | `runner_leases`, `runners` | proposed |
 | Blobs named by their hash; one plugin version per tree; one loadout per run and role | `hash` PK; UK `(plugin_id, tree_hash)`; PK `(run_id, role)` | customizations | proposed |
 | One ledger row per migration | `name` PK | `schema_migrations` | proposed |
+| One bound artifact branch per connection, with strict alias, state, reason and SHA pairing | `connection_id` PK; `CHECK` constraints on `owner_alias`/`branch_name` (or unbound `needs_recovery` + `OWNER_ALIAS_UNAVAILABLE`) and `state`/`reason_code`/SHAs | `artifact_branches` | built |
+| One artifact effect per owner command, valid namespace/path pairing, confirmed only with matching evidence and at most three attempts | UK `(user_id, connection_id, scope_id, operation, request_id)`; `CHECK (attempts BETWEEN 0 AND 3)`; `CHECK` on `operation`/`namespace`/`repository_path` and confirmed SHAs/evidence; `artifact_effects_unsettled` | `artifact_effects` | built |
+
+Attachment reservations (`namespace = 'attachments'`, `operation = 'put_artifact'`)
+count unsettled and confirmed uploads against the 10-image batch limit. Unknown
+writes stay `uncertain` until provider evidence confirms the recorded blob SHA
+and SHA-256 digest; a missing path alone does not rule out a late write.
 
 ## Migration and backup procedure
 

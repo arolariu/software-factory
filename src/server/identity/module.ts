@@ -1,6 +1,7 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { ApiDto, AuthorizationIntent } from '../../shared/api/schemas.js';
+import { fallbackOwnerAliasFromHash, sanitizeOwnerAlias } from '../../shared/artifacts.js';
 import { sha256Hex } from '../digest.js';
 import { ApiFailure } from '../http/problems.js';
 import type { AuthorizationProvider, PortalModules, Requester } from '../http/portal-modules.js';
@@ -14,7 +15,7 @@ import {
 } from './records.js';
 import { createIdentityStore } from './store.js';
 
-type Transport = Pick<ReturnType<typeof createOAuthTransport>, 'redeem' | 'refresh'>;
+type Transport = Pick<ReturnType<typeof createOAuthTransport>, 'redeem' | 'refresh' | 'fetchProfileLogin'>;
 interface Options extends Transport {
   db: SQLite.Database;
   vault: CredentialVault;
@@ -25,7 +26,7 @@ interface Options extends Transport {
 
 const connectionAccess = { valid: 'checked', unverified: 'unchecked', denied: 'denied' } as const;
 
-export function createIdentity({ db, vault, origin, registry, redeem, refresh, now = Date.now }: Options) {
+export function createIdentity({ db, vault, origin, registry, redeem, refresh, fetchProfileLogin, now = Date.now }: Options) {
   const inFlight = new Map<string, Promise<Tokens>>();
   const store = createIdentityStore({ db, registry, now });
   const { getSession, getGrant, getConnection, bound } = store;
@@ -261,10 +262,38 @@ export function createIdentity({ db, vault, origin, registry, redeem, refresh, n
     },
   } satisfies PortalModules['identity'];
 
+  async function resolveOwnerAlias(requester: Requester): Promise<{ ownerAlias: string; source: 'stored' | 'backfilled' | 'fallback' }> {
+    const person = db.prepare<[string], Person>(
+      "SELECT * FROM identities WHERE user_id=? AND issuer LIKE 'portal:%'",
+    ).get(requester.id);
+    if (!person) throw new ApiFailure('AUTH_REQUIRED');
+    const fallbackAlias = () =>
+      sanitizeOwnerAlias(person.display_name) ?? fallbackOwnerAliasFromHash(sha256Hex(person.subject));
+    if (person.login !== null) {
+      const stored = sanitizeOwnerAlias(person.login);
+      return stored ? { ownerAlias: stored, source: 'stored' } : { ownerAlias: fallbackAlias(), source: 'fallback' };
+    }
+    const grants = db.prepare<[string, string], Grant>(
+      "SELECT * FROM delegated_grants WHERE user_id=? AND identity_id=? AND purpose='portal' AND revoked_at IS NULL AND superseded_by IS NULL",
+    ).all(requester.id, person.id);
+    const active = grants.map((grant) => ({ grant, registration: bound(grant) }))
+      .find((entry): entry is { grant: Grant; registration: Registration } => entry.registration !== undefined);
+    if (!active) throw new ApiFailure('ACCESS_DENIED');
+    const tokens = await readTokens(active.grant.id, requester);
+    const { login } = await fetchProfileLogin(active.registration, tokens.accessToken);
+    if (login !== null) {
+      db.prepare('UPDATE identities SET login=? WHERE id=?').run(login, person.id);
+      const backfilled = sanitizeOwnerAlias(login);
+      return backfilled ? { ownerAlias: backfilled, source: 'backfilled' } : { ownerAlias: fallbackAlias(), source: 'fallback' };
+    }
+    return { ownerAlias: fallbackAlias(), source: 'fallback' };
+  }
+
   return {
     ...identity,
     readGrant: store.readGrant,
     readTokens,
+    resolveOwnerAlias,
     copilotLaunchAccount(requester: Requester, explicitId?: string) {
       const id = explicitId ?? db.prepare<[string], { account_id: string }>(
         'SELECT account_id FROM copilot_defaults WHERE user_id=?',
