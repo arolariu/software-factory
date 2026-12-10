@@ -1,7 +1,27 @@
 import { createHash } from 'node:crypto';
-import { inflateSync } from 'node:zlib';
+import { createInflate } from 'node:zlib';
 import sharp from 'sharp';
 import { ATTACHMENT_MAX_BYTES, attachmentMimeTypes, AttachmentValidationError, type AttachmentMimeType } from '../../shared/attachments.js';
+
+const MAX_IMAGE_PIXELS = 64 * 1024 * 1024;
+const MAX_CONCURRENT_VALIDATIONS = 2;
+
+let activeValidations = 0;
+const validationQueue: Array<() => void> = [];
+
+async function withValidationSlot<T>(operation: () => Promise<T>): Promise<T> {
+  if (activeValidations >= MAX_CONCURRENT_VALIDATIONS) {
+    await new Promise<void>((resolve) => { validationQueue.push(resolve); });
+  }
+  activeValidations += 1;
+  try {
+    return await operation();
+  } finally {
+    activeValidations -= 1;
+    const next = validationQueue.shift();
+    if (next) next();
+  }
+}
 
 function has(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {
   return bytes.length >= offset + expected.length && expected.every((value, index) => bytes[offset + index] === value);
@@ -26,14 +46,14 @@ function crc32(bytes: Uint8Array, start: number, end: number): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function validPng(bytes: Uint8Array): boolean {
+async function validPng(bytes: Uint8Array): Promise<boolean> {
   if (bytes.length < 45 || uint32(bytes, 8) !== 13 || !has(bytes, 12, [73, 72, 68, 82])) return false;
   const width = uint32(bytes, 16);
   const height = uint32(bytes, 20);
   const bitDepth = bytes[24] ?? 0;
   const colorType = bytes[25] ?? 0;
-  if (!width || !height || width > 0x7fffffff || height > 0x7fffffff || bytes[26] !== 0 ||
-    bytes[27] !== 0 || (bytes[28] ?? 2) > 1) return false;
+  if (!width || !height || width > 0x7fffffff || height > 0x7fffffff || width * height > MAX_IMAGE_PIXELS ||
+    bytes[26] !== 0 || bytes[27] !== 0 || (bytes[28] ?? 2) > 1) return false;
   const depths: Record<number, readonly number[]> = {
     0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16],
   };
@@ -92,35 +112,73 @@ function validPng(bytes: Uint8Array): boolean {
       { x: 0, y: 2, dx: 2, dy: 4 }, { x: 1, y: 0, dx: 2, dy: 2 },
       { x: 0, y: 1, dx: 1, dy: 2 },
     ];
+  const passes: Array<{ rows: number; stride: number }> = [];
   let expected = 0;
   for (const pass of passStarts) {
     if (width <= pass.x || height <= pass.y) continue;
     const passWidth = Math.ceil((width - pass.x) / pass.dx);
-    const passHeight = Math.ceil((height - pass.y) / pass.dy);
-    expected += passHeight * (1 + Math.ceil(passWidth * bitsPerPixel / 8));
-    if (!Number.isSafeInteger(expected) || expected > 64 * 1024 * 1024) return false;
+    const rows = Math.ceil((height - pass.y) / pass.dy);
+    const stride = 1 + Math.ceil(passWidth * bitsPerPixel / 8);
+    expected += rows * stride;
+    if (!Number.isSafeInteger(expected)) return false;
+    passes.push({ rows, stride });
   }
-  const compressedLength = idat.reduce((total, part) => total + part.length, 0);
-  const compressed = new Uint8Array(compressedLength);
-  let position = 0;
-  for (const part of idat) { compressed.set(part, position); position += part.length; }
-  try {
-    const inflated = inflateSync(compressed, { maxOutputLength: expected + 1 });
-    if (inflated.length !== expected) return false;
-    let offset = 0;
-    for (const pass of passStarts) {
-      if (width <= pass.x || height <= pass.y) continue;
-      const rows = Math.ceil((height - pass.y) / pass.dy);
-      const rowBytes = Math.ceil(Math.ceil((width - pass.x) / pass.dx) * bitsPerPixel / 8);
-      for (let row = 0; row < rows; row += 1) {
-        if ((inflated[offset] ?? 5) > 4) return false;
-        offset += rowBytes + 1;
+
+  // Stream-inflate IDAT scanlines in bounded chunks so large compressible screenshots
+  // (e.g. 7680x4320 RGBA) are validated without materializing a >100 MiB raw buffer.
+  return new Promise<boolean>((resolve) => {
+    const inflater = createInflate({ chunkSize: 64 * 1024 });
+    let passIndex = 0;
+    let rowInPass = 0;
+    let offsetInRow = 0;
+    let totalInflated = 0;
+    let settled = false;
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      inflater.destroy();
+      resolve(ok);
+    };
+
+    inflater.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      totalInflated += chunk.length;
+      if (totalInflated > expected) {
+        finish(false);
+        return;
       }
+      let cursor = 0;
+      while (cursor < chunk.length && passIndex < passes.length) {
+        const currentPass = passes[passIndex]!;
+        if (offsetInRow === 0) {
+          if ((chunk[cursor] ?? 5) > 4) {
+            finish(false);
+            return;
+          }
+        }
+        const step = Math.min(currentPass.stride - offsetInRow, chunk.length - cursor);
+        cursor += step;
+        offsetInRow += step;
+        if (offsetInRow === currentPass.stride) {
+          offsetInRow = 0;
+          rowInPass += 1;
+          if (rowInPass === currentPass.rows) {
+            rowInPass = 0;
+            passIndex += 1;
+          }
+        }
+      }
+    });
+    inflater.on('error', () => finish(false));
+    inflater.on('end', () => finish(totalInflated === expected && passIndex === passes.length && rowInPass === 0 && offsetInRow === 0));
+
+    for (const part of idat) {
+      if (settled) return;
+      if (part.length > 0) inflater.write(part);
     }
-    return offset === inflated.length;
-  } catch {
-    return false;
-  }
+    if (!settled) inflater.end();
+  });
 }
 
 interface JpegComponent { h: number; v: number; dc: number; ac: number; table: number }
@@ -509,6 +567,7 @@ function validWebp(bytes: Uint8Array): boolean {
   let imageChunks = 0;
   let sawExtended = false;
   let sawAlpha = false;
+  let sawLossless = false;
   let alphaRequired = false;
   let animationRequired = false;
   let sawAnim = false;
@@ -533,12 +592,13 @@ function validWebp(bytes: Uint8Array): boolean {
       animationRequired = ((bytes[dataStart] ?? 0) & 0x02) !== 0;
       canvasWidth = uint24Le(bytes, dataStart + 4) + 1;
       canvasHeight = uint24Le(bytes, dataStart + 7) + 1;
-      if (canvasWidth * canvasHeight > 64 * 1024 * 1024) return false;
+      if (canvasWidth * canvasHeight > MAX_IMAGE_PIXELS) return false;
     } else if (type === 'VP8 ' || type === 'VP8L') {
       if (animationRequired) return false;
       imageChunks += 1;
       if (imageChunks > 1) return false;
       if (type === 'VP8 ' && bytes[dataStart] === 0xff) return false;
+      if (type === 'VP8L') sawLossless = true;
     } else if (type === 'ALPH') {
       if (animationRequired || !sawExtended || !alphaRequired || sawAlpha || imageChunks !== 0) return false;
       sawAlpha = true;
@@ -551,18 +611,18 @@ function validWebp(bytes: Uint8Array): boolean {
       if (framePixels === undefined) return false;
       frameCount += 1;
       totalAnimationPixels += framePixels;
-      if (frameCount > 1000 || totalAnimationPixels > 64 * 1024 * 1024) return false;
+      if (frameCount > 1000 || totalAnimationPixels > MAX_IMAGE_PIXELS) return false;
     }
     offset = paddedEnd;
   }
   if (offset !== bytes.length) return false;
   if (animationRequired) return sawAnim && frameCount > 0;
-  return imageChunks === 1 && (!alphaRequired || sawAlpha);
+  return imageChunks === 1 && (!alphaRequired || sawAlpha || sawLossless);
 }
 
-function detectDecodedAttachmentMimeType(bytes: Uint8Array): AttachmentMimeType | undefined {
+async function detectDecodedAttachmentMimeType(bytes: Uint8Array): Promise<AttachmentMimeType | undefined> {
   if (has(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
-    return validPng(bytes) ? 'image/png' : undefined;
+    return (await validPng(bytes)) ? 'image/png' : undefined;
   }
   if (has(bytes, 0, [0xff, 0xd8]) && bytes.length >= 11 && has(bytes, bytes.length - 2, [0xff, 0xd9])) {
     return validJpeg(bytes) ? 'image/jpeg' : undefined;
@@ -586,19 +646,25 @@ export async function validateAttachmentImage(
   if (!attachmentMimeTypes.includes(declaredMimeType as AttachmentMimeType)) {
     throw new AttachmentValidationError('ATTACHMENT_UNSUPPORTED_TYPE');
   }
-  const detected = detectDecodedAttachmentMimeType(bytes);
-  if (!detected) throw new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
-  if (detected !== declaredMimeType) throw new AttachmentValidationError('ATTACHMENT_TYPE_MISMATCH');
-  try {
-    await sharp(Buffer.from(bytes), { animated: true, failOn: 'error', limitInputPixels: 64 * 1024 * 1024 })
-      .raw()
-      .toBuffer({ resolveWithObject: true });
-  } catch {
-    throw new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
-  }
-  return {
-    mimeType: detected,
-    sizeBytes: bytes.byteLength,
-    contentDigest: createHash('sha256').update(bytes).digest('hex'),
-  };
+  return withValidationSlot(async () => {
+    const detected = await detectDecodedAttachmentMimeType(bytes);
+    if (!detected) throw new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
+    if (detected !== declaredMimeType) throw new AttachmentValidationError('ATTACHMENT_TYPE_MISMATCH');
+    try {
+      // Decode every tile/frame through sharp's streaming stats pipeline without materializing a full raw pixel buffer.
+      await sharp(Buffer.from(bytes), {
+        animated: true,
+        sequentialRead: true,
+        failOn: 'error',
+        limitInputPixels: MAX_IMAGE_PIXELS,
+      }).stats();
+    } catch {
+      throw new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
+    }
+    return {
+      mimeType: detected,
+      sizeBytes: bytes.byteLength,
+      contentDigest: createHash('sha256').update(bytes).digest('hex'),
+    };
+  });
 }

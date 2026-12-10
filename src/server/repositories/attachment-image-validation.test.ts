@@ -190,6 +190,32 @@ it('validates WebP RIFF chunks and rejects unsafe WebP variants', async () => {
   await expect(validateAttachmentImage(animWithoutFlag, 'image/webp')).rejects.toThrowError(
     new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE'),
   );
+
+  // Transparent lossless WebP with metadata (VP8X alpha flag + VP8L without separate ALPH chunk)
+  const transparentLosslessWithMeta = await sharp({
+    create: { width: 2, height: 2, channels: 4, background: { r: 10, g: 20, b: 30, alpha: 0.5 } },
+  }).withExif({ IFD0: { Software: 'software-factory-test' } }).webp({ lossless: true }).toBuffer();
+  expect(transparentLosslessWithMeta.subarray(12, 16).toString()).toBe('VP8X');
+  expect((transparentLosslessWithMeta[20]! & 0x10) !== 0).toBe(true);
+  expect(transparentLosslessWithMeta.includes(Buffer.from('VP8L'))).toBe(true);
+  expect(transparentLosslessWithMeta.includes(Buffer.from('ALPH'))).toBe(false);
+  await expect(validateAttachmentImage(transparentLosslessWithMeta, 'image/webp'))
+    .resolves.toMatchObject({ mimeType: 'image/webp' });
+
+  // Compressible 8K (7680x4320) RGBA PNG (>64 MiB inflated scanlines, <10 MiB file, <64M pixels) streams cleanly.
+  const largeScreenshot = await sharp({
+    create: { width: 7680, height: 4320, channels: 4, background: { r: 30, g: 40, b: 50, alpha: 1 } },
+  }).png({ compressionLevel: 9 }).toBuffer();
+  expect(largeScreenshot.byteLength).toBeLessThan(ATTACHMENT_MAX_BYTES);
+  await expect(validateAttachmentImage(largeScreenshot, 'image/png'))
+    .resolves.toMatchObject({ mimeType: 'image/png', sizeBytes: largeScreenshot.byteLength });
+
+  // Concurrent batch of 6 validations executes cleanly through the bounded concurrency gate.
+  const concurrent = await Promise.all(
+    Array.from({ length: 6 }, () => validateAttachmentImage(copy('image/png'), 'image/png')),
+  );
+  expect(concurrent).toHaveLength(6);
+  expect(concurrent.every((item) => item.mimeType === 'image/png')).toBe(true);
 });
 
 it('rejects declared MIME mismatches, unsupported types, truncation and spoofed signatures', async () => {

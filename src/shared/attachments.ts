@@ -211,9 +211,14 @@ export function sanitizeAttachmentDisplayName(value: string): string {
     .join('')
     .replace(/[<>:"|?*]/gu, '-')
     .replace(/-+/gu, '-')
-    .replace(/^[.\s-]+|[.\s-]+$/gu, '')
-    .slice(0, ATTACHMENT_MAX_DISPLAY_NAME);
-  return clean || 'screenshot';
+    .replace(/^[.\s-]+|[.\s-]+$/gu, '');
+  let truncated = '';
+  for (const character of clean) {
+    if (truncated.length + character.length > ATTACHMENT_MAX_DISPLAY_NAME) break;
+    truncated += character;
+  }
+  const trimmed = truncated.replace(/[.\s-]+$/gu, '');
+  return trimmed || 'screenshot';
 }
 
 function attachmentFilename(effectId: string, mimeType: AttachmentMimeType): string {

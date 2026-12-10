@@ -85,6 +85,13 @@ it('sanitizes display metadata without letting it select a path or extension', (
   expect(sanitizeAttachmentDisplayName('  <a:b>\u0000  ')).toBe('a-b');
   expect(sanitizeAttachmentDisplayName('...')).toBe('screenshot');
   expect(sanitizeAttachmentDisplayName('x'.repeat(500))).toHaveLength(ATTACHMENT_MAX_DISPLAY_NAME);
+  // Truncates at code-point boundaries without splitting surrogate pairs and trims trailing separators.
+  const withEmoji = `${'a'.repeat(ATTACHMENT_MAX_DISPLAY_NAME - 1)}😀b.png`;
+  const sanitizedEmoji = sanitizeAttachmentDisplayName(withEmoji);
+  expect(sanitizedEmoji).toBe('a'.repeat(ATTACHMENT_MAX_DISPLAY_NAME - 1));
+  expect(sanitizedEmoji.isWellFormed()).toBe(true);
+  const withDashBeforeEmoji = `${'a'.repeat(ATTACHMENT_MAX_DISPLAY_NAME - 2)}-😀b.png`;
+  expect(sanitizeAttachmentDisplayName(withDashBeforeEmoji)).toBe('a'.repeat(ATTACHMENT_MAX_DISPLAY_NAME - 2));
   const effectId = '123e4567-e89b-12d3-a456-426614174000';
   const path = createAttachmentPath(effectId, 'image/jpeg');
   expect(path).toBe(`${ATTACHMENT_DIRECTORY}/${effectId}.jpg`);
