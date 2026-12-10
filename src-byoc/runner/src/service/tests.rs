@@ -423,14 +423,14 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
     let runner = FakeCommandRunner::new(move |program, args| {
         assert_eq!(program, "schtasks");
         match args {
-            ["/End", "/TN", "SoftwareFactoryRunner"] => {
+            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => {
                 started_clone.store(false, Ordering::SeqCst);
                 ok_out("")
             }
             [
                 "/Create",
                 "/TN",
-                "SoftwareFactoryRunner",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
                 "/XML",
                 xml_path,
                 "/F",
@@ -441,14 +441,14 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
                     "SUCCESS: The scheduled task \"SoftwareFactoryRunner\" has successfully been created.\n",
                 )
             }
-            ["/Run", "/TN", "SoftwareFactoryRunner"] => {
+            ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => {
                 started_clone.store(true, Ordering::SeqCst);
                 ok_out("SUCCESS\n")
             }
             [
                 "/Query",
                 "/TN",
-                "SoftwareFactoryRunner",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
                 "/FO",
                 "CSV",
                 "/NH",
@@ -459,7 +459,12 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
                     ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
                 }
             }
-            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out(&xml_for_query),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
+                "/XML",
+            ] => ok_out(&xml_for_query),
             _ => panic!("unexpected schtasks args: {args:?}"),
         }
     });
@@ -529,18 +534,30 @@ fn windows_install_in_place_does_not_copy_binary() {
     let runner = FakeCommandRunner::new(move |program, args| {
         assert_eq!(program, "schtasks");
         match args {
-            ["/End", "/TN", "SoftwareFactoryRunner"] => err_out(1, "not found"),
-            ["/Create", "/TN", "SoftwareFactoryRunner", "/XML", _, "/F"] => ok_out("SUCCESS\n"),
-            ["/Run", "/TN", "SoftwareFactoryRunner"] => ok_out("SUCCESS\n"),
+            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => err_out(1, "not found"),
+            [
+                "/Create",
+                "/TN",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
+                "/XML",
+                _,
+                "/F",
+            ] => ok_out("SUCCESS\n"),
+            ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out("SUCCESS\n"),
             [
                 "/Query",
                 "/TN",
-                "SoftwareFactoryRunner",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
                 "/FO",
                 "CSV",
                 "/NH",
             ] => ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n"),
-            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out(&xml_for_query),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
+                "/XML",
+            ] => ok_out(&xml_for_query),
             _ => panic!("unexpected schtasks args: {args:?}"),
         }
     });
@@ -853,11 +870,11 @@ fn windows_install_polls_until_task_stops_after_end_before_staging_and_create() 
     let runner = FakeCommandRunner::new(move |program, args| {
         assert_eq!(program, "schtasks");
         match args {
-            ["/End", "/TN", "SoftwareFactoryRunner"] => ok_out(""),
+            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out(""),
             [
                 "/Query",
                 "/TN",
-                "SoftwareFactoryRunner",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
                 "/FO",
                 "CSV",
                 "/NH",
@@ -880,7 +897,14 @@ fn windows_install_polls_until_task_stops_after_end_before_staging_and_create() 
                     ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
                 }
             }
-            ["/Create", "/TN", "SoftwareFactoryRunner", "/XML", _, "/F"] => {
+            [
+                "/Create",
+                "/TN",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
+                "/XML",
+                _,
+                "/F",
+            ] => {
                 // Binary should already be replaced before /Create is invoked.
                 assert_eq!(
                     fs::read(&dest_runner_check).expect("read new binary"),
@@ -888,8 +912,13 @@ fn windows_install_polls_until_task_stops_after_end_before_staging_and_create() 
                 );
                 ok_out("SUCCESS\n")
             }
-            ["/Run", "/TN", "SoftwareFactoryRunner"] => ok_out("SUCCESS\n"),
-            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out(&xml_for_query),
+            ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out("SUCCESS\n"),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
+                "/XML",
+            ] => ok_out(&xml_for_query),
             _ => panic!("unexpected schtasks args: {args:?}"),
         }
     });
@@ -1039,11 +1068,11 @@ fn windows_restart_and_stop_poll_until_task_stops_after_end() {
     let restart_runner = FakeCommandRunner::new(move |program, args| {
         assert_eq!(program, "schtasks");
         match args {
-            ["/End", "/TN", "SoftwareFactoryRunner"] => ok_out(""),
+            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out(""),
             [
                 "/Query",
                 "/TN",
-                "SoftwareFactoryRunner",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
                 "/FO",
                 "CSV",
                 "/NH",
@@ -1057,7 +1086,7 @@ fn windows_restart_and_stop_poll_until_task_stops_after_end() {
                     ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
                 }
             }
-            ["/Run", "/TN", "SoftwareFactoryRunner"] => {
+            ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => {
                 assert_eq!(
                     restart_polls_clone.load(Ordering::SeqCst),
                     3,
@@ -1065,7 +1094,12 @@ fn windows_restart_and_stop_poll_until_task_stops_after_end() {
                 );
                 ok_out("SUCCESS\n")
             }
-            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out(&xml_restart),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
+                "/XML",
+            ] => ok_out(&xml_restart),
             _ => panic!("unexpected schtasks args: {args:?}"),
         }
     });
@@ -1096,11 +1130,11 @@ fn windows_restart_and_stop_poll_until_task_stops_after_end() {
     let stop_runner = FakeCommandRunner::new(move |program, args| {
         assert_eq!(program, "schtasks");
         match args {
-            ["/End", "/TN", "SoftwareFactoryRunner"] => ok_out(""),
+            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out(""),
             [
                 "/Query",
                 "/TN",
-                "SoftwareFactoryRunner",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
                 "/FO",
                 "CSV",
                 "/NH",
@@ -1112,7 +1146,12 @@ fn windows_restart_and_stop_poll_until_task_stops_after_end() {
                     ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
                 }
             }
-            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out(&xml_for_query),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
+                "/XML",
+            ] => ok_out(&xml_for_query),
             _ => panic!("unexpected schtasks args: {args:?}"),
         }
     });
@@ -1193,16 +1232,23 @@ fn uninstall_refuses_to_delete_definition_while_service_remains_running_across_o
     let win_runner = FakeCommandRunner::new(|program, args| {
         assert_eq!(program, "schtasks");
         match args {
-            ["/End", "/TN", "SoftwareFactoryRunner"] => err_out(1, "Access is denied"),
+            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => {
+                err_out(1, "Access is denied")
+            }
             [
                 "/Query",
                 "/TN",
-                "SoftwareFactoryRunner",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
                 "/FO",
                 "CSV",
                 "/NH",
             ] => ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n"),
-            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out("<Task/>"),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
+                "/XML",
+            ] => ok_out("<Task/>"),
             ["/Delete", ..] => panic!("/Delete must not be called while task is still running"),
             _ => panic!("unexpected schtasks args: {args:?}"),
         }
@@ -1326,5 +1372,41 @@ fn service_definitions_retain_custom_data_dir_across_all_three_platforms() {
         win_xml
             .contains(r#"<Arguments>run --data-dir &quot;D:\Custom Runner\home&quot;</Arguments>"#),
         "unexpected Windows task XML arguments: {win_xml}"
+    );
+}
+
+#[test]
+fn windows_task_name_is_scoped_to_user_sid_via_whoami() {
+    let temp = tempdir().expect("tempdir");
+
+    let run_for_user = |whoami_csv: &'static str, expected_task: &'static str| {
+        let runner = FakeCommandRunner::new(move |program, args| match (program, args) {
+            ("whoami", ["/user", "/fo", "csv", "/nh"]) => ok_out(whoami_csv),
+            ("schtasks", ["/Query", "/TN", tn, "/FO", "CSV", "/NH"]) => {
+                assert_eq!(*tn, expected_task);
+                err_out(1, "ERROR: The system cannot find the file specified.")
+            }
+            other => panic!("unexpected command: {other:?}"),
+        });
+        let mgr = windows::WindowsServiceManager::with_config(
+            runner,
+            temp.path().join("bin"),
+            temp.path().join("factory-runner.exe"),
+            r"CORP\user".to_owned(),
+        )
+        .with_user_sid(None);
+        let status = ServiceController::new(mgr)
+            .status()
+            .expect("status should resolve SID via whoami");
+        assert!(!status.installed);
+    };
+
+    run_for_user(
+        "\"corp\\alice\",\"S-1-5-21-111-222-333-1001\"\r\n",
+        "SoftwareFactoryRunner-S-1-5-21-111-222-333-1001",
+    );
+    run_for_user(
+        "\"corp\\bob\",\"S-1-5-21-111-222-333-1002\"\r\n",
+        "SoftwareFactoryRunner-S-1-5-21-111-222-333-1002",
     );
 }

@@ -19,14 +19,44 @@ use super::{
     unique_temp_path, validate_service_path, xml_escape, xml_unescape,
 };
 
-/// Scheduled Task name registered under the current user's Task Scheduler folder.
-pub const TASK_NAME: &str = "SoftwareFactoryRunner";
+/// Prefix for per-user Scheduled Task names (suffixed with the current user's Windows SID).
+pub const TASK_NAME_PREFIX: &str = "SoftwareFactoryRunner";
 const RUNNER_BIN: &str = "factory-runner.exe";
 const SILENT_LAUNCHER_BIN: &str = "factory-runnerw.exe";
 const DEFAULT_STOP_POLL_ATTEMPTS: usize = 20;
 const DEFAULT_STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const DEFAULT_STAGE_RETRY_ATTEMPTS: usize = 10;
 const DEFAULT_STAGE_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Derives a per-user Scheduled Task name scoped to the Windows account's stable SID so multiple
+/// Windows users on the same machine never collide in Task Scheduler's root namespace.
+pub fn task_name_for_sid(sid: &str) -> String {
+    let sanitized: String = sid
+        .trim()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-')
+        .collect();
+    if sanitized.is_empty() {
+        TASK_NAME_PREFIX.to_owned()
+    } else {
+        format!("{TASK_NAME_PREFIX}-{sanitized}")
+    }
+}
+
+fn parse_whoami_sid(stdout: &str) -> Option<String> {
+    let line = stdout.lines().find(|line| !line.trim().is_empty())?.trim();
+    let fields = parse_csv_line(line);
+    let sid = fields.get(1)?.trim();
+    if sid.starts_with("S-1-")
+        && sid
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    {
+        Some(sid.to_owned())
+    } else {
+        None
+    }
+}
 
 /// Renders a Windows Task Scheduler 1.2 XML definition for `SoftwareFactoryRunner`.
 ///
@@ -122,6 +152,7 @@ pub struct WindowsServiceManager {
     bin_dir: Option<PathBuf>,
     current_exe: Option<PathBuf>,
     user_id: Option<String>,
+    user_sid: Option<String>,
     data_dir_override: Option<Option<PathBuf>>,
     stop_poll_attempts: usize,
     stop_poll_interval: Duration,
@@ -136,6 +167,7 @@ impl WindowsServiceManager {
             bin_dir: None,
             current_exe: None,
             user_id: None,
+            user_sid: None,
             data_dir_override: None,
             stop_poll_attempts: DEFAULT_STOP_POLL_ATTEMPTS,
             stop_poll_interval: DEFAULT_STOP_POLL_INTERVAL,
@@ -155,12 +187,43 @@ impl WindowsServiceManager {
             bin_dir: Some(bin_dir),
             current_exe: Some(current_exe),
             user_id: Some(user_id),
+            user_sid: Some("S-1-5-21-0-0-0-1001".to_owned()),
             data_dir_override: Some(None),
             stop_poll_attempts: DEFAULT_STOP_POLL_ATTEMPTS,
             stop_poll_interval: DEFAULT_STOP_POLL_INTERVAL,
             stage_retry_attempts: DEFAULT_STAGE_RETRY_ATTEMPTS,
             stage_retry_interval: DEFAULT_STAGE_RETRY_INTERVAL,
         }
+    }
+
+    pub fn with_user_sid(mut self, user_sid: Option<String>) -> Self {
+        self.user_sid = user_sid;
+        self
+    }
+
+    fn resolve_task_name(&self) -> Result<String, ServiceError> {
+        if let Some(sid) = &self.user_sid {
+            return Ok(task_name_for_sid(sid));
+        }
+        let output = self
+            .runner
+            .run("whoami", &["/user", "/fo", "csv", "/nh"])
+            .map_err(|source| ServiceError::CommandIo {
+                program: "whoami".to_owned(),
+                source,
+            })?;
+        if !output.success() {
+            return Err(ServiceError::CommandFailed {
+                program: "whoami".to_owned(),
+                message: command_error_message(&output),
+            });
+        }
+        let sid = parse_whoami_sid(&output.stdout).ok_or_else(|| ServiceError::CommandFailed {
+            program: "whoami".to_owned(),
+            message: "could not parse current Windows user SID from `whoami /user /fo csv /nh`"
+                .to_owned(),
+        })?;
+        Ok(task_name_for_sid(&sid))
     }
 
     pub fn with_data_dir_override(mut self, data_dir: Option<PathBuf>) -> Self {
@@ -241,9 +304,9 @@ impl WindowsServiceManager {
         }
     }
 
-    fn query_installed_binary(&self) -> Option<PathBuf> {
+    fn query_installed_binary(&self, task_name: &str) -> Option<PathBuf> {
         let output = self
-            .run_schtasks(&["/Query", "/TN", TASK_NAME, "/XML"])
+            .run_schtasks(&["/Query", "/TN", task_name, "/XML"])
             .ok()?;
         if !output.success() {
             return None;
@@ -251,9 +314,9 @@ impl WindowsServiceManager {
         extract_xml_command(&output.stdout)
     }
 
-    fn wait_for_task_stopped(&self) {
+    fn wait_for_task_stopped(&self, task_name: &str) {
         for attempt in 0..self.stop_poll_attempts {
-            let Ok(output) = self.run_schtasks(&["/Query", "/TN", TASK_NAME, "/FO", "CSV", "/NH"])
+            let Ok(output) = self.run_schtasks(&["/Query", "/TN", task_name, "/FO", "CSV", "/NH"])
             else {
                 break;
             };
@@ -276,13 +339,14 @@ impl ServiceManager for WindowsServiceManager {
     fn install(&self, in_place: bool) -> Result<InstallResult, ServiceError> {
         let current_exe = self.resolve_current_exe()?;
         let bin_dir = self.resolve_bin_dir()?;
+        let task_name = self.resolve_task_name()?;
 
         // Best-effort stop any running task first and wait for it to finish exiting so upgrading
         // an existing binary at the stable path does not race a Windows image lock.
-        if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", TASK_NAME])
+        if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", &task_name])
             && end_output.success()
         {
-            self.wait_for_task_stopped();
+            self.wait_for_task_stopped(&task_name);
         }
 
         let sibling_runnerw = current_exe
@@ -338,8 +402,8 @@ impl ServiceManager for WindowsServiceManager {
         let _cleanup = TempFileGuard::new(&xml_path);
 
         let xml_path_str = validate_service_path(&xml_path)?;
-        self.require_schtasks(&["/Create", "/TN", TASK_NAME, "/XML", xml_path_str, "/F"])?;
-        self.require_schtasks(&["/Run", "/TN", TASK_NAME])?;
+        self.require_schtasks(&["/Create", "/TN", &task_name, "/XML", xml_path_str, "/F"])?;
+        self.require_schtasks(&["/Run", "/TN", &task_name])?;
 
         let mut status = self.status()?;
         if status.binary_path.is_none() {
@@ -352,9 +416,10 @@ impl ServiceManager for WindowsServiceManager {
     }
 
     fn uninstall(&self) -> Result<ServiceStatus, ServiceError> {
-        let end = self.run_schtasks(&["/End", "/TN", TASK_NAME])?;
+        let task_name = self.resolve_task_name()?;
+        let end = self.run_schtasks(&["/End", "/TN", &task_name])?;
         if end.success() {
-            self.wait_for_task_stopped();
+            self.wait_for_task_stopped(&task_name);
         }
         let current = self.status()?;
         if current.running {
@@ -378,7 +443,7 @@ impl ServiceManager for WindowsServiceManager {
                 warnings: Vec::new(),
             });
         }
-        let delete = self.run_schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])?;
+        let delete = self.run_schtasks(&["/Delete", "/TN", &task_name, "/F"])?;
         if !delete.success() && !looks_like_missing_task(&delete) {
             return Err(ServiceError::CommandFailed {
                 program: "schtasks".to_owned(),
@@ -396,12 +461,14 @@ impl ServiceManager for WindowsServiceManager {
     }
 
     fn start(&self) -> Result<ServiceStatus, ServiceError> {
-        self.require_schtasks(&["/Run", "/TN", TASK_NAME])?;
+        let task_name = self.resolve_task_name()?;
+        self.require_schtasks(&["/Run", "/TN", &task_name])?;
         self.status()
     }
 
     fn stop(&self) -> Result<ServiceStatus, ServiceError> {
-        let output = self.run_schtasks(&["/End", "/TN", TASK_NAME])?;
+        let task_name = self.resolve_task_name()?;
+        let output = self.run_schtasks(&["/End", "/TN", &task_name])?;
         if !output.success() {
             let status = self.status()?;
             if status.installed && !status.running {
@@ -412,24 +479,26 @@ impl ServiceManager for WindowsServiceManager {
                 message: command_error_message(&output),
             });
         }
-        self.wait_for_task_stopped();
+        self.wait_for_task_stopped(&task_name);
         self.status()
     }
 
     fn restart(&self) -> Result<ServiceStatus, ServiceError> {
-        if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", TASK_NAME])
+        let task_name = self.resolve_task_name()?;
+        if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", &task_name])
             && end_output.success()
         {
-            self.wait_for_task_stopped();
+            self.wait_for_task_stopped(&task_name);
         }
-        self.require_schtasks(&["/Run", "/TN", TASK_NAME])?;
+        self.require_schtasks(&["/Run", "/TN", &task_name])?;
         self.status()
     }
 
     fn status(&self) -> Result<ServiceStatus, ServiceError> {
+        let task_name = self.resolve_task_name()?;
         let output = match self.runner.run(
             "schtasks",
-            &["/Query", "/TN", TASK_NAME, "/FO", "CSV", "/NH"],
+            &["/Query", "/TN", &task_name, "/FO", "CSV", "/NH"],
         ) {
             Ok(output) => output,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -469,7 +538,7 @@ impl ServiceManager for WindowsServiceManager {
 
         let state = parse_csv_status(&output.stdout).unwrap_or_else(|| "installed".to_owned());
         let running = state.eq_ignore_ascii_case("running");
-        let binary_path = self.query_installed_binary();
+        let binary_path = self.query_installed_binary(&task_name);
 
         Ok(ServiceStatus {
             supported: true,
