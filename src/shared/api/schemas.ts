@@ -6,9 +6,27 @@ import {
   ARTIFACT_BRANCH_PREFIX, ARTIFACT_OWNER_ALIAS_PATTERN, artifactBranchReasons, artifactBranchStates,
 } from '../artifacts.js';
 import { ATTACHMENT_MAX_COUNT } from '../attachment-limits.js';
+import {
+  ArtifactBranchDriftResponse,
+  CreateJobRequest,
+  DeleteJobRequest,
+  DeleteJobResponse,
+  JobDto,
+  JobExecutionDto,
+  JobRepositoryStatusDto,
+  JobsListResponse,
+  JobsSyncRequest,
+  JobsSyncResponse,
+  ResolveJobDraftRequest,
+  SaveJobVersionRequest,
+  SetJobStatusRequest,
+  TriggerJobRunRequest,
+  UpdateJobContractRequest,
+} from './job-schemas.js';
 import { opaqueIdSegment } from './opaque-id.js';
 
 export { opaqueIdSegment } from './opaque-id.js';
+export * from './job-schemas.js';
 
 export const strictObject = <P extends Record<string, TSchema>>(properties: P) =>
   Type.Object(properties, { additionalProperties: false });
@@ -662,6 +680,21 @@ export const ApiSchemas = {
     })),
   }),
   runDefaults: runDefaultsBody,
+  job: JobDto,
+  jobExecution: JobExecutionDto,
+  jobRepositoryStatus: JobRepositoryStatusDto,
+  jobsList: JobsListResponse,
+  jobsSyncRequest: JobsSyncRequest,
+  jobsSyncResponse: JobsSyncResponse,
+  createJob: CreateJobRequest,
+  updateJobContract: UpdateJobContractRequest,
+  saveJobVersion: SaveJobVersionRequest,
+  setJobStatus: SetJobStatusRequest,
+  deleteJob: DeleteJobRequest,
+  deleteJobResponse: DeleteJobResponse,
+  triggerJobRun: TriggerJobRunRequest,
+  resolveJobDraft: ResolveJobDraftRequest,
+  artifactBranchDrift: ArtifactBranchDriftResponse,
 } as const;
 
 export type ApiDto<K extends keyof typeof ApiSchemas> = Static<(typeof ApiSchemas)[K]>;

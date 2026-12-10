@@ -1,0 +1,365 @@
+import Type, { type Static, type TSchema } from 'typebox';
+import Value from 'typebox/value';
+import { isAlias, parseDocument, stringify, visit } from 'yaml';
+import { parseCron, validateTimezone } from './jobs-cron.js';
+
+export const JOB_YAML_MAX_BYTES = 65_536;
+export const JOB_RUN_YAML_MAX_BYTES = 131_072;
+export const JOB_INSTRUCTIONS_MAX_BYTES = 49_152;
+export const JOB_REPORT_MAX_BYTES = 49_152;
+export const JOB_DRAFT_BODY_MAX_BYTES = 16_384;
+export const JOB_MAX_DRAFTS_PER_RUN = 10;
+
+export const jobIdPattern = '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$';
+export const runKeyPattern = '^(?:sched-\\d{8}T\\d{4}Z|manual-\\d{8}T\\d{6}Z-[0-9a-f]{6,16})$';
+
+const jobIdRegex = new RegExp(jobIdPattern);
+const runKeyRegex = new RegExp(runKeyPattern);
+const versionFileRegex = /^v([1-9]\d*)\.yaml$/;
+const controlCharRegex = /[\u0000-\u001f\u007f]/;
+
+const strictObject = <P extends Record<string, TSchema>>(properties: P) =>
+  Type.Object(properties, { additionalProperties: false });
+const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null()]);
+
+const isoUtcTimestamp = Type.String({
+  format: 'date-time',
+  pattern: '^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z$',
+});
+const httpsUrl = Type.String({
+  format: 'uri',
+  pattern: '^https://[^\\s/@\\\\?#]+(?:[/?#][^\\s\\\\]*)?$',
+  maxLength: 4096,
+});
+const noControlString = (maxLength: number, minLength = 0) =>
+  Type.String({ minLength, maxLength, pattern: '^[^\\u0000-\\u001f\\u007f]*$' });
+const hexDigest = Type.String({ pattern: '^[0-9a-f]{8,64}$' });
+
+export const jobRuntimes = ['byoc', 'factory_managed', 'github_managed'] as const;
+export const jobReasoningEfforts = ['low', 'medium', 'high'] as const;
+export const jobOutputPolicies = ['report_only', 'draft_issues', 'draft_pr'] as const;
+export const jobStatuses = ['active', 'paused', 'deleted'] as const;
+export const jobRunOutcomes = ['running', 'succeeded', 'needs_decision', 'failed'] as const;
+export const jobRunTriggers = ['schedule', 'manual'] as const;
+export const jobDraftKinds = ['issue', 'pr'] as const;
+export const jobDraftStatuses = ['pending', 'published', 'discarded'] as const;
+
+export const JobContractSchema = strictObject({
+  cron: noControlString(128, 1),
+  timezone: noControlString(128, 1),
+  targetBranch: noControlString(255, 1),
+  model: noControlString(128, 0),
+  reasoningEffort: Type.Enum(jobReasoningEfforts),
+  runtime: Type.Enum(jobRuntimes),
+  skills: Type.Array(noControlString(64, 1), { maxItems: 100 }),
+  mcpServers: Type.Array(noControlString(64, 1), { maxItems: 100 }),
+  outputPolicy: Type.Enum(jobOutputPolicies),
+});
+export type JobContractDocument = Static<typeof JobContractSchema>;
+
+export const JobYamlSchema = strictObject({
+  schemaVersion: Type.Literal(1),
+  kind: Type.Literal('software-factory-job'),
+  id: Type.String({ pattern: jobIdPattern }),
+  name: noControlString(128, 1),
+  description: Type.String({ maxLength: 2000 }),
+  status: Type.Enum(jobStatuses),
+  currentVersion: Type.Integer({ minimum: 1 }),
+  createdAt: isoUtcTimestamp,
+  updatedAt: isoUtcTimestamp,
+  deletedAt: nullable(isoUtcTimestamp),
+  contract: JobContractSchema,
+});
+export type JobYamlDocument = Static<typeof JobYamlSchema>;
+
+export const JobVersionYamlSchema = strictObject({
+  schemaVersion: Type.Literal(1),
+  kind: Type.Literal('software-factory-job-version'),
+  jobId: Type.String({ pattern: jobIdPattern }),
+  version: Type.Integer({ minimum: 1 }),
+  savedAt: isoUtcTimestamp,
+  note: Type.String({ maxLength: 500 }),
+  contractSnapshot: JobContractSchema,
+  instructions: Type.String(),
+});
+export type JobVersionYamlDocument = Static<typeof JobVersionYamlSchema>;
+
+export const JobRunExternalRefSchema = strictObject({
+  issueNumber: nullable(Type.Integer({ minimum: 1 })),
+  issueUrl: nullable(httpsUrl),
+  taskId: nullable(noControlString(128, 1)),
+  taskUrl: nullable(httpsUrl),
+  pullNumber: nullable(Type.Integer({ minimum: 1 })),
+  pullUrl: nullable(httpsUrl),
+});
+export type JobRunExternalRef = Static<typeof JobRunExternalRefSchema>;
+
+export const JobRunInputSnapshotSchema = strictObject({
+  targetBranch: noControlString(255, 1),
+  instructionsDigest: hexDigest,
+  contextSummary: Type.String({ maxLength: 2000 }),
+  contextDigest: hexDigest,
+});
+export type JobRunInputSnapshot = Static<typeof JobRunInputSnapshotSchema>;
+
+export const JobRunOutputSchema = strictObject({
+  reportMarkdown: Type.String(),
+  truncated: Type.Boolean(),
+});
+export type JobRunOutput = Static<typeof JobRunOutputSchema>;
+
+export const JobRunDraftSchema = strictObject({
+  id: Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' }),
+  kind: Type.Enum(jobDraftKinds),
+  title: noControlString(256, 1),
+  summary: Type.String({ maxLength: 1000 }),
+  body: Type.String(),
+  labels: Type.Array(noControlString(50, 1), { maxItems: 20 }),
+  status: Type.Enum(jobDraftStatuses),
+  publishedAt: nullable(isoUtcTimestamp),
+  publishedUrl: nullable(httpsUrl),
+  publishedNumber: nullable(Type.Integer({ minimum: 1 })),
+});
+export type JobRunDraft = Static<typeof JobRunDraftSchema>;
+
+export const JobRunYamlSchema = strictObject({
+  schemaVersion: Type.Literal(1),
+  kind: Type.Literal('software-factory-job-run'),
+  jobId: Type.String({ pattern: jobIdPattern }),
+  runKey: Type.String({ pattern: runKeyPattern }),
+  runNumber: Type.Integer({ minimum: 1 }),
+  trigger: Type.Enum(jobRunTriggers),
+  scheduledSlot: nullable(isoUtcTimestamp),
+  version: Type.Integer({ minimum: 1 }),
+  claimedByInstanceId: Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }),
+  leaseExpiresAt: isoUtcTimestamp,
+  startedAt: isoUtcTimestamp,
+  finishedAt: nullable(isoUtcTimestamp),
+  durationSec: Type.Integer({ minimum: 0 }),
+  runtime: Type.Enum(jobRuntimes),
+  model: noControlString(128, 0),
+  reasoningEffort: Type.Enum(jobReasoningEfforts),
+  outputPolicy: Type.Enum(jobOutputPolicies),
+  credits: nullable(Type.Number({ minimum: 0 })),
+  outcome: Type.Enum(jobRunOutcomes),
+  summary: Type.String({ maxLength: 2000 }),
+  errorDetail: nullable(Type.String({ maxLength: 4000 })),
+  externalRef: nullable(JobRunExternalRefSchema),
+  inputSnapshot: nullable(JobRunInputSnapshotSchema),
+  output: nullable(JobRunOutputSchema),
+  drafts: Type.Array(JobRunDraftSchema, { maxItems: JOB_MAX_DRAFTS_PER_RUN }),
+});
+export type JobRunYamlDocument = Static<typeof JobRunYamlSchema>;
+
+export type ClassifiedJobPath =
+  | { kind: 'job'; jobId: string }
+  | { kind: 'version'; jobId: string; version: number }
+  | { kind: 'run'; jobId: string; runKey: string };
+
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
+const FORBIDDEN_SECRET_PATTERNS = [
+  '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+  '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----',
+  '(?<![A-Za-z0-9_])(?:(?:ghp|gho|ghu|ghs|ghr)|github_pat)_[A-Za-z0-9_]{6,255}\\b',
+  '(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])',
+] as const;
+
+const forbiddenSecretTestRegex = new RegExp(FORBIDDEN_SECRET_PATTERNS.join('|'));
+const forbiddenSecretReplaceRegex = new RegExp(FORBIDDEN_SECRET_PATTERNS.join('|'), 'g');
+
+export function containsForbiddenSecret(text: string): boolean {
+  return forbiddenSecretTestRegex.test(text);
+}
+
+export function redactForbiddenSecrets(text: string): { text: string; redacted: boolean } {
+  let redacted = false;
+  const output = text.replace(forbiddenSecretReplaceRegex, () => {
+    redacted = true;
+    return '[REDACTED]';
+  });
+  return { text: output, redacted };
+}
+
+export function classifyJobPath(path: string): ClassifiedJobPath | null {
+  if (!path.startsWith('jobs/') || path.includes('\\') || controlCharRegex.test(path)) return null;
+  const segments = path.split('/');
+  const jobId = segments[1];
+  if (!jobId || !jobIdRegex.test(jobId)) return null;
+
+  if (segments.length === 3 && segments[2] === 'job.yaml') {
+    return { kind: 'job', jobId };
+  }
+  if (segments.length === 4 && segments[2] === 'versions') {
+    const match = versionFileRegex.exec(segments[3]!);
+    if (!match) return null;
+    const version = Number(match[1]);
+    if (!Number.isSafeInteger(version) || version < 1) return null;
+    return { kind: 'version', jobId, version };
+  }
+  if (segments.length === 4 && segments[2] === 'runs' && segments[3]!.endsWith('.yaml')) {
+    const runKey = segments[3]!.slice(0, -'.yaml'.length);
+    if (!runKeyRegex.test(runKey)) return null;
+    return { kind: 'run', jobId, runKey };
+  }
+  return null;
+}
+
+function parseStrictYaml(bytes: Buffer, maxBytes: number): unknown {
+  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+    throw new Error(`Job YAML size ${bytes.byteLength} bytes exceeds allowed range (1..${maxBytes}).`);
+  }
+  const text = utf8Decoder.decode(bytes);
+  const doc = parseDocument(text, {
+    schema: 'core',
+    customTags: [],
+    uniqueKeys: true,
+  });
+  if (doc.errors.length > 0) {
+    throw new Error(`Invalid YAML syntax: ${doc.errors[0]!.message}`);
+  }
+  visit(doc, {
+    Node(_key, node) {
+      if (isAlias(node) || (node && typeof node === 'object' && 'anchor' in node && node.anchor)) {
+        throw new Error('YAML anchors and aliases are not permitted.');
+      }
+      if (node && typeof node === 'object' && 'tag' in node && node.tag) {
+        throw new Error(`Explicit YAML tags are not permitted (${String(node.tag)}).`);
+      }
+    },
+  });
+  if (doc.warnings.length > 0) {
+    throw new Error(`Unsupported YAML construct: ${doc.warnings[0]!.message}`);
+  }
+  return doc.toJS({ maxAliasCount: 0 });
+}
+
+function assertValidContract(contract: JobContractDocument): void {
+  if (!parseCron(contract.cron)) {
+    throw new Error(`Invalid cron expression: "${contract.cron}".`);
+  }
+  if (!validateTimezone(contract.timezone)) {
+    throw new Error(`Invalid IANA timezone: "${contract.timezone}".`);
+  }
+  if (contract.runtime !== 'byoc' && (contract.skills.length > 0 || contract.mcpServers.length > 0)) {
+    throw new Error('Skills and MCP servers are only permitted on the byoc runtime.');
+  }
+}
+
+function assertValidJobDoc(raw: unknown): JobYamlDocument {
+  if (!Value.Check(JobYamlSchema, raw)) {
+    throw new Error('Invalid job.yaml document schema.');
+  }
+  assertValidContract(raw.contract);
+  if (raw.status === 'deleted' && raw.deletedAt === null) {
+    throw new Error('Deleted job must set deletedAt.');
+  }
+  if (raw.status !== 'deleted' && raw.deletedAt !== null) {
+    throw new Error('Non-deleted job must set deletedAt to null.');
+  }
+  return raw;
+}
+
+function assertValidJobVersionDoc(raw: unknown): JobVersionYamlDocument {
+  if (!Value.Check(JobVersionYamlSchema, raw)) {
+    throw new Error('Invalid job version YAML document schema.');
+  }
+  assertValidContract(raw.contractSnapshot);
+  if (Buffer.byteLength(raw.instructions, 'utf8') > JOB_INSTRUCTIONS_MAX_BYTES) {
+    throw new Error(`Job instructions exceed ${JOB_INSTRUCTIONS_MAX_BYTES} bytes.`);
+  }
+  return raw;
+}
+
+function assertValidJobRunDoc(raw: unknown): JobRunYamlDocument {
+  if (!Value.Check(JobRunYamlSchema, raw)) {
+    throw new Error('Invalid job run YAML document schema.');
+  }
+  if (raw.trigger === 'schedule' && raw.scheduledSlot === null) {
+    throw new Error('Scheduled job run must set scheduledSlot.');
+  }
+  if (raw.trigger === 'manual' && raw.scheduledSlot !== null) {
+    throw new Error('Manual job run must set scheduledSlot to null.');
+  }
+  if (raw.output && Buffer.byteLength(raw.output.reportMarkdown, 'utf8') > JOB_REPORT_MAX_BYTES) {
+    throw new Error(`Job run reportMarkdown exceeds ${JOB_REPORT_MAX_BYTES} bytes.`);
+  }
+  for (const draft of raw.drafts) {
+    if (Buffer.byteLength(draft.body, 'utf8') > JOB_DRAFT_BODY_MAX_BYTES) {
+      throw new Error(`Job run draft body exceeds ${JOB_DRAFT_BODY_MAX_BYTES} bytes.`);
+    }
+  }
+  return raw;
+}
+
+function serializeStrictYaml(doc: unknown, maxBytes: number): Buffer {
+  const text = stringify(doc, { lineWidth: 120 });
+  if (containsForbiddenSecret(text)) {
+    throw new Error('Refusing to serialize job YAML containing a forbidden secret pattern.');
+  }
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.byteLength > maxBytes) {
+    throw new Error(`Serialized job YAML size ${bytes.byteLength} bytes exceeds maximum ${maxBytes} bytes.`);
+  }
+  return bytes;
+}
+
+export function parseJobYaml(bytes: Buffer): JobYamlDocument {
+  return assertValidJobDoc(parseStrictYaml(bytes, JOB_YAML_MAX_BYTES));
+}
+
+export function parseJobVersionYaml(bytes: Buffer): JobVersionYamlDocument {
+  return assertValidJobVersionDoc(parseStrictYaml(bytes, JOB_YAML_MAX_BYTES));
+}
+
+export function parseJobRunYaml(bytes: Buffer): JobRunYamlDocument {
+  return assertValidJobRunDoc(parseStrictYaml(bytes, JOB_RUN_YAML_MAX_BYTES));
+}
+
+export function serializeJobYaml(doc: JobYamlDocument): Buffer {
+  return serializeStrictYaml(assertValidJobDoc(doc), JOB_YAML_MAX_BYTES);
+}
+
+export function serializeJobVersionYaml(doc: JobVersionYamlDocument): Buffer {
+  return serializeStrictYaml(assertValidJobVersionDoc(doc), JOB_YAML_MAX_BYTES);
+}
+
+export function serializeJobRunYaml(doc: JobRunYamlDocument): Buffer {
+  return serializeStrictYaml(assertValidJobRunDoc(doc), JOB_RUN_YAML_MAX_BYTES);
+}
+
+export function validateJobArtifactFile(path: string, bytes: Buffer): { valid: true } | { valid: false; reason: string } {
+  const classified = classifyJobPath(path);
+  if (!classified) {
+    return { valid: false, reason: `Unrecognized or invalid job artifact path: "${path}".` };
+  }
+  try {
+    if (classified.kind === 'job') {
+      const doc = parseJobYaml(bytes);
+      if (doc.id !== classified.jobId) {
+        return { valid: false, reason: `job.yaml id "${doc.id}" does not match path jobId "${classified.jobId}".` };
+      }
+      return { valid: true };
+    }
+    if (classified.kind === 'version') {
+      const doc = parseJobVersionYaml(bytes);
+      if (doc.jobId !== classified.jobId || doc.version !== classified.version) {
+        return {
+          valid: false,
+          reason: `Version YAML (${doc.jobId} v${doc.version}) does not match path (${classified.jobId} v${classified.version}).`,
+        };
+      }
+      return { valid: true };
+    }
+    const doc = parseJobRunYaml(bytes);
+    if (doc.jobId !== classified.jobId || doc.runKey !== classified.runKey) {
+      return {
+        valid: false,
+        reason: `Run YAML jobId/runKey (${doc.jobId}/${doc.runKey}) does not match path (${classified.jobId}/${classified.runKey}).`,
+      };
+    }
+    return { valid: true };
+  } catch (error) {
+    return { valid: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
