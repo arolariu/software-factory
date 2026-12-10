@@ -139,6 +139,11 @@ pub enum ServiceError {
     },
     #[error("{0}")]
     InvalidPath(String),
+    #[error(
+        "a foreground `factory-runner run` daemon is already running for {}; stop it before installing the background service",
+        .data_dir.display()
+    )]
+    ForegroundDaemonRunning { data_dir: PathBuf },
 }
 
 /// Platform-specific per-user background service lifecycle operations.
@@ -155,37 +160,60 @@ pub trait ServiceManager: Send + Sync {
 #[derive(Clone)]
 pub struct ServiceController {
     manager: Arc<dyn ServiceManager>,
+    data_dir: Option<PathBuf>,
 }
 
 impl ServiceController {
     /// Builds a controller backed by the current host operating system's per-user service manager.
     pub fn system() -> Self {
+        let data_dir = crate::paths::data_dir().ok();
         #[cfg(windows)]
-        {
-            Self::new(windows::WindowsServiceManager::system())
-        }
+        let manager: Arc<dyn ServiceManager> = Arc::new(windows::WindowsServiceManager::system());
         #[cfg(target_os = "macos")]
-        {
-            Self::new(macos::MacOsServiceManager::system())
-        }
+        let manager: Arc<dyn ServiceManager> = Arc::new(macos::MacOsServiceManager::system());
         #[cfg(target_os = "linux")]
-        {
-            Self::new(linux::LinuxServiceManager::system())
-        }
+        let manager: Arc<dyn ServiceManager> = Arc::new(linux::LinuxServiceManager::system());
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        {
-            Self::new(UnsupportedServiceManager)
-        }
+        let manager: Arc<dyn ServiceManager> = Arc::new(UnsupportedServiceManager);
+
+        Self { manager, data_dir }
     }
 
     /// Builds a controller backed by a custom [`ServiceManager`] (used in tests).
     pub fn new(manager: impl ServiceManager + 'static) -> Self {
         Self {
             manager: Arc::new(manager),
+            data_dir: None,
+        }
+    }
+
+    /// Builds a controller backed by a custom [`ServiceManager`] and explicit data directory for
+    /// foreground-daemon lock detection during [`Self::install`].
+    pub fn with_data_dir(manager: impl ServiceManager + 'static, data_dir: PathBuf) -> Self {
+        Self {
+            manager: Arc::new(manager),
+            data_dir: Some(data_dir),
         }
     }
 
     pub fn install(&self, in_place: bool) -> Result<InstallResult, ServiceError> {
+        if let Some(data_dir) = &self.data_dir {
+            let service_running = self
+                .manager
+                .status()
+                .map(|status| status.running)
+                .unwrap_or(false);
+            if !service_running
+                && matches!(
+                    crate::daemon::acquire_daemon_lock(data_dir),
+                    Err(crate::daemon::DaemonError::AlreadyRunning)
+                )
+            {
+                return Err(ServiceError::ForegroundDaemonRunning {
+                    data_dir: data_dir.clone(),
+                });
+            }
+        }
         self.manager.install(in_place)
     }
 

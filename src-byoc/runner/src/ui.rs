@@ -911,6 +911,9 @@ async fn handle_api_service(req: Request<Incoming>, state: Arc<UiState>) -> Resp
             "warnings": warnings,
         })),
         Ok(Err(ServiceError::Unsupported(msg))) => json_error(StatusCode::BAD_REQUEST, &msg),
+        Ok(Err(err @ ServiceError::ForegroundDaemonRunning { .. })) => {
+            json_error(StatusCode::CONFLICT, &err.to_string())
+        }
         Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         Err(_) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,

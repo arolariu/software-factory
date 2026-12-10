@@ -1215,3 +1215,87 @@ fn uninstall_refuses_to_delete_definition_while_service_remains_running_across_o
     );
     assert!(ServiceController::new(win_mgr).uninstall().is_err());
 }
+
+struct StubServiceManager {
+    running: bool,
+    install_called: Arc<AtomicBool>,
+}
+
+impl super::ServiceManager for StubServiceManager {
+    fn install(&self, _in_place: bool) -> Result<super::InstallResult, ServiceError> {
+        self.install_called.store(true, Ordering::SeqCst);
+        Ok(super::InstallResult {
+            status: self.status()?,
+            warnings: Vec::new(),
+        })
+    }
+
+    fn uninstall(&self) -> Result<super::ServiceStatus, ServiceError> {
+        self.status()
+    }
+
+    fn start(&self) -> Result<super::ServiceStatus, ServiceError> {
+        self.status()
+    }
+
+    fn stop(&self) -> Result<super::ServiceStatus, ServiceError> {
+        self.status()
+    }
+
+    fn restart(&self) -> Result<super::ServiceStatus, ServiceError> {
+        self.status()
+    }
+
+    fn status(&self) -> Result<super::ServiceStatus, ServiceError> {
+        Ok(super::ServiceStatus {
+            supported: true,
+            installed: self.running,
+            running: self.running,
+            binary_path: None,
+            detail: if self.running {
+                "running".to_owned()
+            } else {
+                "not installed".to_owned()
+            },
+            warnings: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn service_install_refuses_when_foreground_daemon_holds_lock_but_allows_live_service_upgrade() {
+    let temp = tempdir().expect("tempdir");
+    let _lock = crate::daemon::acquire_daemon_lock(temp.path()).expect("acquire foreground lock");
+
+    // 1. OS service is NOT running, yet runner.lock is held -> foreground daemon conflict.
+    let install_called = Arc::new(AtomicBool::new(false));
+    let controller = ServiceController::with_data_dir(
+        StubServiceManager {
+            running: false,
+            install_called: install_called.clone(),
+        },
+        temp.path().to_path_buf(),
+    );
+    let err = controller
+        .install(false)
+        .expect_err("install must reject an active foreground daemon");
+    assert!(matches!(err, ServiceError::ForegroundDaemonRunning { .. }));
+    assert!(
+        !install_called.load(Ordering::SeqCst),
+        "backend install must not run while a foreground daemon holds runner.lock"
+    );
+
+    // 2. When the OS service itself IS running, `install` is a live upgrade and is permitted.
+    let upgrade_called = Arc::new(AtomicBool::new(false));
+    let upgrade_controller = ServiceController::with_data_dir(
+        StubServiceManager {
+            running: true,
+            install_called: upgrade_called.clone(),
+        },
+        temp.path().to_path_buf(),
+    );
+    upgrade_controller
+        .install(false)
+        .expect("live service upgrade should proceed");
+    assert!(upgrade_called.load(Ordering::SeqCst));
+}
