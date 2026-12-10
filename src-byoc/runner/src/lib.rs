@@ -23,6 +23,7 @@ pub mod session;
 pub mod settings;
 pub mod ticket;
 pub mod token;
+pub mod ui;
 
 #[cfg(test)]
 mod test_support;
