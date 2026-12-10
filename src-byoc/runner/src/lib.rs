@@ -4,6 +4,7 @@
 pub mod atomic;
 pub mod canonical;
 pub mod capacity;
+pub mod cli;
 pub mod control;
 pub mod daemon;
 pub mod doctor;
