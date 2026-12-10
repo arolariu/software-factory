@@ -946,4 +946,81 @@ describe('factoryPlanning', () => {
     await f8.tick();
     expect(f8.current().state).toBe('awaiting_approval');
   });
+
+  it('does not create a session, mark workspace busy, or enqueue when run transitions to stopping during ensureWorkspace', async () => {
+    const { store, run, mockWs, mockSup, tick, current } = fixture();
+    const origEnsure = mockWs.workspace.ensureWorkspace;
+    vi.spyOn(mockWs.workspace, 'ensureWorkspace').mockImplementationOnce(async (input) => {
+      const result = await origEnsure(input);
+      store.transition(run.id, ['planning'], 'stopping', {});
+      return result;
+    });
+
+    await tick();
+
+    expect(current().state).toBe('stopping');
+    expect(store.sessions(run.id)).toHaveLength(0);
+    expect(store.workspace(run.id)).toBeUndefined();
+    expect(mockWs.workspace.resetToHead).not.toHaveBeenCalled();
+    expect(mockSup.supervisor.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('does not create a session, mark workspace busy, or enqueue when run transitions to stopping during host.issue', async () => {
+    // 1. host.issue returns issue while Stop lands concurrently -> launchPlannerTurn aborts atomically.
+    const f1 = fixture();
+    const origIssue1 = f1.fakePorts.github.issue;
+    vi.spyOn(f1.fakePorts.github, 'issue').mockImplementationOnce(async (issueNumber) => {
+      const issue = await origIssue1(issueNumber);
+      f1.store.transition(f1.run.id, ['planning'], 'stopping', {});
+      return issue;
+    });
+
+    await f1.tick();
+
+    expect(f1.current().state).toBe('stopping');
+    expect(f1.store.sessions(f1.run.id)).toHaveLength(0);
+    expect(f1.store.workspace(f1.run.id)).toBeUndefined();
+    expect(f1.mockSup.supervisor.enqueue).not.toHaveBeenCalled();
+
+    // 2. host.issue returns null while Stop lands concurrently -> holdStartFailure leaves workspace untouched.
+    const f2 = fixture();
+    vi.spyOn(f2.fakePorts.github, 'issue').mockImplementationOnce(async () => {
+      f2.store.transition(f2.run.id, ['planning'], 'stopping', {});
+      return null;
+    });
+
+    await f2.tick();
+
+    expect(f2.current().state).toBe('stopping');
+    expect(f2.store.sessions(f2.run.id)).toHaveLength(0);
+    expect(f2.store.workspace(f2.run.id)).toBeUndefined();
+    expect(f2.mockSup.supervisor.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('does not create a planner_fix session, mark workspace busy, or enqueue when run transitions to stopping during validation', async () => {
+    const { store, run, clock, mockWs, mockSup, tick, current, planner } = fixture();
+
+    await tick();
+    const initial = planner()!;
+    mockSup.liveIds.delete(initial.id);
+    // Missing adr.md would normally trigger 1-shot planner_fix.
+    mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    store.updateLocalTurn(initial.id, { status: 'completed', endedAt: clock.now });
+    store.updateWorkspace(run.id, { state: 'ready' });
+    vi.mocked(mockSup.supervisor.enqueue).mockClear();
+
+    const origValidate = mockWs.workspace.validateChanges;
+    vi.spyOn(mockWs.workspace, 'validateChanges').mockImplementationOnce(async (wsPath, signal) => {
+      const result = await origValidate(wsPath, signal);
+      store.transition(run.id, ['planning'], 'stopping', {});
+      return result;
+    });
+
+    await tick();
+
+    expect(current()).toMatchObject({ state: 'stopping', planCorrectionUsed: false });
+    expect(store.sessions(run.id)).toHaveLength(1);
+    expect(store.workspace(run.id)?.state).toBe('ready');
+    expect(mockSup.supervisor.enqueue).not.toHaveBeenCalled();
+  });
 });

@@ -71,6 +71,40 @@ function buildPullBody(run: RunRecord, planSummary: string, branchName: string):
   ].join('\n');
 }
 
+interface WorkspaceSnapshot {
+  branchName: string;
+  relativePath: string;
+  baseSha: string;
+  headSha: string;
+}
+
+function isPlanning(ctx: LocalPhaseContext): boolean {
+  const current = ctx.store.run(ctx.run.id);
+  return current !== undefined && planningStates.includes(current.state);
+}
+
+function holdStartFailure(
+  ctx: LocalPhaseContext,
+  ws: WorkspaceSnapshot,
+  code: string,
+  note: string,
+): void {
+  ctx.store.atomic(() => {
+    const current = ctx.store.run(ctx.run.id);
+    if (!current || !planningStates.includes(current.state)) return;
+    ctx.store.upsertWorkspace({
+      runId: current.id,
+      branchName: ws.branchName,
+      workspacePath: ws.relativePath,
+      baseSha: ws.baseSha,
+      headSha: ws.headSha,
+      state: 'retained',
+      retainUntil: ctx.now() + workspaceRetentionMs,
+    });
+    hold(ctx, code, note);
+  });
+}
+
 function launchPlannerTurn(
   ctx: LocalPhaseContext,
   input: {
@@ -78,47 +112,62 @@ function launchPlannerTurn(
     workspacePath: string;
     baseSha: string;
     prompt: string;
+    workspace?: WorkspaceSnapshot;
     retirePrevious?: SessionRecord;
     markCorrectionUsed?: boolean;
   },
 ): void {
-  const run = ctx.store.run(ctx.run.id) as RunRecord;
-  const session = ctx.store.atomic(() => {
+  const launched = ctx.store.atomic(() => {
+    const current = ctx.store.run(ctx.run.id);
+    if (!current || !planningStates.includes(current.state)) return null;
+    if (input.workspace !== undefined) {
+      ctx.store.upsertWorkspace({
+        runId: current.id,
+        branchName: input.workspace.branchName,
+        workspacePath: input.workspace.relativePath,
+        baseSha: input.workspace.baseSha,
+        headSha: input.workspace.headSha,
+        state: 'busy',
+        retainUntil: null,
+      });
+    }
     if (input.retirePrevious !== undefined) {
       retireLocalSession(ctx, input.retirePrevious);
     }
     if (input.markCorrectionUsed) {
-      ctx.store.transition(run.id, planningStates, 'planning', { ...cleared, planCorrectionUsed: true });
+      ctx.store.transition(current.id, planningStates, 'planning', { ...cleared, planCorrectionUsed: true });
     }
     const created = ctx.store.addSession({
-      runId: run.id,
+      runId: current.id,
       pieceId: null,
       role: 'planner',
       workMode: 'factory_managed',
-      model: run.planner.model,
+      model: current.planner.model,
       modelSource: 'configured',
-      reasoningEffort: run.planner.reasoningEffort,
+      reasoningEffort: current.planner.reasoningEffort,
       sessionId: null,
       headSha: input.baseSha,
       pendingTurnId: input.passKind,
     });
     ctx.store.addLocalTurn({
       sessionRowId: created.id,
-      runId: run.id,
+      runId: current.id,
       passKind: input.passKind,
       baseSha: input.baseSha,
     });
-    return created;
+    return { session: created, run: current };
   });
 
+  if (launched === null) return;
+
   ctx.supervisor.enqueue({
-    runId: run.id,
-    sessionRowId: session.id,
+    runId: launched.run.id,
+    sessionRowId: launched.session.id,
     pieceId: null,
     passKind: input.passKind,
     workspacePath: input.workspacePath,
-    model: run.planner.model,
-    reasoningEffort: run.planner.reasoningEffort,
+    model: launched.run.planner.model,
+    reasoningEffort: launched.run.planner.reasoningEffort,
     prompt: input.prompt,
     copilotToken: ctx.copilotToken,
   });
@@ -139,30 +188,21 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     ...signalOpt(ctx.signal),
   });
 
+  if (!isPlanning(ctx)) return;
+
+  const workspace: WorkspaceSnapshot = {
+    branchName,
+    relativePath: ensured.relativePath,
+    baseSha: ensured.baseSha,
+    headSha: ensured.headSha,
+  };
+
   if (ensured.diverged) {
-    ctx.store.upsertWorkspace({
-      runId: run.id,
-      branchName,
-      workspacePath: ensured.relativePath,
-      baseSha: ensured.baseSha,
-      headSha: ensured.headSha,
-      state: 'retained',
-      retainUntil: ctx.now() + workspaceRetentionMs,
-    });
-    hold(ctx, 'WORKSPACE_DIVERGED', workspaceDivergedNote);
+    holdStartFailure(ctx, workspace, 'WORKSPACE_DIVERGED', workspaceDivergedNote);
     return;
   }
 
   await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
-  ctx.store.upsertWorkspace({
-    runId: run.id,
-    branchName,
-    workspacePath: ensured.relativePath,
-    baseSha: ensured.baseSha,
-    headSha: ensured.headSha,
-    state: 'busy',
-    retainUntil: null,
-  });
 
   const visualEvidence = ctx.visualEvidenceEnabled !== false;
   let passKind: 'planner_initial' | 'planner_revise' | 'planner_replan';
@@ -172,8 +212,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     passKind = 'planner_initial';
     const issue = await ctx.host.issue(run.parentIssueNumber);
     if (issue === null) {
-      hold(ctx, 'PLANNING_FAILED', missingIssueNote);
-      await retainOrCleanupWorkspace(ctx, 'retain');
+      holdStartFailure(ctx, workspace, 'PLANNING_FAILED', missingIssueNote);
       return;
     }
     const requesterComments = await ctx.host.requesterComments(run.parentIssueNumber, run.requesterLogin);
@@ -214,8 +253,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
 
   const rendered = renderLocalInstruction(spec);
   if (!rendered.ok) {
-    hold(ctx, 'PLANNING_FAILED', instructionTooLarge);
-    await retainOrCleanupWorkspace(ctx, 'retain');
+    holdStartFailure(ctx, workspace, 'PLANNING_FAILED', instructionTooLarge);
     return;
   }
 
@@ -224,6 +262,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     workspacePath: ensured.workspacePath,
     baseSha: ensured.headSha,
     prompt: rendered.text,
+    workspace,
   });
 }
 
