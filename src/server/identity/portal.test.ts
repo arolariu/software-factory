@@ -2074,3 +2074,133 @@ it('serves artifact branch lifecycle routes (get, initialize, recheck, acknowled
     await world.close();
   }
 }, 15_000);
+
+it('records createdInFactory provenance when creating an issue via POST /api/connections/:id/issues and preserves it across snapshot refreshes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-issue-provenance-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
+  const registry = createRegistry([{
+    hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: false,
+  }]);
+  const ownerId = '42';
+  const repoId = '91';
+  const repoUrl = 'https://github.com/me/widgets';
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    const parsed = new URL(String(url));
+    const method = init?.method ?? 'GET';
+    if (parsed.pathname === '/user/installations') {
+      return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'write', pull_requests: 'read' } }] });
+    }
+    if (parsed.pathname === '/user/installations/13/repositories') {
+      return Response.json({ repositories: [{ id: 91 }] });
+    }
+    if (parsed.pathname === '/repos/me/widgets' && method === 'GET') {
+      return Response.json({ id: 91, name: 'widgets', owner: { id: 42, login: 'me' }, permissions: { push: true } });
+    }
+    if (parsed.pathname === '/repos/me/widgets/issues' && method === 'POST') {
+      return Response.json({
+        number: 42,
+        title: 'Created in Software Factory',
+        body: 'Body text',
+        html_url: 'https://github.com/me/widgets/issues/42',
+        created_at: '2026-12-10T10:00:00.000Z',
+        updated_at: '2026-12-10T10:00:00.000Z',
+        user: { id: 42, login: 'me' },
+        assignees: [],
+      }, { status: 201 });
+    }
+    if (parsed.pathname === '/repositories/91/issues' && method === 'GET') {
+      return Response.json([
+        {
+          number: 42, state: 'open', title: 'Created in Software Factory',
+          html_url: 'https://github.com/me/widgets/issues/42',
+          user: { id: 42, login: 'me' }, assignees: [],
+          created_at: '2026-12-10T10:00:00.000Z', updated_at: '2026-12-10T10:00:00.000Z',
+        },
+        {
+          number: 43, state: 'open', title: 'Created directly on GitHub',
+          html_url: 'https://github.com/me/widgets/issues/43',
+          user: { id: 42, login: 'me' }, assignees: [],
+          created_at: '2026-12-10T09:00:00.000Z', updated_at: '2026-12-10T09:00:00.000Z',
+        },
+      ]);
+    }
+    if (parsed.pathname === '/repositories/91/pulls' && method === 'GET') {
+      return Response.json([]);
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const auth = createConfiguredPortal(
+    data,
+    { origin, registry },
+    openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+    randomBytes(32),
+    transport,
+  );
+  const server = await buildApp({
+    db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal,
+  });
+  try {
+    const identity = auth.identity;
+    const pre = identity.csrf(undefined).sessionId!;
+    const person = (purpose: string) => ({
+      subject: ownerId, label: 'me', avatarUrl: null,
+      tokens: { accessToken: `ghu_${purpose}`, refreshToken: null, expiresAt: null },
+    });
+    const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+    const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person('portal')).sessionId!;
+    const principal = identity.resolveRequester(signed)!;
+    const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: repoUrl }, signed, principal);
+    identity.persistAuthorization(signed, connect.pending, connect.registration, {
+      ...person('repository'), repo: { id: repoId, scope: ownerId, name: 'widgets', host: 'github.com', url: repoUrl },
+    });
+    const connection = identity.connections(principal).items[0]!;
+    const headers = { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken };
+
+    const created = await server.inject({
+      method: 'POST',
+      url: `/api/connections/${connection.id}/issues`,
+      headers,
+      payload: { title: 'Created in Software Factory', body: 'Body text' },
+    });
+    expect(created.statusCode).toBe(201);
+    expect((created.json() as ApiDto<'issueCreated'>).issue.createdInFactory).toBe(true);
+
+    // Seed a ready artifact branch row to verify pendingMetadataCount surfaces on branch status & connections.
+    data.prepare(`INSERT INTO artifact_branches
+      (connection_id, user_id, host, owner_alias, branch_name, manifest_version, state,
+       last_factory_commit_sha, observed_head_sha, created_at, updated_at)
+      VALUES (?, ?, 'github.com', 'me', 'software-factory-artifacts-me', 2, 'ready', ?, ?, 1000, 1000)`)
+      .run(connection.id, principal.id, 'a'.repeat(40), 'a'.repeat(40));
+    const branchRes = await server.inject({
+      url: `/api/connections/${connection.id}/artifacts/branch`,
+      headers,
+    });
+    expect(branchRes.statusCode).toBe(200);
+    expect(branchRes.json()).toMatchObject({ pendingMetadataCount: 1 });
+    const connsRes = await server.inject({ url: '/api/connections', headers });
+    expect((connsRes.json() as ApiDto<'connections'>).items[0]?.artifactBranch).toMatchObject({ pendingMetadataCount: 1 });
+
+    // Run background sync to populate snapshots from GitHub API (which has no createdInFactory flag).
+    auth.start();
+    await vi.waitFor(async () => {
+      const listRes = await server.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers });
+      expect(listRes.statusCode).toBe(200);
+      const list = listRes.json() as ApiDto<'issues'>;
+      expect(list.freshness).toBe('current');
+      const issue42 = list.items?.find((item) => item.key === '42');
+      const issue43 = list.items?.find((item) => item.key === '43');
+      expect(issue42?.createdInFactory).toBe(true);
+      expect(issue43?.createdInFactory).toBeUndefined();
+    }, { timeout: 3000 });
+    auth.stop();
+  } finally {
+    await server.close();
+    await auth.close();
+    data.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -1069,3 +1069,57 @@ it('polls post-connect null artifact branch rows until settled and skips polling
   await page.getByRole('button', { name: 'Check approval' }).click();
   await vi.waitFor(() => expect(rowFor('new-repo')?.textContent).toContain('Ready'), { timeout: 6000 });
 });
+
+it('displays and saves the editable Device name and shows pending metadata count on GitHub connections', async () => {
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path === '/api/connections') {
+      return json({
+        items: [{
+          id: 'c-sync',
+          repoId: 'r-sync',
+          name: 'arolariu/widgets',
+          provider: 'github',
+          host: 'github.com',
+          repositoryUrl: 'https://github.com/arolariu/widgets',
+          accountLabel: 'arolariu',
+          state: 'connected',
+          access: 'checked',
+          artifactBranch: {
+            connectionId: 'c-sync',
+            branchName: 'software-factory-artifacts-arolariu',
+            ownerAlias: 'arolariu',
+            state: 'ready',
+            reasonCode: null,
+            rootCommitSha: 'a'.repeat(40),
+            lastFactoryCommitSha: 'a'.repeat(40),
+            observedHeadSha: 'a'.repeat(40),
+            lastVerifiedAt: '2026-12-10T10:00:00.000Z',
+            pendingMetadataCount: 3,
+          },
+        }],
+      });
+    }
+    return base(url, init);
+  });
+
+  const root = mountSetup();
+  const deviceInput = page.getByLabelText('Device name');
+  await expect.element(deviceInput).toHaveValue('Test-Workstation');
+  await expect.element(page.getByText('3 metadata updates pending')).toBeVisible();
+
+  await deviceInput.fill('Work-Laptop');
+  await click(root, 'Save team runs');
+
+  await vi.waitFor(() => {
+    const puts = wire.mock.calls.filter(([url, init]) => String(url) === '/api/settings/instance' && init?.method === 'PUT');
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse(String(puts[0]?.[1]?.body))).toMatchObject({
+      version: 3,
+      deviceLabel: 'Work-Laptop',
+    });
+  });
+  await expect.element(deviceInput).toHaveValue('Work-Laptop');
+});

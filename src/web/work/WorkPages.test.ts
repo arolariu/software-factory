@@ -3254,3 +3254,40 @@ it('creates an issue, edits it alongside existing rows, and handles issue detail
   await page.getByRole('button', { name: 'Second open issue' }).click();
   await expect.element(page.getByText(/Issue details could not be loaded|unavailable/i)).toBeVisible();
 });
+
+it('displays a Created in Factory badge and filters issues created in Software Factory', async () => {
+  const factoryIssue = { ...sampleIssue, key: '42', title: 'Factory created issue', createdInFactory: true };
+  const externalIssue = { ...sampleIssue, key: '43', title: 'External GitHub issue', run: null };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.includes('/issues?')) {
+      return Response.json({
+        freshness: 'current',
+        fetchedAt: '2026-12-10T10:00:00.000Z',
+        items: [factoryIssue, externalIssue],
+        nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Factory created issue' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'External GitHub issue' })).toBeVisible();
+
+  // Only the Factory-created row displays the badge.
+  const badges = target.querySelectorAll('.factory-badge');
+  expect(badges).toHaveLength(1);
+  expect(badges[0]?.textContent).toBe('Created in Factory');
+
+  // Filter toggle shows only Factory-created issues.
+  const filterButton = page.getByRole('button', { name: /Created in Factory/ });
+  await filterButton.click();
+  await expect.element(filterButton).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByRole('button', { name: 'Factory created issue' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'External GitHub issue' })).not.toBeInTheDocument();
+
+  // Toggling off restores both issues.
+  await filterButton.click();
+  await expect.element(page.getByRole('button', { name: 'External GitHub issue' })).toBeVisible();
+});

@@ -55,6 +55,7 @@
   let stateFilter = $state<'open' | 'closed' | 'archived'>('open');
   const currentEpisode = $derived(`${shell.scope ?? 'all'}:${stateFilter}`);
   let query = $state('');
+  let factoryOnly = $state(false);
   let hasRunOnly = $state(false);
   let unassignedOnly = $state(false);
   let syncingConnections = $state<string[]>([]);
@@ -771,6 +772,7 @@
     const q = query.trim().toLowerCase();
     return rows
       .filter(({ connection, item: issue }) => {
+        if (factoryOnly && !issue.createdInFactory) return false;
         if (hasRunOnly && !issue.run) return false;
         if (unassignedOnly && issue.assignees.length > 0) return false;
         if (q && !`#${issue.key} ${issue.title} ${connection.name} ${issue.author?.displayName ?? ''}`.toLowerCase().includes(q)) return false;
@@ -1311,6 +1313,9 @@
       <label class="sr-only" for={`${uid}-search`}>Search issues</label>
       <input id={`${uid}-search`} class="search-input" type="search" bind:value={query} placeholder="Filter by #number, title, author, or repository…" />
       <div class="facets" role="group" aria-label="Issue filters">
+        <button type="button" class="facet" aria-pressed={factoryOnly} onclick={() => { factoryOnly = !factoryOnly; }}>
+          Created in Factory <span data-numeric>{rows.filter((r) => r.item.createdInFactory === true).length}</span>
+        </button>
         <button type="button" class="facet" aria-pressed={hasRunOnly} onclick={() => { hasRunOnly = !hasRunOnly; }}>
           Has active run <span data-numeric>{rows.filter((r) => r.item.run).length}</span>
         </button>
@@ -1324,7 +1329,7 @@
     {#if filtered.length === 0}
       <div class="sheet state-panel">
         <p class="state-heading">{`No ${stateFilter} issues match`}</p>
-        <p class="muted">{query || hasRunOnly || unassignedOnly ? 'Clear or adjust the filters to see more issues.' : `No ${stateFilter} issues found in the synced snapshots.`}</p>
+        <p class="muted">{query || factoryOnly || hasRunOnly || unassignedOnly ? 'Clear or adjust the filters to see more issues.' : `No ${stateFilter} issues found in the synced snapshots.`}</p>
       </div>
     {:else}
       <section class="sheet" aria-label="Issues list">
@@ -1352,6 +1357,9 @@
                     <button type="button" class="row-toggle" aria-expanded={isOpen} onclick={() => void toggleIssue(entry)}>
                       {issue.title}
                     </button>
+                    {#if issue.createdInFactory}
+                      <span class="factory-badge">Created in Factory</span>
+                    {/if}
                     {#if issue.state === 'open'}
                       <button type="button" aria-label={`Edit work item #${issue.key}`} onclick={() => { editing = entry; }}>Edit</button>
                     {/if}
@@ -1476,6 +1484,19 @@
   .detail-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
   .mono { font: var(--text-label)/1.4 var(--mono); color: var(--muted); }
   .title-cell { white-space: normal; min-inline-size: 220px; }
+  .factory-badge {
+    display: inline-flex;
+    align-items: center;
+    margin-inline-start: var(--space-2);
+    padding: 1px 6px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--quiet);
+    color: var(--muted);
+    font-size: var(--text-label);
+    font-weight: 500;
+    vertical-align: middle;
+  }
   .row-toggle { border: 0; padding: 0; background: transparent; color: var(--ink); font-weight: 600; text-align: left; }
   .row-toggle:hover { background: transparent; color: var(--link); text-decoration: underline; }
   .repo-cell { max-inline-size: 160px; overflow: hidden; text-overflow: ellipsis; }

@@ -1,0 +1,628 @@
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ARTIFACT_MANIFEST_PATH } from '../../shared/artifacts.js';
+import { parseWorkItemBranchMetadata, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
+import { createFactoryInstanceStore } from '../management/instance.js';
+import { migrate } from '../persistence/migrations.js';
+import { openDatabase } from '../persistence/open.js';
+import { createArtifactBranchStore } from './artifact-branch-store.js';
+import type { ArtifactGitHubService, PutMetadataBatchInput } from './artifact-github.js';
+import { createMetadataStore } from './metadata-store.js';
+import { createMetadataSyncService } from './metadata-sync.js';
+import type { RepositoryAccess } from './provider.js';
+
+const requester = { id: 'user-1' };
+const sha = (hex: string) => hex.repeat(40);
+const gitBlob = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+const connection: RepositoryAccess = {
+  id: 'conn-1',
+  repoId: 'repo-1',
+  generation: 1,
+  grantId: 'grant-1',
+  provider: 'github',
+  repositoryId: '123456',
+  scope: '999',
+  target: { host: 'github.com', scope: 'octo', project: null, name: 'widgets' },
+};
+
+let root: string;
+let db: ReturnType<typeof openDatabase>;
+let clock: number;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'factory-metadata-sync-'));
+  db = openDatabase(join(root, 'db.sqlite'));
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('user-1');
+    INSERT INTO identities (id, user_id, provider, issuer, subject)
+      VALUES ('ident-1', 'user-1', 'github', 'github.com', '999');
+    INSERT INTO repositories (id, provider, canonical_host, provider_scope, provider_repo_id, canonical_url)
+      VALUES ('repo-1', 'github', 'github.com', '999', '123456', 'https://github.com/octo/widgets');
+    INSERT INTO repo_connections (id, repo_id, user_id, identity_id, connected_at)
+      VALUES ('conn-1', 'repo-1', 'user-1', 'ident-1', 1000);
+  `);
+  clock = 1_800_000_000_000;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  db.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+function makeArtifactsMock(overrides: Partial<ArtifactGitHubService> = {}): ArtifactGitHubService {
+  return {
+    getBranchStatus: vi.fn(),
+    ensureBranch: vi.fn(),
+    inspectBranch: vi.fn(),
+    inspectBranchWithDelta: vi.fn(),
+    acknowledgeDrift: vi.fn(),
+    putArtifact: vi.fn(),
+    putMetadataBatch: vi.fn(),
+    listMetadataTree: vi.fn(),
+    readBlobBySha: vi.fn(),
+    checkRefHead: vi.fn(),
+    inspectFileCommitProvenance: vi.fn(),
+    readArtifactBlob: vi.fn(),
+    recheckEffect: vi.fn(),
+    abandonEffect: vi.fn(),
+    abandonAttachmentBatch: vi.fn(),
+    ...overrides,
+  };
+}
+
+function seedReadyBranch(manifestVersion = 1, commitSha = sha('a')) {
+  const branches = createArtifactBranchStore(db, () => clock);
+  branches.ensureRecord({
+    connectionId: 'conn-1',
+    userId: 'user-1',
+    host: 'github.com',
+    ownerAlias: 'octo',
+  });
+  branches.markReady('conn-1', {
+    rootCommitSha: commitSha,
+    lastFactoryCommitSha: commitSha,
+    observedHeadSha: commitSha,
+    etag: '"etag-1"',
+  });
+  db.prepare('UPDATE artifact_branches SET manifest_version = ? WHERE connection_id = ?')
+    .run(manifestVersion, 'conn-1');
+  return branches;
+}
+
+it('records created work items, flushes a coalesced batch commit with v1->v2 manifest upgrade, and excludes manifest.json from synced_artifact_blobs', async () => {
+  const branches = seedReadyBranch(1, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Alex-Desktop',
+    newId: () => 'device-uuid-1',
+    now: () => clock,
+  });
+
+  const capturedInputs: PutMetadataBatchInput[] = [];
+  const commit2 = sha('b');
+  const artifacts = makeArtifactsMock({
+    putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+      capturedInputs.push(input);
+      const manifestBlob = gitBlob(Buffer.from('{"schemaVersion":2}\n', 'utf8'));
+      return {
+        commitSha: commit2,
+        headEtag: '"etag-2"',
+        blobs: [
+          ...(input.upgradeManifestIfV1 ? [{ repositoryPath: ARTIFACT_MANIFEST_PATH, blobSha: manifestBlob }] : []),
+          ...input.files.map((file) => ({
+            repositoryPath: file.repositoryPath,
+            blobSha: gitBlob(file.bytes),
+          })),
+        ],
+      };
+    }),
+  });
+
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id, req) => (id === 'conn-1' && req.id === 'user-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '42',
+    issueUrl: 'https://github.com/octo/widgets/issues/42',
+    title: 'Add branch metadata sync',
+    origin: 'composer',
+    createdAt: clock,
+    draftMeta: { enhancedWithCopilot: true, visualEvidenceIncluded: false },
+    attachments: [{
+      repositoryPath: 'attachments/550e8400-e29b-41d4-a716-446655440000.png',
+      commitSha: sha('c'),
+      mimeType: 'image/png',
+      displayName: 'before.png',
+    }],
+  });
+
+  expect(metadata.getWorkItem('conn-1', '42')).toMatchObject({
+    createdInFactory: true,
+    origin: 'composer',
+    title: 'Add branch metadata sync',
+    createdByDeviceId: 'device-uuid-1',
+    createdByDeviceName: 'Alex-Desktop',
+  });
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+
+  await sync.flushDueOutbox();
+
+  expect(capturedInputs).toHaveLength(1);
+  expect(capturedInputs[0]?.upgradeManifestIfV1).toBe(true);
+  expect(capturedInputs[0]?.files).toHaveLength(1);
+  expect(capturedInputs[0]?.files[0]?.repositoryPath).toBe('work-items/42.json');
+
+  const rawText = capturedInputs[0]!.files[0]!.bytes.toString('utf8');
+  const parsed = parseWorkItemBranchMetadata(rawText, {
+    provider: 'github',
+    repositoryId: '123456',
+    workItemKey: '42',
+  });
+  expect(parsed).toMatchObject({
+    schemaVersion: 1,
+    kind: 'software-factory-work-item',
+    workItemKey: '42',
+    createdInFactory: true,
+    origin: 'composer',
+    createdBy: { ownerAlias: 'octo', deviceId: 'device-uuid-1', deviceName: 'Alex-Desktop' },
+    draft: { enhancedWithCopilot: true, visualEvidenceIncluded: false },
+    attachments: [{
+      repositoryPath: 'attachments/550e8400-e29b-41d4-a716-446655440000.png',
+      commitSha: sha('c'),
+      mimeType: 'image/png',
+      displayName: 'before.png',
+    }],
+  });
+
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  const syncedBlobs = metadata.listSyncedBlobs('conn-1');
+  expect(syncedBlobs.has(ARTIFACT_MANIFEST_PATH)).toBe(false);
+  expect(syncedBlobs.get('work-items/42.json')).toMatchObject({
+    commitSha: commit2,
+    blobSha: gitBlob(capturedInputs[0]!.files[0]!.bytes),
+  });
+  expect(metadata.getWorkItem('conn-1', '42')?.remoteBlobSha).toBe(gitBlob(capturedInputs[0]!.files[0]!.bytes));
+});
+
+it('caps metadata batch commits at 24 files when manifestVersion < 2 and 25 when >= 2, and defers when branch is degraded', async () => {
+  const branches = seedReadyBranch(1, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
+  const batchSizes: number[] = [];
+
+  const artifacts = makeArtifactsMock({
+    putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+      batchSizes.push(input.files.length);
+      if (input.upgradeManifestIfV1) {
+        branches.advanceHead('conn-1', { commitSha: sha('b'), manifestVersion: 2 });
+      }
+      return {
+        commitSha: sha('b'),
+        headEtag: '"etag-2"',
+        blobs: input.files.map((f) => ({ repositoryPath: f.repositoryPath, blobSha: gitBlob(f.bytes) })),
+      };
+    }),
+  });
+
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+
+  for (let i = 1; i <= 26; i += 1) {
+    sync.recordCreatedWorkItem(requester, connection, {
+      workItemKey: String(i),
+      issueUrl: `https://github.com/octo/widgets/issues/${i}`,
+      title: `Work item ${i}`,
+      origin: 'composer',
+      createdAt: clock,
+    });
+  }
+
+  await sync.flushDueOutbox();
+  expect(batchSizes).toEqual([24]);
+  expect(metadata.pendingCount('conn-1')).toBe(2);
+
+  // Mark branch drifted: next flush defers without calling putMetadataBatch.
+  branches.markDrifted('conn-1', { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: sha('d') });
+  await sync.flushDueOutbox();
+  expect(batchSizes).toEqual([24]);
+  expect(metadata.pendingCount('conn-1')).toBe(2);
+
+  // Once ready again and backoff elapses, remaining 2 flush cleanly.
+  branches.markReady('conn-1', { lastFactoryCommitSha: sha('b'), observedHeadSha: sha('b') });
+  clock += 600_000;
+  await sync.flushDueOutbox();
+  expect(batchSizes).toEqual([24, 2]);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it('hydrates only new or changed work-items blobs, skips unchanged blobs on second run, and skips malformed blobs safely', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Laptop', newId: () => 'dev-2', now: () => clock });
+
+  const validMeta: WorkItemBranchMetadata = {
+    schemaVersion: 1,
+    kind: 'software-factory-work-item',
+    provider: 'github',
+    repositoryId: '123456',
+    workItemKey: '42',
+    issueUrl: 'https://github.com/octo/widgets/issues/42',
+    title: 'Synced from desktop',
+    createdInFactory: true,
+    origin: 'composer',
+    createdAt: '2026-12-10T10:00:00.000Z',
+    updatedAt: '2026-12-10T10:05:00.000Z',
+    createdBy: { ownerAlias: 'octo', deviceId: 'dev-1', deviceName: 'Alex-Desktop' },
+    attachments: [],
+    runs: [],
+  };
+  const validBytes = Buffer.from(JSON.stringify(validMeta), 'utf8');
+  const validSha = gitBlob(validBytes);
+  const badBytes = Buffer.from('{ "broken": true }', 'utf8');
+  const badSha = gitBlob(badBytes);
+
+  const blobs = new Map<string, Buffer>([
+    [validSha, validBytes],
+    [badSha, badBytes],
+  ]);
+
+  const readBlobBySha = vi.fn(async (_req: unknown, _connId: string, blobSha: string) => blobs.get(blobSha) ?? null);
+  const listMetadataTree = vi.fn(async () => [
+    { repositoryPath: 'work-items/42.json', blobSha: validSha, size: validBytes.length },
+    { repositoryPath: 'work-items/99.json', blobSha: badSha, size: badBytes.length },
+  ]);
+
+  const artifacts = makeArtifactsMock({ listMetadataTree, readBlobBySha });
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+
+  const first = await sync.hydrateConnection(requester, 'conn-1', sha('e'));
+  expect(first).toEqual({ workItemsHydrated: 1, runsHydrated: 0, skippedInvalid: 1 });
+  expect(readBlobBySha).toHaveBeenCalledTimes(2);
+  expect(metadata.getWorkItem('conn-1', '42')).toMatchObject({
+    createdInFactory: true,
+    title: 'Synced from desktop',
+    createdByDeviceId: 'dev-1',
+    createdByDeviceName: 'Alex-Desktop',
+    remoteBlobSha: validSha,
+  });
+  expect(metadata.getWorkItem('conn-1', '99')).toBeUndefined();
+
+  // Second run with only the valid blob present: 0 readBlobBySha calls.
+  readBlobBySha.mockClear();
+  listMetadataTree.mockResolvedValueOnce([
+    { repositoryPath: 'work-items/42.json', blobSha: validSha, size: validBytes.length },
+  ]);
+  const second = await sync.hydrateConnection(requester, 'conn-1', sha('e'));
+  expect(second).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0 });
+  expect(readBlobBySha).not.toHaveBeenCalled();
+});
+
+it('polls ready branches with conditional ETag: 304 makes 0 tree/blob calls, moved triggers inspectBranchWithDelta + hydrateConnection', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Laptop', newId: () => 'dev-2', now: () => clock });
+
+  const workItemBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    kind: 'software-factory-work-item',
+    provider: 'github',
+    repositoryId: '123456',
+    workItemKey: '7',
+    issueUrl: 'https://github.com/octo/widgets/issues/7',
+    title: 'From remote device',
+    createdInFactory: true,
+    origin: 'composer',
+    createdAt: '2026-12-10T10:00:00.000Z',
+    updatedAt: '2026-12-10T10:00:00.000Z',
+    createdBy: { ownerAlias: 'octo', deviceId: 'dev-1', deviceName: 'Desktop' },
+    attachments: [],
+    runs: [],
+  } satisfies WorkItemBranchMetadata), 'utf8');
+  const workItemSha = gitBlob(workItemBytes);
+  const head2 = sha('f');
+
+  const checkRefHead = vi.fn()
+    .mockResolvedValueOnce({ status: 'not_modified' as const })
+    .mockResolvedValueOnce({ status: 'moved' as const, headSha: head2, etag: '"etag-2"' });
+  const inspectBranchWithDelta = vi.fn(async () => ({
+    status: {
+      connectionId: 'conn-1',
+      branchName: 'software-factory-artifacts-octo',
+      ownerAlias: 'octo',
+      state: 'ready' as const,
+      reasonCode: null,
+      rootCommitSha: sha('a'),
+      lastFactoryCommitSha: head2,
+      observedHeadSha: head2,
+      lastVerifiedAt: new Date(clock).toISOString(),
+    },
+    headChanged: true,
+    fastForwarded: true,
+    headSha: head2,
+  }));
+  const listMetadataTree = vi.fn(async () => [
+    { repositoryPath: 'work-items/7.json', blobSha: workItemSha, size: workItemBytes.length },
+  ]);
+  const readBlobBySha = vi.fn(async () => workItemBytes);
+
+  const artifacts = makeArtifactsMock({
+    checkRefHead,
+    inspectBranchWithDelta,
+    listMetadataTree,
+    readBlobBySha,
+  });
+
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+
+  // 1st poll: 304 Not Modified -> 0 inspect/tree/blob calls.
+  await sync.pollBranches();
+  expect(checkRefHead).toHaveBeenCalledTimes(1);
+  expect(inspectBranchWithDelta).not.toHaveBeenCalled();
+  expect(listMetadataTree).not.toHaveBeenCalled();
+  expect(readBlobBySha).not.toHaveBeenCalled();
+
+  // 2nd poll: moved -> inspectBranchWithDelta + hydrateConnection.
+  await sync.pollBranches();
+  expect(checkRefHead).toHaveBeenCalledTimes(2);
+  expect(inspectBranchWithDelta).toHaveBeenCalledTimes(1);
+  expect(listMetadataTree).toHaveBeenCalledWith(requester, 'conn-1', head2);
+  expect(metadata.listWorkItemKeysCreatedInFactory('conn-1')).toEqual(new Set(['7']));
+});
+
+it('backfills work_item_metadata idempotently from published attachment_batches and supports optional run hooks', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
+
+  db.prepare(`
+    INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+    VALUES ('user-1', 'conn-1', 'batch-1', 'published', 'https://github.com/octo/widgets/issues/55', 1000, 2000)
+  `).run();
+  db.prepare(`
+    INSERT INTO artifact_effects (
+      id, user_id, connection_id, scope_id, namespace, operation, request_id, branch_name, repository_path,
+      display_name, mime_type, size_bytes, content_digest, host, reference_url, blob_sha, commit_sha,
+      attempts, state, evidence_kind, evidence_provider_ref, evidence_path, evidence_blob_sha, evidence_commit_sha,
+      evidence_observed_at, reserved_at, updated_at
+    ) VALUES (
+      'eff-1', 'user-1', 'conn-1', 'batch-1', 'attachments', 'put_artifact', 'req-1',
+      'software-factory-artifacts-octo', 'attachments/550e8400-e29b-41d4-a716-446655440000.png',
+      'shot.png', 'image/png', 100, '${'1'.repeat(64)}', 'github.com',
+      'https://github.com/octo/widgets/issues/55', '${sha('2')}', '${sha('3')}',
+      1, 'confirmed', 'path_confirmed', 'software-factory-artifacts-octo',
+      'attachments/550e8400-e29b-41d4-a716-446655440000.png', '${sha('2')}', '${sha('3')}', 1500, 1000, 1500
+    )
+  `).run();
+
+  const runSerializer = vi.fn<() => RunBranchSnapshot | null>(() => null);
+  const artifacts = makeArtifactsMock({
+    putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => ({
+      commitSha: sha('b'),
+      headEtag: '"etag-2"',
+      blobs: input.files.map((f) => ({ repositoryPath: f.repositoryPath, blobSha: gitBlob(f.bytes) })),
+    })),
+  });
+
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    runSerializer,
+    now: () => clock,
+  });
+
+  expect(sync.enqueueWorkItemBackfill()).toBe(1);
+  expect(sync.enqueueWorkItemBackfill()).toBe(0);
+  expect(metadata.getWorkItem('conn-1', '55')).toMatchObject({
+    createdInFactory: true,
+    origin: 'backfill',
+    attachments: [{
+      repositoryPath: 'attachments/550e8400-e29b-41d4-a716-446655440000.png',
+      commitSha: sha('3'),
+      mimeType: 'image/png',
+      displayName: 'shot.png',
+    }],
+  });
+
+  // Run snapshot enqueue with urgent: false defers until low-cadence window, urgent: true brings it due now.
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-1', 1, { urgent: false });
+  expect(metadata.listDueOutbox().flatMap((g) => g.items).some((i) => i.entityKind === 'run')).toBe(false);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-1', 2, { urgent: true });
+  expect(metadata.listDueOutbox().flatMap((g) => g.items).some((i) => i.entityKind === 'run')).toBe(true);
+
+  await sync.flushDueOutbox();
+  expect(runSerializer).toHaveBeenCalled();
+  // Cancelled because runSerializer returned null, and work-item 55 was published.
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, and start/stop timer lifecycle', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
+
+  const sampleSnapshot: RunBranchSnapshot = {
+    schemaVersion: 1,
+    kind: 'software-factory-run',
+    runId: 'run-42',
+    provider: 'github',
+    repository: { repositoryId: '123456', owner: 'octo', name: 'widgets', defaultBranch: 'main' },
+    ownership: {
+      deviceId: 'dev-1',
+      deviceName: 'Desktop',
+      epoch: 1,
+      claimedAt: '2026-12-10T10:00:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:00:00.000Z',
+    },
+    snapshotVersion: 1,
+    updatedAt: '2026-12-10T10:00:00.000Z',
+    createdAt: '2026-12-10T10:00:00.000Z',
+    requester: { login: 'octo', githubId: '999' },
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Feature', issueUrl: 'https://github.com/octo/widgets/issues/42' },
+    config: {
+      workMode: 'github_managed',
+      customInstructions: null,
+      planner: { model: 'claude-opus-4.6', reasoningEffort: null },
+      implementer: { model: 'gpt-5.3-codex', reasoningEffort: null },
+      reviewer: { model: 'claude-sonnet-4.6', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5.3-codex', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 60_000 },
+    },
+    status: {
+      state: 'working',
+      resumeState: null,
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: null,
+      planCorrectionUsed: false,
+      pull: null,
+    },
+    revisions: [],
+    pieces: [],
+    sessions: [],
+    reviewRounds: [],
+    costCheckpoints: [],
+    conflictStage: null,
+    conflictAttempts: [],
+    effects: [],
+    activity: [],
+  };
+
+  const remoteRunBytes = Buffer.from(JSON.stringify(sampleSnapshot), 'utf8');
+  const remoteRunSha = gitBlob(remoteRunBytes);
+  const hydratedRuns: RunBranchSnapshot[] = [];
+  let failOnce = true;
+
+  const listMetadataTree = vi.fn(async () => [
+    { repositoryPath: 'runs/run-42.json', blobSha: remoteRunSha, size: remoteRunBytes.length },
+  ]);
+  const readBlobBySha = vi.fn(async () => remoteRunBytes);
+  const putMetadataBatch = vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error('transient network error');
+    }
+    const remaining = await input.onFastForward?.({
+      previousHeadSha: sha('a'),
+      newHeadSha: sha('d'),
+      etag: '"etag-d"',
+      changedPaths: ['runs/run-42.json'],
+      manifestVersion: 2,
+    });
+    expect(remaining?.map((f) => f.repositoryPath)).toEqual(['work-items/10.json']);
+    return {
+      commitSha: sha('e'),
+      headEtag: '"etag-e"',
+      blobs: (remaining ?? []).map((f) => ({ repositoryPath: f.repositoryPath, blobSha: gitBlob(f.bytes) })),
+    };
+  });
+  const checkRefHead = vi.fn(async () => ({ status: 'not_modified' as const }));
+
+  const artifacts = makeArtifactsMock({
+    putMetadataBatch,
+    listMetadataTree,
+    readBlobBySha,
+    checkRefHead,
+  });
+
+  let active = true;
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    runSerializer: () => sampleSnapshot,
+    runHydrator: (_req, _conn, snapshot) => { hydratedRuns.push(snapshot); },
+    hasActivePortalSession: () => active,
+    outboxPollMs: 50,
+    activeBranchPollMs: 100,
+    idleBranchPollMs: 400,
+    now: () => clock,
+  });
+
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '10',
+    issueUrl: 'https://github.com/octo/widgets/issues/10',
+    title: 'Concurrent item',
+    origin: 'composer',
+    createdAt: clock,
+  });
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 1, { urgent: true });
+
+  // First flush fails -> deferred with backoff.
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(2);
+
+  // Advance past backoff: fast-forward drops overlapping runs/run-42.json, commits work-items/10.json, then hydrates runs/run-42.json post-lock.
+  clock += 60_000;
+  await sync.flushDueOutbox();
+  expect(hydratedRuns).toHaveLength(1);
+  expect(hydratedRuns[0]?.runId).toBe('run-42');
+  expect(metadata.listSyncedBlobs('conn-1').has('runs/run-42.json')).toBe(true);
+  // work-items/10.json completed; runs/run-42.json remained queued until step-down/next flush.
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+
+  // Periodic start/stop lifecycle with active -> idle cadence transition.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  sync.start();
+  sync.start(); // idempotent
+  // Switch to idle before the 1st poll completes so the next scheduled poll uses idleBranchPollMs (400ms).
+  active = false;
+  await vi.advanceTimersByTimeAsync(110);
+  expect(checkRefHead).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(200);
+  // Idle cadence is 400ms, so no second poll yet at t=310ms.
+  expect(checkRefHead).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(200);
+  // By t=510ms (> 100ms + 400ms), the idle poll fires.
+  expect(checkRefHead).toHaveBeenCalledTimes(2);
+  await sync.stop();
+  await sync.stop(); // idempotent
+});

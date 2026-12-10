@@ -151,6 +151,7 @@
   let repo = $state('');
   let teamRunsMode = $state<InstanceSettings['teamRuns']>('all');
   let visualEvidenceEnabled = $state(false);
+  let deviceLabel = $state('');
   let paired = $state(false);
   let busy = $state(false);
   let message = $state('');
@@ -281,13 +282,18 @@
   function showTeamRuns(current: InstanceSettings) {
     teamRunsMode = current.teamRuns;
     visualEvidenceEnabled = current.visualEvidenceEnabled;
+    deviceLabel = current.deviceLabel;
   }
 
   function saveTeamRuns(previous: InstanceSettings) {
     void perform(async () => {
+      const trimmedDeviceLabel = deviceLabel.trim();
       settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
         version: previous.version, repositoryEnabled: previous.repositoryEnabled, teamRuns: teamRunsMode,
         visualEvidenceEnabled,
+        ...(trimmedDeviceLabel && trimmedDeviceLabel !== previous.deviceLabel
+          ? { deviceLabel: trimmedDeviceLabel }
+          : {}),
       });
       showTeamRuns(settings);
       shell.notifyToast({ kind: 'success', message: 'Settings saved.' });
@@ -435,6 +441,9 @@
                   <span class="muted">Artifact branch</span>
                   {#if branch?.branchName}<code>{branch.branchName}</code>{/if}
                   <span class="chip">{artifactBranchStateLabel(branch)}</span>
+                  {#if (branch?.pendingMetadataCount ?? 0) > 0}
+                    <span class="chip">{`${branch!.pendingMetadataCount} metadata ${branch!.pendingMetadataCount === 1 ? 'update' : 'updates'} pending`}</span>
+                  {/if}
                 </div>
                 {#if reason}<p class="muted artifact-branch-reason">{reason}</p>{/if}
                 {#if canInitializeArtifactBranch(branch) || canAcknowledgeArtifactBranchDrift(branch) || canRecheckArtifactBranch(branch)}
@@ -569,6 +578,8 @@
       <h2>Team runs</h2>
       <p>Choose whether teams of Copilot cloud agents can work on issues in the connected GitHub repositories.</p>
       <form class="team-runs" onsubmit={(event) => { event.preventDefault(); saveTeamRuns(currentSettings); }}>
+        <label for="device-label">Device name</label>
+        <input id="device-label" type="text" bind:value={deviceLabel} maxlength="64" required />
         <label for="team-runs-mode">Team runs</label>
         <select id="team-runs-mode" bind:value={teamRunsMode}>
           <option value="off">Off</option>

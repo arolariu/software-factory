@@ -3,9 +3,11 @@ import { createHmac } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
+import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { PortalOptions, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import { createFactoryInstanceStore } from '../management/instance.js';
 import { openCredentialVault, type CredentialVault } from './credentials.js';
 import { parseIdentityConfig } from './github-hosts.js';
 import { createIdentity } from './module.js';
@@ -14,8 +16,10 @@ import { createAccessChecks } from '../repositories/access-checks.js';
 import { createRepositoryProvider } from '../repositories/adapters.js';
 import { createArtifactAttachmentService } from '../repositories/artifact-attachments.js';
 import { createArtifactBranchStore } from '../repositories/artifact-branch-store.js';
-import { createArtifactEffectStore } from '../repositories/artifact-effects.js';
+import { createArtifactEffectStore, type ArtifactEffect } from '../repositories/artifact-effects.js';
 import { createArtifactGitHubService } from '../repositories/artifact-github.js';
+import { createMetadataStore, type WorkItemMetadataRecord } from '../repositories/metadata-store.js';
+import { createMetadataSyncService } from '../repositories/metadata-sync.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, type RepositoryAutoSyncPolicy,
@@ -105,6 +109,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     }
   }
 
+  const factoryInstance = createFactoryInstanceStore(db);
+  const metadataStore = createMetadataStore(db);
   const artifactBranches = createArtifactBranchStore(db);
   const artifactEffects = createArtifactEffectStore(db);
   artifactBranches.recoverInterrupted();
@@ -125,13 +131,23 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       return { connection, token: accessToken };
     },
   });
+  const metadataSync = createMetadataSyncService({
+    db,
+    metadata: metadataStore,
+    branches: artifactBranches,
+    artifacts: artifactGitHub,
+    instance: factoryInstance,
+    resolveConnection: identity.repositoryContext,
+    resolveOwnerAlias: identity.resolveOwnerAlias,
+    wrapWork: (signal, work) => workerSignal.run(signal, work),
+  });
   const artifactAttachments = createArtifactAttachmentService({
     artifacts: artifactGitHub,
     effects: artifactEffects,
   });
 
   const repositories = createRepositoryService({
-    db, cursorKey, automaticSync,
+    db, cursorKey, automaticSync, metadata: metadataStore,
     access: {
       resolve: identity.repositoryContext, readGrant: identity.readGrant, deny: identity.markConnectionDenied,
       recordVerification: identity.markConnectionVerified, verify: verifyConnection,
@@ -142,20 +158,28 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     },
     artifactBranchHooks: {
       async inspect(requester, connectionId) {
-        await artifactGitHub.inspectBranch(requester, connectionId);
+        await metadataSync.refreshConnection(requester, connectionId);
       },
       async ensure(requester, connectionId) {
-        await artifactGitHub.ensureBranch(requester, connectionId);
+        const status = await artifactGitHub.ensureBranch(requester, connectionId);
+        if (status.state === 'ready' && status.observedHeadSha) {
+          await metadataSync.hydrateConnection(requester, connectionId, status.observedHeadSha);
+        }
       },
     },
   });
+
+  function withPendingMetadataCount(connectionId: string, status: ArtifactBranchStatus | null): ArtifactBranchStatus | null {
+    if (!status) return null;
+    return { ...status, pendingMetadataCount: metadataStore.pendingCount(connectionId) };
+  }
 
   function connectionsWithArtifacts(requester: Requester): ApiDto<'connections'> {
     const base = identity.connections(requester);
     const byConnection = new Map(
       artifactBranches.listForUser(requester.id).map((record) => [
         record.connectionId,
-        artifactGitHub.getBranchStatus(requester, record.connectionId),
+        withPendingMetadataCount(record.connectionId, artifactGitHub.getBranchStatus(requester, record.connectionId)),
       ]),
     );
     return {
@@ -219,13 +243,17 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     clearInterval(timer);
     if (hydrationTimer) clearImmediate(hydrationTimer);
     worker.abort();
+    void metadataSync.stop();
   };
   function initializeArtifactBranch(requester: Requester, connectionId: string): void {
     if (worker.signal.aborted) return;
     const task = Promise.resolve()
       .then(() => workerSignal.run(worker.signal, async () => {
         if (worker.signal.aborted) return;
-        await artifactGitHub.ensureBranch(requester, connectionId);
+        const status = await artifactGitHub.ensureBranch(requester, connectionId);
+        if (status.state === 'ready' && status.observedHeadSha && !worker.signal.aborted) {
+          await metadataSync.hydrateConnection(requester, connectionId, status.observedHeadSha);
+        }
       }))
       .catch(() => {
         // ArtifactStore persists unavailable, needs_recovery, or drifted status.
@@ -235,13 +263,28 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }
   function getArtifactBranch(requester: Requester, connectionId: string) {
     if (!identity.repositoryContext(connectionId, requester)) throw new ApiFailure('NOT_FOUND');
-    return artifactGitHub.getBranchStatus(requester, connectionId);
+    return withPendingMetadataCount(connectionId, artifactGitHub.getBranchStatus(requester, connectionId));
   }
-  function ensureArtifactBranch(requester: Requester, connectionId: string) {
-    return artifactGitHub.ensureBranch(requester, connectionId, { allowReinitAfterDelete: true });
+  async function ensureArtifactBranch(requester: Requester, connectionId: string) {
+    const status = await artifactGitHub.ensureBranch(requester, connectionId, { allowReinitAfterDelete: true });
+    if (status.state === 'ready' && status.observedHeadSha) {
+      await metadataSync.hydrateConnection(requester, connectionId, status.observedHeadSha).catch(() => {});
+    }
+    return withPendingMetadataCount(connectionId, status)!;
   }
-  function recheckArtifactBranch(requester: Requester, connectionId: string) {
-    return artifactGitHub.inspectBranch(requester, connectionId);
+  async function recheckArtifactBranch(requester: Requester, connectionId: string) {
+    const delta = await artifactGitHub.inspectBranchWithDelta(requester, connectionId);
+    if (delta.headChanged && delta.status.state === 'ready' && delta.headSha) {
+      await metadataSync.hydrateConnection(requester, connectionId, delta.headSha).catch(() => {});
+    }
+    return withPendingMetadataCount(connectionId, delta.status)!;
+  }
+  async function acknowledgeArtifactBranchDrift(requester: Requester, connectionId: string) {
+    const status = await artifactGitHub.acknowledgeDrift(requester, connectionId);
+    if (status.state === 'ready' && status.observedHeadSha) {
+      await metadataSync.hydrateConnection(requester, connectionId, status.observedHeadSha).catch(() => {});
+    }
+    return withPendingMetadataCount(connectionId, status)!;
   }
   const unavailable = () => { throw new ApiFailure('TEMPORARILY_UNAVAILABLE'); };
   const disabled = () => { throw new ApiFailure('CAPABILITY_UNAVAILABLE'); };
@@ -424,9 +467,36 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         }
         const key = String(raw.number);
         const issueUrl = `https://${capturedConnection.target.host}/${owner}/${repo}/issues/${key}`;
+        let confirmedAttachments: WorkItemMetadataRecord['attachments'] = [];
         if (batchId !== undefined) {
           artifactEffects.completeAttachmentBatchPublish(requester.id, connectionId, batchId, issueUrl);
+          confirmedAttachments = (input.attachmentReceiptIds ?? [])
+            .map((receiptId) => artifactEffects.get(receiptId))
+            .filter((effect): effect is ArtifactEffect =>
+              effect !== undefined
+              && effect.userId === requester.id
+              && effect.connectionId === connectionId
+              && effect.scopeId === batchId
+              && effect.namespace === 'attachments'
+              && effect.state === 'confirmed'
+              && effect.commitSha !== null,
+            )
+            .map((effect) => ({
+              repositoryPath: effect.repositoryPath,
+              commitSha: effect.commitSha!,
+              mimeType: effect.mimeType,
+              displayName: effect.displayName,
+            }));
         }
+        const createdAtMs = Number.isFinite(Date.parse(raw.created_at)) ? Date.parse(raw.created_at) : Date.now();
+        metadataSync.recordCreatedWorkItem(requester, capturedConnection, {
+          workItemKey: key,
+          issueUrl,
+          title: raw.title,
+          origin: 'composer',
+          createdAt: createdAtMs,
+          ...(confirmedAttachments.length > 0 && { attachments: confirmedAttachments }),
+        });
         const issue: IssueRow = withRuns(requester, connectionId)({
           key,
           title: raw.title,
@@ -442,6 +512,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           taskId: null,
           linkedPr: null,
           launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+          createdInFactory: true,
         });
         // Kick off a read-only background sync so the local snapshot picks up the newly created work item immediately.
         void Promise.resolve().then(() => repositories.sync(requester, connectionId, { provisionArtifactBranch: false })).catch(() => {});
@@ -677,7 +748,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         getArtifactBranch,
         ensureArtifactBranch,
         recheckArtifactBranch,
-        acknowledgeArtifactBranchDrift: artifactGitHub.acknowledgeDrift,
+        acknowledgeArtifactBranchDrift,
         initializeArtifactBranch,
         pullRequests: repositories.pullRequests, closeIssue: disabled,
       },
@@ -717,7 +788,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     },
   } satisfies PortalOptions;
   return {
-    portal, identity, transport, initializeArtifactBranch,
+    portal, identity, transport, initializeArtifactBranch, metadataSync,
     syncConnectionReadOnly(requester: Requester, connectionId: string) {
       const result = repositories.sync(requester, connectionId, { provisionArtifactBranch: false });
       documentation.invalidate(connectionId);
@@ -725,9 +796,16 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     },
     start() {
       if (timer || worker.signal.aborted) return;
+      factoryInstance.get();
       repositories.recoverInterrupted();
       launcher?.recoverInterrupted();
       teamRuns?.recoverInterrupted();
+      try {
+        metadataSync.enqueueWorkItemBackfill();
+      } catch {
+        console.error('Work-item metadata backfill failed.');
+      }
+      metadataSync.start();
       if (teamRuns) {
         hydrationTimer = setImmediate(() => {
           hydrationTimer = undefined;
@@ -757,7 +835,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     stop,
     async close() {
       stop();
-      await Promise.all([running, launching, advancing, hydrating, ...pendingArtifactInits]);
+      await Promise.all([running, launching, advancing, hydrating, metadataSync.stop(), ...pendingArtifactInits]);
       cursorKey.fill(0);
       vault.close();
     },

@@ -8,6 +8,7 @@ import { hasCurrentSchema, migrate, schemaVersion } from './persistence/migratio
 import { openDatabase } from './persistence/open.js';
 import { lockDataDirectory } from './persistence/instance-lock.js';
 import { openManagementRuntime, type ManagementOptions } from './management/runtime.js';
+import { createFactoryInstanceStore } from './management/instance.js';
 import { issueOperatorCode } from './management/operator.js';
 import { rebindManagedOwner } from './management/owner-rebind.js';
 import { createSetupStore } from './management/setup.js';
@@ -126,6 +127,7 @@ export async function startServer(options: StartupOptions) {
     }
     migrate(db);
     if (!hasCurrentSchema(db)) throw new Error('The database is missing required schema objects.');
+    createFactoryInstanceStore(db).get();
     if (options.management && options.identity) throw new Error('Configure either management mode or legacy identity, not both.');
     if (options.identity && createSetupStore(db).owner()) throw new Error('A claimed management instance cannot use legacy identity.');
     if (managed) management = openManagementRuntime(db, dataDir, { ...managed, release: build.revision ?? 'development' },

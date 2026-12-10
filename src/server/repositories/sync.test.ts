@@ -915,3 +915,29 @@ it('persists explicit artifact-branch provisioning intent across restart recover
   expect(await api3.runNextOperation()).toBe(true);
   expect(ensure).toHaveBeenCalledExactlyOnceWith(requester, 'conn');
 });
+
+it('annotates synced issues with createdInFactory from work_item_metadata', async () => {
+  const { createMetadataStore } = await import('./metadata-store.js');
+  const metadata = createMetadataStore(db, () => clock);
+  metadata.upsertWorkItem({
+    connectionId: 'conn',
+    workItemKey: '1',
+    userId: 'user',
+    repoId: 'repo',
+    createdInFactory: true,
+    origin: 'composer',
+    issueUrl: 'https://github.com/org/repo/issues/1',
+    title: 'Issue 1',
+  });
+  const api = createRepositoryService({
+    db, cursorKey: Buffer.alloc(32), now: () => clock, automaticSync: defaultRepositoryAutoSyncPolicy,
+    access: { resolve, readGrant, verify, deny, recordVerification },
+    provider: () => ({ issues, pullRequests, issue }),
+    metadata,
+  });
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  const list = api.issues(requester, 'conn', { state: 'open' });
+  expect(list.items?.[0]?.createdInFactory).toBe(true);
+  expect(list.items?.[1]?.createdInFactory).toBeUndefined();
+});
