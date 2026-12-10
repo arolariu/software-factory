@@ -61,6 +61,7 @@ export interface ManagementOptions {
 export function openManagementRuntime(db: SQLite.Database, dataDir: string, options: ManagementOptions, fetcher = fetch,
   trialTarget?: TrialTarget) {
   const origin = managementOrigin(options.publicOrigin);
+  const advertiseDirectAddresses = parseAdvertiseAddresses(options.gatewayAdvertiseAddr);
   const setup = assertManagementData(db);
   const vaultPath = join(dataDir, 'credentials.sqlite');
   const { githubClientId, inspectCopilot } = options;
@@ -114,7 +115,6 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
          ORDER BY CASE WHEN issuer = ? THEN 0 ELSE 1 END
          LIMIT 1`,
       );
-      const advertiseDirectAddresses = parseAdvertiseAddresses(options.gatewayAdvertiseAddr);
       return createByocModule({
         db,
         vault,

@@ -1,15 +1,21 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { isIPv4, isIPv6 } from 'node:net';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import type { GatewayState, GatewayStatusDto, LinkPath, RelayMode } from '../../shared/api/byoc-schemas.js';
 
-export const MAX_STDOUT_LINE_BYTES = 1 << 20;
+export const MAX_LINK_FRAME_BYTES = 1 << 20;
+export const MAX_STDOUT_LINE_BYTES = 6 * MAX_LINK_FRAME_BYTES + 4096;
+export const MAX_STDERR_LINE_BYTES = 1 << 20;
 const MAX_BACKOFF_MS = 30_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 3_000;
 const DEFAULT_BACKOFF_BASE_MS = 1_000;
 const MAX_STDERR_LOG_CHARS = 512;
 const BIND_FATAL_CODES = new Set(['bind_failed', 'bind', 'bind_address']);
+const SOCKET_PORT_PATTERN = /^[1-9][0-9]{0,4}$/;
+const INVALID_ADVERTISE_ADDR_MESSAGE =
+  'FACTORY_GATEWAY_ADVERTISE_ADDR must contain comma-separated IP:port or [IPv6]:port socket addresses.';
 
 export type GatewayPolicy = {
   allowedKeys: string[];
@@ -147,14 +153,47 @@ export function resolveGatewayBinary(options: ResolveGatewayBinaryOptions): stri
   return null;
 }
 
+export function parseSocketAddr(entry: string): string {
+  const trimmed = entry.trim();
+  if (trimmed.length === 0) {
+    throw new Error(INVALID_ADVERTISE_ADDR_MESSAGE);
+  }
+
+  let portText: string;
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    if (closeIdx === -1 || trimmed[closeIdx + 1] !== ':') {
+      throw new Error(INVALID_ADVERTISE_ADDR_MESSAGE);
+    }
+    const host = trimmed.slice(1, closeIdx);
+    if (host.includes('%') || !isIPv6(host)) {
+      throw new Error(INVALID_ADVERTISE_ADDR_MESSAGE);
+    }
+    portText = trimmed.slice(closeIdx + 2);
+  } else {
+    const firstColon = trimmed.indexOf(':');
+    if (firstColon === -1 || firstColon !== trimmed.lastIndexOf(':')) {
+      throw new Error(INVALID_ADVERTISE_ADDR_MESSAGE);
+    }
+    const host = trimmed.slice(0, firstColon);
+    if (!isIPv4(host)) {
+      throw new Error(INVALID_ADVERTISE_ADDR_MESSAGE);
+    }
+    portText = trimmed.slice(firstColon + 1);
+  }
+
+  if (!SOCKET_PORT_PATTERN.test(portText) || Number(portText) > 65_535) {
+    throw new Error(INVALID_ADVERTISE_ADDR_MESSAGE);
+  }
+
+  return trimmed;
+}
+
 export function parseAdvertiseAddresses(raw: string | undefined): string[] {
-  if (!raw) {
+  if (raw === undefined || raw.trim() === '') {
     return [];
   }
-  return raw
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
+  return raw.split(',').map((entry) => parseSocketAddr(entry));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -370,7 +409,7 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
   const container = options.container ?? false;
   const pinnedPort = options.pinnedPort ?? null;
   const advertiseDirectAddresses = options.advertiseDirectAddresses
-    ? [...options.advertiseDirectAddresses]
+    ? options.advertiseDirectAddresses.map((entry) => parseSocketAddr(entry))
     : [];
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
   const backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
@@ -454,6 +493,7 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     activeSession = null;
     session.stopping = true;
     session.secretHex = '';
+    options.onReset?.();
     if (session.exited || session.proc.exitCode != null) {
       return Promise.resolve();
     }
@@ -653,7 +693,7 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
         (line) => handleStdoutLine(session, line),
         () => {
           if (activeSession === session && !session.stopping) {
-            log('warn', 'Gateway stdout line exceeded 1 MiB limit; discarding line');
+            log('warn', 'Gateway stdout line exceeded maximum event size limit; discarding line');
           }
         },
       );
@@ -667,7 +707,7 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
       });
       attachBoundedLineReader(
         proc.stderr,
-        MAX_STDOUT_LINE_BYTES,
+        MAX_STDERR_LINE_BYTES,
         (line) => {
           if (activeSession !== session || session.stopping) {
             return;

@@ -473,6 +473,18 @@ it('validates FACTORY_GATEWAY_PORT and wires BYOC gateway env vars into CLI star
     expect(report).toHaveBeenCalled();
 
     process.exitCode = 0;
+    report.mockClear();
+    expect(await runCli({
+      FACTORY_DATA_DIR: dataDir,
+      PORT: await unusedPort(),
+      FACTORY_GATEWAY_ADVERTISE_ADDR: 'factory.lan:41234',
+    }, [], artifactDir)).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({
+      message: expect.stringMatching(/FACTORY_GATEWAY_ADVERTISE_ADDR/),
+    });
+
+    process.exitCode = 0;
     const server = await runCli({
       FACTORY_DATA_DIR: dataDir,
       PORT: await unusedPort(),

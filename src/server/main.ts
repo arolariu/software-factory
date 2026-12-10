@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildApp, type BuildAppOptions, type BuildMetadata } from './build-app.js';
+import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
 import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
 import { hasCurrentSchema, migrate, schemaVersion } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
@@ -105,6 +106,7 @@ export async function startServer(options: StartupOptions) {
       : undefined;
   const dataDir = resolve(options.dataDir);
   if (!Number.isInteger(port) || port < (options.container ? 1 : 0) || port > 65535) throw new Error(invalidPort);
+  parseAdvertiseAddresses(managed?.gatewayAdvertiseAddr);
   verifyDataDirectory(dataDir, options.container);
   if (cloudTrial && readdirSync(dataDir).length !== 0) throw new Error('The Cloud trial requires an empty data directory.');
 
@@ -208,6 +210,7 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
     const gatewayPort = parseGatewayPort(env['FACTORY_GATEWAY_PORT']);
     const gatewayBin = env['FACTORY_GATEWAY_BIN'];
     const gatewayAdvertiseAddr = env['FACTORY_GATEWAY_ADVERTISE_ADDR'];
+    parseAdvertiseAddresses(gatewayAdvertiseAddr);
     if (!container && configuredDir === undefined) mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const server = await startServer({
       dataDir,

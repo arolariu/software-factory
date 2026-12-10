@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createGatewaySupervisor,
+  MAX_LINK_FRAME_BYTES,
+  MAX_STDERR_LINE_BYTES,
+  MAX_STDOUT_LINE_BYTES,
   parseAdvertiseAddresses,
+  parseSocketAddr,
   resolveGatewayBinary,
   type ChildProcessLike,
   type GatewayLaunchConfig,
@@ -246,13 +250,47 @@ describe('resolveGatewayBinary', () => {
 });
 
 describe('parseAdvertiseAddresses', () => {
-  it('splits comma-separated addresses, trims whitespace, and drops empty items', () => {
+  it('accepts empty/blank input, IPv4:port, bracketed [IPv6]:port, and comma-separated lists', () => {
     expect(parseAdvertiseAddresses(undefined)).toEqual([]);
+    expect(parseAdvertiseAddresses('')).toEqual([]);
     expect(parseAdvertiseAddresses('   ')).toEqual([]);
-    expect(parseAdvertiseAddresses(' 203.0.113.10:41000 , , [2001:db8::1]:41000,')).toEqual([
+    expect(parseAdvertiseAddresses('127.0.0.1:41234')).toEqual(['127.0.0.1:41234']);
+    expect(parseAdvertiseAddresses('10.0.0.5:9000')).toEqual(['10.0.0.5:9000']);
+    expect(parseAdvertiseAddresses('[::1]:41234')).toEqual(['[::1]:41234']);
+    expect(parseAdvertiseAddresses('[2001:db8::1]:4433')).toEqual(['[2001:db8::1]:4433']);
+    expect(parseAdvertiseAddresses(' 203.0.113.10:41000 , [2001:db8::1]:41000 ')).toEqual([
       '203.0.113.10:41000',
       '[2001:db8::1]:41000',
     ]);
+    expect(parseSocketAddr(' 127.0.0.1:65535 ')).toBe('127.0.0.1:65535');
+  });
+
+  it.each([
+    'localhost:41234',
+    'factory.lan:41234',
+    '::1:41234',
+    '[fe80::1%eth0]:41234',
+    '[::1]',
+    '[::1',
+    '[127.0.0.1]:41234',
+    '127.0.0.1',
+    '127.0.0.1:0',
+    '127.0.0.1:65536',
+    '127.0.0.1:08080',
+    '127.0.0.1:41234,',
+    ',127.0.0.1:41234',
+    '127.0.0.1:41234, ,[::1]:41234',
+  ])('rejects invalid advertised address %j with a clear FACTORY_GATEWAY_ADVERTISE_ADDR error', (raw) => {
+    expect(() => parseAdvertiseAddresses(raw)).toThrow(/FACTORY_GATEWAY_ADVERTISE_ADDR.*IP:port.*\[IPv6\]:port/);
+  });
+
+  it('validates advertiseDirectAddresses passed directly to createGatewaySupervisor', () => {
+    expect(() =>
+      makeSupervisor(() => createMockChild(), {
+        envBin: process.execPath,
+        advertiseDirectAddresses: ['factory.lan:41234'],
+      }),
+    ).toThrow(/FACTORY_GATEWAY_ADVERTISE_ADDR/);
   });
 });
 
@@ -716,19 +754,19 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
     child.stdout.write(`${JSON.stringify({ type: 'error', message: 123 })}\n`);
     child.stdout.write(`${JSON.stringify({ type: 'unknown_event' })}\n`);
 
-    // 3. Oversized line > 1 MiB split across multiple chunks (including a chunk with no newline while dropping)
-    const halfPlus = 'a'.repeat((1 << 19) + 128);
+    // 3. Oversized stdout line > MAX_STDOUT_LINE_BYTES split across multiple chunks (including a chunk with no newline while dropping)
+    const halfPlus = 'a'.repeat(Math.ceil(MAX_STDOUT_LINE_BYTES / 2) + 128);
     child.stdout.write(halfPlus);
     child.stdout.write(halfPlus);
     child.stdout.write('still-no-newline-while-dropping');
     child.stdout.write(`trailing-oversized-${SECRET_HEX}\n`);
 
-    // 4. Oversized line delivered in a single chunk with newline
-    child.stdout.write(`${'b'.repeat((1 << 20) + 16)}\n`);
+    // 4. Oversized stdout line delivered in a single chunk with newline
+    child.stdout.write(`${'b'.repeat(MAX_STDOUT_LINE_BYTES + 16)}\n`);
 
-    // 5. Stderr blank line, oversized line, and secret-bearing line
+    // 5. Stderr blank line, oversized line (> 1 MiB), and secret-bearing line
     child.stderr.write(`   \n`);
-    child.stderr.write(`${'e'.repeat((1 << 20) + 16)}\n`);
+    child.stderr.write(`${'e'.repeat(MAX_STDERR_LINE_BYTES + 16)}\n`);
     child.stderr.write(`warn stderr ${SECRET_HEX}\n`);
 
     // 6. Valid line after all bad input (CRLF) plus final line without trailing newline on EOF
@@ -748,8 +786,50 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
 
     const allLogs = JSON.stringify(onLog.mock.calls);
     expect(allLogs).not.toContain(SECRET_HEX);
+    expect(allLogs).toContain('maximum event size limit');
     expect(allLogs).toContain('1 MiB');
     expect(allLogs).toContain('malformed');
+
+    await supervisor.stop();
+  });
+
+  it('forwards a 1 MiB JSON-escaped frame envelope (> 1 MiB stdout bytes) cleanly while dropping lines above MAX_STDOUT_LINE_BYTES', async () => {
+    const child = createMockChild({ exitOnShutdown: true });
+    const onFrame = vi.fn();
+    const onLog = vi.fn();
+    const supervisor = makeSupervisor(() => child, {
+      envBin: process.execPath,
+      onFrame,
+      onLog,
+    });
+
+    supervisor.start();
+
+    // Build a 1 MiB JSON link frame containing quotes so JSON-escaping inside the stdout envelope exceeds 1 MiB
+    const payloadPrefix = '{"jsonrpc":"2.0","method":"chunk","params":"';
+    const payloadSuffix = '"}';
+    const bodyLen = MAX_LINK_FRAME_BYTES - payloadPrefix.length - payloadSuffix.length;
+    const oneMiBLinkFrame = `${payloadPrefix}${'x'.repeat(bodyLen)}${payloadSuffix}`;
+    expect(Buffer.byteLength(oneMiBLinkFrame, 'utf8')).toBe(MAX_LINK_FRAME_BYTES);
+
+    const frameEnvelope = JSON.stringify({
+      type: 'frame',
+      connId: 'conn-1mib',
+      line: oneMiBLinkFrame,
+    });
+    expect(Buffer.byteLength(frameEnvelope, 'utf8')).toBeGreaterThan(MAX_LINK_FRAME_BYTES);
+    expect(Buffer.byteLength(frameEnvelope, 'utf8')).toBeLessThanOrEqual(MAX_STDOUT_LINE_BYTES);
+
+    child.stdout.write(`${frameEnvelope}\n`);
+    expect(onFrame).toHaveBeenCalledTimes(1);
+    expect(onFrame).toHaveBeenCalledWith('conn-1mib', oneMiBLinkFrame);
+    expect(onLog).not.toHaveBeenCalled();
+
+    // A stdout line exceeding MAX_STDOUT_LINE_BYTES is still dropped with a non-secret warning
+    child.stdout.write(`${'z'.repeat(MAX_STDOUT_LINE_BYTES + 1)}${SECRET_HEX}\n`);
+    expect(onFrame).toHaveBeenCalledTimes(1);
+    expect(onLog).toHaveBeenCalledWith('warn', expect.stringContaining('maximum event size limit'));
+    expect(JSON.stringify(onLog.mock.calls)).not.toContain(SECRET_HEX);
 
     await supervisor.stop();
   });
@@ -847,10 +927,13 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
     await supervisor.stop();
   });
 
-  it('restart() cleanly stops old child without triggering crash backoff and reloads config', async () => {
+  it('restart() invokes onReset() when tearing down the old child, skips crash backoff, and reloads config', async () => {
     vi.useFakeTimers();
     const children: MockChild[] = [];
-    const onReset = vi.fn();
+    const events: string[] = [];
+    const onReset = vi.fn(() => {
+      events.push('reset');
+    });
     let currentConfig = defaultLaunchConfig({ port: 41001, relayMode: 'none' });
     let currentPolicy = defaultPolicy({ allowPairing: false });
 
@@ -858,6 +941,7 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
       () => {
         const child = createMockChild({ exitOnShutdown: true });
         children.push(child);
+        events.push(`spawn-${children.length}`);
         return child;
       },
       {
@@ -876,9 +960,15 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
     currentConfig = defaultLaunchConfig({ port: 41002, relayMode: 'n0' });
     currentPolicy = defaultPolicy({ allowPairing: true });
 
-    await supervisor.restart();
+    const restartPromise = supervisor.restart();
+    // onReset runs synchronously during teardown before the replacement child spawns
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(children).toHaveLength(1);
 
-    expect(onReset).not.toHaveBeenCalled();
+    await restartPromise;
+
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(['spawn-1', 'reset', 'spawn-2']);
     expect(children[0]?.readCommands().at(-1)).toEqual({ type: 'shutdown' });
     expect(children).toHaveLength(2);
     expect(children[1]?.readCommands()[0]).toMatchObject({
@@ -893,6 +983,7 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
     expect(children).toHaveLength(2);
 
     await supervisor.stop();
+    expect(onReset).toHaveBeenCalledTimes(2);
   });
 
   it('stop() sends shutdown, closes stdin, cancels backoff, kills hung child after shutdownTimeoutMs, and is idempotent', async () => {
