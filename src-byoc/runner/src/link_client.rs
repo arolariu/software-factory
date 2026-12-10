@@ -50,6 +50,7 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const ENDPOINT_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const REFUSAL_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 const MAX_PENDING_HEARTBEATS: usize = 3;
+const MAX_HEARTBEAT_INTERVAL_SECS: u64 = 86_400;
 const MIN_HEARTBEAT_ACK_TIMEOUT_SECS: u64 = 2;
 const MAX_HEARTBEAT_ACK_TIMEOUT_SECS: u64 = 15;
 const DEFAULT_RUNNER_NAME: &str = "factory-runner";
@@ -951,6 +952,18 @@ async fn run_stream_protocol(
         None
     };
 
+    let Some((first_heartbeat_at, heartbeat_interval, heartbeat_ack_timeout)) =
+        checked_heartbeat_schedule(Instant::now(), welcome.heartbeat_interval_secs)
+    else {
+        return SessionOutcome::Disconnected {
+            was_connected: false,
+            error: format!(
+                "gateway returned unrepresentable heartbeat interval {} seconds",
+                welcome.heartbeat_interval_secs
+            ),
+        };
+    };
+
     {
         let mut guard = status.write().await;
         guard.state = LinkState::Connected;
@@ -960,13 +973,7 @@ async fn run_stream_protocol(
         guard.pairing_state = Some(pairing.state);
     }
 
-    let heartbeat_secs = welcome.heartbeat_interval_secs.max(1);
-    let heartbeat_interval = Duration::from_secs(heartbeat_secs);
-    let heartbeat_ack_timeout = Duration::from_secs(heartbeat_secs.clamp(
-        MIN_HEARTBEAT_ACK_TIMEOUT_SECS,
-        MAX_HEARTBEAT_ACK_TIMEOUT_SECS,
-    ));
-    let mut heartbeat_ticker = interval_at(Instant::now() + heartbeat_interval, heartbeat_interval);
+    let mut heartbeat_ticker = interval_at(first_heartbeat_at, heartbeat_interval);
     heartbeat_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     let mut next_request_id: u64 = 2;
@@ -977,7 +984,7 @@ async fn run_stream_protocol(
             .values()
             .copied()
             .min()
-            .map(|sent| sent + heartbeat_ack_timeout);
+            .and_then(|sent| sent.checked_add(heartbeat_ack_timeout));
 
         tokio::select! {
             _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
@@ -1152,6 +1159,23 @@ async fn run_stream_protocol(
             }
         }
     }
+}
+
+fn checked_heartbeat_schedule(
+    now: Instant,
+    raw_interval_secs: u64,
+) -> Option<(Instant, Duration, Duration)> {
+    let clamped = raw_interval_secs.max(1);
+    if clamped > MAX_HEARTBEAT_INTERVAL_SECS {
+        return None;
+    }
+    let interval = Duration::from_secs(clamped);
+    let first_tick = now.checked_add(interval)?;
+    let ack_timeout = Duration::from_secs(clamped.clamp(
+        MIN_HEARTBEAT_ACK_TIMEOUT_SECS,
+        MAX_HEARTBEAT_ACK_TIMEOUT_SECS,
+    ));
+    Some((first_tick, interval, ack_timeout))
 }
 
 async fn sleep_until_deadline(deadline: Option<Instant>) {

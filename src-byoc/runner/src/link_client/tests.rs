@@ -1477,6 +1477,17 @@ async fn concurrent_pair_attempts_serialize_via_pairing_lock() {
 }
 
 #[test]
+fn checked_heartbeat_schedule_rejects_overflowing_intervals() {
+    let now = Instant::now();
+    assert!(super::checked_heartbeat_schedule(now, u64::MAX).is_none());
+    assert!(super::checked_heartbeat_schedule(now, 86_401).is_none());
+    let (first, interval, ack) = super::checked_heartbeat_schedule(now, 30).unwrap();
+    assert!(first >= now);
+    assert_eq!(interval, Duration::from_secs(30));
+    assert_eq!(ack, Duration::from_secs(15));
+}
+
+#[test]
 fn default_runner_name_is_non_empty_and_sanitized() {
     let name = default_runner_name();
     assert!(!name.trim().is_empty());
