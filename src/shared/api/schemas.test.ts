@@ -476,4 +476,146 @@ it('validates artifact branch status and optional connection artifactBranch snap
   expect(Value.Check(s.connections, { items: [{ ...connection, artifactBranch: null }] })).toBe(true);
   expect(Value.Check(s.connections, { items: [{ ...connection, artifactBranch: status }] })).toBe(true);
   expect(Value.Check(s.connections, { items: [{ ...connection, artifactBranch: { ...status, state: 'invalid' } }] })).toBe(false);
+  expect(Value.Check(s.artifactBranchStatus, { ...status, pendingMetadataCount: 3 })).toBe(true);
+  expect(Value.Check(s.artifactBranchStatus, { ...status, pendingMetadataCount: -1 })).toBe(false);
+});
+
+it('validates cross-device ownership, createdInFactory, takeoverPreview, and takeoverRun DTOs', () => {
+  const ownership = {
+    syncMode: 'mirrored',
+    deviceId: 'device-a',
+    deviceName: 'Alex-Desktop',
+    epoch: 2,
+  };
+  expect(Value.Check(s.runOwnership, ownership)).toBe(true);
+  expect(Value.Check(s.runOwnership, { syncMode: 'owned', deviceId: null, deviceName: null, epoch: 1 })).toBe(true);
+  for (const invalid of [
+    { ...ownership, syncMode: 'shared' },
+    { ...ownership, epoch: 0 },
+    { ...ownership, deviceName: '' },
+    { ...ownership, deviceName: 'x'.repeat(65) },
+    { ...ownership, extra: true },
+  ]) {
+    expect(Value.Check(s.runOwnership, invalid), JSON.stringify(invalid)).toBe(false);
+  }
+
+  const issue = {
+    key: '42', title: 'Created here', url: 'https://github.com/org/repo/issues/42', state: 'open',
+    author: null, createdAt: '2026-12-10T10:00:00.000Z', assignees: [], revision: null,
+    taskId: null, linkedPr: null, launch: { available: true }, createdInFactory: true,
+  };
+  expect(Value.Check(s.issues, { freshness: 'current', items: [issue], nextCursor: null, fetchedAt: issue.createdAt })).toBe(true);
+  expect(Value.Check(s.issues, {
+    freshness: 'current', items: [{ ...issue, createdInFactory: 'yes' }], nextCursor: null, fetchedAt: issue.createdAt,
+  })).toBe(false);
+
+  const row = {
+    runId: 'run-1', workItemKey: '42', title: 'Add sync', issueUrl: 'https://github.com/org/repo/issues/42',
+    state: 'working', workMode: 'github_managed', pieceCounts: {}, liveSessions: 1,
+    usage: { measured: null, unmeasuredSessions: 0 }, updatedAt: '2026-12-10T10:05:00Z',
+    ownership,
+  };
+  expect(Value.Check(s.runs, { items: [row], nextCursor: null })).toBe(true);
+  expect(Value.Check(s.runs, { items: [{ ...row, ownership: { ...ownership, epoch: 0 } }], nextCursor: null })).toBe(false);
+
+  const controlRun = {
+    runId: 'run-1', connectionId: 'conn-1', repoId: 'repo-1', repoName: 'org/repo', workItemKey: '42',
+    title: 'Add sync', issueUrl: 'https://github.com/org/repo/issues/42', state: 'working',
+    workMode: 'github_managed', stage: 'build', attention: null, pendingItems: [], pull: null, pieces: [],
+    liveSessions: 1, plannerModel: 'claude-opus-4.6',
+    usage: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+    hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
+    createdAt: '2026-12-10T10:00:00Z', updatedAt: '2026-12-10T10:05:00Z',
+    ownership,
+  };
+  expect(Value.Check(s.runsOverview, {
+    days: 7, repositories: [], unchecked: [], runs: [controlRun],
+    summary: {
+      runsInFlight: 1, activeSessions: 1, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null,
+      prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
+      credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+      medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+      dailyCredits: [], dailyRunsInFlight: [], models: [],
+      friction: {
+        usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0,
+        planRevisionsRequested: 0, strayChanges: 0, retries: 0,
+      },
+    },
+  })).toBe(true);
+
+  const unavailable = { available: false, reasonCode: 'ACTION_UNAVAILABLE' };
+  const detailWithOwnership = {
+    run: row,
+    ownership,
+    duplicateCollisionRunId: 'run-local-2',
+    pull: null,
+    planner: { model: 'claude-opus-4.6', reasoningEffort: null },
+    implementer: { model: 'gpt-5.3-codex', reasoningEffort: null },
+    reviewer: { model: 'claude-sonnet-4.6', reasoningEffort: null, sameFamily: false },
+    attention: null,
+    plan: null,
+    previousPlan: null,
+    revisionsLeft: 3,
+    pieces: [],
+    sessions: [],
+    actions: {
+      approve: unavailable, requestChanges: unavailable, reject: unavailable,
+      retryPlanning: unavailable, recheck: unavailable, stop: unavailable,
+    },
+    activity: [],
+    observedAt: '2026-12-10T10:05:00Z',
+  };
+  expect(Value.Check(s.runDetail, detailWithOwnership)).toBe(true);
+  expect(Value.Check(s.runDetail, { ...detailWithOwnership, duplicateCollisionRunId: null })).toBe(true);
+  expect(Value.Check(s.runDetail, { ...detailWithOwnership, duplicateCollisionRunId: 'bad/id' })).toBe(false);
+
+  const preview = {
+    runId: 'run-1',
+    state: 'working',
+    workMode: 'github_managed',
+    ownerDeviceName: 'Alex-Desktop',
+    epoch: 2,
+    liveDeviceWarning: true,
+    provenanceVerified: false,
+    provenanceReason: 'COMMIT_UNVERIFIED',
+    models: {
+      planner: 'claude-opus-4.6',
+      implementer: 'gpt-5.3-codex',
+      reviewer: 'claude-sonnet-4.6',
+      merger: 'gpt-5.3-codex',
+    },
+    customInstructions: 'Follow ADR 0021.',
+    pendingFeedback: null,
+    pieceRetryGuidance: [{ pieceId: 'p1', title: 'Shared schemas', guidance: 'Keep strict.' }],
+    conflictGuidance: null,
+  };
+  expect(Value.Check(s.takeoverPreview, preview)).toBe(true);
+  expect(Value.Check(s.takeoverPreview, { ...preview, provenanceVerified: true, provenanceReason: null, ownerDeviceName: null })).toBe(true);
+  for (const invalid of [
+    { ...preview, epoch: 0 },
+    { ...preview, provenanceReason: 'not a code' },
+    { ...preview, pieceRetryGuidance: [{ pieceId: 'p1', title: 'T', guidance: '' }] },
+    { ...preview, extra: true },
+  ]) {
+    expect(Value.Check(s.takeoverPreview, invalid), JSON.stringify(invalid)).toBe(false);
+  }
+
+  const takeover = {
+    requestId: 'req-1',
+    expectedEpoch: 2,
+    copilotAccountId: 'copilot-1',
+    intent: 'resume',
+    clearGuidance: false,
+  };
+  expect(Value.Check(s.takeoverRun, takeover)).toBe(true);
+  expect(Value.Check(s.takeoverRun, { requestId: 'req-1', expectedEpoch: 1, copilotAccountId: 'copilot-1' })).toBe(true);
+  expect(Value.Check(s.takeoverRun, { ...takeover, intent: 'stop', clearGuidance: true })).toBe(true);
+  for (const invalid of [
+    { ...takeover, expectedEpoch: 0 },
+    { ...takeover, intent: 'cancel' },
+    { requestId: 'req-1', expectedEpoch: 1 },
+    { ...takeover, extra: true },
+  ]) {
+    expect(Value.Check(s.takeoverRun, invalid), JSON.stringify(invalid)).toBe(false);
+  }
 });

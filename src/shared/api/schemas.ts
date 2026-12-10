@@ -61,6 +61,7 @@ const issueRow = object({
   author: nullable(person), createdAt: at,
   assignees: Type.Array(person), revision: nullable(id), taskId: nullable(id),
   linkedPr: nullable(object({ key: id, url })), launch: availability, run: Type.Optional(nullable(issueRun)),
+  createdInFactory: Type.Optional(Type.Boolean()),
 });
 const bodyText = object({ format: names('text', 'markdown', 'html'), content: text });
 const editableField = Type.Union([
@@ -151,9 +152,16 @@ const pieceCounts = Type.Partial(
   Type.Object(Object.fromEntries(pieceStates.map((state) => [state, count])) as Record<(typeof pieceStates)[number], typeof count>),
   { additionalProperties: false },
 );
+const runOwnership = object({
+  syncMode: names('owned', 'mirrored'),
+  deviceId: nullable(Type.String({ minLength: 1, maxLength: 128 })),
+  deviceName: nullable(Type.String({ minLength: 1, maxLength: 64 })),
+  epoch: Type.Integer({ minimum: 1 }),
+});
 const runRow = object({
   runId: id, workItemKey: id, title: text, issueUrl: url, state: runState, workMode, pieceCounts, liveSessions: count,
   usage: object({ measured: nullable(credits), unmeasuredSessions: count }), updatedAt: at,
+  ownership: Type.Optional(runOwnership),
 });
 const controlRoomRun = object({
   runId: id, connectionId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
@@ -174,6 +182,7 @@ const controlRoomRun = object({
   planRevisions: count,
   createdAt: at,
   updatedAt: at,
+  ownership: Type.Optional(runOwnership),
 });
 const sessionRole = names('planner', 'implementer', 'reviewer', 'resolver');
 const sessionOwner = Type.Union([
@@ -251,6 +260,7 @@ const artifactBranchStatus = Type.Union([
     lastFactoryCommitSha: nullable(gitSha),
     observedHeadSha: nullable(gitSha),
     lastVerifiedAt: nullable(at),
+    pendingMetadataCount: Type.Optional(count),
   }),
   object({
     connectionId: id,
@@ -262,6 +272,7 @@ const artifactBranchStatus = Type.Union([
     lastFactoryCommitSha: Type.Null(),
     observedHeadSha: Type.Null(),
     lastVerifiedAt: nullable(at),
+    pendingMetadataCount: Type.Optional(count),
   }),
 ]);
 
@@ -557,6 +568,8 @@ export const ApiSchemas = {
   insightsRuns: page(insightsRun),
   runDetail: object({
     run: runRow, conflictStage: Type.Optional(nullable(conflictStage)),
+    ownership: Type.Optional(runOwnership),
+    duplicateCollisionRunId: Type.Optional(nullable(id)),
     conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: 100 })),
     pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
     meta: Type.Optional(object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at })),
@@ -661,6 +674,38 @@ export const ApiSchemas = {
       }),
     })),
   }),
+  runOwnership,
+  takeoverPreview: object({
+    runId: id,
+    state: runState,
+    workMode,
+    ownerDeviceName: nullable(Type.String({ minLength: 1, maxLength: 64 })),
+    epoch: Type.Integer({ minimum: 1 }),
+    liveDeviceWarning: Type.Boolean(),
+    provenanceVerified: Type.Boolean(),
+    provenanceReason: nullable(reasonCode),
+    models: object({
+      planner: modelName,
+      implementer: modelName,
+      reviewer: modelName,
+      merger: modelName,
+    }),
+    customInstructions: nullable(Type.String({ maxLength: 4_000 })),
+    pendingFeedback: nullable(Type.String({ maxLength: 4_000 })),
+    pieceRetryGuidance: Type.Array(object({
+      pieceId: id,
+      title: text,
+      guidance: Type.String({ minLength: 1, maxLength: 4_000 }),
+    }), { maxItems: 20 }),
+    conflictGuidance: nullable(Type.String({ maxLength: 4_000 })),
+  }),
+  takeoverRun: object({
+    requestId: id,
+    expectedEpoch: Type.Integer({ minimum: 1 }),
+    copilotAccountId: id,
+    intent: Type.Optional(names('resume', 'stop')),
+    clearGuidance: Type.Optional(Type.Boolean()),
+  }),
   runDefaults: runDefaultsBody,
 } as const;
 
@@ -672,3 +717,6 @@ export type TaskInput = ApiDto<'taskInput'>;
 export type OperationView = ApiDto<'operation'>;
 export type AuthorizationIntent = ApiDto<'authorizationIntent'>;
 export type ArtifactBranchStatus = ApiDto<'artifactBranchStatus'>;
+export type RunOwnership = ApiDto<'runOwnership'>;
+export type TakeoverPreview = ApiDto<'takeoverPreview'>;
+export type TakeoverRun = ApiDto<'takeoverRun'>;
