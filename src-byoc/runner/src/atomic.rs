@@ -49,6 +49,17 @@ fn write_impl(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
 
     fs::rename(&temp_path, path)?;
     guard.disarm();
+    sync_parent_dir(dir)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(dir: &Path) -> io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
