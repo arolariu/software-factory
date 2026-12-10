@@ -1236,6 +1236,7 @@ fn uninstall_refuses_to_delete_definition_while_service_remains_running_across_o
 
 struct StubServiceManager {
     running: bool,
+    installed_dir: Option<PathBuf>,
     install_called: Arc<AtomicBool>,
 }
 
@@ -1278,11 +1279,16 @@ impl super::ServiceManager for StubServiceManager {
             warnings: Vec::new(),
         })
     }
+
+    fn installed_data_dir(&self) -> Option<PathBuf> {
+        self.installed_dir.clone()
+    }
 }
 
 #[test]
 fn service_install_refuses_when_foreground_daemon_holds_lock_but_allows_live_service_upgrade() {
     let temp = tempdir().expect("tempdir");
+    let other_dir = tempdir().expect("other dir");
     let _lock = crate::daemon::acquire_daemon_lock(temp.path()).expect("acquire foreground lock");
 
     // 1. OS service is NOT running, yet runner.lock is held -> foreground daemon conflict.
@@ -1290,6 +1296,7 @@ fn service_install_refuses_when_foreground_daemon_holds_lock_but_allows_live_ser
     let controller = ServiceController::with_data_dir(
         StubServiceManager {
             running: false,
+            installed_dir: None,
             install_called: install_called.clone(),
         },
         temp.path().to_path_buf(),
@@ -1303,18 +1310,38 @@ fn service_install_refuses_when_foreground_daemon_holds_lock_but_allows_live_ser
         "backend install must not run while a foreground daemon holds runner.lock"
     );
 
-    // 2. When the OS service itself IS running, `install` is a live upgrade and is permitted.
+    // 2. OS service IS running, but for a DIFFERENT data directory -> still a foreground conflict!
+    let cross_dir_called = Arc::new(AtomicBool::new(false));
+    let cross_dir_controller = ServiceController::with_data_dir(
+        StubServiceManager {
+            running: true,
+            installed_dir: Some(other_dir.path().to_path_buf()),
+            install_called: cross_dir_called.clone(),
+        },
+        temp.path().to_path_buf(),
+    );
+    let cross_err = cross_dir_controller
+        .install(false)
+        .expect_err("running service on directory A must not skip lock check for directory B");
+    assert!(matches!(
+        cross_err,
+        ServiceError::ForegroundDaemonRunning { .. }
+    ));
+    assert!(!cross_dir_called.load(Ordering::SeqCst));
+
+    // 3. When the OS service itself IS running for the SAME data dir, live upgrade proceeds.
     let upgrade_called = Arc::new(AtomicBool::new(false));
     let upgrade_controller = ServiceController::with_data_dir(
         StubServiceManager {
             running: true,
+            installed_dir: Some(temp.path().to_path_buf()),
             install_called: upgrade_called.clone(),
         },
         temp.path().to_path_buf(),
     );
     upgrade_controller
         .install(false)
-        .expect("live service upgrade should proceed");
+        .expect("live service upgrade for the same data directory should proceed");
     assert!(upgrade_called.load(Ordering::SeqCst));
 }
 

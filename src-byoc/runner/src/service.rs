@@ -164,6 +164,13 @@ pub trait ServiceManager: Send + Sync {
     fn stop(&self) -> Result<ServiceStatus, ServiceError>;
     fn restart(&self) -> Result<ServiceStatus, ServiceError>;
     fn status(&self) -> Result<ServiceStatus, ServiceError>;
+
+    /// Returns the data directory configured in the currently installed service definition, when
+    /// one can be determined. Used to distinguish a live upgrade of the same data directory from
+    /// an unrelated foreground daemon holding `runner.lock` for a different directory.
+    fn installed_data_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// High-level handle for controlling the per-user OS background service.
@@ -208,12 +215,16 @@ impl ServiceController {
 
     pub fn install(&self, in_place: bool) -> Result<InstallResult, ServiceError> {
         if let Some(data_dir) = &self.data_dir {
-            let service_running = self
+            let service_owns_data_dir = self
                 .manager
                 .status()
                 .map(|status| status.running)
-                .unwrap_or(false);
-            if !service_running
+                .unwrap_or(false)
+                && self
+                    .manager
+                    .installed_data_dir()
+                    .is_some_and(|svc_dir| paths_match(&svc_dir, data_dir));
+            if !service_owns_data_dir
                 && matches!(
                     crate::daemon::acquire_daemon_lock(data_dir),
                     Err(crate::daemon::DaemonError::AlreadyRunning)
@@ -293,6 +304,12 @@ impl ServiceManager for UnsupportedServiceManager {
             warnings: Vec::new(),
         })
     }
+}
+
+fn paths_match(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
 }
 
 /// Copies `source` to `dest` via a same-directory temporary file, `sync_all`, and atomic `rename`.

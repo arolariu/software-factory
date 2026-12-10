@@ -155,6 +155,8 @@ struct ScheduledTaskQuery {
     state: Option<u32>,
     #[serde(default)]
     execute: Option<String>,
+    #[serde(default)]
+    arguments: Option<String>,
 }
 
 const TASK_STATE_DISABLED: u32 = 1;
@@ -179,13 +181,26 @@ pub fn render_query_script(task_name: &str) -> String {
     format!(
         "try {{ \
            $t = Get-ScheduledTask -TaskPath '\\' -TaskName '{task_name}' -ErrorAction Stop; \
-           @{{ exists = $true; state = [int]$t.State; execute = if ($t.Actions.Count -gt 0) {{ $t.Actions[0].Execute }} else {{ $null }} }} | ConvertTo-Json -Compress \
+           @{{ exists = $true; state = [int]$t.State; execute = if ($t.Actions.Count -gt 0) {{ $t.Actions[0].Execute }} else {{ $null }}; arguments = if ($t.Actions.Count -gt 0) {{ $t.Actions[0].Arguments }} else {{ $null }} }} | ConvertTo-Json -Compress \
          }} catch {{ \
            if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound -or $_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') {{ \
              @{{ exists = $false }} | ConvertTo-Json -Compress \
            }} else {{ throw }} \
          }}"
     )
+}
+
+fn parse_data_dir_from_arguments(arguments: &str) -> Option<PathBuf> {
+    let idx = arguments.find("--data-dir")?;
+    let rest = arguments[idx + "--data-dir".len()..].trim_start();
+    if let Some(quoted) = rest.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        let path = &quoted[..end];
+        (!path.is_empty()).then(|| PathBuf::from(path))
+    } else {
+        let token = rest.split_whitespace().next()?;
+        (!token.is_empty()).then(|| PathBuf::from(token))
+    }
 }
 
 fn unquote_execute_path(raw: &str) -> Option<PathBuf> {
@@ -621,6 +636,17 @@ impl ServiceManager for WindowsServiceManager {
             detail,
             warnings: Vec::new(),
         })
+    }
+
+    fn installed_data_dir(&self) -> Option<PathBuf> {
+        let task_name = self.resolve_task_name().ok()?;
+        let info = self.query_task(&task_name).ok()??;
+        if !info.exists {
+            return None;
+        }
+        info.arguments
+            .as_deref()
+            .and_then(parse_data_dir_from_arguments)
     }
 }
 

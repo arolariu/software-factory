@@ -402,6 +402,48 @@ impl ServiceManager for LinuxServiceManager {
             warnings: Vec::new(),
         })
     }
+
+    fn installed_data_dir(&self) -> Option<PathBuf> {
+        let (_, unit_path) = self.resolve_paths().ok()?;
+        read_unit_data_dir(&unit_path)
+    }
+}
+
+fn read_unit_data_dir(unit_path: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(unit_path).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("Environment=") else {
+            continue;
+        };
+        let inner = rest
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(rest);
+        let Some(raw_val) = inner.strip_prefix("FACTORY_RUNNER_HOME=") else {
+            continue;
+        };
+        let mut out = String::with_capacity(raw_val.len());
+        let mut chars = raw_val.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '%' if chars.peek() == Some(&'%') => {
+                    chars.next();
+                    out.push('%');
+                }
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        if !out.is_empty() {
+            return Some(PathBuf::from(out));
+        }
+    }
+    None
 }
 
 fn has_linger_enabled(stdout: &str) -> bool {

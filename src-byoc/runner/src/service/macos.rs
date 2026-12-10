@@ -394,6 +394,22 @@ impl ServiceManager for MacOsServiceManager {
             warnings: Vec::new(),
         })
     }
+
+    fn installed_data_dir(&self) -> Option<PathBuf> {
+        let (_, plist_path, _) = self.resolve_paths().ok()?;
+        read_plist_data_dir(&plist_path)
+    }
+}
+
+fn read_plist_data_dir(plist_path: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(plist_path).ok()?;
+    let key_marker = "<key>FACTORY_RUNNER_HOME</key>";
+    let key_idx = text.find(key_marker)? + key_marker.len();
+    let after_key = &text[key_idx..];
+    let str_start = after_key.find("<string>")? + "<string>".len();
+    let str_end = after_key[str_start..].find("</string>")? + str_start;
+    let decoded = xml_unescape(after_key[str_start..str_end].trim());
+    (!decoded.is_empty()).then(|| PathBuf::from(decoded))
 }
 
 #[cfg(unix)]
