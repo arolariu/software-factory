@@ -279,12 +279,12 @@ impl KeyStore {
                 remove_key_file_if_exists(&self.metadata_file_path())?;
                 return Ok(());
             }
-            Some(KeyBackendKind::File0600) => {
+            Some(KeyBackendKind::File0600) if self.allow_file_fallback => {
                 remove_key_file_if_exists(&self.key_file_path())?;
                 remove_key_file_if_exists(&self.metadata_file_path())?;
                 return Ok(());
             }
-            None => {}
+            Some(KeyBackendKind::File0600) | None => {}
         }
 
         if self.use_os_keyring {
