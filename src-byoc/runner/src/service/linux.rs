@@ -264,6 +264,13 @@ impl ServiceManager for LinuxServiceManager {
 
         let current_exe = self.resolve_current_exe()?;
         let (stable_bin, unit_path) = self.resolve_paths()?;
+        let data_dir_override = self.resolve_data_dir_override()?;
+        if let Some(dir) = &data_dir_override {
+            validate_service_path(dir)?;
+        }
+        let planned_bin = if in_place { &current_exe } else { &stable_bin };
+        validate_service_path(planned_bin)?;
+        validate_service_path(&unit_path)?;
 
         if unit_path.is_file() {
             let stop_out = self.run_systemctl(&["--user", "stop", UNIT_NAME])?;
@@ -285,8 +292,6 @@ impl ServiceManager for LinuxServiceManager {
             stable_bin
         };
 
-        validate_service_path(&target_bin)?;
-        let data_dir_override = self.resolve_data_dir_override()?;
         let unit = render_systemd_unit_with_data_dir(&target_bin, data_dir_override.as_deref());
         atomic::write_atomic(&unit_path, unit.as_bytes()).map_err(|source| {
             ServiceError::WriteDefinition {

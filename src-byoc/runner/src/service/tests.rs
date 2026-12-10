@@ -1346,6 +1346,66 @@ fn service_install_refuses_when_foreground_daemon_holds_lock_but_allows_live_ser
 }
 
 #[test]
+fn install_validates_paths_before_stopping_or_staging_across_oses() {
+    let temp = tempdir().expect("tempdir");
+    let invalid_dir = PathBuf::from("/invalid/path\nwith-newline");
+
+    // 1. macOS: must fail before calling launchctl bootout or staging binary.
+    let mac_runner = FakeCommandRunner::new(|program, args| {
+        panic!("no macOS service commands should run on invalid path: {program} {args:?}")
+    });
+    let mac_mgr = macos::MacOsServiceManager::with_config(
+        mac_runner,
+        temp.path().join("bin/factory-runner"),
+        temp.path().join("LaunchAgents/runner.plist"),
+        temp.path().join("Logs"),
+        temp.path().join("src/factory-runner"),
+        501,
+    )
+    .with_data_dir_override(Some(invalid_dir.clone()));
+    assert!(matches!(
+        ServiceController::new(mac_mgr).install(false),
+        Err(ServiceError::InvalidPath(_))
+    ));
+
+    // 2. Linux: must fail before stopping the existing unit or staging binary.
+    let unit_path = temp.path().join("factory-runner.service");
+    fs::write(&unit_path, "[Unit]\n").unwrap();
+    let lin_runner = FakeCommandRunner::new(|program, args| match (program, args) {
+        ("systemctl", ["--user", "show-environment"]) => ok_out("PATH=/usr/bin\n"),
+        other => panic!("must not stop or modify service on invalid path: {other:?}"),
+    });
+    let lin_mgr = linux::LinuxServiceManager::with_config(
+        lin_runner,
+        temp.path().join("bin/factory-runner"),
+        unit_path,
+        temp.path().join("src/factory-runner"),
+        "alice".to_owned(),
+    )
+    .with_data_dir_override(Some(invalid_dir.clone()));
+    assert!(matches!(
+        ServiceController::new(lin_mgr).install(false),
+        Err(ServiceError::InvalidPath(_))
+    ));
+
+    // 3. Windows: must fail before calling schtasks /End or staging binary.
+    let win_runner = FakeCommandRunner::new(|program, args| {
+        panic!("no Windows service commands should run on invalid path: {program} {args:?}")
+    });
+    let win_mgr = windows::WindowsServiceManager::with_config(
+        win_runner,
+        temp.path().join("bin"),
+        temp.path().join("src/factory-runner.exe"),
+        r"CORP\alice".to_owned(),
+    )
+    .with_data_dir_override(Some(invalid_dir));
+    assert!(matches!(
+        ServiceController::new(win_mgr).install(false),
+        Err(ServiceError::InvalidPath(_))
+    ));
+}
+
+#[test]
 fn linux_upgrade_fails_without_staging_if_existing_unit_cannot_be_stopped() {
     let temp = tempdir().expect("tempdir");
     let src_bin = temp.path().join("downloads").join("factory-runner");

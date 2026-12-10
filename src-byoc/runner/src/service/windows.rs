@@ -438,13 +438,9 @@ impl ServiceManager for WindowsServiceManager {
         let current_exe = self.resolve_current_exe()?;
         let bin_dir = self.resolve_bin_dir()?;
         let task_name = self.resolve_task_name()?;
-
-        // Best-effort stop any running task first and wait for it to finish exiting so upgrading
-        // an existing binary at the stable path does not race a Windows image lock.
-        if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", &task_name])
-            && end_output.success()
-        {
-            self.wait_for_task_stopped(&task_name);
+        let data_dir_override = self.resolve_data_dir_override()?;
+        if let Some(dir) = &data_dir_override {
+            validate_service_path(dir)?;
         }
 
         let sibling_runnerw = current_exe
@@ -452,17 +448,38 @@ impl ServiceManager for WindowsServiceManager {
             .map(|parent| parent.join(SILENT_LAUNCHER_BIN))
             .filter(|path| path.is_file());
 
+        let dest_runner = bin_dir.join(RUNNER_BIN);
+        let dest_runnerw = bin_dir.join(SILENT_LAUNCHER_BIN);
+        let planned_launcher = if in_place {
+            sibling_runnerw
+                .as_ref()
+                .unwrap_or(&current_exe)
+                .to_path_buf()
+        } else if sibling_runnerw.is_some() || dest_runnerw.is_file() {
+            dest_runnerw.clone()
+        } else {
+            dest_runner.clone()
+        };
+        validate_service_path(&planned_launcher)?;
+        let xml_dir = bin_dir.parent().unwrap_or(&bin_dir);
+        validate_service_path(xml_dir)?;
+
+        // Best-effort stop any running task only after all configuration paths are validated.
+        if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", &task_name])
+            && end_output.success()
+        {
+            self.wait_for_task_stopped(&task_name);
+        }
+
         let launcher_path = if in_place {
             sibling_runnerw.unwrap_or(current_exe)
         } else {
-            let dest_runner = bin_dir.join(RUNNER_BIN);
             stage_binary_with_retry(
                 &current_exe,
                 &dest_runner,
                 self.stage_retry_attempts,
                 self.stage_retry_interval,
             )?;
-            let dest_runnerw = bin_dir.join(SILENT_LAUNCHER_BIN);
             if let Some(src_runnerw) = sibling_runnerw {
                 stage_binary_with_retry(
                     &src_runnerw,
@@ -480,11 +497,9 @@ impl ServiceManager for WindowsServiceManager {
 
         validate_service_path(&launcher_path)?;
         let user_id = self.resolve_user_id();
-        let data_dir_override = self.resolve_data_dir_override()?;
         let xml =
             render_task_xml_with_data_dir(&launcher_path, &user_id, data_dir_override.as_deref());
 
-        let xml_dir = bin_dir.parent().unwrap_or(&bin_dir);
         let xml_path = unique_temp_path(xml_dir, OsStr::new("SoftwareFactoryRunner.xml")).map_err(
             |source| ServiceError::WriteDefinition {
                 path: xml_dir.join("SoftwareFactoryRunner.xml"),

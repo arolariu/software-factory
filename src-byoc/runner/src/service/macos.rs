@@ -202,10 +202,19 @@ impl ServiceManager for MacOsServiceManager {
     fn install(&self, in_place: bool) -> Result<InstallResult, ServiceError> {
         let current_exe = self.resolve_current_exe()?;
         let (stable_bin, plist_path, log_dir) = self.resolve_paths()?;
+        let data_dir_override = self.resolve_data_dir_override()?;
+        if let Some(dir) = &data_dir_override {
+            validate_service_path(dir)?;
+        }
+        let planned_bin = if in_place { &current_exe } else { &stable_bin };
+        validate_service_path(planned_bin)?;
+        validate_service_path(&log_dir)?;
+        let plist_str = validate_service_path(&plist_path)?.to_owned();
+
         let domain = self.domain_target();
         let target = self.service_target();
 
-        // Best-effort unload any existing agent before upgrading the binary and plist.
+        // Best-effort unload any existing agent only after all configuration paths are validated.
         let _ = self.run_launchctl(&["bootout", &target]);
 
         let target_bin = if in_place {
@@ -215,15 +224,11 @@ impl ServiceManager for MacOsServiceManager {
             stable_bin
         };
 
-        validate_service_path(&target_bin)?;
-        validate_service_path(&log_dir)?;
-
         fs::create_dir_all(&log_dir).map_err(|source| ServiceError::WriteDefinition {
             path: log_dir.clone(),
             source,
         })?;
 
-        let data_dir_override = self.resolve_data_dir_override()?;
         let plist = render_launch_agent_plist_with_data_dir(
             &target_bin,
             &log_dir,
@@ -236,8 +241,7 @@ impl ServiceManager for MacOsServiceManager {
             }
         })?;
 
-        let plist_str = validate_service_path(&plist_path)?;
-        self.require_launchctl(&["bootstrap", &domain, plist_str])?;
+        self.require_launchctl(&["bootstrap", &domain, &plist_str])?;
         self.require_launchctl(&["kickstart", &target])?;
 
         let status = self.status()?;
