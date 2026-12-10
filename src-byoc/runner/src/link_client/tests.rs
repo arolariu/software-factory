@@ -1211,6 +1211,94 @@ async fn worker_welcome_preserves_pairing_save_error() {
     gw_task.await.unwrap();
 }
 
+#[tokio::test]
+async fn concurrent_pair_attempts_serialize_via_pairing_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let gw1 = bind_loopback_gateway(generate_secret(), None).await;
+    let gw1_addr = gw1.addr().await.unwrap();
+    let gw2 = bind_loopback_gateway(generate_secret(), None).await;
+    let gw2_addr = gw2.addr().await.unwrap();
+
+    let ticket1 = PairingTicket::encode_for_test(&gw1_addr, "secret-one", Some("Factory 1"));
+    let ticket2 = PairingTicket::encode_for_test(&gw2_addr, "secret-two", Some("Factory 2"));
+
+    let (stop_tx, stop_rx1) = watch::channel(false);
+    let stop_rx2 = stop_tx.subscribe();
+
+    let serve = |gw: LinkEndpoint,
+                 runner_id: &'static str,
+                 instance: &'static str,
+                 mut stop: watch::Receiver<bool>| {
+        tokio::spawn(async move {
+            let allow_all = |_: &str| true;
+            let conn = tokio::select! {
+                _ = stop.changed() => {
+                    gw.close().await;
+                    return None;
+                }
+                res = gw.accept(&allow_all) => res.ok()?,
+            };
+            let peer_id = conn.remote_id();
+            let (mut send, recv) = conn.accept_stream().await.ok()?;
+            let mut reader = BufReader::new(recv);
+            let frame = read_frame(&mut reader).await.ok()??;
+            if let JsonRpcMessage::Request { id, .. } = frame {
+                sleep(Duration::from_millis(80)).await;
+                let reply = JsonRpcMessage::response(
+                    id,
+                    &PairClaimResult {
+                        runner_id: runner_id.to_owned(),
+                        instance_name: instance.to_owned(),
+                        state: PairingState::Paired,
+                    },
+                )
+                .unwrap();
+                let _ = write_frame(&mut send, &reply).await;
+            }
+            sleep(Duration::from_millis(50)).await;
+            gw.close().await;
+            Some((runner_id, peer_id))
+        })
+    };
+
+    let t_gw1 = serve(gw1, "runner-1", "Factory 1", stop_rx1);
+    let t_gw2 = serve(gw2, "runner-2", "Factory 2", stop_rx2);
+
+    let shared_adapter = MemoryKeyring::default();
+    let ks1 = KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter.clone()));
+    let ks2 = KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter.clone()));
+    let p1 = dir.path().to_path_buf();
+    let p2 = dir.path().to_path_buf();
+
+    let (r1, r2) = tokio::join!(
+        pair_with_gateway(&p1, &ks1, &ticket1, Some("box-1".to_owned())),
+        pair_with_gateway(&p2, &ks2, &ticket2, Some("box-2".to_owned())),
+    );
+    let _ = stop_tx.send(true);
+    let peer1 = t_gw1.await.unwrap();
+    let peer2 = t_gw2.await.unwrap();
+
+    let winner = match (r1, r2) {
+        (Ok(rec), Err(LinkClientError::AlreadyPaired)) => rec,
+        (Err(LinkClientError::AlreadyPaired), Ok(rec)) => rec,
+        (a, b) => panic!("expected one winner and one AlreadyPaired, got ({a:?}, {b:?})"),
+    };
+    let stored = PairingRecord::load(dir.path()).unwrap().unwrap();
+    assert_eq!(stored, winner);
+    let (stored_key, _) = ks1.load().unwrap().unwrap();
+    let stored_pub = public_id_from_secret(&stored_key);
+    let expected_peer = [peer1, peer2]
+        .into_iter()
+        .flatten()
+        .find(|(rid, _)| *rid == stored.runner_id)
+        .map(|(_, pid)| pid)
+        .expect("winner gateway must have seen the claim");
+    assert_eq!(
+        stored_pub, expected_peer,
+        "stored private key must match the gateway that accepted pairing.json"
+    );
+}
+
 #[test]
 fn default_runner_name_is_non_empty_and_sanitized() {
     let name = default_runner_name();

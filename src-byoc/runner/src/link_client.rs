@@ -28,7 +28,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    capacity,
+    atomic, capacity,
     keystore::{KeyStore, KeyStoreError, RunnerSecretKey},
     pairing::{PAIRING_VERSION, PairingError, PairingRecord, PairingState},
     protocol::{
@@ -42,6 +42,7 @@ use crate::{
     ticket::{PairingTicket, TicketError},
 };
 
+const PAIRING_LOCK_FILE: &str = "pairing.lock";
 const PAIR_TIMEOUT: Duration = Duration::from_secs(15);
 const UNPAIR_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -132,6 +133,8 @@ pub enum LinkClientError {
     UnexpectedResponse(String),
     #[error("runner is paired in pairing.json, but its private key is missing from the key store")]
     MissingRunnerKey,
+    #[error("could not acquire pairing lock: {0}")]
+    Lock(std::io::Error),
 }
 
 /// Returns a sanitized default runner name derived from the host's hostname, falling back to
@@ -156,6 +159,7 @@ pub async fn pair_with_gateway(
     raw_ticket: &str,
     runner_name: Option<String>,
 ) -> Result<PairingRecord, LinkClientError> {
+    let _pairing_lock = acquire_pairing_lock(data_dir).await?;
     if PairingRecord::load(data_dir)?.is_some() {
         return Err(LinkClientError::AlreadyPaired);
     }
@@ -225,6 +229,7 @@ pub async fn unpair_runner(
     data_dir: &Path,
     key_store: &KeyStore,
 ) -> Result<UnpairOutcome, LinkClientError> {
+    let _pairing_lock = acquire_pairing_lock(data_dir).await?;
     let (pairing, had_pairing) = match PairingRecord::load(data_dir) {
         Ok(Some(record)) => (Some(record), true),
         Ok(None) => (None, false),
@@ -861,7 +866,7 @@ async fn run_stream_protocol(
 
     let save_error = if welcome.pairing_state != pairing.state {
         pairing.state = welcome.pairing_state;
-        pairing.save(data_dir).err().map(|err| err.to_string())
+        save_pairing_locked(data_dir, pairing).await.err()
     } else {
         None
     };
@@ -962,7 +967,7 @@ async fn run_stream_protocol(
                                 && new_state != pairing.state
                             {
                                 pairing.state = new_state;
-                                let _ = pairing.save(data_dir);
+                                let _ = save_pairing_locked(data_dir, pairing).await;
                             }
                             let mut guard = status.write().await;
                             guard.last_heartbeat_at = Some(now_rfc3339());
@@ -1048,6 +1053,21 @@ async fn send_heartbeat(
     write_frame(send, &request).await
 }
 
+async fn save_pairing_locked(data_dir: &Path, pairing: &PairingRecord) -> Result<(), String> {
+    let _lock = acquire_pairing_lock(data_dir)
+        .await
+        .map_err(|err| err.to_string())?;
+    // Only update if the same runner pairing is still present on disk (do not resurrect an
+    // unpaired runner if a concurrent unpair removed `pairing.json` while the daemon was live).
+    match PairingRecord::load(data_dir) {
+        Ok(Some(existing)) if existing.runner_id == pairing.runner_id => {
+            pairing.save(data_dir).map_err(|err| err.to_string())
+        }
+        Ok(_) => Ok(()),
+        Err(_) => pairing.save(data_dir).map_err(|err| err.to_string()),
+    }
+}
+
 async fn apply_pairing_updated(
     data_dir: &Path,
     pairing: &mut PairingRecord,
@@ -1059,9 +1079,9 @@ async fn apply_pairing_updated(
     };
     if updated.state != pairing.state {
         pairing.state = updated.state;
-        if let Err(err) = pairing.save(data_dir) {
+        if let Err(err) = save_pairing_locked(data_dir, pairing).await {
             let mut guard = status.write().await;
-            guard.last_error = Some(err.to_string());
+            guard.last_error = Some(err);
         }
     }
     let mut guard = status.write().await;
@@ -1123,7 +1143,16 @@ async fn close_endpoint_bounded(endpoint: LinkEndpoint) {
     let _ = timeout(ENDPOINT_CLOSE_TIMEOUT, endpoint.close()).await;
 }
 
+async fn acquire_pairing_lock(data_dir: &Path) -> Result<std::fs::File, LinkClientError> {
+    let lock_path = data_dir.join(PAIRING_LOCK_FILE);
+    tokio::task::spawn_blocking(move || atomic::acquire_lock(&lock_path))
+        .await
+        .map_err(|_| LinkClientError::Lock(std::io::Error::other("pairing lock task panicked")))?
+        .map_err(LinkClientError::Lock)
+}
+
 fn wipe_local_pairing(data_dir: &Path, key_store: &KeyStore) -> Option<String> {
+    let _lock = atomic::acquire_lock(&data_dir.join(PAIRING_LOCK_FILE)).ok();
     let pairing_err = PairingRecord::remove(data_dir).err();
     let key_err = key_store.delete().err();
     match (pairing_err, key_err) {

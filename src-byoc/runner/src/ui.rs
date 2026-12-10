@@ -789,7 +789,8 @@ async fn handle_api_pair(req: Request<Incoming>, state: Arc<UiState>) -> Respons
                 | LinkClientError::Protocol(_) => StatusCode::BAD_GATEWAY,
                 LinkClientError::KeyStore(_)
                 | LinkClientError::Pairing(_)
-                | LinkClientError::MissingRunnerKey => StatusCode::INTERNAL_SERVER_ERROR,
+                | LinkClientError::MissingRunnerKey
+                | LinkClientError::Lock(_) => StatusCode::INTERNAL_SERVER_ERROR,
             };
             // Defensive scrub in case an upstream gateway ever echoed the raw ticket or secret.
             let mut message = err.to_string();
