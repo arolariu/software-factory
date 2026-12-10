@@ -456,6 +456,22 @@ describe('BYOC store', () => {
     if (c1.kind !== 'claimed') throw new Error('expected claimed');
     const runnerId = c1.runner.id;
 
+    // SQLite failure during createCopilotFlow compensates vault entry
+    h.db.exec(`CREATE TRIGGER fail_flow_insert BEFORE INSERT ON runner_copilot_flows
+      BEGIN SELECT RAISE(ABORT, 'flow insert failed'); END`);
+    expect(() => h.store.createCopilotFlow({
+      id: 'flow-insert-fail',
+      runnerId,
+      userId: 'u1',
+      sessionHash: 'sess-hash-1',
+      expiresAt: h.now() + 60_000,
+      nextPoll: h.now() + 5_000,
+      intervalMs: 5_000,
+      secret: { userCode: 'FAIL-0000', deviceCode: 'dev-secret-fail' },
+    })).toThrow('flow insert failed');
+    expect(h.vaultIds()).toEqual([]);
+    h.db.exec('DROP TRIGGER fail_flow_insert');
+
     // Create a pending Copilot flow
     const flow1 = h.store.createCopilotFlow({
       id: 'flow-1',
@@ -492,19 +508,6 @@ describe('BYOC store', () => {
       }),
       'AUTH_FLOW_ACTIVE',
     );
-    expect(h.vaultIds()).toEqual(vaultBeforeDup);
-
-    // SQLite failure during createCopilotFlow compensates vault entry
-    expect(() => h.store.createCopilotFlow({
-      id: 'flow-bad-fk',
-      runnerId: 'nonexistent-runner',
-      userId: 'u1',
-      sessionHash: 'sess-hash-1',
-      expiresAt: h.now() + 60_000,
-      nextPoll: h.now() + 5_000,
-      intervalMs: 5_000,
-      secret: { userCode: 'FAIL-0000', deviceCode: 'dev-secret-fail' },
-    })).toThrow(/FOREIGN KEY/);
     expect(h.vaultIds()).toEqual(vaultBeforeDup);
 
     // Polling & bumpCopilotFlowPoll
@@ -767,6 +770,73 @@ describe('BYOC store', () => {
       secret: { userCode: 'ORPH-1', deviceCode: 'dev-orphan' },
     });
     h.vault.delete(orphan.credentialRef!);
+    expect(h.store.getActiveCopilotFlowForRunner(runnerId)).toBeUndefined();
+    expect(h.store.listDueCopilotFlows()).toEqual([]);
+  });
+
+  it('createCopilotFlow rejects unpaired, missing, and other-user runners without leaving vault entries', () => {
+    const p1 = h.store.createPairing('u1', 'a'.repeat(64), h.now() + 60_000);
+    const c1 = h.store.claimPairing({
+      secretHash: p1.secretHash,
+      publicKey: 'pk-guard',
+      name: 'Guard Runner',
+      platform: 'linux',
+      arch: 'x64',
+      version: '1.0.0',
+      protocolVersion: 1,
+    });
+    if (c1.kind !== 'claimed') throw new Error('expected claimed');
+    const runnerId = c1.runner.id;
+
+    // Missing runner throws NOT_FOUND and compensates vault
+    expectApiFailure(
+      () => h.store.createCopilotFlow({
+        id: 'flow-missing-runner',
+        runnerId: 'nonexistent-runner',
+        userId: 'u1',
+        sessionHash: 'sess-missing',
+        expiresAt: h.now() + 60_000,
+        nextPoll: h.now(),
+        intervalMs: 5_000,
+        secret: { userCode: 'MISS-0001', deviceCode: 'dev-missing' },
+      }),
+      'NOT_FOUND',
+    );
+    expect(h.vaultIds()).toEqual([]);
+
+    // Runner owned by another user throws NOT_FOUND and compensates vault
+    expectApiFailure(
+      () => h.store.createCopilotFlow({
+        id: 'flow-other-user',
+        runnerId,
+        userId: 'u2',
+        sessionHash: 'sess-other',
+        expiresAt: h.now() + 60_000,
+        nextPoll: h.now(),
+        intervalMs: 5_000,
+        secret: { userCode: 'OTHR-0002', deviceCode: 'dev-other' },
+      }),
+      'NOT_FOUND',
+    );
+    expect(h.vaultIds()).toEqual([]);
+    expect(h.store.getActiveCopilotFlowForRunner(runnerId)).toBeUndefined();
+
+    // Unpaired runner throws ACTION_UNAVAILABLE and compensates vault
+    h.store.unpairRunner(runnerId, 'u1');
+    expectApiFailure(
+      () => h.store.createCopilotFlow({
+        id: 'flow-unpaired-runner',
+        runnerId,
+        userId: 'u1',
+        sessionHash: 'sess-unpaired',
+        expiresAt: h.now() + 60_000,
+        nextPoll: h.now(),
+        intervalMs: 5_000,
+        secret: { userCode: 'UNPR-0003', deviceCode: 'dev-unpaired' },
+      }),
+      'ACTION_UNAVAILABLE',
+    );
+    expect(h.vaultIds()).toEqual([]);
     expect(h.store.getActiveCopilotFlowForRunner(runnerId)).toBeUndefined();
     expect(h.store.listDueCopilotFlows()).toEqual([]);
   });

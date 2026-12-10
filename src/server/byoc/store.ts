@@ -679,6 +679,10 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
       const credentialRef = vault.put(copilotFlowBinding(input.id), input.secret);
       try {
         return db.transaction(() => {
+          const runner = selectRunnerByUserAndId.get(input.userId, input.runnerId);
+          if (!runner) throw new ApiFailure('NOT_FOUND');
+          if (runner.state === 'unpaired') throw new ApiFailure('ACTION_UNAVAILABLE');
+
           const active = db.prepare<[string], { present: number }>(
             "SELECT 1 AS present FROM runner_copilot_flows WHERE runner_id = ? AND state IN ('pending', 'ready') LIMIT 1",
           ).get(input.runnerId);
