@@ -164,8 +164,12 @@ All operations work from the CLI with zero GUI dependencies:
   factory-runner unpair
 
 On Linux servers, \`service install\` configures a per-user systemd unit
-(~/.config/systemd/user/factory-runner.service). To keep the runner alive after
-logout, an administrator may need to enable lingering:
+(~/.config/systemd/user/factory-runner.service) and checks lingering via
+\`loginctl\`. When permitted, it runs \`loginctl enable-linger "\$USER"\` so user
+services survive logout and start at boot; this is an account-wide setting that
+persists after \`factory-runner service uninstall\` (disable it later with
+\`loginctl disable-linger "\$USER"\`). If automatic enabling is denied, an
+administrator can enable lingering manually:
   sudo loginctl enable-linger "\$USER"
 
 In minimal containers or environments without systemd --user, run the worker

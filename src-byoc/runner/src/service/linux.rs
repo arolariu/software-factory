@@ -241,9 +241,12 @@ impl LinuxServiceManager {
             return Vec::new();
         }
 
-        // Linger is disabled (or could not be confirmed); try enabling once.
+        // Linger is disabled (or could not be confirmed); try enabling once and disclose the
+        // persistent account-wide change when it succeeds.
         match self.runner.run("loginctl", &["enable-linger", &user]) {
-            Ok(enable) if enable.success() => Vec::new(),
+            Ok(enable) if enable.success() => vec![format!(
+                "enabled account-wide systemd user lingering for {user} via `loginctl enable-linger {user}` so user services survive logout and start at boot; this setting persists after `factory-runner service uninstall` (disable with `loginctl disable-linger {user}`)."
+            )],
             Ok(enable) => vec![format!(
                 "systemd user lingering is disabled for {user} (automatic enable failed: {}). On headless servers the service runs only while a login session is active; ask an administrator to run `sudo loginctl enable-linger {user}` or supervise `factory-runner run` directly.",
                 command_error_message(&enable)

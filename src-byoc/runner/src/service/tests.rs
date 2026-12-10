@@ -1346,6 +1346,41 @@ fn service_install_refuses_when_foreground_daemon_holds_lock_but_allows_live_ser
 }
 
 #[test]
+fn linux_install_discloses_account_wide_linger_when_enable_linger_succeeds() {
+    let temp = tempdir().expect("tempdir");
+    let src_bin = temp.path().join("downloads").join("factory-runner");
+    fs::create_dir_all(src_bin.parent().unwrap()).unwrap();
+    fs::write(&src_bin, b"elf").unwrap();
+    let stable_bin = temp.path().join(".local/bin/factory-runner");
+    let unit_path = temp
+        .path()
+        .join(".config/systemd/user/factory-runner.service");
+
+    let runner = FakeCommandRunner::new(|program, args| match (program, args) {
+        ("systemctl", ["--user", "show-environment"]) => ok_out("PATH=/usr/bin\n"),
+        ("systemctl", ["--user", "daemon-reload"]) => ok_out(""),
+        ("systemctl", ["--user", "enable", "--now", linux::UNIT_NAME]) => ok_out(""),
+        ("systemctl", ["--user", "is-active", linux::UNIT_NAME]) => ok_out("active\n"),
+        ("loginctl", ["show-user", "alice", "-p", "Linger"]) => ok_out("Linger=no\n"),
+        ("loginctl", ["enable-linger", "alice"]) => ok_out(""),
+        other => panic!("unexpected command: {other:?}"),
+    });
+    let mgr = linux::LinuxServiceManager::with_config(
+        runner,
+        stable_bin,
+        unit_path,
+        src_bin,
+        "alice".to_owned(),
+    );
+    let result = ServiceController::new(mgr)
+        .install(false)
+        .expect("install should succeed");
+    assert_eq!(result.warnings.len(), 1);
+    assert!(result.warnings[0].contains("account-wide"));
+    assert!(result.warnings[0].contains("loginctl disable-linger alice"));
+}
+
+#[test]
 fn configured_data_dir_always_resolves_concrete_absolute_path() {
     let resolved = super::configured_data_dir_override()
         .expect("resolved data dir")
