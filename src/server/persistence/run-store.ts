@@ -288,7 +288,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const activeForIssue = db.prepare<[string, string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND work_item_key=? AND ${nonterminal}
     ORDER BY CASE WHEN sync_mode='owned' AND state<>'stopping' THEN 0 WHEN sync_mode='owned' THEN 1 ELSE 2 END, created_at DESC, id LIMIT 1`);
   const collidingActive = db.prepare<[string, string, string], RunRow>(`SELECT * FROM runs
-    WHERE repo_id=? AND work_item_key=? AND id<>? AND ${nonterminal}
+    WHERE repo_id=? AND work_item_key=? AND id<>? AND state NOT IN ('stopping','completed','rejected','stopped','failed')
     ORDER BY CASE WHEN sync_mode='owned' THEN 0 ELSE 1 END, created_at ASC, id ASC LIMIT 1`);
   const listed = db.prepare<ListQuery, RunRow>(`SELECT * FROM runs WHERE requester_id=@requesterId
       AND (@connectionId IS NULL OR connection_id=@connectionId) AND (@active=0 OR ${nonterminal})
@@ -430,11 +430,14 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     assigned_at=?,attempts=?,retry_guidance=?,updated_at=? WHERE run_id=? AND piece_id=?`);
   const sessionRows = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,rowid');
   const hydrationBounds = db.prepare<[], { minimum: number | null; maximum: number | null }>(
-    'SELECT min(rowid) AS minimum,max(rowid) AS maximum FROM run_sessions WHERE session_id IS NOT NULL AND session_id<>\'\'');
+    `SELECT min(s.rowid) AS minimum,max(s.rowid) AS maximum FROM run_sessions s
+      JOIN runs r ON r.id=s.run_id
+      WHERE r.sync_mode='owned' AND s.session_id IS NOT NULL AND s.session_id<>''`);
   const missingCost = `NOT EXISTS (SELECT 1 FROM run_cost_checkpoints c WHERE c.run_id=s.run_id
     AND c.run_session_id=s.id AND c.source_id=s.session_id AND (c.ai_credits IS NOT NULL OR c.premium_requests IS NOT NULL))`;
   const hydrationQuery = (condition: string) => db.prepare<[number, number, number], SessionRow>(`SELECT s.* FROM run_sessions s
-    WHERE s.rowid>=? AND s.rowid<? AND s.session_id IS NOT NULL AND s.session_id<>'' AND (${condition})
+    JOIN runs r ON r.id=s.run_id
+    WHERE r.sync_mode='owned' AND s.rowid>=? AND s.rowid<? AND s.session_id IS NOT NULL AND s.session_id<>'' AND (${condition})
       AND NOT EXISTS (SELECT 1 FROM run_sessions later WHERE later.run_id=s.run_id AND later.session_id=s.session_id
         AND (later.created_at>s.created_at OR (later.created_at=s.created_at AND later.rowid>s.rowid)))
     ORDER BY s.rowid LIMIT ?`);
@@ -823,7 +826,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     let nextState: RunState = current.state;
     let nextResumeState: RunState | null = current.resumeState;
     let nextAttentionCode: string | null = current.attentionCode;
-    const nextAttentionNote: string | null = current.attentionNote;
+    let nextAttentionNote: string | null = current.attentionNote;
 
     if (patch.intent === 'stop') {
       nextState = 'stopping';
@@ -832,6 +835,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       deactivateFactoryManagedSessions.run(at, runId);
       nextState = 'needs_attention';
       nextAttentionCode = 'LOCAL_SESSION_TRANSFERRED';
+      nextAttentionNote = null;
       nextResumeState = resumableStates.includes(current.state) ? current.state : current.resumeState;
     }
 

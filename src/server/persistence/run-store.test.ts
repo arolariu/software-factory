@@ -1280,6 +1280,8 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
   expect(stoppedRemote).toMatchObject({
     id: 'takeover-collide', syncMode: 'owned', state: 'stopping', resumeState: null, ownershipEpoch: 2, nextPollAt: 6_000,
   });
+  // A stopping run does not block active-run collision checks (matches one_active_run_per_issue)
+  expect(store.collidingActiveRun('repo', '60', 'takeover-1')).toBeUndefined();
 
   // 3. factoryManagedTransfer deactivates active factory_managed sessions and blocks with LOCAL_SESSION_TRANSFERRED
   expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-fm', {
@@ -1303,13 +1305,14 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
   });
   expect(store.sessions('takeover-fm').every((s) => !s.active)).toBe(true);
 
-  // 4. factoryManagedTransfer preserves prior resumeState when run was already blocked (needs_auth)
+  // 4. factoryManagedTransfer preserves prior resumeState when run was already blocked (needs_auth) and clears stale attentionNote
   const blockedBundle = makeHydratedBundle('takeover-fm-blocked', {
     workItemKey: '62', workMode: 'factory_managed', ownershipEpoch: 1, snapshotVersion: 2, includeChildren: false,
   });
   blockedBundle.run.state = 'needs_auth';
   blockedBundle.run.resumeState = 'filing';
   blockedBundle.run.attentionCode = 'REAUTH_REQUIRED';
+  blockedBundle.run.attentionNote = 'Previous auth expired on laptop';
   expect(store.hydrateMirroredRun(blockedBundle)).toBe('inserted');
   const transferredBlocked = store.claimTakeover('takeover-fm-blocked', {
     ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 3,
@@ -1317,7 +1320,11 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
     intent: 'resume', factoryManagedTransfer: true,
   });
   expect(transferredBlocked).toMatchObject({
-    id: 'takeover-fm-blocked', state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', resumeState: 'filing',
+    id: 'takeover-fm-blocked',
+    state: 'needs_attention',
+    attentionCode: 'LOCAL_SESSION_TRANSFERRED',
+    attentionNote: null,
+    resumeState: 'filing',
   });
 
   // 5. Missing run throws NOT_FOUND; non-UNIQUE DB constraint errors are rethrown
@@ -1329,4 +1336,31 @@ it('claimTakeover flips ownership, converts in_flight effects, and handles stop,
     ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 0, snapshotVersion: 3,
     copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('3'), intent: 'resume',
   })).toThrow('CHECK');
+});
+
+it('costHydrationCandidates skips sessions belonging to mirrored runs', () => {
+  const { store } = fixture();
+
+  // Only mirrored sessions exist: hydrationBounds yields null and returns []
+  expect(store.hydrateMirroredRun(makeHydratedBundle('mirrored-cost-1', {
+    workItemKey: '70', ownershipEpoch: 1, snapshotVersion: 1,
+  }))).toBe('inserted');
+  expect(store.sessions('mirrored-cost-1')).toHaveLength(2);
+  expect(store.costHydrationCandidates(10)).toEqual([]);
+
+  // Add owned sessions before and after another mirrored session so mirrored rowids fall inside owned bounds
+  const ownedRun1 = store.createRun(newRun(71));
+  store.createPieces(ownedRun1, plan);
+  const ownedSession1 = store.addSession(implementer(ownedRun1, 'p1', 'owned-cid-1'));
+
+  expect(store.hydrateMirroredRun(makeHydratedBundle('mirrored-cost-2', {
+    workItemKey: '72', ownershipEpoch: 1, snapshotVersion: 1,
+  }))).toBe('inserted');
+
+  const ownedRun2 = store.createRun(newRun(73));
+  store.createPieces(ownedRun2, plan);
+  const ownedSession2 = store.addSession(implementer(ownedRun2, 'p1', 'owned-cid-2'));
+
+  const candidates = store.costHydrationCandidates(10, () => 0);
+  expect(candidates.map((s) => s.id)).toEqual([ownedSession1.id, ownedSession2.id]);
 });
