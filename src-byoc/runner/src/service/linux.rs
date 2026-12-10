@@ -20,7 +20,20 @@ pub const UNIT_NAME: &str = "factory-runner.service";
 
 /// Renders the per-user systemd unit file for `factory-runner`.
 pub fn render_systemd_unit(binary_path: &Path) -> String {
+    render_systemd_unit_with_data_dir(binary_path, None)
+}
+
+/// Renders the per-user systemd unit file, optionally pinning `FACTORY_RUNNER_HOME` when an
+/// explicit custom data directory is configured.
+pub fn render_systemd_unit_with_data_dir(binary_path: &Path, data_dir: Option<&Path>) -> String {
     let exec_bin = escape_systemd_exec_arg(&binary_path.to_string_lossy());
+    let env_line = match data_dir {
+        Some(dir) => {
+            let escaped = escape_systemd_env_value(&dir.to_string_lossy());
+            format!("Environment=\"FACTORY_RUNNER_HOME={escaped}\"\n")
+        }
+        None => String::new(),
+    };
     format!(
         "[Unit]\n\
          Description=Software Factory BYOC Runner\n\
@@ -29,6 +42,7 @@ pub fn render_systemd_unit(binary_path: &Path) -> String {
          \n\
          [Service]\n\
          Type=simple\n\
+         {env_line}\
          ExecStart={exec_bin} run\n\
          Restart=on-failure\n\
          RestartSec=5\n\
@@ -36,6 +50,20 @@ pub fn render_systemd_unit(binary_path: &Path) -> String {
          [Install]\n\
          WantedBy=default.target\n"
     )
+}
+
+fn escape_systemd_env_value(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '%' => escaped.push_str("%%"),
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\r' | '\n' | '\0' => {}
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 fn escape_systemd_exec_arg(raw: &str) -> String {
@@ -71,6 +99,7 @@ pub struct LinuxServiceManager {
     unit_path: Option<PathBuf>,
     current_exe: Option<PathBuf>,
     username: Option<String>,
+    data_dir_override: Option<Option<PathBuf>>,
 }
 
 impl LinuxServiceManager {
@@ -81,6 +110,7 @@ impl LinuxServiceManager {
             unit_path: None,
             current_exe: None,
             username: None,
+            data_dir_override: None,
         }
     }
 
@@ -97,6 +127,19 @@ impl LinuxServiceManager {
             unit_path: Some(unit_path),
             current_exe: Some(current_exe),
             username: Some(username),
+            data_dir_override: Some(None),
+        }
+    }
+
+    pub fn with_data_dir_override(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.data_dir_override = Some(data_dir);
+        self
+    }
+
+    fn resolve_data_dir_override(&self) -> Result<Option<PathBuf>, ServiceError> {
+        match &self.data_dir_override {
+            Some(explicit) => Ok(explicit.clone()),
+            None => super::configured_data_dir_override(),
         }
     }
 
@@ -231,7 +274,8 @@ impl ServiceManager for LinuxServiceManager {
         };
 
         validate_service_path(&target_bin)?;
-        let unit = render_systemd_unit(&target_bin);
+        let data_dir_override = self.resolve_data_dir_override()?;
+        let unit = render_systemd_unit_with_data_dir(&target_bin, data_dir_override.as_deref());
         atomic::write_atomic(&unit_path, unit.as_bytes()).map_err(|source| {
             ServiceError::WriteDefinition {
                 path: unit_path.clone(),

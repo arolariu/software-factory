@@ -46,11 +46,16 @@ pub fn data_dir() -> Result<PathBuf, PathError> {
     let default_dir =
         ProjectDirs::from("", "", "factory-runner").map(|dirs| dirs.data_local_dir().to_path_buf());
     let dir = resolve_data_dir(override_dir, default_dir)?;
-    create_private_dir(&dir).map_err(|source| PathError::Create {
-        path: dir.clone(),
-        source,
-    })?;
+    ensure_data_dir(&dir)?;
     Ok(dir)
+}
+
+/// Creates `dir` (and any missing parents) with private permissions (`0700` on Unix).
+pub fn ensure_data_dir(dir: &Path) -> Result<(), PathError> {
+    create_private_dir(dir).map_err(|source| PathError::Create {
+        path: dir.to_path_buf(),
+        source,
+    })
 }
 
 fn create_private_dir(dir: &Path) -> io::Result<()> {

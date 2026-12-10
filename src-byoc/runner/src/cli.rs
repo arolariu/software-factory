@@ -84,7 +84,11 @@ pub enum Command {
         json: bool,
     },
     /// Runs the foreground runner daemon (`factory-link` worker + loopback control server).
-    Run,
+    Run {
+        /// Optional explicit absolute data directory (overrides `FACTORY_RUNNER_HOME` and default).
+        #[arg(long)]
+        data_dir: Option<std::path::PathBuf>,
+    },
     /// Installs, removes, controls, or inspects the per-user OS background service.
     Service {
         #[command(subcommand)]

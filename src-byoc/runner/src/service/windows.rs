@@ -33,7 +33,21 @@ const DEFAULT_STAGE_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 /// Triggers on user logon and session unlock, runs hidden with no execution time limit, permits
 /// running on battery, restarts on failure, and invokes `launcher_path` with `run`.
 pub fn render_task_xml(launcher_path: &Path, user_id: &str) -> String {
+    render_task_xml_with_data_dir(launcher_path, user_id, None)
+}
+
+/// Renders a Windows Task Scheduler 1.2 XML definition, optionally passing `--data-dir <path>`
+/// to `run` so a custom `FACTORY_RUNNER_HOME` persists across Scheduled Task launches.
+pub fn render_task_xml_with_data_dir(
+    launcher_path: &Path,
+    user_id: &str,
+    data_dir: Option<&Path>,
+) -> String {
     let escaped_command = format_command(launcher_path);
+    let escaped_arguments = match data_dir {
+        Some(dir) => format!("run --data-dir {}", format_command(dir)),
+        None => "run".to_owned(),
+    };
     let trimmed_user = user_id.trim();
     let user_element = if trimmed_user.is_empty() {
         String::new()
@@ -84,7 +98,7 @@ pub fn render_task_xml(launcher_path: &Path, user_id: &str) -> String {
   <Actions Context="Author">
     <Exec>
       <Command>{escaped_command}</Command>
-      <Arguments>run</Arguments>
+      <Arguments>{escaped_arguments}</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -108,6 +122,7 @@ pub struct WindowsServiceManager {
     bin_dir: Option<PathBuf>,
     current_exe: Option<PathBuf>,
     user_id: Option<String>,
+    data_dir_override: Option<Option<PathBuf>>,
     stop_poll_attempts: usize,
     stop_poll_interval: Duration,
     stage_retry_attempts: usize,
@@ -121,6 +136,7 @@ impl WindowsServiceManager {
             bin_dir: None,
             current_exe: None,
             user_id: None,
+            data_dir_override: None,
             stop_poll_attempts: DEFAULT_STOP_POLL_ATTEMPTS,
             stop_poll_interval: DEFAULT_STOP_POLL_INTERVAL,
             stage_retry_attempts: DEFAULT_STAGE_RETRY_ATTEMPTS,
@@ -139,10 +155,23 @@ impl WindowsServiceManager {
             bin_dir: Some(bin_dir),
             current_exe: Some(current_exe),
             user_id: Some(user_id),
+            data_dir_override: Some(None),
             stop_poll_attempts: DEFAULT_STOP_POLL_ATTEMPTS,
             stop_poll_interval: DEFAULT_STOP_POLL_INTERVAL,
             stage_retry_attempts: DEFAULT_STAGE_RETRY_ATTEMPTS,
             stage_retry_interval: DEFAULT_STAGE_RETRY_INTERVAL,
+        }
+    }
+
+    pub fn with_data_dir_override(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.data_dir_override = Some(data_dir);
+        self
+    }
+
+    fn resolve_data_dir_override(&self) -> Result<Option<PathBuf>, ServiceError> {
+        match &self.data_dir_override {
+            Some(explicit) => Ok(explicit.clone()),
+            None => super::configured_data_dir_override(),
         }
     }
 
@@ -289,7 +318,9 @@ impl ServiceManager for WindowsServiceManager {
 
         validate_service_path(&launcher_path)?;
         let user_id = self.resolve_user_id();
-        let xml = render_task_xml(&launcher_path, &user_id);
+        let data_dir_override = self.resolve_data_dir_override()?;
+        let xml =
+            render_task_xml_with_data_dir(&launcher_path, &user_id, data_dir_override.as_deref());
 
         let xml_dir = bin_dir.parent().unwrap_or(&bin_dir);
         let xml_path = unique_temp_path(xml_dir, OsStr::new("SoftwareFactoryRunner.xml")).map_err(

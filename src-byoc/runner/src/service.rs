@@ -146,6 +146,16 @@ pub enum ServiceError {
     ForegroundDaemonRunning { data_dir: PathBuf },
 }
 
+pub(crate) fn configured_data_dir_override() -> Result<Option<PathBuf>, ServiceError> {
+    let Some(raw) = std::env::var_os("FACTORY_RUNNER_HOME").filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let resolved = crate::paths::resolve_data_dir(Some(PathBuf::from(raw)), None)
+        .map_err(|err| ServiceError::InvalidPath(err.to_string()))?;
+    validate_service_path(&resolved)?;
+    Ok(Some(resolved))
+}
+
 /// Platform-specific per-user background service lifecycle operations.
 pub trait ServiceManager: Send + Sync {
     fn install(&self, in_place: bool) -> Result<InstallResult, ServiceError>;

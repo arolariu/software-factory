@@ -1299,3 +1299,32 @@ fn service_install_refuses_when_foreground_daemon_holds_lock_but_allows_live_ser
         .expect("live service upgrade should proceed");
     assert!(upgrade_called.load(Ordering::SeqCst));
 }
+
+#[test]
+fn service_definitions_retain_custom_data_dir_across_all_three_platforms() {
+    let linux_unit = linux::render_systemd_unit_with_data_dir(
+        Path::new("/home/alice/.local/bin/factory-runner"),
+        Some(Path::new("/srv/my runner/data")),
+    );
+    assert!(linux_unit.contains("Environment=\"FACTORY_RUNNER_HOME=/srv/my runner/data\""));
+
+    let macos_plist = macos::render_launch_agent_plist_with_data_dir(
+        Path::new("/Users/alice/bin/factory-runner"),
+        Path::new("/Users/alice/Library/Logs/factory-runner"),
+        Some(Path::new("/Users/alice/custom & home")),
+    );
+    assert!(macos_plist.contains("<key>EnvironmentVariables</key>"));
+    assert!(macos_plist.contains("<key>FACTORY_RUNNER_HOME</key>"));
+    assert!(macos_plist.contains("<string>/Users/alice/custom &amp; home</string>"));
+
+    let win_xml = windows::render_task_xml_with_data_dir(
+        Path::new(r"C:\Users\alice\bin\factory-runnerw.exe"),
+        r"CORP\alice",
+        Some(Path::new(r"D:\Custom Runner\home")),
+    );
+    assert!(
+        win_xml
+            .contains(r#"<Arguments>run --data-dir &quot;D:\Custom Runner\home&quot;</Arguments>"#),
+        "unexpected Windows task XML arguments: {win_xml}"
+    );
+}

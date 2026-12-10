@@ -141,7 +141,16 @@ fn parses_all_subcommands_and_flags() {
     assert_eq!(parsed.command, Some(Command::Status { json: true }));
 
     let parsed = Cli::try_parse_from(["factory-runner", "run"]).expect("run");
-    assert_eq!(parsed.command, Some(Command::Run));
+    assert_eq!(parsed.command, Some(Command::Run { data_dir: None }));
+
+    let parsed = Cli::try_parse_from(["factory-runner", "run", "--data-dir", "/srv/runner-home"])
+        .expect("run --data-dir");
+    assert_eq!(
+        parsed.command,
+        Some(Command::Run {
+            data_dir: Some(std::path::PathBuf::from("/srv/runner-home")),
+        })
+    );
 
     let parsed = Cli::try_parse_from(["factory-runner", "service", "install", "--in-place"])
         .expect("service install --in-place");

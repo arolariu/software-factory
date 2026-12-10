@@ -21,9 +21,28 @@ pub const LABEL: &str = "dev.arolariu.softwarefactory.runner";
 
 /// Renders the per-user macOS LaunchAgent property list.
 pub fn render_launch_agent_plist(binary_path: &Path, log_dir: &Path) -> String {
+    render_launch_agent_plist_with_data_dir(binary_path, log_dir, None)
+}
+
+/// Renders the per-user macOS LaunchAgent property list, optionally pinning `FACTORY_RUNNER_HOME`
+/// in `EnvironmentVariables` when an explicit custom data directory is configured.
+pub fn render_launch_agent_plist_with_data_dir(
+    binary_path: &Path,
+    log_dir: &Path,
+    data_dir: Option<&Path>,
+) -> String {
     let escaped_binary = xml_escape(&binary_path.to_string_lossy());
     let escaped_stdout = xml_escape(&join_posix(log_dir, "stdout.log"));
     let escaped_stderr = xml_escape(&join_posix(log_dir, "stderr.log"));
+    let env_section = match data_dir {
+        Some(dir) => {
+            let escaped_dir = xml_escape(&dir.to_string_lossy());
+            format!(
+                "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>FACTORY_RUNNER_HOME</key>\n    <string>{escaped_dir}</string>\n  </dict>\n"
+            )
+        }
+        None => String::new(),
+    };
 
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -37,7 +56,7 @@ pub fn render_launch_agent_plist(binary_path: &Path, log_dir: &Path) -> String {
     <string>{escaped_binary}</string>
     <string>run</string>
   </array>
-  <key>RunAtLoad</key>
+{env_section}  <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <dict>
@@ -64,6 +83,7 @@ pub struct MacOsServiceManager {
     log_dir: Option<PathBuf>,
     current_exe: Option<PathBuf>,
     uid: Option<u32>,
+    data_dir_override: Option<Option<PathBuf>>,
 }
 
 impl MacOsServiceManager {
@@ -75,6 +95,7 @@ impl MacOsServiceManager {
             log_dir: None,
             current_exe: None,
             uid: None,
+            data_dir_override: None,
         }
     }
 
@@ -93,6 +114,19 @@ impl MacOsServiceManager {
             log_dir: Some(log_dir),
             current_exe: Some(current_exe),
             uid: Some(uid),
+            data_dir_override: Some(None),
+        }
+    }
+
+    pub fn with_data_dir_override(mut self, data_dir: Option<PathBuf>) -> Self {
+        self.data_dir_override = Some(data_dir);
+        self
+    }
+
+    fn resolve_data_dir_override(&self) -> Result<Option<PathBuf>, ServiceError> {
+        match &self.data_dir_override {
+            Some(explicit) => Ok(explicit.clone()),
+            None => super::configured_data_dir_override(),
         }
     }
 
@@ -189,7 +223,12 @@ impl ServiceManager for MacOsServiceManager {
             source,
         })?;
 
-        let plist = render_launch_agent_plist(&target_bin, &log_dir);
+        let data_dir_override = self.resolve_data_dir_override()?;
+        let plist = render_launch_agent_plist_with_data_dir(
+            &target_bin,
+            &log_dir,
+            data_dir_override.as_deref(),
+        );
         atomic::write_atomic(&plist_path, plist.as_bytes()).map_err(|source| {
             ServiceError::WriteDefinition {
                 path: plist_path.clone(),

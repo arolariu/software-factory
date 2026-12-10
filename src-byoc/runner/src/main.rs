@@ -65,7 +65,7 @@ async fn dispatch(command: Command) -> ExitCode {
         } => run_pair(ticket, ticket_stdin, name, json).await,
         Command::Unpair { json } => run_unpair(json).await,
         Command::Status { json } => run_status(json).await,
-        Command::Run => run_daemon_cmd().await,
+        Command::Run { data_dir } => run_daemon_cmd(data_dir).await,
         Command::Service { action } => run_service(action).await,
         Command::Ui { port, no_open } => run_ui(port, no_open).await,
     }
@@ -360,13 +360,24 @@ async fn run_status(json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn run_daemon_cmd() -> ExitCode {
-    let data_dir = match paths::data_dir() {
-        Ok(dir) => dir,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::FAILURE;
-        }
+async fn run_daemon_cmd(data_dir_arg: Option<std::path::PathBuf>) -> ExitCode {
+    let data_dir = match data_dir_arg {
+        Some(dir) => match paths::resolve_data_dir(Some(dir), None)
+            .and_then(|resolved| paths::ensure_data_dir(&resolved).map(|()| resolved))
+        {
+            Ok(dir) => dir,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => match paths::data_dir() {
+            Ok(dir) => dir,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+        },
     };
     let key_store = KeyStore::system(&data_dir);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
