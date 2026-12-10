@@ -1346,6 +1346,42 @@ fn service_install_refuses_when_foreground_daemon_holds_lock_but_allows_live_ser
 }
 
 #[test]
+fn linux_upgrade_fails_without_staging_if_existing_unit_cannot_be_stopped() {
+    let temp = tempdir().expect("tempdir");
+    let src_bin = temp.path().join("downloads").join("factory-runner");
+    fs::create_dir_all(src_bin.parent().unwrap()).unwrap();
+    fs::write(&src_bin, b"elf-v2").unwrap();
+    let stable_bin = temp.path().join(".local/bin/factory-runner");
+    fs::create_dir_all(stable_bin.parent().unwrap()).unwrap();
+    fs::write(&stable_bin, b"elf-v1").unwrap();
+    let unit_path = temp
+        .path()
+        .join(".config/systemd/user/factory-runner.service");
+    fs::create_dir_all(unit_path.parent().unwrap()).unwrap();
+    fs::write(&unit_path, "[Unit]\n").unwrap();
+
+    let runner = FakeCommandRunner::new(|program, args| match (program, args) {
+        ("systemctl", ["--user", "show-environment"]) => ok_out("PATH=/usr/bin\n"),
+        ("systemctl", ["--user", "stop", linux::UNIT_NAME]) => err_out(1, "Permission denied"),
+        ("systemctl", ["--user", "is-active", linux::UNIT_NAME]) => ok_out("active\n"),
+        other => panic!("unexpected command after failed stop: {other:?}"),
+    });
+    let mgr = linux::LinuxServiceManager::with_config(
+        runner,
+        stable_bin.clone(),
+        unit_path,
+        src_bin,
+        "alice".to_owned(),
+    );
+    assert!(ServiceController::new(mgr).install(false).is_err());
+    assert_eq!(
+        fs::read(&stable_bin).unwrap(),
+        b"elf-v1",
+        "binary must not be replaced when stopping the active unit fails"
+    );
+}
+
+#[test]
 fn linux_install_discloses_account_wide_linger_when_enable_linger_succeeds() {
     let temp = tempdir().expect("tempdir");
     let src_bin = temp.path().join("downloads").join("factory-runner");

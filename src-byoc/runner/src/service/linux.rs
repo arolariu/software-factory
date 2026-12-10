@@ -266,7 +266,16 @@ impl ServiceManager for LinuxServiceManager {
         let (stable_bin, unit_path) = self.resolve_paths()?;
 
         if unit_path.is_file() {
-            let _ = self.run_systemctl(&["--user", "stop", UNIT_NAME]);
+            let stop_out = self.run_systemctl(&["--user", "stop", UNIT_NAME])?;
+            if !stop_out.success() {
+                let current = self.status()?;
+                if current.running {
+                    return Err(ServiceError::CommandFailed {
+                        program: "systemctl".to_owned(),
+                        message: command_error_message(&stop_out),
+                    });
+                }
+            }
         }
 
         let target_bin = if in_place {
