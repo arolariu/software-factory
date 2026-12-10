@@ -699,7 +699,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       operations: {
         // A run command's operation is the runs module's; every other operation is a repository's.
         read: (requester, id) => teamRuns?.operation(requester, id) ?? repositories.read(requester, id),
-        sync(requester, id, options) {
+        sync(requester, id, options?: { provisionArtifactBranch?: boolean }) {
           const result = repositories.sync(requester, id, options);
           documentation.invalidate(id);
           return result;

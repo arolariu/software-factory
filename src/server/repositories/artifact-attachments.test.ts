@@ -752,7 +752,7 @@ describe('createArtifactAttachmentService', () => {
     });
 
     it('preserves ATTACHMENT_RETRYABLE on recheck after retryable failure and allows same-requestId retry', async () => {
-      const { service, artifacts, seedReadyBranch, setPatchMode } = createFixture();
+      const { service, seedReadyBranch, setPatchMode } = createFixture();
       seedReadyBranch();
 
       setPatchMode('rate-limit');
@@ -801,6 +801,7 @@ describe('createArtifactAttachmentService', () => {
           readArtifactBlob: vi.fn(),
           recheckEffect,
           abandonEffect,
+          abandonAttachmentBatch: vi.fn(),
         },
         effects,
       });

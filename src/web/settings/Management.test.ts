@@ -1000,7 +1000,7 @@ it('reloads artifact branch state even when an action fails and auto-refreshes t
 
 it('polls post-connect null artifact branch rows until settled and skips polling idle pending rows', async () => {
   type ConnectionItem = ApiDto<'connections'>['items'][number];
-  const makeConn = (id: string, name: string, branch: ConnectionItem['artifactBranch']): ConnectionItem => ({
+  const makeConn = (id: string, name: string, branch: NonNullable<ConnectionItem['artifactBranch']> | null): ConnectionItem => ({
     id, repoId: `repo-${id}`, name, provider: 'github', host: 'github.com',
     repositoryUrl: `https://github.com/arolariu/${name}`, accountLabel: 'arolariu',
     state: 'connected', access: 'checked', artifactBranch: branch,
