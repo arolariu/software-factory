@@ -297,18 +297,19 @@ describe('createLocalSessionSupervisor', () => {
       await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
       const handle = handles[0]!;
 
-      // Verify stripped env and client options
+      // Verify stripped env and client options (baseDirectory points to ephemeralHome, not workspace)
       expect(handle.clientOptions.gitHubToken).toBe('ghu_secret_ephemeral_token_12345');
       expect(handle.clientOptions.useLoggedInUser).toBe(false);
       expect(handle.clientOptions.mode).toBe('empty');
       expect(handle.clientOptions.logLevel).toBe('none');
       expect(handle.clientOptions.workingDirectory).toBe(workspace);
-      expect(handle.clientOptions.baseDirectory).toBe(workspace);
       expect(handle.clientOptions.env['FACTORY_SECRET_TEST']).toBeUndefined();
       expect(handle.clientOptions.env['GITHUB_TOKEN']).toBeUndefined();
       expect(handle.clientOptions.env['GH_TOKEN']).toBeUndefined();
       const ephemeralHome = handle.clientOptions.env['HOME'] as string;
       expect(ephemeralHome).toBeTruthy();
+      expect(handle.clientOptions.baseDirectory).toBe(ephemeralHome);
+      expect(handle.clientOptions.baseDirectory).not.toBe(workspace);
       expect(handle.clientOptions.env['USERPROFILE']).toBe(ephemeralHome);
       expect(existsSync(ephemeralHome)).toBe(true);
 
@@ -814,5 +815,267 @@ describe('createLocalSessionSupervisor', () => {
     });
     await waitFor(() => lateForceStopped);
     expect(store.localTurn(abortDuringCreate.sessionRowId)!.status).toBe('aborted');
+  });
+
+  it('prevents unhandled rejections when sendAndWait or start rejects after abort/timeout, and stops late-settling start() without racing', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const { store, clock } = createTestStore();
+
+      // 1. sendAndWait rejects after abortForRun
+      const { factory: abortFactory, handles: abortHandles } = createFakeClientFactory();
+      const abortSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: abortFactory,
+        now: () => (clock.now += 10),
+      });
+      const abortLaunch = seedTurn(store, 701);
+      abortSupervisor.enqueue(abortLaunch);
+      await waitFor(() => abortHandles.length === 1 && abortHandles[0]!.sendPrompt !== null);
+      await abortSupervisor.abortForRun(abortLaunch.runId);
+      abortHandles[0]!.fail(new Error('late sendAndWait rejection after abort'));
+
+      // 2. sendAndWait rejects after timeout
+      const { factory: timeoutFactory, handles: timeoutHandles } = createFakeClientFactory();
+      const timeoutSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: timeoutFactory,
+        turnTimeoutMs: 30,
+        now: () => (clock.now += 10),
+      });
+      const timeoutLaunch = seedTurn(store, 702);
+      timeoutSupervisor.enqueue(timeoutLaunch);
+      await waitFor(() => !timeoutSupervisor.isLive(timeoutLaunch.sessionRowId));
+      timeoutHandles[0]!.fail(new Error('late sendAndWait rejection after timeout'));
+
+      // 3. client.start() rejects after abortForRun (must not call forceStop while spawning or leak unhandled rejection)
+      const rejectingStartGate = Promise.withResolvers<void>();
+      let rejectingStartCalled = false;
+      let rejectingStartForceStops = 0;
+      const rejectingStartSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: async () => ({
+          start: () => {
+            rejectingStartCalled = true;
+            return rejectingStartGate.promise;
+          },
+          async forceStop() {
+            rejectingStartForceStops += 1;
+          },
+          async createSession() {
+            throw new Error('should not createSession');
+          },
+        }),
+        now: () => (clock.now += 10),
+      });
+      const startRejectLaunch = seedTurn(store, 703);
+      rejectingStartSupervisor.enqueue(startRejectLaunch);
+      await waitFor(() => rejectingStartCalled);
+      await rejectingStartSupervisor.abortForRun(startRejectLaunch.runId);
+      expect(rejectingStartForceStops).toBe(0);
+      rejectingStartGate.reject(new Error('late start rejection after abort'));
+
+      // 4. client.start() resolves after abortForRun -> forceStop called only on late settlement (not raced while spawning)
+      const resolvingStartGate = Promise.withResolvers<void>();
+      let resolvingStartCalled = false;
+      let resolvingStartForceStops = 0;
+      const resolvingStartSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: async () => ({
+          start: () => {
+            resolvingStartCalled = true;
+            return resolvingStartGate.promise;
+          },
+          async forceStop() {
+            resolvingStartForceStops += 1;
+          },
+          async createSession() {
+            throw new Error('should not createSession');
+          },
+        }),
+        now: () => (clock.now += 10),
+      });
+      const startResolveLaunch = seedTurn(store, 704);
+      resolvingStartSupervisor.enqueue(startResolveLaunch);
+      await waitFor(() => resolvingStartCalled);
+      await resolvingStartSupervisor.abortForRun(startResolveLaunch.runId);
+      expect(resolvingStartForceStops).toBe(0);
+      resolvingStartGate.resolve();
+      await waitFor(() => resolvingStartForceStops === 1);
+
+      // Flush macrotasks so any unhandledRejection would surface
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('skips delta events, throttles heartbeats, batches writes atomically, and avoids premature Turn ended on intermediate tool turns', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+
+    const atomicSpy = vi.spyOn(store, 'atomic');
+    const updateTurnSpy = vi.spyOn(store, 'updateLocalTurn');
+    const updateSessionSpy = vi.spyOn(store, 'updateSession');
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      now: () => clock.now,
+    });
+
+    // Part 1: multi-iteration tool-calling turn with deltas + heartbeat throttling
+    const launch = seedTurn(store, 801);
+    supervisor.enqueue(launch);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const handle = handles[0]!;
+
+    atomicSpy.mockClear();
+    updateTurnSpy.mockClear();
+    updateSessionSpy.mockClear();
+
+    // High-frequency delta events must perform ZERO SQLite writes
+    clock.now += 10_000;
+    handle.emit({ type: 'assistant.message_delta', data: { deltaContent: 'hi' } });
+    handle.emit({ type: 'assistant.reasoning_delta', data: { deltaContent: 'thinking' } });
+    handle.emit({ type: 'assistant.tool_call_delta', data: {} });
+    handle.emit({ type: 'assistant.streaming_delta', data: {} });
+    handle.emit({ type: 'custom.delta', data: {} });
+    expect(updateTurnSpy).not.toHaveBeenCalled();
+    expect(updateSessionSpy).not.toHaveBeenCalled();
+    expect(atomicSpy).not.toHaveBeenCalled();
+
+    // Non-delta event after >= 5_000 ms emits ONE batched atomic heartbeat
+    handle.emit({ type: 'session.info', data: {} });
+    expect(atomicSpy).toHaveBeenCalledTimes(1);
+    expect(updateTurnSpy).toHaveBeenCalledTimes(1);
+    expect(updateSessionSpy).toHaveBeenCalledTimes(1);
+
+    // Subsequent non-delta non-activity events within < 5_000 ms are throttled (0 writes)
+    clock.now += 1_000;
+    handle.emit({ type: 'session.info', data: {} });
+    handle.emit({ type: 'assistant.turn_end', data: { turnId: 't0' } });
+    expect(atomicSpy).toHaveBeenCalledTimes(1);
+
+    // Multi-step tool-calling loop: intermediate assistant.turn_end and tool-requesting assistant.message must NOT emit Turn ended
+    clock.now += 100;
+    handle.emit({ type: 'assistant.turn_start', data: { turnId: 't1' } });
+    handle.emit({
+      type: 'assistant.message',
+      data: { content: '', toolRequests: [{ toolCallId: 'tc1', name: 'edit' }] },
+    });
+    handle.emit({ type: 'tool.execution_start', data: { toolName: 'edit' } });
+    handle.emit({ type: 'assistant.turn_end', data: { turnId: 't1' } });
+    handle.emit({ type: 'assistant.turn_start', data: { turnId: 't2' } });
+    handle.emit({ type: 'tool.execution_start', data: { toolName: 'powershell' } });
+    handle.emit({ type: 'assistant.turn_end', data: { turnId: 't2' } });
+
+    // Before turn completes, Turn ended must NOT have been recorded
+    const midActivity = store.activity(launch.runId, 50).reverse();
+    expect(midActivity.map((a) => [a.kind, a.label])).toEqual([
+      ['turn_started', 'Turn started'],
+      ['tool', 'Edited files'],
+      ['tool', 'Ran a command'],
+    ]);
+
+    handle.finish();
+    await waitFor(() => !supervisor.isLive(launch.sessionRowId));
+
+    const finalActivity = store.activity(launch.runId, 50).reverse();
+    expect(finalActivity.map((a) => [a.kind, a.label])).toEqual([
+      ['turn_started', 'Turn started'],
+      ['tool', 'Edited files'],
+      ['tool', 'Ran a command'],
+      ['turn_ended', 'Turn ended'],
+    ]);
+
+    // Part 2: concluding root assistant.message (multi-chunk) emits Turn ended once and is not duplicated on completion
+    const launch2 = seedTurn(store, 802);
+    supervisor.enqueue(launch2);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    const handle2 = handles[1]!;
+
+    handle2.emit({ type: 'assistant.turn_start', data: { turnId: 't1' } });
+    handle2.emit({ type: 'assistant.message', data: { content: 'chunk0', chunkIndex: 0, chunkCount: 2 } });
+    expect(store.activity(launch2.runId, 50).map((a) => a.kind)).toEqual(['turn_started']);
+
+    handle2.emit({ type: 'assistant.message', data: { content: 'chunk1', chunkIndex: 1, chunkCount: 2 } });
+    expect(store.activity(launch2.runId, 50).reverse().map((a) => [a.kind, a.label])).toEqual([
+      ['turn_started', 'Turn started'],
+      ['turn_ended', 'Turn ended'],
+    ]);
+
+    handle2.finish();
+    await waitFor(() => !supervisor.isLive(launch2.sessionRowId));
+    expect(store.activity(launch2.runId, 50).reverse().map((a) => [a.kind, a.label])).toEqual([
+      ['turn_started', 'Turn started'],
+      ['turn_ended', 'Turn ended'],
+    ]);
+  });
+
+  it('bounds wedged getMetrics() RPC with timeout and abort signal without leaking unhandled rejections', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const { store, clock } = createTestStore();
+
+      // 1. Wedged getMetrics() times out cleanly and turn completes without usage; late rejection is swallowed
+      const wedgedMetrics1 = Promise.withResolvers<unknown>();
+      const { factory: timeoutFactory } = createFakeClientFactory({
+        autoComplete: true,
+        metrics: () => wedgedMetrics1.promise,
+      });
+      const timeoutSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: timeoutFactory,
+        metricsTimeoutMs: 30,
+        now: () => (clock.now += 10),
+      });
+      const launch1 = seedTurn(store, 901);
+      timeoutSupervisor.enqueue(launch1);
+      await waitFor(() => !timeoutSupervisor.isLive(launch1.sessionRowId));
+      expect(store.localTurn(launch1.sessionRowId)!.status).toBe('completed');
+      expect(store.sessions(launch1.runId)[0]!.usageSource).toBeNull();
+      wedgedMetrics1.reject(new Error('late metrics rejection after timeout'));
+
+      // 2. Abort during wedged getMetrics() aborts immediately instead of hanging until metrics timeout
+      const wedgedMetrics2 = Promise.withResolvers<unknown>();
+      let metricsCalled = false;
+      const { factory: abortFactory } = createFakeClientFactory({
+        autoComplete: true,
+        metrics: () => {
+          metricsCalled = true;
+          return wedgedMetrics2.promise;
+        },
+      });
+      const abortSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: abortFactory,
+        metricsTimeoutMs: 60_000,
+        now: () => (clock.now += 10),
+      });
+      const launch2 = seedTurn(store, 902);
+      abortSupervisor.enqueue(launch2);
+      await waitFor(() => metricsCalled);
+      await abortSupervisor.abortForRun(launch2.runId);
+      expect(store.localTurn(launch2.sessionRowId)!.status).toBe('aborted');
+      expect(store.sessions(launch2.runId)[0]!.providerState).toBe('cancelled');
+      wedgedMetrics2.reject(new Error('late metrics rejection after abort'));
+
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });

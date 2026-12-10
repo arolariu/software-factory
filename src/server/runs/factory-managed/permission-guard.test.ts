@@ -218,4 +218,198 @@ describe('createPermissionGuard', () => {
       }),
     ).toEqual(denied);
   });
+
+  it('closes SDK 1.0.34 permission bypass gaps: git.exe/quoted args, fileEdits, resolved paths/cwd, sandbox bypass, and non-string inputs', () => {
+    const parent = makeTempDir('factory-guard-sdk1034-');
+    const workspace = join(parent, 'workspace');
+    const outside = join(parent, 'outside');
+    mkdirSync(join(workspace, 'src'), { recursive: true });
+    mkdirSync(join(workspace, 'a b'), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    const guard = createPermissionGuard(workspace);
+    const approved = { kind: 'approved' };
+    const denied = { kind: 'denied-by-rules', rules: [] };
+
+    // 1. git.exe and quoted flag arguments containing spaces
+    expect(guard({ kind: 'shell', fullCommandText: 'git.exe push origin main' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: '"C:\\Program Files\\Git\\bin\\git.exe" push' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'git -C "a b" push' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'git.exe -C "a b" push --force' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: "git --work-tree 'a b' remote -v" })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'git.exe -C "a b" config --global user.name x' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'git --no-pager remote' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git.exe -C \\"a b\\" push"' })).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'echo ok',
+        commandSegments: [{ fullCommandText: 'git -C "a b" push', identifier: 'git' }],
+      }),
+    ).toEqual(denied);
+    // Benign git commands with spaces / commit message mentioning push remain approved
+    expect(guard({ kind: 'shell', fullCommandText: 'git -C "a b" status' })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: 'git.exe diff --stat' })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: 'git commit -m "do not push"' })).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        commandSegments: [{ fullCommandText: 'npm test', identifier: 'npm' }],
+      }),
+    ).toEqual(approved);
+
+    // 2. fileEdits (before?.path / after?.path) and resolvedPath in read/write
+    expect(
+      guard({
+        kind: 'write',
+        fileName: 'src/a.ts',
+        resolvedPath: join(workspace, 'src', 'a.ts'),
+        fileEdits: [
+          { before: { path: join(workspace, 'src', 'a.ts') }, after: { path: join(workspace, 'src', 'b.ts') } },
+        ],
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'write',
+        fileName: 'src/a.ts',
+        fileEdits: [{ before: { path: 'src/a.ts' }, after: { path: '../outside/pwn.ts' } }],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'write',
+        fileName: 'src/a.ts',
+        fileEdits: [{ before: { path: '../outside/secret.ts' }, after: { path: 'src/a.ts' } }],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'write',
+        fileName: 'src/a.ts',
+        fileEdits: [{ after: { path: '.git/config' } }],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'write',
+        fileName: 'src/a.ts',
+        fileEdits: [{ after: { path: '.github/workflows/ci.yml' } }],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'read',
+        path: 'src/a.ts',
+        resolvedPath: join(outside, 'secret.txt'),
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'write',
+        fileName: 'src/a.ts',
+        resolvedPath: join(workspace, '.github', 'workflows', 'ci.yml'),
+      }),
+    ).toEqual(denied);
+
+    // 3. resolvedWorkingDirectory, resolvedPaths, and requestSandboxBypass
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedWorkingDirectory: workspace,
+        resolvedPaths: {
+          'src/index.ts': join(workspace, 'src', 'index.ts'),
+          'src/other.ts': undefined,
+        },
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedWorkingDirectory: outside,
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedWorkingDirectory: join(workspace, '.git'),
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedPaths: { 'src/index.ts': join(outside, 'secret.txt') },
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedPaths: { '../outside/secret.txt': undefined },
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedPaths: [join(outside, 'secret.txt')] as unknown as Record<string, string>,
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedPaths: [join(workspace, 'src', 'index.ts')] as unknown as Record<string, string>,
+      }),
+    ).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: 'npm test', requestSandboxBypass: true })).toEqual(denied);
+    expect(guard({ kind: 'read', path: 'src/index.ts', requestSandboxBypass: true })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: 'src/index.ts', requestSandboxBypass: true })).toEqual(denied);
+
+    // 4. Non-string / malformed runtime path inputs fail closed
+    expect(guard({ kind: 'read', path: 123 as unknown as string })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: null as unknown as string })).toEqual(denied);
+    expect(guard({ kind: 'read', path: 'src/a.ts', resolvedPath: {} as unknown as string })).toEqual(denied);
+    expect(guard({ kind: 'read', path: 'src/a.ts', possiblePaths: 'src/a.ts' as unknown as string[] })).toEqual(denied);
+    expect(guard({ kind: 'read', path: 'src/a.ts', possiblePaths: [42 as unknown as string] })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: 'src/a.ts', fileEdits: 'bad' as unknown as [] })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: 'src/a.ts', fileEdits: [null as unknown as Record<string, never>] })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: 'src/a.ts', fileEdits: [{}] })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: 'src/a.ts', fileEdits: [{ before: null as unknown as { path: string } }] })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: 'src/a.ts', fileEdits: [{ after: null as unknown as { path: string } }] })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: 'src/a.ts', fileEdits: [{ after: { path: 99 as unknown as string } }] })).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedWorkingDirectory: 123 as unknown as string,
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        possiblePaths: 'src/a.ts' as unknown as string[],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedPaths: null as unknown as Record<string, string>,
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
+        resolvedPaths: { a: 42 as unknown as string },
+      }),
+    ).toEqual(denied);
+  });
 });

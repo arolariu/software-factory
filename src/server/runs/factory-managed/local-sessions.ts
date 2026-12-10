@@ -17,6 +17,8 @@ export const defaultMaxConcurrentLocalSessions = 2;
 export const defaultLocalTurnTimeoutMs = 1_800_000;
 
 const CLEANUP_TIMEOUT_MS = 5_000;
+const METRICS_TIMEOUT_MS = 5_000;
+const HEARTBEAT_THROTTLE_MS = 5_000;
 const NANO_UNITS_PER_CREDIT = 1e9;
 const ALLOWED_CHILD_ENV_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP'] as const;
 
@@ -34,6 +36,9 @@ export interface LocalSdkEvent {
     parentToolCallId?: string;
     toolName?: string;
     turnId?: string;
+    toolRequests?: readonly unknown[];
+    chunkCount?: number;
+    chunkIndex?: number;
     [key: string]: unknown;
   };
 }
@@ -130,6 +135,21 @@ function isRootEvent(event: LocalSdkEvent): boolean {
   return !event.agentId && !event.data?.parentToolCallId;
 }
 
+function isDeltaEvent(type: string): boolean {
+  return type.endsWith('_delta') || type.endsWith('.delta');
+}
+
+function isConcludingAssistantMessage(event: LocalSdkEvent): boolean {
+  const toolRequests = event.data?.toolRequests;
+  if (Array.isArray(toolRequests) && toolRequests.length > 0) return false;
+  const chunkCount = event.data?.chunkCount;
+  const chunkIndex = event.data?.chunkIndex;
+  if (typeof chunkCount === 'number' && typeof chunkIndex === 'number' && chunkIndex < chunkCount - 1) {
+    return false;
+  }
+  return true;
+}
+
 function mapToolLabel(toolName: string): string {
   return TOOL_LABELS.find(([pattern]) => pattern.test(toolName))?.[1] ?? 'Used a tool';
 }
@@ -167,12 +187,25 @@ function classifyLocalError(error: unknown): { code: string; note: string } {
   };
 }
 
-async function raceWithSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+async function raceWithSignal<T>(pending: Promise<T>, signal: AbortSignal, timeoutMs?: number): Promise<T> {
+  // Attach a no-op rejection handler so late SDK rejections after abort/timeout never crash Node.
+  void pending.catch(() => undefined);
+  if (signal.aborted) {
+    throw signal.reason;
+  }
   const cancelled = Promise.withResolvers<never>();
   const listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
+  const timer =
+    timeoutMs !== undefined
+      ? setTimeout(
+          () => cancelled.reject(new DOMException('Local Copilot operation timed out.', 'TimeoutError')),
+          timeoutMs,
+        )
+      : undefined;
   try {
     return await Promise.race([pending, cancelled.promise]);
   } finally {
+    clearTimeout(timer);
     listener[Symbol.dispose]();
   }
 }
@@ -196,6 +229,7 @@ export function createLocalSessionSupervisor(deps: {
   createClient?: LocalClientFactory;
   maxConcurrent?: number;
   turnTimeoutMs?: number;
+  metricsTimeoutMs?: number;
   now?: () => number;
 }): LocalSessionSupervisor {
   const {
@@ -203,10 +237,12 @@ export function createLocalSessionSupervisor(deps: {
     createClient = createDefaultLocalClient,
     maxConcurrent = defaultMaxConcurrentLocalSessions,
     turnTimeoutMs = defaultLocalTurnTimeoutMs,
+    metricsTimeoutMs = METRICS_TIMEOUT_MS,
     now = Date.now,
   } = deps;
   const concurrencyLimit = Math.max(1, maxConcurrent);
   const timeoutLimitMs = Math.max(1, turnTimeoutMs);
+  const metricsLimitMs = Math.max(1, metricsTimeoutMs);
 
   const running = new Map<string, RunningTurn>();
   const runningByRun = new Map<string, string>();
@@ -256,14 +292,17 @@ export function createLocalSessionSupervisor(deps: {
       let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
 
       const startedAt = now();
-      store.updateLocalTurn(input.sessionRowId, {
-        status: 'running',
-        startedAt,
-        heartbeatAt: startedAt,
-      });
-      store.updateSession(input.sessionRowId, {
-        providerState: 'in_progress',
-        observedAt: startedAt,
+      let lastHeartbeatAt = startedAt;
+      store.atomic(() => {
+        store.updateLocalTurn(input.sessionRowId, {
+          status: 'running',
+          startedAt,
+          heartbeatAt: startedAt,
+        });
+        store.updateSession(input.sessionRowId, {
+          providerState: 'in_progress',
+          observedAt: startedAt,
+        });
       });
 
       try {
@@ -276,20 +315,29 @@ export function createLocalSessionSupervisor(deps: {
           useLoggedInUser: false,
           mode: 'empty',
           workingDirectory: input.workspacePath,
-          baseDirectory: input.workspacePath,
+          baseDirectory: ephemeralHome.path,
           env,
           logLevel: 'none',
         }).then((resolvedClient) => {
-          if (entry.aborted) {
+          if (controller.signal.aborted) {
             void boundedIgnore(() => resolvedClient.forceStop(), CLEANUP_TIMEOUT_MS);
-          } else {
-            entry.client = resolvedClient;
           }
           return resolvedClient;
         });
         const client = await raceWithSignal(createdClient, controller.signal);
 
-        await raceWithSignal(client.start(), controller.signal);
+        const starting = client.start();
+        try {
+          await raceWithSignal(starting, controller.signal);
+        } catch (error) {
+          // Stop the client only after an in-flight start() settles so we do not race a spawning child.
+          void starting.then(
+            () => boundedIgnore(() => client.forceStop(), CLEANUP_TIMEOUT_MS),
+            () => undefined,
+          );
+          throw error;
+        }
+        entry.client = client;
 
         // SDK 1.0.34 in mode:'empty' requires availableTools to be explicitly specified;
         // 'builtin:*' enables all built-in coding agent tools (governed by permission guard) while blocking MCP/custom tools.
@@ -313,32 +361,46 @@ export function createLocalSessionSupervisor(deps: {
 
         let lastActivityKey: string | null = null;
         let turnStartedRecorded = false;
-        const recordActivity = (kind: ActivityKind, label: string) => {
-          const key = `${kind}:${label}`;
-          if (key === lastActivityKey) return;
-          lastActivityKey = key;
-          store.addActivity(input.runId, kind, label, input.pieceId);
-        };
+        let turnEndedRecorded = false;
 
         unsubscribe = session.on((event) => {
           try {
-            const at = now();
-            store.updateLocalTurn(input.sessionRowId, { heartbeatAt: at });
-            store.updateSession(input.sessionRowId, { observedAt: at });
+            if (isDeltaEvent(event.type)) return;
 
+            let nextActivity: { kind: ActivityKind; label: string } | null = null;
             if (event.type === 'tool.execution_start' && typeof event.data?.toolName === 'string') {
-              recordActivity('tool', mapToolLabel(event.data.toolName));
-              return;
-            }
-            if (!isRootEvent(event)) return;
-            if (event.type === 'assistant.turn_start') {
-              if (!turnStartedRecorded) {
+              nextActivity = { kind: 'tool', label: mapToolLabel(event.data.toolName) };
+            } else if (isRootEvent(event)) {
+              if (event.type === 'assistant.turn_start' && !turnStartedRecorded) {
                 turnStartedRecorded = true;
-                recordActivity('turn_started', 'Turn started');
+                nextActivity = { kind: 'turn_started', label: 'Turn started' };
+              } else if (
+                event.type === 'assistant.message' &&
+                !turnEndedRecorded &&
+                isConcludingAssistantMessage(event)
+              ) {
+                turnEndedRecorded = true;
+                nextActivity = { kind: 'turn_ended', label: 'Turn ended' };
               }
-            } else if (event.type === 'assistant.turn_end') {
-              recordActivity('turn_ended', 'Turn ended');
             }
+
+            const activityKey = nextActivity ? `${nextActivity.kind}:${nextActivity.label}` : null;
+            const shouldRecordActivity = activityKey !== null && activityKey !== lastActivityKey;
+            const at = now();
+            const shouldHeartbeat = shouldRecordActivity || at - lastHeartbeatAt >= HEARTBEAT_THROTTLE_MS;
+            if (!shouldHeartbeat) return;
+
+            lastHeartbeatAt = at;
+            if (shouldRecordActivity && activityKey !== null) {
+              lastActivityKey = activityKey;
+            }
+            store.atomic(() => {
+              store.updateLocalTurn(input.sessionRowId, { heartbeatAt: at });
+              store.updateSession(input.sessionRowId, { observedAt: at });
+              if (shouldRecordActivity && nextActivity !== null) {
+                store.addActivity(input.runId, nextActivity.kind, nextActivity.label, input.pieceId);
+              }
+            });
           } catch {
             // Never let event observer errors crash the SDK session emitter.
           }
@@ -357,7 +419,9 @@ export function createLocalSessionSupervisor(deps: {
 
         let usage: SessionUsage | null = null;
         try {
-          usage = toSessionUsage(await session.rpc.usage.getMetrics());
+          usage = toSessionUsage(
+            await raceWithSignal(session.rpc.usage.getMetrics(), controller.signal, metricsLimitMs),
+          );
         } catch {
           usage = null;
         }
@@ -365,27 +429,37 @@ export function createLocalSessionSupervisor(deps: {
         controller.signal.throwIfAborted();
 
         const completedAt = now();
-        store.updateSession(input.sessionRowId, {
-          providerState: 'completed',
-          observedAt: completedAt,
-          turnEndedAt: completedAt,
-          ...(usage !== null && { usageSource: 'sdk', usage }),
-        });
-        if (usage !== null) {
-          const updatedRow = store.sessions(input.runId).find((row) => row.id === input.sessionRowId)!;
-          captureCost(
-            store,
-            updatedRow,
-            'sdk',
-            session.sessionId,
-            usage,
-            costObservationMarker(store, input.runId, completedAt),
-          );
-        }
-        store.updateLocalTurn(input.sessionRowId, {
-          status: 'completed',
-          endedAt: completedAt,
-          heartbeatAt: completedAt,
+        store.atomic(() => {
+          if (!turnEndedRecorded) {
+            turnEndedRecorded = true;
+            const endKey = 'turn_ended:Turn ended';
+            if (lastActivityKey !== endKey) {
+              lastActivityKey = endKey;
+              store.addActivity(input.runId, 'turn_ended', 'Turn ended', input.pieceId);
+            }
+          }
+          store.updateSession(input.sessionRowId, {
+            providerState: 'completed',
+            observedAt: completedAt,
+            turnEndedAt: completedAt,
+            ...(usage !== null && { usageSource: 'sdk', usage }),
+          });
+          if (usage !== null) {
+            const updatedRow = store.sessions(input.runId).find((row) => row.id === input.sessionRowId)!;
+            captureCost(
+              store,
+              updatedRow,
+              'sdk',
+              session.sessionId,
+              usage,
+              costObservationMarker(store, input.runId, completedAt),
+            );
+          }
+          store.updateLocalTurn(input.sessionRowId, {
+            status: 'completed',
+            endedAt: completedAt,
+            heartbeatAt: completedAt,
+          });
         });
       } catch (error) {
         const endedAt = now();
@@ -393,46 +467,52 @@ export function createLocalSessionSupervisor(deps: {
           if (entry.session) {
             await boundedIgnore(() => entry.session!.abort(), CLEANUP_TIMEOUT_MS);
           }
-          store.updateLocalTurn(input.sessionRowId, {
-            status: 'aborted',
-            endedAt,
-            heartbeatAt: endedAt,
-          });
-          store.updateSession(input.sessionRowId, {
-            providerState: 'cancelled',
-            active: false,
-            observedAt: endedAt,
-            turnEndedAt: endedAt,
+          store.atomic(() => {
+            store.updateLocalTurn(input.sessionRowId, {
+              status: 'aborted',
+              endedAt,
+              heartbeatAt: endedAt,
+            });
+            store.updateSession(input.sessionRowId, {
+              providerState: 'cancelled',
+              active: false,
+              observedAt: endedAt,
+              turnEndedAt: endedAt,
+            });
           });
         } else if (entry.timedOut || isTimeoutError(error)) {
           if (entry.session) {
             await boundedIgnore(() => entry.session!.abort(), CLEANUP_TIMEOUT_MS);
           }
-          store.updateLocalTurn(input.sessionRowId, {
-            status: 'timed_out',
-            errorCode: 'LOCAL_SESSION_TIMEOUT',
-            errorNote: 'Local Copilot session timed out.',
-            endedAt,
-            heartbeatAt: endedAt,
-          });
-          store.updateSession(input.sessionRowId, {
-            providerState: 'timed_out',
-            observedAt: endedAt,
-            turnEndedAt: endedAt,
+          store.atomic(() => {
+            store.updateLocalTurn(input.sessionRowId, {
+              status: 'timed_out',
+              errorCode: 'LOCAL_SESSION_TIMEOUT',
+              errorNote: 'Local Copilot session timed out.',
+              endedAt,
+              heartbeatAt: endedAt,
+            });
+            store.updateSession(input.sessionRowId, {
+              providerState: 'timed_out',
+              observedAt: endedAt,
+              turnEndedAt: endedAt,
+            });
           });
         } else {
           const { code, note } = classifyLocalError(error);
-          store.updateLocalTurn(input.sessionRowId, {
-            status: 'failed',
-            errorCode: code,
-            errorNote: note,
-            endedAt,
-            heartbeatAt: endedAt,
-          });
-          store.updateSession(input.sessionRowId, {
-            providerState: 'failed',
-            observedAt: endedAt,
-            turnEndedAt: endedAt,
+          store.atomic(() => {
+            store.updateLocalTurn(input.sessionRowId, {
+              status: 'failed',
+              errorCode: code,
+              errorNote: note,
+              endedAt,
+              heartbeatAt: endedAt,
+            });
+            store.updateSession(input.sessionRowId, {
+              providerState: 'failed',
+              observedAt: endedAt,
+              turnEndedAt: endedAt,
+            });
           });
         }
       } finally {
