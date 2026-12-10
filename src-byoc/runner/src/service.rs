@@ -375,6 +375,7 @@ where
     retry_on_permission_denied(max_attempts, retry_delay, || rename_fn(&temp_path, dest))
         .map_err(map_err)?;
     guard.disarm();
+    crate::atomic::sync_parent_dir(parent).map_err(map_err)?;
     Ok(true)
 }
 
