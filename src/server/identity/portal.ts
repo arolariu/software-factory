@@ -270,7 +270,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }
   teamRuns = runs && createRuns({
     db, options: runs, fetcher: request, cursorKey, identity,
-    instance: factoryInstance, metadataSync, verifyOwnershipBeforeWrite, ...(catalog && { catalog }),
+    instance: factoryInstance, artifacts: artifactGitHub, metadata: metadataStore, metadataSync,
+    verifyOwnershipBeforeWrite, ...(catalog && { catalog }),
   });
   const launchRuntime = launch && 'approvedTarget' in launch ? createGitHubCloudAdmission(launch.approvedTarget, {
     resolveConnection: identity.repositoryContext,

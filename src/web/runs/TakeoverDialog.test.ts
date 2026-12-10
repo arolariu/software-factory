@@ -1,0 +1,128 @@
+import { mount, unmount } from 'svelte';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import type { ApiDto } from '../../shared/api/schemas.js';
+import TakeoverDialog from './TakeoverDialog.svelte';
+
+let target: HTMLDivElement;
+let instance: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (instance) await unmount(instance);
+  instance = undefined;
+  vi.unstubAllGlobals();
+  target.remove();
+});
+
+const samplePreview: ApiDto<'takeoverPreview'> = {
+  runId: 'run-43',
+  state: 'working',
+  workMode: 'factory_managed',
+  ownerDeviceName: 'Work-Laptop',
+  epoch: 2,
+  liveDeviceWarning: true,
+  provenanceVerified: false,
+  provenanceReason: 'UNSIGNED_COMMIT',
+  models: {
+    planner: 'claude-sonnet-5',
+    implementer: 'gpt-5',
+    reviewer: 'claude-sonnet-4',
+    merger: 'gpt-5',
+  },
+  customInstructions: 'Keep public APIs backwards compatible.',
+  pendingFeedback: 'Break piece 2 into smaller tests.',
+  pieceRetryGuidance: [
+    { pieceId: 'p1', title: 'Stable retry scheduling', guidance: 'Add jitter bounds.' },
+  ],
+  conflictGuidance: 'Prefer async handler.',
+};
+
+const sampleAccounts: ApiDto<'copilotAccounts'> = {
+  defaultAccountId: 'acc-1',
+  items: [
+    { id: 'acc-1', host: 'github.com', accountLabel: 'alice (personal)', state: 'connected', entitlement: 'verified' },
+    { id: 'acc-2', host: 'github.com', accountLabel: 'alice (work)', state: 'connected', entitlement: 'verified' },
+  ],
+};
+
+it('displays liveDeviceWarning, unverified provenance warning, guidance review, and submits clearGuidance: true when checked', async () => {
+  let takeoverBody: Record<string, unknown> | undefined;
+  const onTakenOver = vi.fn();
+  const takenDetail = { run: { runId: 'run-43', state: 'needs_attention' } } as unknown as ApiDto<'runDetail'>;
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/runs/run-43/takeover-preview') return Response.json(samplePreview);
+    if (url === '/api/copilot/accounts') return Response.json(sampleAccounts);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-tok' });
+    if (url === '/api/runs/run-43/takeover' && init?.method === 'POST') {
+      takeoverBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return Response.json(takenDetail);
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  const controller = new AbortController();
+  instance = mount(TakeoverDialog, {
+    target,
+    props: { open: true, runId: 'run-43', lifetime: controller.signal, onTakenOver },
+  });
+
+  await expect.element(page.getByText('Work-Laptop (epoch 2)')).toBeVisible();
+  await expect.element(page.getByText(/claude-sonnet-5/)).toBeVisible();
+  await expect.element(page.getByText(/sent a heartbeat within the last 5 minutes/i)).toBeVisible();
+  await expect.element(page.getByText(/unsigned commit|could not be verified/i)).toBeVisible();
+  await expect.element(page.getByText('Keep public APIs backwards compatible.')).toBeVisible();
+  await expect.element(page.getByText('Break piece 2 into smaller tests.')).toBeVisible();
+  await expect.element(page.getByText('Add jitter bounds.')).toBeVisible();
+  await expect.element(page.getByText('Prefer async handler.')).toBeVisible();
+  await expect.element(page.getByText(/LOCAL_SESSION_TRANSFERRED|local sessions cannot be resumed/i)).toBeVisible();
+
+  await page.getByLabelText('Clear instructions and feedback on takeover').click();
+  await page.getByLabelText('Copilot account').selectOptions('acc-2');
+  await page.getByRole('button', { name: 'Take over run' }).click();
+
+  await vi.waitFor(() => expect(onTakenOver).toHaveBeenCalledOnce());
+  expect(takeoverBody).toMatchObject({
+    expectedEpoch: 2,
+    copilotAccountId: 'acc-2',
+    intent: 'resume',
+    clearGuidance: true,
+  });
+  expect(typeof takeoverBody?.['requestId']).toBe('string');
+});
+
+it('omits warnings when provenance is verified and heartbeat is stale', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/runs/run-43/takeover-preview') {
+      return Response.json({
+        ...samplePreview,
+        workMode: 'github_managed',
+        liveDeviceWarning: false,
+        provenanceVerified: true,
+        provenanceReason: null,
+        customInstructions: null,
+        pendingFeedback: null,
+        pieceRetryGuidance: [],
+        conflictGuidance: null,
+      });
+    }
+    if (url === '/api/copilot/accounts') return Response.json(sampleAccounts);
+    return new Response(null, { status: 404 });
+  }));
+
+  const controller = new AbortController();
+  instance = mount(TakeoverDialog, {
+    target,
+    props: { open: true, runId: 'run-43', lifetime: controller.signal, onTakenOver: vi.fn() },
+  });
+
+  await expect.element(page.getByRole('button', { name: 'Take over run' })).toBeEnabled();
+  await expect.element(page.getByText(/sent a heartbeat within the last 5 minutes/i)).not.toBeInTheDocument();
+  await expect.element(page.getByText(/unsigned commit|could not be verified/i)).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('Clear instructions and feedback on takeover')).not.toBeInTheDocument();
+});

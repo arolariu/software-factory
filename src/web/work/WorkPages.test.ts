@@ -3296,3 +3296,83 @@ it('displays a Created in Factory badge and filters issues created in Software F
   await filterButton.click();
   await expect.element(page.getByRole('button', { name: 'External GitHub issue' })).toBeVisible();
 });
+
+it('displays a duplicate-run collision banner offering Stop local run and Stop remote run', async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/copilot/accounts') {
+      return Response.json({
+        defaultAccountId: 'acc-1',
+        items: [{ id: 'acc-1', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+      });
+    }
+    if (url.includes('/issues?')) {
+      return Response.json({
+        freshness: 'current',
+        fetchedAt: '2026-12-10T10:00:00.000Z',
+        items: [sampleIssue],
+        nextCursor: null,
+      });
+    }
+    if (url.startsWith('/api/runs?')) {
+      return Response.json({
+        days: 7, range: '7d', repositories: [], unchecked: [],
+        runs: [
+          {
+            runId: 'run-local-2', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api',
+            workItemKey: '42', title: 'Add cursor pagination', issueUrl: sampleIssue.url,
+            state: 'working', workMode: 'github_managed', stage: 'build',
+            attention: null, pendingItems: [], pull: null, pieces: [], liveSessions: 1,
+            plannerModel: 'claude-sonnet-5', usage: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+            hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
+            createdAt: '2026-12-10T10:00:00.000Z', updatedAt: '2026-12-10T10:05:00.000Z',
+            ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Home-PC', epoch: 1 },
+          },
+          {
+            runId: 'run-remote-1', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api',
+            workItemKey: '42', title: 'Add cursor pagination', issueUrl: sampleIssue.url,
+            state: 'working', workMode: 'github_managed', stage: 'build',
+            attention: null, pendingItems: [], pull: null, pieces: [], liveSessions: 1,
+            plannerModel: 'claude-sonnet-5', usage: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+            hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
+            createdAt: '2026-12-10T09:50:00.000Z', updatedAt: '2026-12-10T10:04:00.000Z',
+            ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+          },
+        ],
+        summary: {
+          runsInFlight: 2, activeSessions: 2, needsYouRuns: 0, needsYouHasDecision: false,
+          oldestWaitAt: null, prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
+          credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+          dailyCredits: [], dailyRunsInFlight: [], models: [],
+          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+        },
+      });
+    }
+    if (url === '/api/runs/run-remote-1/takeover-preview') {
+      return Response.json({
+        runId: 'run-remote-1', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
+        epoch: 2, liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
+        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
+      });
+    }
+    if (init?.method === 'POST') {
+      posts.push({ url, body: init.body ? JSON.parse(String(init.body)) : {} });
+      return Response.json(url.endsWith('/takeover') ? { run: { runId: 'run-remote-1', state: 'stopping' } } : { operationId: 'op-1' }, { status: url.endsWith('/takeover') ? 200 : 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Stop remote run' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Stop remote run' }).click();
+  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-remote-1/takeover' && (p.body as { intent?: string }).intent === 'stop')).toBe(true));
+
+  await page.getByRole('button', { name: 'Stop local run' }).click();
+  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-local-2/stop')).toBe(true));
+});

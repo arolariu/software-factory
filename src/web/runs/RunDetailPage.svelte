@@ -15,7 +15,8 @@
   } from './control-room-client.js';
   import { mergeReasonText, pullStatus, reasonText, workModeText } from './labels.js';
   import { createPageLoader } from './page-loader.svelte.js';
-  import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRun } from './run-api.js';
+  import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRemoteRun, stopRun } from './run-api.js';
+  import TakeoverDialog from './TakeoverDialog.svelte';
   import {
     activePieceProgress, availableDocs, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, livePullDocText,
     mergeabilityText, mergeHeadSha, mergeSummaryText, pendingCopy, pieceChecksText, pieceCreditsText, pullDiffStats,
@@ -54,6 +55,7 @@
   let confirmingSkipPieceId = $state<string | null>(null);
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
   let confirmMergeSha = $state('');
+  let takeoverOpen = $state(false);
   const pullReads = requestVersion();
 
   async function loadLivePull(detail: RunDetail, signal: AbortSignal) {
@@ -198,6 +200,21 @@
     void send(() => stopRun(runId, loader.signal), 'Stopping the run.');
   }
 
+  function stopCollisionLocal(localRunId: string) {
+    void send(() => stopRun(localRunId, loader.signal), 'Stopping local run.');
+  }
+
+  function stopCollisionRemote(remoteRunId: string) {
+    void send(() => stopRemoteRun(remoteRunId, loader.signal), 'Stopping remote run.');
+  }
+
+  function handleTakenOver() {
+    notice = 'Run taken over on this device.';
+    problem = '';
+    void loader.load();
+    shell.refreshSummary?.();
+  }
+
   function checkGitHubNow() {
     void send(() => refreshRun(runId, loader.signal), 'Checked GitHub status.');
   }
@@ -339,8 +356,37 @@
     {#if mirroredActive}
       <div class="sheet notice mirrored-notice" role="status">
         <p>{`${mirroredDeviceLabel(ownership)} — read-only on this device`}</p>
+        <div class="inline-actions">
+          <button type="button" class="primary" onclick={() => { takeoverOpen = true; }} disabled={busy}>
+            Take over on this device
+          </button>
+        </div>
       </div>
     {/if}
+
+    {#if detail.duplicateCollisionRunId && !terminal.has(run.state) && run.state !== 'stopping'}
+      {@const collisionId = detail.duplicateCollisionRunId}
+      {@const localRunId = mirrored ? collisionId : run.runId}
+      {@const remoteRunId = mirrored ? run.runId : collisionId}
+      <div class="sheet confirm-banner collision-banner" role="alert">
+        <p>
+          <strong>Duplicate active run detected on this issue.</strong>
+          {` Another active run (`}
+          <a href={`/runs/${encodeURIComponent(collisionId)}`}>{collisionId}</a>
+          {`) is running for #${run.workItemKey}. Stop one to resolve the collision.`}
+        </p>
+        <div class="inline-actions">
+          <button type="button" class="danger-action" onclick={() => stopCollisionLocal(localRunId)} disabled={busy}>
+            Stop local run
+          </button>
+          <button type="button" class="danger-action" onclick={() => stopCollisionRemote(remoteRunId)} disabled={busy}>
+            Stop remote run
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    <TakeoverDialog bind:open={takeoverOpen} {runId} lifetime={loader.signal} onTakenOver={handleTakenOver} />
 
     {#if !mirrored && confirming === 'stop'}
       <div class="sheet confirm-banner" role="alertdialog" aria-label="Confirm stopping run">

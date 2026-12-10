@@ -400,6 +400,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const clearPieceRetryGuidance = db.prepare(
     'UPDATE run_pieces SET retry_guidance=NULL,updated_at=? WHERE run_id=? AND retry_guidance IS NOT NULL',
   );
+  const clearConflictAttemptGuidance = db.prepare(
+    'UPDATE run_conflict_attempts SET guidance=NULL,updated_at=? WHERE run_id=? AND guidance IS NOT NULL',
+  );
   const deactivateFactoryManagedSessions = db.prepare(
     "UPDATE run_sessions SET active=0,updated_at=? WHERE run_id=? AND work_mode='factory_managed' AND active=1",
   );
@@ -857,7 +860,10 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     }
 
     markRunInFlightEffectsUncertain.run(at, runId);
-    if (patch.clearGuidance) clearPieceRetryGuidance.run(at, runId);
+    if (patch.clearGuidance) {
+      clearPieceRetryGuidance.run(at, runId);
+      clearConflictAttemptGuidance.run(at, runId);
+    }
     if (nextState !== current.state) addActivity(runId, 'state', stateLabel(nextState));
     addActivity(runId, 'note', `Taken over by ${patch.ownerDeviceName} (epoch ${patch.ownershipEpoch})`);
     return load(runId) as RunRecord;

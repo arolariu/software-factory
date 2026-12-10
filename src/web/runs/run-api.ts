@@ -1,6 +1,6 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { opaqueIdSegment } from '../../shared/api/opaque-id.js';
-import { readPortal } from '../portal-read.js';
+import { PortalReadError, readPortal } from '../portal-read.js';
 
 const connectionPath = (connectionId: string) => `/api/connections/${encodeURIComponent(connectionId)}`;
 const runPath = (runId: string) => `/api/runs/${encodeURIComponent(runId)}`;
@@ -89,4 +89,32 @@ export function runAction(runId: string, input: ApiDto<'runAction'>, signal: Abo
 
 export function stopRun(runId: string, signal: AbortSignal): Promise<ApiDto<'operationAccepted'>> {
   return post(`${runPath(runId)}/stop`, { confirmed: true }, signal);
+}
+
+export function readCopilotAccounts(signal: AbortSignal): Promise<ApiDto<'copilotAccounts'>> {
+  return readPortal('/api/copilot/accounts', signal);
+}
+
+export function readTakeoverPreview(runId: string, signal: AbortSignal): Promise<ApiDto<'takeoverPreview'>> {
+  return readPortal(`${runPath(runId)}/takeover-preview`, signal);
+}
+
+export function takeoverRun(runId: string, input: ApiDto<'takeoverRun'>, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
+  return post(`${runPath(runId)}/takeover`, input, signal);
+}
+
+export async function stopRemoteRun(remoteRunId: string, signal: AbortSignal): Promise<ApiDto<'runDetail'>> {
+  const [preview, accounts] = await Promise.all([
+    readTakeoverPreview(remoteRunId, signal),
+    readCopilotAccounts(signal),
+  ]);
+  const connected = accounts.items.filter((item) => item.state === 'connected');
+  const copilotAccountId = connected.find((item) => item.id === accounts.defaultAccountId)?.id ?? connected[0]?.id;
+  if (!copilotAccountId) throw new PortalReadError('COPILOT_ACCOUNT_REQUIRED', 409);
+  return takeoverRun(remoteRunId, {
+    requestId: crypto.randomUUID(),
+    expectedEpoch: preview.epoch,
+    copilotAccountId,
+    intent: 'stop',
+  }, signal);
 }

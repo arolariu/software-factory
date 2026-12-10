@@ -21,6 +21,8 @@ const reasons = new Map(Object.entries({
   RUN_MIRRORED: 'This run is active on another device and is read-only here.',
   RUN_STATE_CHANGED: 'The run changed on the artifact branch. Refresh and try again.',
   TAKEOVER_UNAVAILABLE: 'Run takeover is unavailable right now.',
+  LOCAL_SESSION_TRANSFERRED: 'This factory-managed run was transferred from another device. Local sessions cannot be resumed automatically; retry pieces or continue from GitHub state.',
+  COPILOT_REPO_IDENTITY_MISMATCH: 'The selected Copilot account belongs to a different GitHub identity than this repository connection.',
   PIECE_OF_ACTIVE_RUN: 'This issue is a piece of an active run.',
   PLAN_REVISION_CHANGED: 'The plan changed. Review the new revision.',
   PLAN_DECISION_CLOSED: "This plan can't be decided anymore.",

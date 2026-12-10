@@ -13,7 +13,10 @@
   import { problemCode, readPortal, requestVersion } from '../portal-read.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import {
-    confirmedRunId, defaultRunLaunch, readRunOptions, startRun, type RunLaunch as RunLaunchInput,
+    isRunTerminal, mirroredDeviceLabel, readRunsOverview, type ControlRoomRun,
+  } from '../runs/control-room-client.js';
+  import {
+    confirmedRunId, defaultRunLaunch, readRunOptions, startRun, stopRemoteRun, stopRun, type RunLaunch as RunLaunchInput,
   } from '../runs/run-api.js';
   import RunLaunch from '../runs/RunLaunch.svelte';
   import { reasonText } from '../runs/labels.js';
@@ -323,6 +326,44 @@
   let detailError = $state('');
   let startedRunId = $state<string | null>(null);
   let editing = $state<ScopedIssue | null>(null);
+  let overviewRuns = $state<ControlRoomRun[]>([]);
+  let collisionBusy = $state(false);
+  let collisionNotice = $state('');
+  let collisionError = $state('');
+  const runReads = requestVersion();
+
+  function loadOverviewRuns(signal: AbortSignal) {
+    const ticket = runReads.next();
+    void readRunsOverview('7d', signal).then((overview) => {
+      if (runReads.current(ticket) && !signal.aborted) {
+        overviewRuns = Array.isArray(overview?.runs) ? overview.runs : [];
+      }
+    }).catch(() => {
+      if (runReads.current(ticket) && !signal.aborted) overviewRuns = [];
+    });
+  }
+
+  async function resolveCollision(kind: 'local' | 'remote', localRunId: string, remoteRunId: string) {
+    collisionBusy = true;
+    collisionNotice = '';
+    collisionError = '';
+    try {
+      if (kind === 'local') {
+        await stopRun(localRunId, loader.signal);
+        collisionNotice = 'Stopping local run.';
+      } else {
+        await stopRemoteRun(remoteRunId, loader.signal);
+        collisionNotice = 'Stopping remote run.';
+      }
+      loadOverviewRuns(loader.signal);
+      shell.refreshSummary?.();
+    } catch (error) {
+      const code = problemCode(error);
+      collisionError = code ? reasonText(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
+    } finally {
+      collisionBusy = false;
+    }
+  }
 
   const loader = createPageLoader<IssuesData>(
     async (signal) => {
@@ -332,15 +373,23 @@
       const { items } = await readPortal<ApiDto<'connections'>>('/api/connections', signal);
       const episode = `${shell.scope ?? 'all'}:${stateFilter}`;
       const targets = splitScopeConnections(items, shell.scope).checked;
-      if (targets.length === 0) return {
-        data: { episode, connections: items, rows: [], unsynced: [], syncing: [], failed: [], failures: [], truncated: [] },
-        freshness: null,
-      };
+      if (targets.length === 0) {
+        overviewRuns = [];
+        return {
+          data: { episode, connections: items, rows: [], unsynced: [], syncing: [], failed: [], failures: [], truncated: [] },
+          freshness: null,
+        };
+      }
       const loaded = await loadScopedSnapshots<IssueRow>(
         targets,
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
         signal,
       );
+      if (loaded.entries.some((entry) => entry.item.run)) {
+        loadOverviewRuns(signal);
+      } else {
+        overviewRuns = [];
+      }
       const reconciled = view === 'open' ? await Promise.all(editedRows.map(async (edited) => {
         if (!targets.some((connection) => connection.id === edited.connection.id) ||
           loaded.unsynced.some((connection) => connection.id === edited.connection.id) ||
@@ -417,6 +466,26 @@
     githubTargets.find((c) => c.id === targetConnectionId) ?? githubTargets[0] ?? null,
   );
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
+  const duplicateCollisions = $derived.by(() => {
+    const checkedIds = new Set(scopeParts.checked.map((connection) => connection.id));
+    const grouped = new Map<string, { local?: ControlRoomRun; remote?: ControlRoomRun }>();
+    for (const run of overviewRuns) {
+      if (!checkedIds.has(run.connectionId) || isRunTerminal(run.state) || run.state === 'stopping') continue;
+      const key = `${run.repoId}::${run.workItemKey}`;
+      const entry = grouped.get(key) ?? {};
+      if (run.ownership?.syncMode === 'mirrored') {
+        entry.remote ??= run;
+      } else {
+        entry.local ??= run;
+      }
+      grouped.set(key, entry);
+    }
+    const items: Array<{ key: string; localRun: ControlRoomRun; remoteRun: ControlRoomRun }> = [];
+    for (const [key, entry] of grouped) {
+      if (entry.local && entry.remote) items.push({ key, localRun: entry.local, remoteRun: entry.remote });
+    }
+    return items;
+  });
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
   function mergeCreated(base: readonly ScopedIssue[]): ScopedIssue[] {
     if (stateFilter !== 'open') return [...base];
@@ -1308,6 +1377,40 @@
         {`Syncing ${syncingRepos.map((c) => c.name).join(', ')} in the background…`}
       </p>
     {/if}
+
+    {#if collisionNotice}<p class="sheet notice" role="status">{collisionNotice}</p>{/if}
+    {#if collisionError}<p class="sheet notice" role="alert">{collisionError}</p>{/if}
+
+    {#each duplicateCollisions as collision (collision.key)}
+      <div class="sheet notice collision-banner" role="alert">
+        <p>
+          <strong>{`Duplicate active runs on #${collision.localRun.workItemKey}`}</strong>
+          {` (${collision.localRun.title}): local run `}
+          <a href={`/runs/${encodeURIComponent(collision.localRun.runId)}`}>{collision.localRun.runId}</a>
+          {` and remote run `}
+          <a href={`/runs/${encodeURIComponent(collision.remoteRun.runId)}`}>{collision.remoteRun.runId}</a>
+          {` (${mirroredDeviceLabel(collision.remoteRun.ownership)}).`}
+        </p>
+        <div class="inline-actions">
+          <button
+            type="button"
+            class="danger-action"
+            disabled={collisionBusy}
+            onclick={() => void resolveCollision('local', collision.localRun.runId, collision.remoteRun.runId)}
+          >
+            Stop local run
+          </button>
+          <button
+            type="button"
+            class="danger-action"
+            disabled={collisionBusy}
+            onclick={() => void resolveCollision('remote', collision.localRun.runId, collision.remoteRun.runId)}
+          >
+            Stop remote run
+          </button>
+        </div>
+      </div>
+    {/each}
 
     <div class="sheet controls-bar">
       <label class="sr-only" for={`${uid}-search`}>Search issues</label>

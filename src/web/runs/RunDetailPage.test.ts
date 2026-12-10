@@ -1105,3 +1105,70 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     vi.useRealTimers();
   }
 });
+
+it('offers Take over on this device on an active mirrored run and collision resolution buttons when duplicateCollisionRunId is present', async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  let ownedAfterTakeover = false;
+  const mirroredCollisionDetail: RunDetail = {
+    ...sampleDetail,
+    ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+    duplicateCollisionRunId: 'run-local-2',
+    run: {
+      ...sampleDetail.run,
+      state: 'working',
+      ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+    },
+  };
+  const ownedDetail: RunDetail = {
+    ...sampleDetail,
+    ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Home-PC', epoch: 3 },
+    duplicateCollisionRunId: null,
+    run: {
+      ...sampleDetail.run,
+      state: 'working',
+      ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Home-PC', epoch: 3 },
+    },
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: null });
+    if (url === '/api/copilot/accounts') {
+      return Response.json({
+        defaultAccountId: 'acc-1',
+        items: [{ id: 'acc-1', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+      });
+    }
+    if (url === '/api/runs/run-43/takeover-preview') {
+      return Response.json({
+        runId: 'run-43', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
+        epoch: 2, liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
+        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
+      });
+    }
+    if (init?.method === 'POST') {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      posts.push({ url, body });
+      if (url === '/api/runs/run-43/takeover') {
+        ownedAfterTakeover = true;
+        return Response.json(ownedDetail);
+      }
+      return Response.json({ operationId: 'op-stop' }, { status: 202 });
+    }
+    return Response.json(ownedAfterTakeover ? ownedDetail : mirroredCollisionDetail);
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  // Collision banner offers both Stop local run and Stop remote run
+  await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Stop remote run' })).toBeVisible();
+  await page.getByRole('button', { name: 'Stop local run' }).click();
+  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-local-2/stop')).toBe(true));
+
+  // Take over on this device opens TakeoverDialog and posts takeover
+  await page.getByRole('button', { name: 'Take over on this device' }).click();
+  await page.getByRole('button', { name: 'Take over run' }).click();
+  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/takeover' && (p.body as { intent?: string }).intent === 'resume')).toBe(true));
+});

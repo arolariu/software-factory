@@ -619,6 +619,453 @@ it('does not offer recheck when migrated pull evidence has no pull number to re-
   expect(store.conflictStage(runId)).toBeUndefined();
 });
 
+it('previews takeover with lazy provenance, live-device warning, and neutralized guidance', async () => {
+  const { db, clock, store, effects } = fixture();
+  clock.now = Date.parse('2026-12-10T12:00:00.000Z');
+  const mirroredId = 'run-preview-1';
+  const hydrateMirrored = (state: 'working' | 'completed' = 'working') => {
+    store.hydrateMirroredRun({
+      run: {
+        id: mirroredId,
+        requesterId: 'alice',
+        connectionId: 'conn',
+        repoId: 'repo',
+        identityId: 'identity',
+        connectionGeneration: 1,
+        copilotAccountId: '',
+        repoOwner: 'org',
+        repoName: 'repo',
+        providerRepoId: '7',
+        defaultBranch: 'main',
+        requesterLogin: 'alice',
+        requesterGithubId: '14',
+        workItemKey: '42',
+        parentIssueNumber: 42,
+        title: 'Mirrored run',
+        issueUrl: 'https://github.com/org/repo/issues/42',
+        workMode: 'github_managed',
+        customInstructions: 'Check edge cases',
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'gpt-5', reasoningEffort: null },
+        reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        state,
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: 'Split piece 2',
+        planCorrectionUsed: false,
+        pull: null,
+        nextPollAt: clock.now,
+        createdAt: clock.now - 60_000,
+        updatedAt: clock.now,
+        ownerDeviceId: 'device-remote',
+        ownerDeviceName: 'Work-Laptop',
+        ownershipEpoch: 2,
+        snapshotVersion: 3,
+        remoteBlobSha: 'b'.repeat(40),
+      },
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      reviewRounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+    });
+  };
+  hydrateMirrored();
+
+  let heartbeatIso = '2026-12-10T11:58:00.000Z';
+  let provenance: { verified: boolean; reason: 'verified_owner' | 'unsigned_commit' | 'different_author' } = {
+    verified: false, reason: 'unsigned_commit',
+  };
+  let remoteAvailable = true;
+
+  const makeRemoteSnapshot = () => ({
+    schemaVersion: 1 as const,
+    kind: 'software-factory-run' as const,
+    runId: mirroredId,
+    provider: 'github' as const,
+    repository: { repositoryId: '7', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    ownership: {
+      deviceId: 'device-remote',
+      deviceName: 'Work-Laptop',
+      epoch: 2,
+      claimedAt: '2026-12-10T11:50:00.000Z',
+      lastHeartbeatAt: heartbeatIso,
+    },
+    snapshotVersion: 3,
+    updatedAt: '2026-12-10T11:58:00.000Z',
+    createdAt: '2026-12-10T11:00:00.000Z',
+    requester: { login: 'alice', githubId: '14' },
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Mirrored run', issueUrl: 'https://github.com/org/repo/issues/42' },
+    config: {
+      workMode: 'github_managed' as const,
+      customInstructions: 'Prefer small PRs @someone',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'gpt-5', reasoningEffort: null },
+      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: 'working' as const,
+      resumeState: null,
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: 'Split piece 2',
+      planCorrectionUsed: false,
+      pull: null,
+    },
+    revisions: [],
+    pieces: [{
+      pieceId: 'p1', ordinal: 1, title: 'Piece one', scope: 'scope', acceptanceChecks: [], dependsOn: [],
+      state: 'implementing' as const, blocker: null, issueNumber: null, issueId: null, issueUrl: null,
+      prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null,
+      checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null, assignedAt: null,
+      attempts: 1, retryGuidance: 'Keep API compatible', closedPrs: [], updatedAt: '2026-12-10T11:58:00.000Z',
+    }],
+    sessions: [],
+    reviewRounds: [],
+    costCheckpoints: [],
+    conflictStage: null,
+    conflictAttempts: [{
+      attempt: 1, trigger: 'owner' as const, guidance: 'Keep async merge path', mergerModel: 'gpt-5',
+      observedModel: null, expectedBaseSha: null, expectedHeadSha: 'a'.repeat(40),
+      state: 'completed' as const, outcome: 'failed' as const, problemCode: 'CONFLICT_CHECKS_FAILED',
+      problemNote: null, createdAt: '2026-12-10T11:55:00.000Z', updatedAt: '2026-12-10T11:56:00.000Z',
+    }],
+    effects: [],
+    activity: [],
+  });
+
+  const capabilities: RunCapabilities = {
+    options: () => Promise.reject(new Error('unused')),
+    admit: () => Promise.reject(new Error('unused')),
+    offered: () => true,
+  };
+  const commands = createRunCommands({
+    store, effects, capabilities, access: () => 'valid', requestKey,
+    instance: { get: () => ({ instanceId: 'device-local', deviceLabel: 'Home-PC', createdAt: 1, updatedAt: 1 }) },
+    takeover: {
+      readRemoteSnapshot: async () => remoteAvailable ? { snapshot: makeRemoteSnapshot(), blobSha: 'c'.repeat(40), headSha: 'd'.repeat(40) } : null,
+      inspectProvenance: async () => provenance,
+      commitSnapshot: async () => ({ commitSha: 'e'.repeat(40), blobSha: 'f'.repeat(40) }),
+      validateAccount: () => ({ connectionGeneration: 1 }),
+      hydrateRemote: () => {},
+      recordCommitted: () => {},
+    },
+    now: () => clock.now,
+  });
+
+  // Review Focus #1: unsigned commit reports provenanceVerified: false, reason: 'UNSIGNED_COMMIT' + liveDeviceWarning: true
+  const unsignedPreview = await commands.takeoverPreview(alice, mirroredId);
+  expect(unsignedPreview).toMatchObject({
+    runId: mirroredId,
+    state: 'working',
+    workMode: 'github_managed',
+    ownerDeviceName: 'Work-Laptop',
+    epoch: 2,
+    liveDeviceWarning: true,
+    provenanceVerified: false,
+    provenanceReason: 'UNSIGNED_COMMIT',
+    models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-4', merger: 'gpt-5' },
+    pendingFeedback: 'Split piece 2',
+    pieceRetryGuidance: [{ pieceId: 'p1', title: 'Piece one', guidance: 'Keep API compatible' }],
+    conflictGuidance: 'Keep async merge path',
+  });
+  expect(unsignedPreview.customInstructions).not.toContain('@someone');
+
+  // Verified commit + stale heartbeat (>5 min old)
+  heartbeatIso = '2026-12-10T11:50:00.000Z';
+  provenance = { verified: true, reason: 'verified_owner' };
+  const verifiedPreview = await commands.takeoverPreview(alice, mirroredId);
+  expect(verifiedPreview).toMatchObject({
+    liveDeviceWarning: false,
+    provenanceVerified: true,
+    provenanceReason: null,
+  });
+
+  // Unavailable when branch / snapshot unavailable or run is owned locally
+  remoteAvailable = false;
+  await expect(commands.takeoverPreview(alice, mirroredId)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
+  remoteAvailable = true;
+  const ownedId = store.createRun(newRun(99));
+  await expect(commands.takeoverPreview(alice, ownedId)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
+  expect(db).toBeDefined();
+});
+
+it('executes takeover with CAS commit, idempotent replay, stale epoch check, clearGuidance, factory_managed transfer, and collision stop', async () => {
+  const { clock, store, effects } = fixture();
+  clock.now = Date.parse('2026-12-10T12:00:00.000Z');
+  const mirroredId = 'run-takeover-1';
+
+  const makeSnapshot = (overrides: {
+    runId?: string;
+    epoch?: number;
+    version?: number;
+    state?: 'working' | 'completed';
+    workMode?: 'github_managed' | 'factory_managed';
+  } = {}) => ({
+    schemaVersion: 1 as const,
+    kind: 'software-factory-run' as const,
+    runId: overrides.runId ?? mirroredId,
+    provider: 'github' as const,
+    repository: { repositoryId: '7', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    ownership: {
+      deviceId: 'device-remote',
+      deviceName: 'Work-Laptop',
+      epoch: overrides.epoch ?? 1,
+      claimedAt: '2026-12-10T11:00:00.000Z',
+      lastHeartbeatAt: '2026-12-10T11:59:00.000Z',
+    },
+    snapshotVersion: overrides.version ?? 2,
+    updatedAt: '2026-12-10T11:59:00.000Z',
+    createdAt: '2026-12-10T11:00:00.000Z',
+    requester: { login: 'alice', githubId: '14' },
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Mirrored run', issueUrl: 'https://github.com/org/repo/issues/42' },
+    config: {
+      workMode: overrides.workMode ?? 'factory_managed',
+      customInstructions: 'Untrusted instruction',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'gpt-5', reasoningEffort: null },
+      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: overrides.state ?? 'working',
+      resumeState: null,
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: 'Untrusted feedback',
+      planCorrectionUsed: false,
+      pull: null,
+    },
+    revisions: [],
+    pieces: [{
+      pieceId: 'p1', ordinal: 1, title: 'Piece one', scope: 'scope', acceptanceChecks: [], dependsOn: [],
+      state: 'implementing' as const, blocker: null, issueNumber: null, issueId: null, issueUrl: null,
+      prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null,
+      checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null, assignedAt: null,
+      attempts: 1, retryGuidance: 'Untrusted piece guidance', closedPrs: [], updatedAt: '2026-12-10T11:58:00.000Z',
+    }],
+    sessions: [{
+      id: 'sess-fm-1', pieceId: 'p1', role: 'implementer' as const, workMode: 'factory_managed' as const,
+      model: 'gpt-5', reasoningEffort: null, sessionId: 'local-sdk-1', sessionUrl: null, headSha: null,
+      pendingTurnId: null, providerState: 'in_progress' as const, observedAt: '2026-12-10T11:58:00.000Z',
+      active: true, usageSource: null, usage: null, createdAt: '2026-12-10T11:50:00.000Z', updatedAt: '2026-12-10T11:58:00.000Z',
+    }],
+    reviewRounds: [],
+    costCheckpoints: [],
+    conflictStage: null,
+    conflictAttempts: [{
+      attempt: 1, trigger: 'owner' as const, guidance: 'Untrusted conflict guidance', mergerModel: 'gpt-5',
+      observedModel: null, expectedBaseSha: null, expectedHeadSha: 'a'.repeat(40),
+      state: 'completed' as const, outcome: 'failed' as const, problemCode: 'CONFLICT_CHECKS_FAILED',
+      problemNote: null, createdAt: '2026-12-10T11:55:00.000Z', updatedAt: '2026-12-10T11:56:00.000Z',
+    }],
+    effects: [{
+      id: 'eff-1', pieceId: 'p1', kind: 'post_comment' as const, subject: 'comment:1',
+      state: 'in_flight' as const, providerRef: null, problemCode: null, attempts: 1,
+      reservedAt: '2026-12-10T11:57:00.000Z', updatedAt: '2026-12-10T11:58:00.000Z',
+    }],
+    activity: [],
+  });
+
+  const hydrateMirroredRun = (id: string, workMode: 'github_managed' | 'factory_managed', epoch = 1) => {
+    store.hydrateMirroredRun({
+      run: {
+        id,
+        requesterId: 'alice',
+        connectionId: 'conn',
+        repoId: 'repo',
+        identityId: 'identity',
+        connectionGeneration: 1,
+        copilotAccountId: '',
+        repoOwner: 'org',
+        repoName: 'repo',
+        providerRepoId: '7',
+        defaultBranch: 'main',
+        requesterLogin: 'alice',
+        requesterGithubId: '14',
+        workItemKey: '42',
+        parentIssueNumber: 42,
+        title: 'Mirrored run',
+        issueUrl: 'https://github.com/org/repo/issues/42',
+        workMode,
+        customInstructions: 'Untrusted instruction',
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'gpt-5', reasoningEffort: null },
+        reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        state: 'working',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: 'Untrusted feedback',
+        planCorrectionUsed: false,
+        pull: null,
+        nextPollAt: clock.now,
+        createdAt: clock.now - 60_000,
+        updatedAt: clock.now,
+        ownerDeviceId: 'device-remote',
+        ownerDeviceName: 'Work-Laptop',
+        ownershipEpoch: epoch,
+        snapshotVersion: 2,
+        remoteBlobSha: 'b'.repeat(40),
+      },
+      revisions: [],
+      pieces: [{
+        runId: id, pieceId: 'p1', ordinal: 1, title: 'Piece one', scope: 'scope', acceptanceChecks: [], dependsOn: [],
+        state: 'implementing', blocker: null, issueNumber: null, issueId: null, issueUrl: null,
+        prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null,
+        checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null, assignedAt: null,
+        attempts: 1, retryGuidance: 'Untrusted piece guidance', closedPrs: [], updatedAt: clock.now,
+      }],
+      sessions: [{
+        id: `${id}-sess`, runId: id, pieceId: 'p1', role: 'implementer', workMode,
+        model: 'gpt-5', reasoningEffort: null, sessionId: 'local-sdk-1', sessionUrl: null, headSha: null,
+        pendingTurnId: null, providerState: 'in_progress', observedAt: clock.now, readMarker: null, turnEndedAt: null, active: true,
+        usageSource: null, usage: null, createdAt: clock.now, updatedAt: clock.now,
+      }],
+      reviewRounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [{
+        runId: id, attempt: 1, trigger: 'owner', guidance: 'Untrusted conflict guidance', mergerModel: 'gpt-5',
+        observedModel: null, expectedBaseSha: null, expectedHeadSha: 'a'.repeat(40),
+        state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_CHECKS_FAILED',
+        problemNote: null, createdAt: clock.now, updatedAt: clock.now,
+      }],
+      effects: [{
+        id: `${id}-eff`, runId: id, pieceId: 'p1', kind: 'post_comment', subject: 'comment:1',
+        state: 'in_flight', providerRef: null, problemCode: null, connectionGeneration: 1, attempts: 1,
+        reservedAt: clock.now, updatedAt: clock.now,
+      }],
+      activity: [],
+    });
+  };
+
+  hydrateMirroredRun(mirroredId, 'factory_managed', 1);
+
+  const snapshots = new Map<string, ReturnType<typeof makeSnapshot>>([
+    [mirroredId, makeSnapshot({ runId: mirroredId, epoch: 1, workMode: 'factory_managed' })],
+  ]);
+  const commits: Array<{ runId: string; snapshot: ReturnType<typeof makeSnapshot> }> = [];
+  const hydratedCalls: string[] = [];
+  const committedRecords: Array<{ runId: string; stateChanged: boolean }> = [];
+
+  const capabilities: RunCapabilities = {
+    options: () => Promise.reject(new Error('unused')),
+    admit: () => Promise.reject(new Error('unused')),
+    offered: () => true,
+  };
+  const commands = createRunCommands({
+    store, effects, capabilities, access: () => 'valid', requestKey,
+    instance: { get: () => ({ instanceId: 'device-local', deviceLabel: 'Home-PC', createdAt: 1, updatedAt: 1 }) },
+    takeover: {
+      readRemoteSnapshot: async (_req, run) => {
+        const snap = snapshots.get(run.id);
+        return snap ? { snapshot: snap, blobSha: 'c'.repeat(40), headSha: 'd'.repeat(40) } : null;
+      },
+      inspectProvenance: async () => ({ verified: true, reason: 'verified_owner' }),
+      commitSnapshot: async (_req, run, input) => {
+        commits.push({ runId: run.id, snapshot: input.snapshot as ReturnType<typeof makeSnapshot> });
+        return { commitSha: 'e'.repeat(40), blobSha: 'f'.repeat(40) };
+      },
+      validateAccount: () => ({ connectionGeneration: 2 }),
+      hydrateRemote: (_req, run) => { hydratedCalls.push(run.id); },
+      recordCommitted: (run, info) => { committedRecords.push({ runId: run.id, stateChanged: info.stateChanged }); },
+    },
+    now: () => clock.now,
+  });
+
+  // Stale expectedEpoch -> hydrates remote and throws RUN_STATE_CHANGED without committing
+  await expect(commands.takeover(alice, mirroredId, {
+    requestId: 'req-stale', expectedEpoch: 99, copilotAccountId: 'copilot', intent: 'resume',
+  })).rejects.toThrow('RUN_STATE_CHANGED');
+  expect(hydratedCalls).toEqual([mirroredId]);
+  expect(commits).toHaveLength(0);
+
+  // Successful factory_managed resume with clearGuidance: true
+  const resumeInput = {
+    requestId: 'req-resume-1', expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'resume' as const, clearGuidance: true,
+  };
+  await commands.takeover(alice, mirroredId, resumeInput);
+  expect(commits).toHaveLength(1);
+  expect(commits[0]!.snapshot).toMatchObject({
+    ownership: { deviceId: 'device-local', deviceName: 'Home-PC', epoch: 2 },
+    snapshotVersion: 3,
+    config: { customInstructions: null },
+    status: { state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', pendingFeedback: null },
+  });
+  expect(commits[0]!.snapshot.pieces[0]?.retryGuidance).toBeNull();
+  expect(commits[0]!.snapshot.conflictAttempts[0]?.guidance).toBeNull();
+  expect(commits[0]!.snapshot.sessions[0]?.active).toBe(false);
+  expect(commits[0]!.snapshot.effects[0]?.state).toBe('uncertain');
+
+  expect(store.run(mirroredId)).toMatchObject({
+    syncMode: 'owned',
+    ownerDeviceId: 'device-local',
+    ownerDeviceName: 'Home-PC',
+    ownershipEpoch: 2,
+    snapshotVersion: 3,
+    copilotAccountId: 'copilot',
+    connectionGeneration: 2,
+    remoteBlobSha: 'f'.repeat(40),
+    state: 'needs_attention',
+    attentionCode: 'LOCAL_SESSION_TRANSFERRED',
+    customInstructions: null,
+    pendingFeedback: null,
+  });
+  expect(store.pieces(mirroredId)[0]?.retryGuidance).toBeNull();
+  expect(store.conflictAttempts(mirroredId)[0]?.guidance).toBeNull();
+  expect(store.sessions(mirroredId)[0]?.active).toBe(false);
+  expect(effects.all(mirroredId)[0]?.state).toBe('uncertain');
+  expect(committedRecords).toEqual([{ runId: mirroredId, stateChanged: true }]);
+
+  // Idempotent replay does NOT commit again
+  await commands.takeover(alice, mirroredId, resumeInput);
+  expect(commits).toHaveLength(1);
+  await expect(commands.takeover(alice, mirroredId, { ...resumeInput, clearGuidance: false }))
+    .rejects.toThrow('REQUEST_ID_REUSED');
+
+  // Review Focus #5: With active owned run R2 (mirroredId now owned!) and colliding active mirrored run R1 on issue 42:
+  // - intent: 'resume' on R1 fails with RUN_ALREADY_ACTIVE BEFORE committing
+  // - intent: 'stop' on R1 succeeds without violating one_active_run_per_issue, leaving R2 active and setting R1 to stopping at epoch + 1
+  const collidingRemoteId = 'run-collision-r1';
+  hydrateMirroredRun(collidingRemoteId, 'github_managed', 1);
+  snapshots.set(collidingRemoteId, makeSnapshot({ runId: collidingRemoteId, epoch: 1, workMode: 'github_managed' }));
+
+  await expect(commands.takeover(alice, collidingRemoteId, {
+    requestId: 'req-collide-resume', expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'resume',
+  })).rejects.toThrow('RUN_ALREADY_ACTIVE');
+  expect(commits).toHaveLength(1);
+
+  await commands.takeover(alice, collidingRemoteId, {
+    requestId: 'req-collide-stop', expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'stop',
+  });
+  expect(commits).toHaveLength(2);
+  expect(commits[1]!.snapshot).toMatchObject({
+    runId: collidingRemoteId,
+    ownership: { deviceId: 'device-local', deviceName: 'Home-PC', epoch: 2 },
+    status: { state: 'stopping' },
+  });
+  expect(store.run(collidingRemoteId)).toMatchObject({
+    syncMode: 'owned', state: 'stopping', ownershipEpoch: 2,
+  });
+  // R2 remains active and owned!
+  expect(store.run(mirroredId)).toMatchObject({
+    syncMode: 'owned', state: 'needs_attention',
+  });
+});
+
 it('rechecks from validated stage evidence when the stored pull head is malformed', () => {
   const { db, store, commands } = fixture();
   const runId = working(store);

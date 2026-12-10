@@ -3186,3 +3186,312 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
   }
 }, 15_000);
 
+it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover with CAS commit, and non-deadlocking duplicate collision stop (Review Focus #5)', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const r1Id = 'run-remote-collision-1';
+    const r3Id = 'run-remote-resume-3';
+
+    const makeSnapBytes = (runId: string, issueNumber: number, epoch: number, workMode: 'github_managed' | 'factory_managed') =>
+      Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-run',
+        runId,
+        provider: 'github',
+        repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+        ownership: {
+          deviceId: 'device-remote-b',
+          deviceName: 'Work-Laptop',
+          epoch,
+          claimedAt: recentIso,
+          lastHeartbeatAt: nowIso,
+        },
+        snapshotVersion: 2,
+        updatedAt: nowIso,
+        createdAt: recentIso,
+        requester: { login: 'me', githubId: '42' },
+        workItem: {
+          key: String(issueNumber),
+          parentIssueNumber: issueNumber,
+          title: `Remote run #${issueNumber}`,
+          issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+        },
+        config: {
+          workMode,
+          customInstructions: 'Run strict checks',
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        },
+        status: {
+          state: 'working',
+          resumeState: null,
+          attentionCode: null,
+          attentionNote: null,
+          pendingFeedback: 'Tighten validation',
+          planCorrectionUsed: false,
+          pull: null,
+        },
+        revisions: [],
+        pieces: [{
+          pieceId: 'p1', ordinal: 1, title: 'Piece 1', scope: 'scope', acceptanceChecks: [], dependsOn: [],
+          state: 'implementing', blocker: null, issueNumber: null, issueId: null, issueUrl: null,
+          prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null,
+          checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null, assignedAt: null,
+          attempts: 1, retryGuidance: 'Keep logs clean', closedPrs: [], updatedAt: nowIso,
+        }],
+        sessions: [{
+          id: `${runId}-sess`, pieceId: 'p1', role: 'implementer', workMode, model: 'gpt-5', reasoningEffort: null,
+          sessionId: 'sdk-remote-1', sessionUrl: null, headSha: null, pendingTurnId: null, providerState: 'in_progress',
+          observedAt: nowIso, active: true, usageSource: null, usage: null, createdAt: recentIso, updatedAt: nowIso,
+        }],
+        reviewRounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [],
+      }), 'utf8');
+
+    // Local active owned run R2 on issue #42
+    const r2Id = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId,
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '42',
+      parentIssueNumber: 42,
+      title: 'Local owned run R2 on #42',
+      issueUrl: 'https://github.com/me/disposable/issues/42',
+      workMode: 'github_managed',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'local-device',
+      ownerDeviceName: 'Local-PC',
+    });
+
+    // Hydrate colliding mirrored R1 (issue #42) and non-colliding mirrored R3 (issue #55, factory_managed)
+    const r1Bytes = makeSnapBytes(r1Id, 42, 1, 'github_managed');
+    const r3Bytes = makeSnapBytes(r3Id, 55, 1, 'factory_managed');
+    const r1Sha = gitBlobSha(r1Bytes);
+    const r3Sha = gitBlobSha(r3Bytes);
+
+    const hydrateLocal = (runId: string, issueNumber: number, workMode: 'github_managed' | 'factory_managed', blobSha: string) => {
+      runStore.hydrateMirroredRun({
+        run: {
+          id: runId, requesterId: requester.id, connectionId: connection.id, repoId: ownedRow.repo_id,
+          identityId: ownedRow.identity_id, connectionGeneration: 1, copilotAccountId: '',
+          repoOwner: 'me', repoName: 'disposable', providerRepoId: '91', defaultBranch: 'main',
+          requesterLogin: 'me', requesterGithubId: '42', workItemKey: String(issueNumber), parentIssueNumber: issueNumber,
+          title: `Remote run #${issueNumber}`, issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+          workMode, customInstructions: 'Run strict checks',
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+          state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+          pendingFeedback: 'Tighten validation', planCorrectionUsed: false, pull: null,
+          nextPollAt: Date.now(), createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+          ownerDeviceId: 'device-remote-b', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+          snapshotVersion: 2, remoteBlobSha: blobSha,
+        },
+        revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+        conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+      });
+    };
+    hydrateLocal(r1Id, 42, 'github_managed', r1Sha);
+    hydrateLocal(r3Id, 55, 'factory_managed', r3Sha);
+
+    let headSha = '1'.repeat(40);
+    let nextCommitNum = 2;
+    const filesByPath = new Map<string, { sha: string; bytes: Buffer }>([
+      ['manifest.json', { sha: manifestBlobSha, bytes: manifestBytes }],
+      [`runs/${r1Id}.json`, { sha: r1Sha, bytes: r1Bytes }],
+      [`runs/${r3Id}.json`, { sha: r3Sha, bytes: r3Bytes }],
+    ]);
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [r1Sha, r1Bytes],
+      [r3Sha, r3Bytes],
+    ]);
+    let commitVerified = false;
+    const graphqlCommits: Array<{ path: string; payload: Record<string, unknown> }> = [];
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, headSha, headSha, headSha, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: headSha } }, { headers: { etag: `"etag-${headSha.slice(0, 4)}"` } });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        return Response.json([{
+          sha: headSha,
+          author: { id: 42, login: 'me' },
+          commit: { verification: { verified: commitVerified, reason: commitVerified ? 'valid' : 'unsigned' } },
+        }]);
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${headSha}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: '9'.repeat(40),
+          truncated: false,
+          tree: [...filesByPath.entries()].map(([path, entry]) => ({
+            path, type: 'blob', sha: entry.sha, size: entry.bytes.length,
+          })),
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as {
+          variables: { input: { expectedHeadOid: string; fileChanges: { additions: Array<{ path: string; contents: string }> } } };
+        };
+        const additions = body.variables.input.fileChanges.additions;
+        const newCommitSha = String(nextCommitNum++).repeat(40).slice(0, 40);
+        headSha = newCommitSha;
+        for (const addition of additions) {
+          const bytes = Buffer.from(addition.contents, 'base64');
+          const blobSha = gitBlobSha(bytes);
+          filesByPath.set(addition.path, { sha: blobSha, bytes });
+          blobs.set(blobSha, bytes);
+          graphqlCommits.push({ path: addition.path, payload: JSON.parse(bytes.toString('utf8')) as Record<string, unknown> });
+        }
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: newCommitSha } } } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // Review Focus #1: spoofed unsigned commit (verified: false, even with author.id === 42)
+    commitVerified = false;
+    const unsignedPreview = await server.inject({ url: `/api/runs/${r3Id}/takeover-preview`, headers });
+    expect(unsignedPreview.statusCode).toBe(200);
+    expect(unsignedPreview.json()).toMatchObject({
+      runId: r3Id,
+      ownerDeviceName: 'Work-Laptop',
+      epoch: 1,
+      liveDeviceWarning: true,
+      provenanceVerified: false,
+      provenanceReason: 'UNSIGNED_COMMIT',
+      customInstructions: 'Run strict checks',
+      pendingFeedback: 'Tighten validation',
+      pieceRetryGuidance: [{ pieceId: 'p1', title: 'Piece 1', guidance: 'Keep logs clean' }],
+    });
+
+    // Verified owner commit -> provenanceVerified: true
+    commitVerified = true;
+    const verifiedPreview = await server.inject({ url: `/api/runs/${r3Id}/takeover-preview`, headers });
+    expect(verifiedPreview.statusCode).toBe(200);
+    expect(verifiedPreview.json()).toMatchObject({
+      provenanceVerified: true,
+      provenanceReason: null,
+    });
+
+    // Stale expectedEpoch -> 409 RUN_STATE_CHANGED
+    const staleTakeover = await server.inject({
+      method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers,
+      payload: { requestId: 'takeover-stale', expectedEpoch: 9, copilotAccountId, intent: 'resume' },
+    });
+    expect(staleTakeover.statusCode).toBe(409);
+    expect(staleTakeover.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(graphqlCommits).toHaveLength(0);
+
+    // Takeover R3 (factory_managed + clearGuidance: true) -> GraphQL CAS commit, transitions to needs_attention (LOCAL_SESSION_TRANSFERRED), flips to owned
+    const takeoverBody = {
+      requestId: 'takeover-r3', expectedEpoch: 1, copilotAccountId, intent: 'resume', clearGuidance: true,
+    };
+    const r3Taken = await server.inject({
+      method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers, payload: takeoverBody,
+    });
+    expect(r3Taken.statusCode).toBe(200);
+    expect(r3Taken.json()).toMatchObject({
+      run: { runId: r3Id, state: 'needs_attention' },
+      ownership: { syncMode: 'owned', epoch: 2 },
+      attention: { code: 'LOCAL_SESSION_TRANSFERRED' },
+    });
+    expect(graphqlCommits).toHaveLength(1);
+    expect(graphqlCommits[0]!.path).toBe(`runs/${r3Id}.json`);
+    expect(graphqlCommits[0]!.payload).toMatchObject({
+      ownership: { epoch: 2 },
+      config: { customInstructions: null },
+      status: { state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', pendingFeedback: null },
+    });
+
+    // Idempotent replay on repeated requestId does NOT issue a second GraphQL commit
+    const r3Replay = await server.inject({
+      method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers, payload: takeoverBody,
+    });
+    expect(r3Replay.statusCode).toBe(200);
+    expect(graphqlCommits).toHaveLength(1);
+
+    // Review Focus #5: R2 (owned, active) and R1 (mirrored, active) collide on issue #42.
+    // Stopping remote R1 via takeover(intent: 'stop') succeeds without violating one_active_run_per_issue!
+    const r2DetailBefore = await server.inject({ url: `/api/runs/${r2Id}`, headers });
+    expect(r2DetailBefore.statusCode).toBe(200);
+    expect(r2DetailBefore.json().duplicateCollisionRunId).toBe(r1Id);
+
+    const stopRemote = await server.inject({
+      method: 'POST', url: `/api/runs/${r1Id}/takeover`, headers,
+      payload: { requestId: 'stop-r1', expectedEpoch: 1, copilotAccountId, intent: 'stop' },
+    });
+    expect(stopRemote.statusCode).toBe(200);
+    expect(stopRemote.json()).toMatchObject({
+      run: { runId: r1Id, state: 'stopping' },
+      ownership: { syncMode: 'owned', epoch: 2 },
+    });
+    expect(graphqlCommits).toHaveLength(2);
+    expect(graphqlCommits[1]!.path).toBe(`runs/${r1Id}.json`);
+    expect(graphqlCommits[1]!.payload).toMatchObject({
+      ownership: { epoch: 2 },
+      status: { state: 'stopping' },
+    });
+    expect(runStore.run(r2Id)).toMatchObject({ syncMode: 'owned', state: 'planning' });
+    expect(runStore.run(r1Id)).toMatchObject({ syncMode: 'owned', state: 'stopping', ownershipEpoch: 2 });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
