@@ -229,3 +229,35 @@ it("simulates Copilot's pull request, commits and tasks", async () => {
     .resolves.toEqual({ status: 'absent', headSha: next, providerRef: null });
   await expect(github.mergePull(43, { method: 'squash', sha: 'wrong-sha' })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
 });
+
+it('creates, updates, and finds open pull requests by head and base branch', async () => {
+  const { github, state } = createFakePorts();
+  state.branchHeads.set('factory/issue-42-abcd1234', 'deadbeef00000000000000000000000000000001');
+
+  await expect(github.findPullByHead({ head: 'factory/issue-42-abcd1234', base: 'main' })).resolves.toBeNull();
+  const created = await github.createPull({
+    title: 'Fix pagination', body: 'Initial', head: 'factory/issue-42-abcd1234', base: 'main', draft: true,
+  });
+  expect(created).toMatchObject({
+    number: 43, headRef: 'factory/issue-42-abcd1234', headSha: 'deadbeef00000000000000000000000000000001',
+    baseRef: 'main', baseSha: fakeBaseMainSha, title: 'Fix pagination', body: 'Initial', draft: true, state: 'open',
+  });
+  await expect(github.findPullByHead({ head: 'factory/issue-42-abcd1234', base: 'main' })).resolves.toEqual(created);
+  await expect(github.findPullByHead({ head: 'factory/issue-42-abcd1234', base: 'develop' })).resolves.toBeNull();
+
+  const updated = await github.updatePull(created.number, { body: 'Updated body' });
+  expect(updated).toMatchObject({ number: 43, body: 'Updated body' });
+  await expect(github.updatePull(999, { body: 'Missing' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+  // Closed PRs are not returned by findPullByHead.
+  state.pulls[0]!.state = 'closed';
+  await expect(github.findPullByHead({ head: 'factory/issue-42-abcd1234', base: 'main' })).resolves.toBeNull();
+
+  // createPull also works when branchHeads has no explicit SHA for the head branch.
+  const synthetic = await github.createPull({
+    title: 'Second', body: '', head: 'factory/other', base: 'nonexistent-base', draft: false,
+  });
+  expect(synthetic).toMatchObject({ number: 44, headRef: 'factory/other', baseRef: 'nonexistent-base', draft: false });
+  expect(synthetic.headSha).toMatch(/^c0/);
+});
+

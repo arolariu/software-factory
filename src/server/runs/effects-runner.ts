@@ -159,10 +159,39 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       return (await github.pull(Number(first)))?.draft === false ? 'ready' : null;
     case 'merge_pull':
       return (await github.pull(Number(first)))?.merged === true ? 'merged' : null;
-    case 'push_branch':
-    case 'create_pull':
-    case 'update_pull_body':
+    case 'push_branch': {
+      const parts = effect.subject.split(':');
+      const [pushPrefix, branchName, commitSha] = parts;
+      if (parts.length !== 3 || pushPrefix !== 'push' || !branchName || !commitSha) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      const remote = await github.branch(branchName);
+      if (remote === null) return null;
+      if (remote.sha === commitSha) return commitSha;
+      const ancestry = await github.compareAncestry(commitSha, remote.sha);
+      if (ancestry === 'ahead' || ancestry === 'identical') return commitSha;
+      if (ancestry === 'behind' || ancestry === 'diverged') return null;
       throw new ApiFailure('PROVIDER_ERROR');
+    }
+    case 'create_pull': {
+      const parts = effect.subject.split(':');
+      const [pullPrefix, branchName] = parts;
+      if (parts.length !== 2 || pullPrefix !== 'pull' || !branchName) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      const found = await github.findPullByHead({ head: branchName, base: run.defaultBranch });
+      return found ? String(found.number) : null;
+    }
+    case 'update_pull_body': {
+      const parts = effect.subject.split(':');
+      const [bodyPrefix, rawPullNumber, contentHash] = parts;
+      const pullNumber = Number(rawPullNumber);
+      if (parts.length !== 3 || bodyPrefix !== 'pull-body' || !Number.isSafeInteger(pullNumber) || pullNumber < 1 || !contentHash) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      const found = await github.pull(pullNumber);
+      return found?.body?.includes(tag()) ? contentHash : null;
+    }
   }
 }
 

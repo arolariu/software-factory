@@ -257,6 +257,9 @@ export interface GitHubPort {
   observeCopilotReview(input: { pullNumber: number; headSha: string; providerRef: string | null }):
     Promise<CopilotReviewObservation>;
   pull(pullNumber: number): Promise<PullInfo | null>;
+  createPull(input: { title: string; body: string; head: string; base: string; draft: boolean }): Promise<PullInfo>;
+  updatePull(pullNumber: number, input: { body: string }): Promise<PullInfo>;
+  findPullByHead(input: { head: string; base: string }): Promise<PullInfo | null>;
   pullFiles(pullNumber: number): Promise<{ files: PullFile[]; complete: boolean }>;
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
   // Leaves a pull request that isn't a draft as it is.

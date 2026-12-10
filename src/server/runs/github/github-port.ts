@@ -1,9 +1,9 @@
-import Type, { type TSchema } from 'typebox';
+import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiFailure } from '../../http/problems.js';
 import { publicHttpsUrl } from '../../provider-http.js';
 import { numeric } from '../../repositories/client.js';
-import type { CopilotReviewFeedback, CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile } from '../types.js';
+import type { CopilotReviewFeedback, CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile, PullInfo } from '../types.js';
 import { lookup, payload, type GitHubRest, type Query } from './rest.js';
 
 const copilotLogin = 'copilot-swe-agent';
@@ -196,6 +196,19 @@ const refOf = ({ number, id, html_url }: { number: number; id: number; html_url:
   ({ number, id: String(id), url: html_url });
 const changedFile = (file: { filename: string; previous_filename?: string }): PullFile =>
   ({ path: file.filename, previousPath: file.previous_filename ?? null });
+const toPullInfo = (data: Static<typeof pullDetail>): PullInfo => ({
+  number: data.number, url: data.html_url, headSha: data.head.sha, headRef: data.head.ref,
+  headRepoId: String(data.head.repo?.id ?? ''), baseRef: data.base.ref, state: data.state, merged: data.merged === true,
+  draft: data.draft === true, authorLogin: data.user?.login ?? null, body: data.body ?? '', labels: labelNames(data.labels),
+  ...(data.base.sha !== undefined && { baseSha: data.base.sha }),
+  ...(data.merge_commit_sha !== undefined && { mergeCommitSha: data.merge_commit_sha }),
+  ...(data.title !== undefined && { title: data.title }),
+  ...(data.mergeable !== undefined && { mergeable: data.mergeable }),
+  ...(data.mergeable_state !== undefined && { mergeableState: data.mergeable_state }),
+  ...(data.additions !== undefined && { additions: data.additions }),
+  ...(data.deletions !== undefined && { deletions: data.deletions }),
+  ...(data.changed_files !== undefined && { changedFiles: data.changed_files }),
+});
 
 export function createGitHubPort({ rest, owner, name, repoId }: {
   rest: GitHubRest; owner: string; name: string; repoId: string;
@@ -213,6 +226,10 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
 
   async function post<T extends TSchema>(schema: T, path: string, body: unknown) {
     return payload(schema, (await rest.request('POST', path, { body })).data);
+  }
+
+  async function patch<T extends TSchema>(schema: T, path: string, body: unknown) {
+    return payload(schema, (await rest.request('PATCH', path, { body })).data);
   }
 
   const boundedText = (value: string) => Array.from(value.trim()).slice(0, maxReviewText).join('');
@@ -449,19 +466,20 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     },
     async pull(pullNumber) {
       const data = await lookup(read(pullDetail, `${base}/pulls/${pullNumber}`));
-      return data && {
-        number: data.number, url: data.html_url, headSha: data.head.sha, headRef: data.head.ref,
-        headRepoId: String(data.head.repo?.id ?? ''), baseRef: data.base.ref, state: data.state, merged: data.merged === true,
-        draft: data.draft === true, authorLogin: data.user?.login ?? null, body: data.body ?? '', labels: labelNames(data.labels),
-        ...(data.base.sha !== undefined && { baseSha: data.base.sha }),
-        ...(data.merge_commit_sha !== undefined && { mergeCommitSha: data.merge_commit_sha }),
-        ...(data.title !== undefined && { title: data.title }),
-        ...(data.mergeable !== undefined && { mergeable: data.mergeable }),
-        ...(data.mergeable_state !== undefined && { mergeableState: data.mergeable_state }),
-        ...(data.additions !== undefined && { additions: data.additions }),
-        ...(data.deletions !== undefined && { deletions: data.deletions }),
-        ...(data.changed_files !== undefined && { changedFiles: data.changed_files }),
-      };
+      return data && toPullInfo(data);
+    },
+    async createPull({ title, body, head, base: baseBranch, draft }) {
+      return toPullInfo(await post(pullDetail, `${base}/pulls`, { title, body, head, base: baseBranch, draft }));
+    },
+    async updatePull(pullNumber, { body }) {
+      return toPullInfo(await patch(pullDetail, `${base}/pulls/${pullNumber}`, { body }));
+    },
+    async findPullByHead({ head, base: baseBranch }) {
+      const items = await read(Type.Array(pullDetail), `${base}/pulls`, {
+        head: `${owner}:${head}`, base: baseBranch, state: 'open', per_page: 10,
+      });
+      const found = items.find((item) => item.head.ref === head && item.base.ref === baseBranch);
+      return found ? toPullInfo(found) : null;
     },
     async pullFiles(pullNumber) {
       const { items, complete } = await list(pullFile, `${base}/pulls/${pullNumber}/files`, 30);

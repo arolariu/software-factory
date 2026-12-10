@@ -240,6 +240,31 @@ export function createFakePorts(): FakePorts {
       const found = state.pulls.find(({ number }) => number === pullNumber);
       return found ? pullInfo(found) : null;
     }),
+    createPull: ({ title, body, head, base, draft }) => call('github.createPull', () => {
+      const number = Math.max(0, ...numbers()) + 1;
+      const { owner, name, id } = state.repository;
+      const headSha = state.branchHeads.get(head) ?? snapshot(new Map());
+      const baseSha = state.branchHeads.get(base);
+      const created: FakePull = {
+        number, url: `https://github.com/${owner}/${name}/pull/${number}`, headSha, headRef: head, headRepoId: id,
+        baseRef: base, state: 'open', merged: false, draft, authorLogin: state.viewer.login,
+        title, body, labels: [], mergeable: true, mergeableState: 'clean',
+        ...(baseSha !== undefined && { baseSha }),
+        files: [], complete: true, closingIssueNumbers: [],
+      };
+      state.pulls.push(created);
+      return pullInfo(created);
+    }),
+    updatePull: (pullNumber, { body }) => call('github.updatePull', () => {
+      const pull = pullOf(pullNumber);
+      pull.body = body;
+      return pullInfo(pull);
+    }),
+    findPullByHead: ({ head, base }) => call('github.findPullByHead', () => {
+      const found = state.pulls.find((candidate) =>
+        candidate.state === 'open' && candidate.headRef === head && candidate.baseRef === base);
+      return found ? pullInfo(found) : null;
+    }),
     pullFiles: (pullNumber) => call('github.pullFiles', () => {
       const { files, complete } = pullOf(pullNumber);
       return { files: structuredClone(files), complete };
