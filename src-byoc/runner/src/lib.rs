@@ -10,6 +10,7 @@ pub mod factory_tools;
 pub mod gate;
 pub mod git;
 pub mod image;
+pub mod keystore;
 pub mod paths;
 pub mod policy;
 pub mod session;
