@@ -10,13 +10,14 @@ use std::{
 };
 
 use directories::BaseDirs;
+use serde::Deserialize;
 
 use crate::atomic;
 
 use super::{
     CommandOutput, CommandRunner, InstallResult, ServiceError, ServiceManager, ServiceStatus,
     SystemCommandRunner, TempFileGuard, command_error_message, stage_binary_with_retry,
-    unique_temp_path, validate_service_path, xml_escape, xml_unescape,
+    unique_temp_path, validate_service_path, xml_escape,
 };
 
 /// Prefix for per-user Scheduled Task names (suffixed with the current user's Windows SID).
@@ -145,6 +146,55 @@ pub fn encode_task_xml_utf16le(xml: &str) -> Vec<u8> {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
     bytes
+}
+
+#[derive(Debug, Deserialize)]
+struct ScheduledTaskQuery {
+    exists: bool,
+    #[serde(default)]
+    state: Option<u32>,
+    #[serde(default)]
+    execute: Option<String>,
+}
+
+const TASK_STATE_DISABLED: u32 = 1;
+const TASK_STATE_QUEUED: u32 = 2;
+const TASK_STATE_READY: u32 = 3;
+const TASK_STATE_RUNNING: u32 = 4;
+
+fn task_state_label(state: Option<u32>) -> &'static str {
+    match state {
+        Some(TASK_STATE_DISABLED) => "disabled",
+        Some(TASK_STATE_QUEUED) => "queued",
+        Some(TASK_STATE_READY) => "ready",
+        Some(TASK_STATE_RUNNING) => "running",
+        _ => "installed",
+    }
+}
+
+/// Builds a locale-independent Windows PowerShell script that queries `MSFT_ScheduledTask` for
+/// `task_name` and emits structured JSON (`{"exists":false}` or
+/// `{"exists":true,"state":<int>,"execute":"..."}`).
+pub fn render_query_script(task_name: &str) -> String {
+    format!(
+        "try {{ \
+           $t = Get-ScheduledTask -TaskPath '\\' -TaskName '{task_name}' -ErrorAction Stop; \
+           @{{ exists = $true; state = [int]$t.State; execute = if ($t.Actions.Count -gt 0) {{ $t.Actions[0].Execute }} else {{ $null }} }} | ConvertTo-Json -Compress \
+         }} catch {{ \
+           if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound -or $_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') {{ \
+             @{{ exists = $false }} | ConvertTo-Json -Compress \
+           }} else {{ throw }} \
+         }}"
+    )
+}
+
+fn unquote_execute_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(trimmed);
+    (!unquoted.is_empty()).then(|| PathBuf::from(unquoted))
 }
 
 fn format_command(launcher_path: &Path) -> String {
@@ -315,27 +365,49 @@ impl WindowsServiceManager {
         }
     }
 
-    fn query_installed_binary(&self, task_name: &str) -> Option<PathBuf> {
-        let output = self
-            .run_schtasks(&["/Query", "/TN", task_name, "/XML"])
-            .ok()?;
+    fn query_task(&self, task_name: &str) -> Result<Option<ScheduledTaskQuery>, ServiceError> {
+        let script = render_query_script(task_name);
+        let output = match self.runner.run(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-Command", &script],
+        ) {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(ServiceError::CommandIo {
+                    program: "powershell.exe".to_owned(),
+                    source,
+                });
+            }
+        };
+
         if !output.success() {
-            return None;
+            return Err(ServiceError::CommandFailed {
+                program: "powershell.exe".to_owned(),
+                message: command_error_message(&output),
+            });
         }
-        extract_xml_command(&output.stdout)
+
+        let line = output
+            .stdout
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("");
+        let parsed: ScheduledTaskQuery =
+            serde_json::from_str(line.trim()).map_err(|err| ServiceError::CommandFailed {
+                program: "powershell.exe".to_owned(),
+                message: format!("invalid ScheduledTask JSON output: {err}"),
+            })?;
+        Ok(Some(parsed))
     }
 
     fn wait_for_task_stopped(&self, task_name: &str) {
         for attempt in 0..self.stop_poll_attempts {
-            let Ok(output) = self.run_schtasks(&["/Query", "/TN", task_name, "/FO", "CSV", "/NH"])
-            else {
+            let Ok(Some(info)) = self.query_task(task_name) else {
                 break;
             };
-            if !output.success() {
-                break;
-            }
-            let still_running = parse_csv_status(&output.stdout)
-                .is_some_and(|state| state.eq_ignore_ascii_case("running"));
+            let still_running = info.exists && info.state == Some(TASK_STATE_RUNNING);
             if !still_running {
                 break;
             }
@@ -456,11 +528,17 @@ impl ServiceManager for WindowsServiceManager {
             });
         }
         let delete = self.run_schtasks(&["/Delete", "/TN", &task_name, "/F"])?;
-        if !delete.success() && !looks_like_missing_task(&delete) {
-            return Err(ServiceError::CommandFailed {
-                program: "schtasks".to_owned(),
-                message: command_error_message(&delete),
-            });
+        if !delete.success() {
+            let still_present = matches!(
+                self.query_task(&task_name)?,
+                Some(info) if info.exists
+            );
+            if still_present {
+                return Err(ServiceError::CommandFailed {
+                    program: "schtasks".to_owned(),
+                    message: command_error_message(&delete),
+                });
+            }
         }
         Ok(ServiceStatus {
             supported: true,
@@ -508,75 +586,42 @@ impl ServiceManager for WindowsServiceManager {
 
     fn status(&self) -> Result<ServiceStatus, ServiceError> {
         let task_name = self.resolve_task_name()?;
-        let output = match self.runner.run(
-            "schtasks",
-            &["/Query", "/TN", &task_name, "/FO", "CSV", "/NH"],
-        ) {
-            Ok(output) => output,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(ServiceStatus {
-                    supported: false,
-                    installed: false,
-                    running: false,
-                    binary_path: None,
-                    detail: "schtasks is unavailable; run `factory-runner run` directly".to_owned(),
-                    warnings: Vec::new(),
-                });
-            }
-            Err(source) => {
-                return Err(ServiceError::CommandIo {
-                    program: "schtasks".to_owned(),
-                    source,
-                });
-            }
+        let Some(info) = self.query_task(&task_name)? else {
+            return Ok(ServiceStatus {
+                supported: false,
+                installed: false,
+                running: false,
+                binary_path: None,
+                detail: "powershell.exe is unavailable; run `factory-runner run` directly"
+                    .to_owned(),
+                warnings: Vec::new(),
+            });
         };
 
-        if !output.success() {
-            if looks_like_missing_task(&output) {
-                return Ok(ServiceStatus {
-                    supported: true,
-                    installed: false,
-                    running: false,
-                    binary_path: None,
-                    detail: "not installed".to_owned(),
-                    warnings: Vec::new(),
-                });
-            }
-            return Err(ServiceError::CommandFailed {
-                program: "schtasks".to_owned(),
-                message: command_error_message(&output),
+        if !info.exists {
+            return Ok(ServiceStatus {
+                supported: true,
+                installed: false,
+                running: false,
+                binary_path: None,
+                detail: "not installed".to_owned(),
+                warnings: Vec::new(),
             });
         }
 
-        let state = parse_csv_status(&output.stdout).unwrap_or_else(|| "installed".to_owned());
-        let running = state.eq_ignore_ascii_case("running");
-        let binary_path = self.query_installed_binary(&task_name);
+        let running = info.state == Some(TASK_STATE_RUNNING);
+        let detail = task_state_label(info.state).to_owned();
+        let binary_path = info.execute.as_deref().and_then(unquote_execute_path);
 
         Ok(ServiceStatus {
             supported: true,
             installed: true,
             running,
             binary_path,
-            detail: state,
+            detail,
             warnings: Vec::new(),
         })
     }
-}
-
-fn looks_like_missing_task(output: &CommandOutput) -> bool {
-    let combined = format!("{} {}", output.stderr, output.stdout).to_ascii_lowercase();
-    combined.contains("cannot find the file")
-        || combined.contains("does not exist")
-        || combined.contains("not found")
-}
-
-fn parse_csv_status(stdout: &str) -> Option<String> {
-    let line = stdout.lines().find(|line| !line.trim().is_empty())?.trim();
-    let fields = parse_csv_line(line);
-    fields
-        .get(2)
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
 }
 
 fn parse_csv_line(line: &str) -> Vec<String> {
@@ -606,15 +651,4 @@ fn parse_csv_line(line: &str) -> Vec<String> {
     }
     fields.push(current);
     fields
-}
-
-fn extract_xml_command(xml: &str) -> Option<PathBuf> {
-    let start = xml.find("<Command>")? + "<Command>".len();
-    let end = xml[start..].find("</Command>")? + start;
-    let raw = xml_unescape(xml[start..end].trim());
-    let unquoted = raw
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .unwrap_or(&raw);
-    (!unquoted.is_empty()).then(|| PathBuf::from(unquoted))
 }

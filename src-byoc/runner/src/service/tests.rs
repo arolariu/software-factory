@@ -414,19 +414,19 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
     fs::write(bin_dir.join("factory-runner.exe"), b"runner-v1").expect("write old runner");
 
     let expected_launcher = bin_dir.join("factory-runnerw.exe");
-    let xml_for_query = windows::render_task_xml(&expected_launcher, r"CORP\alice");
+    let expected_launcher_str = expected_launcher.to_string_lossy().into_owned();
 
     let captured_xml = Arc::new(Mutex::new(None::<String>));
     let captured_xml_clone = captured_xml.clone();
     let started = Arc::new(AtomicBool::new(false));
     let started_clone = started.clone();
-    let runner = FakeCommandRunner::new(move |program, args| {
-        assert_eq!(program, "schtasks");
-        match args {
-            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => {
-                started_clone.store(false, Ordering::SeqCst);
-                ok_out("")
-            }
+    let runner = FakeCommandRunner::new(move |program, args| match (program, args) {
+        ("schtasks", ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => {
+            started_clone.store(false, Ordering::SeqCst);
+            ok_out("")
+        }
+        (
+            "schtasks",
             [
                 "/Create",
                 "/TN",
@@ -434,51 +434,47 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
                 "/XML",
                 xml_path,
                 "/F",
-            ] => {
-                let raw = fs::read(xml_path).expect("temp xml should exist");
-                assert!(
-                    raw.starts_with(&[0xFF, 0xFE]),
-                    "Task Scheduler XML must start with a UTF-16LE BOM"
-                );
-                let (pairs, rem) = raw[2..].as_chunks::<2>();
-                assert!(rem.is_empty(), "UTF-16LE XML must have even byte length");
-                let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
-                let text = String::from_utf16(&units).expect("valid UTF-16LE task XML");
-                assert!(
-                    text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-16\"?>"),
-                    "XML declaration must declare UTF-16: {text}"
-                );
-                *captured_xml_clone.lock().expect("lock") = Some(text);
-                ok_out(
-                    "SUCCESS: The scheduled task \"SoftwareFactoryRunner\" has successfully been created.\n",
-                )
-            }
-            ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => {
-                started_clone.store(true, Ordering::SeqCst);
-                ok_out("SUCCESS\n")
-            }
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/FO",
-                "CSV",
-                "/NH",
-            ] => {
-                if started_clone.load(Ordering::SeqCst) {
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
-                } else {
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
-                }
-            }
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/XML",
-            ] => ok_out(&xml_for_query),
-            _ => panic!("unexpected schtasks args: {args:?}"),
+            ],
+        ) => {
+            let raw = fs::read(xml_path).expect("temp xml should exist");
+            assert!(
+                raw.starts_with(&[0xFF, 0xFE]),
+                "Task Scheduler XML must start with a UTF-16LE BOM"
+            );
+            let (pairs, rem) = raw[2..].as_chunks::<2>();
+            assert!(rem.is_empty(), "UTF-16LE XML must have even byte length");
+            let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+            let text = String::from_utf16(&units).expect("valid UTF-16LE task XML");
+            assert!(
+                text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-16\"?>"),
+                "XML declaration must declare UTF-16: {text}"
+            );
+            *captured_xml_clone.lock().expect("lock") = Some(text);
+            ok_out(
+                "SUCCESS: The scheduled task \"SoftwareFactoryRunner\" has successfully been created.\n",
+            )
         }
+        ("schtasks", ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => {
+            started_clone.store(true, Ordering::SeqCst);
+            ok_out("SUCCESS\n")
+        }
+        ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]) => {
+            assert!(script.contains("SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"));
+            let state = if started_clone.load(Ordering::SeqCst) {
+                4
+            } else {
+                3
+            };
+            ok_out(
+                &serde_json::json!({
+                    "exists": true,
+                    "state": state,
+                    "execute": expected_launcher_str,
+                })
+                .to_string(),
+            )
+        }
+        other => panic!("unexpected command: {other:?}"),
     });
 
     let manager = windows::WindowsServiceManager::with_config(
@@ -541,12 +537,14 @@ fn windows_install_in_place_does_not_copy_binary() {
 
     let src_runner = custom_dir.join("factory-runner.exe");
     fs::write(&src_runner, b"runner").expect("write runner");
-    let xml_for_query = windows::render_task_xml(&src_runner, r"CORP\alice");
+    let src_runner_str = src_runner.to_string_lossy().into_owned();
 
-    let runner = FakeCommandRunner::new(move |program, args| {
-        assert_eq!(program, "schtasks");
-        match args {
-            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => err_out(1, "not found"),
+    let runner = FakeCommandRunner::new(move |program, args| match (program, args) {
+        ("schtasks", ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => {
+            err_out(1, "not found")
+        }
+        (
+            "schtasks",
             [
                 "/Create",
                 "/TN",
@@ -554,24 +552,23 @@ fn windows_install_in_place_does_not_copy_binary() {
                 "/XML",
                 _,
                 "/F",
-            ] => ok_out("SUCCESS\n"),
-            ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out("SUCCESS\n"),
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/FO",
-                "CSV",
-                "/NH",
-            ] => ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n"),
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/XML",
-            ] => ok_out(&xml_for_query),
-            _ => panic!("unexpected schtasks args: {args:?}"),
+            ],
+        ) => ok_out("SUCCESS\n"),
+        ("schtasks", ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => {
+            ok_out("SUCCESS\n")
         }
+        ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]) => {
+            assert!(script.contains("SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"));
+            ok_out(
+                &serde_json::json!({
+                    "exists": true,
+                    "state": 4,
+                    "execute": src_runner_str,
+                })
+                .to_string(),
+            )
+        }
+        other => panic!("unexpected command: {other:?}"),
     });
 
     let manager = windows::WindowsServiceManager::with_config(
@@ -875,40 +872,42 @@ fn windows_install_polls_until_task_stops_after_end_before_staging_and_create() 
     fs::write(&src_runner, b"runner-v2").expect("write new runner");
     fs::write(&dest_runner, b"runner-v1").expect("write old runner");
 
-    let xml_for_query = windows::render_task_xml(&dest_runner, r"CORP\alice");
+    let dest_runner_str = dest_runner.to_string_lossy().into_owned();
     let poll_count = Arc::new(AtomicUsize::new(0));
     let poll_count_clone = poll_count.clone();
     let dest_runner_check = dest_runner.clone();
-    let runner = FakeCommandRunner::new(move |program, args| {
-        assert_eq!(program, "schtasks");
-        match args {
-            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out(""),
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/FO",
-                "CSV",
-                "/NH",
-            ] => {
-                let n = poll_count_clone.fetch_add(1, Ordering::SeqCst);
-                if n < 2 {
-                    // Binary must not have been overwritten while the task is still running.
-                    assert_eq!(
-                        fs::read(&dest_runner_check).expect("read old binary"),
-                        b"runner-v1"
-                    );
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
-                } else if n == 2 {
-                    assert_eq!(
-                        fs::read(&dest_runner_check).expect("read old binary"),
-                        b"runner-v1"
-                    );
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
-                } else {
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
-                }
-            }
+    let runner = FakeCommandRunner::new(move |program, args| match (program, args) {
+        ("schtasks", ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => ok_out(""),
+        ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]) => {
+            assert!(script.contains("SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"));
+            let n = poll_count_clone.fetch_add(1, Ordering::SeqCst);
+            let state = if n < 2 {
+                // Binary must not have been overwritten while the task is still running.
+                assert_eq!(
+                    fs::read(&dest_runner_check).expect("read old binary"),
+                    b"runner-v1"
+                );
+                4
+            } else if n == 2 {
+                assert_eq!(
+                    fs::read(&dest_runner_check).expect("read old binary"),
+                    b"runner-v1"
+                );
+                3
+            } else {
+                4
+            };
+            ok_out(
+                &serde_json::json!({
+                    "exists": true,
+                    "state": state,
+                    "execute": dest_runner_str,
+                })
+                .to_string(),
+            )
+        }
+        (
+            "schtasks",
             [
                 "/Create",
                 "/TN",
@@ -916,23 +915,19 @@ fn windows_install_polls_until_task_stops_after_end_before_staging_and_create() 
                 "/XML",
                 _,
                 "/F",
-            ] => {
-                // Binary should already be replaced before /Create is invoked.
-                assert_eq!(
-                    fs::read(&dest_runner_check).expect("read new binary"),
-                    b"runner-v2"
-                );
-                ok_out("SUCCESS\n")
-            }
-            ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out("SUCCESS\n"),
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/XML",
-            ] => ok_out(&xml_for_query),
-            _ => panic!("unexpected schtasks args: {args:?}"),
+            ],
+        ) => {
+            // Binary should already be replaced before /Create is invoked.
+            assert_eq!(
+                fs::read(&dest_runner_check).expect("read new binary"),
+                b"runner-v2"
+            );
+            ok_out("SUCCESS\n")
         }
+        ("schtasks", ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => {
+            ok_out("SUCCESS\n")
+        }
+        other => panic!("unexpected command: {other:?}"),
     });
 
     let manager = windows::WindowsServiceManager::with_config(
@@ -955,10 +950,12 @@ fn windows_install_polls_until_task_stops_after_end_before_staging_and_create() 
     );
 
     let calls = runner.calls();
+    assert_eq!(calls[0].0, "schtasks");
     assert_eq!(calls[0].1.first().map(String::as_str), Some("/End"));
-    assert_eq!(calls[1].1.first().map(String::as_str), Some("/Query"));
-    assert_eq!(calls[2].1.first().map(String::as_str), Some("/Query"));
-    assert_eq!(calls[3].1.first().map(String::as_str), Some("/Query"));
+    assert_eq!(calls[1].0, "powershell.exe");
+    assert_eq!(calls[2].0, "powershell.exe");
+    assert_eq!(calls[3].0, "powershell.exe");
+    assert_eq!(calls[4].0, "schtasks");
     assert_eq!(calls[4].1.first().map(String::as_str), Some("/Create"));
 }
 
@@ -1026,10 +1023,7 @@ fn stage_binary_retries_transient_permission_denied_and_fails_fast_on_other_erro
 fn windows_status_distinguishes_missing_task_from_unexpected_query_failure() {
     let temp = tempdir().expect("tempdir");
 
-    let missing_runner = FakeCommandRunner::scripted(vec![err_out(
-        1,
-        "ERROR: The system cannot find the file specified.",
-    )]);
+    let missing_runner = FakeCommandRunner::scripted(vec![ok_out(r#"{"exists":false}"#)]);
     let missing_manager = windows::WindowsServiceManager::with_config(
         missing_runner,
         temp.path().join("bin"),
@@ -1044,7 +1038,7 @@ fn windows_status_distinguishes_missing_task_from_unexpected_query_failure() {
     assert!(!missing_status.running);
     assert_eq!(missing_status.detail, "not installed");
 
-    let denied_runner = FakeCommandRunner::scripted(vec![err_out(1, "ERROR: Access is denied.")]);
+    let denied_runner = FakeCommandRunner::scripted(vec![err_out(1, "Access is denied.")]);
     let denied_manager = windows::WindowsServiceManager::with_config(
         denied_runner,
         temp.path().join("bin"),
@@ -1053,10 +1047,10 @@ fn windows_status_distinguishes_missing_task_from_unexpected_query_failure() {
     );
     let err = ServiceController::new(denied_manager)
         .status()
-        .expect_err("unexpected schtasks failure must return CommandFailed");
+        .expect_err("unexpected PowerShell query failure must return CommandFailed");
     match err {
         ServiceError::CommandFailed { program, message } => {
-            assert_eq!(program, "schtasks");
+            assert_eq!(program, "powershell.exe");
             assert!(
                 message.contains("Access is denied"),
                 "unexpected error message: {message}"
@@ -1071,49 +1065,36 @@ fn windows_restart_and_stop_poll_until_task_stops_after_end() {
     let temp = tempdir().expect("tempdir");
     let bin_dir = temp.path().join("bin");
     let exe = bin_dir.join("factory-runner.exe");
-    let xml_for_query = windows::render_task_xml(&exe, r"CORP\alice");
+    let exe_str = exe.to_string_lossy().into_owned();
 
-    // 1. restart() must wait for task status to leave "Running" before invoking /Run.
+    // 1. restart() must wait for task numeric state to leave 4 (Running) before invoking /Run.
     let restart_polls = Arc::new(AtomicUsize::new(0));
     let restart_polls_clone = restart_polls.clone();
-    let xml_restart = xml_for_query.clone();
-    let restart_runner = FakeCommandRunner::new(move |program, args| {
-        assert_eq!(program, "schtasks");
-        match args {
-            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out(""),
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/FO",
-                "CSV",
-                "/NH",
-            ] => {
-                let n = restart_polls_clone.fetch_add(1, Ordering::SeqCst);
-                if n < 2 {
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
-                } else if n == 2 {
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
-                } else {
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
-                }
-            }
-            ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => {
-                assert_eq!(
-                    restart_polls_clone.load(Ordering::SeqCst),
-                    3,
-                    "/Run must not be invoked until task stopped"
-                );
-                ok_out("SUCCESS\n")
-            }
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/XML",
-            ] => ok_out(&xml_restart),
-            _ => panic!("unexpected schtasks args: {args:?}"),
+    let exe_restart = exe_str.clone();
+    let restart_runner = FakeCommandRunner::new(move |program, args| match (program, args) {
+        ("schtasks", ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => ok_out(""),
+        ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]) => {
+            assert!(script.contains("SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"));
+            let n = restart_polls_clone.fetch_add(1, Ordering::SeqCst);
+            let state = if n == 2 { 3 } else { 4 };
+            ok_out(
+                &serde_json::json!({
+                    "exists": true,
+                    "state": state,
+                    "execute": exe_restart,
+                })
+                .to_string(),
+            )
         }
+        ("schtasks", ["/Run", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => {
+            assert_eq!(
+                restart_polls_clone.load(Ordering::SeqCst),
+                3,
+                "/Run must not be invoked until task stopped"
+            );
+            ok_out("SUCCESS\n")
+        }
+        other => panic!("unexpected command: {other:?}"),
     });
 
     let restart_mgr = windows::WindowsServiceManager::with_config(
@@ -1130,42 +1111,33 @@ fn windows_restart_and_stop_poll_until_task_stops_after_end() {
     assert!(restarted.running);
 
     let calls = restart_runner.calls();
+    assert_eq!(calls[0].0, "schtasks");
     assert_eq!(calls[0].1.first().map(String::as_str), Some("/End"));
-    assert_eq!(calls[1].1.first().map(String::as_str), Some("/Query"));
-    assert_eq!(calls[2].1.first().map(String::as_str), Some("/Query"));
-    assert_eq!(calls[3].1.first().map(String::as_str), Some("/Query"));
+    assert_eq!(calls[1].0, "powershell.exe");
+    assert_eq!(calls[2].0, "powershell.exe");
+    assert_eq!(calls[3].0, "powershell.exe");
+    assert_eq!(calls[4].0, "schtasks");
     assert_eq!(calls[4].1.first().map(String::as_str), Some("/Run"));
 
     // 2. stop() must poll until stopped so final status does not transiently report running: true.
     let stop_polls = Arc::new(AtomicUsize::new(0));
     let stop_polls_clone = stop_polls.clone();
-    let stop_runner = FakeCommandRunner::new(move |program, args| {
-        assert_eq!(program, "schtasks");
-        match args {
-            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => ok_out(""),
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/FO",
-                "CSV",
-                "/NH",
-            ] => {
-                let n = stop_polls_clone.fetch_add(1, Ordering::SeqCst);
-                if n < 2 {
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
-                } else {
-                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
-                }
-            }
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/XML",
-            ] => ok_out(&xml_for_query),
-            _ => panic!("unexpected schtasks args: {args:?}"),
+    let stop_runner = FakeCommandRunner::new(move |program, args| match (program, args) {
+        ("schtasks", ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => ok_out(""),
+        ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]) => {
+            assert!(script.contains("SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"));
+            let n = stop_polls_clone.fetch_add(1, Ordering::SeqCst);
+            let state = if n < 2 { 4 } else { 3 };
+            ok_out(
+                &serde_json::json!({
+                    "exists": true,
+                    "state": state,
+                    "execute": exe_str,
+                })
+                .to_string(),
+            )
         }
+        other => panic!("unexpected command: {other:?}"),
     });
 
     let stop_mgr = windows::WindowsServiceManager::with_config(
@@ -1239,31 +1211,19 @@ fn uninstall_refuses_to_delete_definition_while_service_remains_running_across_o
         "Linux unit file must remain if service is still active"
     );
 
-    // 3. Windows: failed /End while task still Running must fail without calling /Delete.
+    // 3. Windows: failed /End while task still Running (state=4) must fail without calling /Delete.
     let temp_win = tempdir().expect("tempdir");
-    let win_runner = FakeCommandRunner::new(|program, args| {
-        assert_eq!(program, "schtasks");
-        match args {
-            ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"] => {
-                err_out(1, "Access is denied")
-            }
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/FO",
-                "CSV",
-                "/NH",
-            ] => ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n"),
-            [
-                "/Query",
-                "/TN",
-                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
-                "/XML",
-            ] => ok_out("<Task/>"),
-            ["/Delete", ..] => panic!("/Delete must not be called while task is still running"),
-            _ => panic!("unexpected schtasks args: {args:?}"),
+    let win_runner = FakeCommandRunner::new(|program, args| match (program, args) {
+        ("schtasks", ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => {
+            err_out(1, "Zugriff verweigert")
         }
+        ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", _]) => {
+            ok_out(r#"{"exists":true,"state":4,"execute":"C:\\bin\\factory-runnerw.exe"}"#)
+        }
+        ("schtasks", ["/Delete", ..]) => {
+            panic!("/Delete must not be called while task is still running")
+        }
+        other => panic!("unexpected command: {other:?}"),
     });
     let win_mgr = windows::WindowsServiceManager::with_config(
         win_runner,
@@ -1394,9 +1354,12 @@ fn windows_task_name_is_scoped_to_user_sid_via_whoami() {
     let run_for_user = |whoami_csv: &'static str, expected_task: &'static str| {
         let runner = FakeCommandRunner::new(move |program, args| match (program, args) {
             ("whoami", ["/user", "/fo", "csv", "/nh"]) => ok_out(whoami_csv),
-            ("schtasks", ["/Query", "/TN", tn, "/FO", "CSV", "/NH"]) => {
-                assert_eq!(*tn, expected_task);
-                err_out(1, "ERROR: The system cannot find the file specified.")
+            ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]) => {
+                assert!(
+                    script.contains(expected_task),
+                    "expected script to query {expected_task}, got: {script}"
+                );
+                ok_out(r#"{"exists":false}"#)
             }
             other => panic!("unexpected command: {other:?}"),
         });
@@ -1421,4 +1384,48 @@ fn windows_task_name_is_scoped_to_user_sid_via_whoami() {
         "\"corp\\bob\",\"S-1-5-21-111-222-333-1002\"\r\n",
         "SoftwareFactoryRunner-S-1-5-21-111-222-333-1002",
     );
+}
+
+#[test]
+fn windows_uninstall_handles_non_english_delete_error_when_task_is_absent() {
+    let temp = tempdir().expect("tempdir");
+    let queries = Arc::new(AtomicUsize::new(0));
+    let queries_clone = queries.clone();
+    let runner = FakeCommandRunner::new(move |program, args| match (program, args) {
+        ("schtasks", ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => ok_out(""),
+        ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", _]) => {
+            let n = queries_clone.fetch_add(1, Ordering::SeqCst);
+            if n < 2 {
+                // Ready before /Delete
+                ok_out(r#"{"exists":true,"state":3,"execute":"C:\\bin\\factory-runnerw.exe"}"#)
+            } else {
+                // Absent when re-checked after localized /Delete error
+                ok_out(r#"{"exists":false}"#)
+            }
+        }
+        (
+            "schtasks",
+            [
+                "/Delete",
+                "/TN",
+                "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001",
+                "/F",
+            ],
+        ) => err_out(
+            1,
+            "FEHLER: Das System kann die angegebene Datei nicht finden.",
+        ),
+        other => panic!("unexpected command: {other:?}"),
+    });
+    let mgr = windows::WindowsServiceManager::with_config(
+        runner,
+        temp.path().join("bin"),
+        temp.path().join("factory-runner.exe"),
+        r"CORP\alice".to_owned(),
+    );
+    let res = ServiceController::new(mgr)
+        .uninstall()
+        .expect("uninstall should succeed via structured absence check on non-English Windows");
+    assert!(!res.installed);
+    assert!(!res.running);
 }
