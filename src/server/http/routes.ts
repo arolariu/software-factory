@@ -6,6 +6,7 @@ import { ApiSchemas as s, type ApiDto } from '../../shared/api/schemas.js';
 import { ATTACHMENT_MAX_BYTES, attachmentMimeTypes, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
 import { classifyDraftFailure, type DraftFailureCategory } from '../../shared/work-item-draft.js';
 import { isPortalPath } from './navigation.js';
+import { registerJobRoutes } from './job-routes.js';
 import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
 import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
@@ -346,6 +347,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (result === null) return reply.type('application/json; charset=utf-8').send('null');
     return reply.send(result);
   });
+  route('GET', '/api/connections/:id/artifacts/branch/drift', { params: 'byId' }, async (request, reply) => {
+    const principal = await requester(request);
+    const getDrift = modules().repositories.getArtifactBranchDrift;
+    if (!getDrift) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return json(reply, s.artifactBranchDrift, await getDrift(principal, request.params.id));
+  });
   route('POST', '/api/connections/:id/artifacts/branch/initialize', { params: 'byId', body: 'empty' }, async (request, reply) => {
     const { principal, ports } = await command(request);
     if (!ports.repositories.ensureArtifactBranch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
@@ -507,5 +514,14 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
   route('PUT', '/api/copilot/run-defaults', { body: 'runDefaults' }, async (request, reply) => {
     const { principal, ports } = await command(request);
     return json(reply, s.runDefaults, await runs(ports).saveDefaults(principal, request.body));
+  });
+
+  registerJobRoutes(app, () => modules().jobs, {
+    read: requester,
+    async write(request) {
+      const principal = await requester(request);
+      await verifyUnsafe(request);
+      return principal;
+    },
   });
 }
