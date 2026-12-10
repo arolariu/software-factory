@@ -258,6 +258,10 @@ export function repoBranchLabel(repo: JobRepositoryStatus): string {
   return 'Branch unavailable';
 }
 
+export function jobKey(job: Pick<ScheduledJob, 'connectionId' | 'id'>): string {
+  return `${job.connectionId}:${job.id}`;
+}
+
 export function pendingDraftCount(job: ScheduledJob): number {
   let total = 0;
   for (const run of job.executions) {
@@ -383,7 +387,8 @@ export function externalRefLinks(ref: JobExecution['externalRef']): Array<{ labe
 }
 
 export function publishedDraftLabel(draft: StagedDraft): string {
-  return draft.publishedNumber ? `Issue #${draft.publishedNumber}` : 'View on GitHub';
+  if (!draft.publishedNumber) return 'View on GitHub';
+  return draft.kind === 'pr' ? `PR #${draft.publishedNumber}` : `Issue #${draft.publishedNumber}`;
 }
 
 export interface FactoryCatalogs {

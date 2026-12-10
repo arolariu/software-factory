@@ -368,15 +368,21 @@ describe('jobs-model', () => {
       { label: 'PR #9', url: 'https://github.com/org/repo/pull/9' },
       { label: 'Issue #8', url: 'https://github.com/org/repo/issues/8' },
     ]);
+    expect(jobsModel.jobKey(makeJob({ connectionId: 'conn-2', id: 'ci-triage' }))).toBe('conn-2:ci-triage');
     expect(jobsModel.publishedDraftLabel({
       id: 'd1', kind: 'issue', title: 't', summary: 's', body: 'b', labels: [],
       status: 'published', publishedAt: '2026-12-10T00:00:00Z',
       publishedUrl: 'https://github.com/org/repo/issues/5', publishedNumber: 5,
     })).toBe('Issue #5');
     expect(jobsModel.publishedDraftLabel({
-      id: 'd2', kind: 'issue', title: 't', summary: 's', body: 'b', labels: [],
+      id: 'd2', kind: 'pr', title: 't', summary: 's', body: 'b', labels: [],
       status: 'published', publishedAt: '2026-12-10T00:00:00Z',
-      publishedUrl: 'https://github.com/org/repo/issues/5', publishedNumber: null,
+      publishedUrl: 'https://github.com/org/repo/pull/7', publishedNumber: 7,
+    })).toBe('PR #7');
+    expect(jobsModel.publishedDraftLabel({
+      id: 'd3', kind: 'pr', title: 't', summary: 's', body: 'b', labels: [],
+      status: 'published', publishedAt: '2026-12-10T00:00:00Z',
+      publishedUrl: 'https://github.com/org/repo/pull/7', publishedNumber: null,
     })).toBe('View on GitHub');
 
     const ac = new AbortController();

@@ -305,21 +305,23 @@ function installMockApi(state: MockServerState) {
 
     const contractMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)\/contract$/.exec(url);
     if (contractMatch && method === 'PATCH' && body) {
+      const connId = decodeURIComponent(contractMatch[1]!);
       const jobId = decodeURIComponent(contractMatch[2]!);
-      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const existing = state.jobs.find((j) => j.connectionId === connId && j.id === jobId)!;
       const updated: JobDto = {
         ...existing,
         updatedAt: '2026-12-10T10:05:00Z',
         contract: body['contract'] as JobDto['contract'],
       };
-      state.jobs = state.jobs.map((j) => (j.id === jobId ? updated : j));
+      state.jobs = state.jobs.map((j) => (j.connectionId === connId && j.id === jobId ? updated : j));
       return Response.json(updated);
     }
 
     const versionMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)\/versions$/.exec(url);
     if (versionMatch && method === 'POST' && body) {
+      const connId = decodeURIComponent(versionMatch[1]!);
       const jobId = decodeURIComponent(versionMatch[2]!);
-      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const existing = state.jobs.find((j) => j.connectionId === connId && j.id === jobId)!;
       const nextVersion = existing.currentVersion + 1;
       const updated: JobDto = {
         ...existing,
@@ -336,27 +338,29 @@ function installMockApi(state: MockServerState) {
           },
         ],
       };
-      state.jobs = state.jobs.map((j) => (j.id === jobId ? updated : j));
+      state.jobs = state.jobs.map((j) => (j.connectionId === connId && j.id === jobId ? updated : j));
       return Response.json(updated, { status: 201 });
     }
 
     const statusMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)\/status$/.exec(url);
     if (statusMatch && method === 'POST' && body) {
+      const connId = decodeURIComponent(statusMatch[1]!);
       const jobId = decodeURIComponent(statusMatch[2]!);
-      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const existing = state.jobs.find((j) => j.connectionId === connId && j.id === jobId)!;
       const updated: JobDto = {
         ...existing,
         status: body['status'] as JobDto['status'],
         updatedAt: '2026-12-10T10:07:00Z',
       };
-      state.jobs = state.jobs.map((j) => (j.id === jobId ? updated : j));
+      state.jobs = state.jobs.map((j) => (j.connectionId === connId && j.id === jobId ? updated : j));
       return Response.json(updated);
     }
 
     const deleteMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)$/.exec(url);
     if (deleteMatch && method === 'DELETE') {
+      const connId = decodeURIComponent(deleteMatch[1]!);
       const jobId = decodeURIComponent(deleteMatch[2]!);
-      state.jobs = state.jobs.filter((j) => j.id !== jobId);
+      state.jobs = state.jobs.filter((j) => !(j.connectionId === connId && j.id === jobId));
       return Response.json({ deleted: true });
     }
 
@@ -364,7 +368,7 @@ function installMockApi(state: MockServerState) {
     if (runMatch && method === 'POST') {
       const connId = decodeURIComponent(runMatch[1]!);
       const jobId = decodeURIComponent(runMatch[2]!);
-      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const existing = state.jobs.find((j) => j.connectionId === connId && j.id === jobId)!;
       const run = state.onRun
         ? state.onRun(connId, jobId)
         : makeExecution({
@@ -377,17 +381,18 @@ function installMockApi(state: MockServerState) {
           finishedAt: null,
           summary: 'Job execution started.',
         });
-      state.jobs = state.jobs.map((j) => (j.id === jobId ? { ...j, executions: [...j.executions, run] } : j));
+      state.jobs = state.jobs.map((j) => (j.connectionId === connId && j.id === jobId ? { ...j, executions: [...j.executions, run] } : j));
       return Response.json(run, { status: 202 });
     }
 
     const draftMatch = /^\/api\/connections\/([^/]+)\/jobs\/([^/]+)\/runs\/([^/]+)\/drafts\/([^/]+)\/(publish|discard)$/.exec(url);
     if (draftMatch && method === 'POST') {
+      const connId = decodeURIComponent(draftMatch[1]!);
       const jobId = decodeURIComponent(draftMatch[2]!);
       const runKey = decodeURIComponent(draftMatch[3]!);
       const draftId = decodeURIComponent(draftMatch[4]!);
       const action = draftMatch[5]!;
-      const existing = state.jobs.find((j) => j.id === jobId)!;
+      const existing = state.jobs.find((j) => j.connectionId === connId && j.id === jobId)!;
       const updated: JobDto = {
         ...existing,
         executions: existing.executions.map((run) => {
@@ -412,7 +417,7 @@ function installMockApi(state: MockServerState) {
           };
         }),
       };
-      state.jobs = state.jobs.map((j) => (j.id === jobId ? updated : j));
+      state.jobs = state.jobs.map((j) => (j.connectionId === connId && j.id === jobId ? updated : j));
       return Response.json(updated);
     }
 
@@ -512,8 +517,26 @@ it('loads persisted jobs from GET /api/jobs without localStorage, supports Sync,
 });
 
 it('renders Run Output (sanitized markdown, contextSummary, externalRef links) and resolves drafts via backend APIs', async () => {
+  const seeded = makeSeededJobs();
+  seeded[0]!.executions.push(makeExecution({
+    runKey: 'sched-20261210T0730Z',
+    number: 3,
+    trigger: 'schedule',
+    scheduledSlot: '2026-12-10T07:30:00Z',
+    startedAt: '2026-12-10T07:30:00Z',
+    durationSec: 45,
+    credits: 0.5,
+    version: 2,
+    outcome: 'succeeded',
+    summary: 'Clean report.',
+    output: {
+      reportMarkdown: '### Clean\n\nAll workflows passed.',
+      truncated: false,
+    },
+    drafts: [],
+  }));
   const state: MockServerState = {
-    jobs: makeSeededJobs(),
+    jobs: seeded,
     repositories: [makeRepo()],
   };
   const { calls } = installMockApi(state);
@@ -526,6 +549,10 @@ it('renders Run Output (sanitized markdown, contextSummary, externalRef links) a
   await expect.element(page.getByText(/Runner offline/i)).toBeVisible();
   await page.getByRole('button', { name: 'Inspect output' }).click();
   await expect.element(page.getByText(/Runner heartbeat missed/i)).toBeVisible();
+
+  // Inspect Execution #3 (report-only, non-truncated markdown, no drafts)
+  await page.getByRole('button', { name: /Execution #3/ }).click();
+  await expect.element(page.getByText('All workflows passed.')).toBeVisible();
 
   // Inspect Execution #2 (needs_decision) with markdown report, contextSummary, externalRef, and drafts
   await page.getByRole('button', { name: /Execution #2/ }).click();
@@ -605,7 +632,7 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   expect(verCall?.body?.['expectedVersion']).toBe(2);
   await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
 
-  await editor.fill('# Updated CI Triage\n\nCheck release workflows.\nAdd retry note.');
+  await editor.fill('# Updated CI Triage\n\nCheck release workflows.\n\nAdd retry note.');
   await page.getByLabelText('Version change note').fill('Add retry note');
   await page.getByRole('button', { name: 'Save as v4' }).click();
   await expect.element(page.getByText('Saved ci-triage instructions as v4.')).toBeVisible();
@@ -692,6 +719,8 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await expect.element(page.getByRole('heading', { name: 'nightly-ci-triage', level: 2 })).toBeVisible();
 
   await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('button', { name: /Weekly Dependency & CVE Audit/ }).click();
+  await expect.element(page.getByText(/Attach factory skills & MCP on job/i)).toBeVisible();
   await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
   await page.getByRole('button', { name: 'Use this template' }).click();
   await expect.element(page.getByRole('heading', { name: 'daily-pr-digest', level: 2 })).toBeVisible();
@@ -919,4 +948,163 @@ it('handles initial 401/500 responses and empty catalogs gracefully', async () =
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
   await page.getByRole('button', { name: 'Open Starter Templates' }).click();
   await expect.element(page.getByRole('heading', { name: 'Nightly CI Failure Triage', level: 2 })).toBeVisible();
+});
+
+it('handles duplicate job IDs across repositories independently without crashing', async () => {
+  const repoA = makeRepo({ connectionId: 'conn-a', repositoryId: 'repo-a', name: 'org/repo-a' });
+  const repoB = makeRepo({ connectionId: 'conn-b', repositoryId: 'repo-b', name: 'org/repo-b' });
+  const base = makeSeededJobs()[0]!;
+  const jobA: JobDto = {
+    ...base,
+    id: 'nightly-ci-triage',
+    name: 'nightly-ci-triage',
+    connectionId: 'conn-a',
+    repositoryId: 'repo-a',
+    targetRepo: 'org/repo-a',
+    contract: { ...base.contract, targetBranch: 'main', cron: '30 7 * * 1-5' },
+    versions: [{
+      version: 1,
+      savedAt: '2026-12-01T07:00:00Z',
+      note: 'Initial A',
+      contractSnapshot: { ...base.contract, targetBranch: 'main', cron: '30 7 * * 1-5' },
+      instructions: '# Repo A Triage',
+    }],
+    currentVersion: 1,
+    executions: [],
+  };
+  const jobB: JobDto = {
+    ...base,
+    id: 'nightly-ci-triage',
+    name: 'nightly-ci-triage',
+    connectionId: 'conn-b',
+    repositoryId: 'repo-b',
+    targetRepo: 'org/repo-b',
+    contract: { ...base.contract, targetBranch: 'develop', cron: '0 8 * * *' },
+    versions: [{
+      version: 1,
+      savedAt: '2026-12-02T08:00:00Z',
+      note: 'Initial B',
+      contractSnapshot: { ...base.contract, targetBranch: 'develop', cron: '0 8 * * *' },
+      instructions: '# Repo B Triage',
+    }],
+    currentVersion: 1,
+    executions: [],
+  };
+
+  const state: MockServerState = {
+    jobs: [jobA, jobB],
+    repositories: [repoA, repoB],
+  };
+  installMockApi(state);
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-a');
+  await expect.element(page.getByLabelText('Target branch')).toHaveValue('main');
+  await expect.element(page.getByLabelText('Session instructions in Markdown')).toHaveValue('# Repo A Triage');
+
+  // Select the second job with the same id on org/repo-b
+  await page.getByRole('button', { name: /nightly-ci-triage.*org\/repo-b/ }).click();
+  await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-b');
+  await expect.element(page.getByLabelText('Target branch')).toHaveValue('develop');
+  await expect.element(page.getByLabelText('Session instructions in Markdown')).toHaveValue('# Repo B Triage');
+
+  // Switch back to org/repo-a and confirm its distinct contract & instructions are displayed
+  await page.getByRole('button', { name: /nightly-ci-triage.*org\/repo-a/ }).click();
+  await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-a');
+  await expect.element(page.getByLabelText('Target branch')).toHaveValue('main');
+  await expect.element(page.getByLabelText('Session instructions in Markdown')).toHaveValue('# Repo A Triage');
+});
+
+it('uses the New Job form repository and branch when cloning a quick-fill recipe', async () => {
+  const repoA = makeRepo({ connectionId: 'conn-a', repositoryId: 'repo-a', name: 'org/repo-a' });
+  const repoB = makeRepo({ connectionId: 'conn-b', repositoryId: 'repo-b', name: 'org/repo-b' });
+  const state: MockServerState = {
+    jobs: [],
+    repositories: [repoA, repoB],
+  };
+  const { calls } = installMockApi(state);
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
+
+  await page.getByRole('button', { name: 'New job' }).click();
+  await page.getByLabelText('Target repository & branch').selectOptions('conn-b');
+  await page.getByLabelText('New job target branch').fill('release/v2');
+  await page.getByRole('button', { name: 'Nightly CI Failure Triage' }).click();
+
+  const createCall = calls.find((c) => c.method === 'POST' && c.url === '/api/connections/conn-b/jobs');
+  expect(createCall).toBeDefined();
+  expect((createCall?.body?.['contract'] as Record<string, unknown>)?.['targetBranch']).toBe('release/v2');
+  await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-b');
+  await expect.element(page.getByLabelText('Target branch')).toHaveValue('release/v2');
+
+  // Blank branch falls back to 'main' on the selected repository
+  await page.getByRole('button', { name: 'New job' }).click();
+  await page.getByLabelText('Target repository & branch').selectOptions('conn-b');
+  await page.getByLabelText('New job target branch').fill('   ');
+  await page.getByRole('button', { name: 'Daily PR & Review Digest' }).click();
+
+  const fallbackCall = calls.filter((c) => c.method === 'POST' && c.url === '/api/connections/conn-b/jobs').at(-1);
+  expect((fallbackCall?.body?.['contract'] as Record<string, unknown>)?.['targetBranch']).toBe('main');
+});
+
+it('displays and preserves non-preset IANA timezones in the contract editor', async () => {
+  const base = makeSeededJobs()[0]!;
+  const tokyoJob: JobDto = {
+    ...base,
+    contract: { ...base.contract, timezone: 'Asia/Tokyo' },
+  };
+  const state: MockServerState = {
+    jobs: [tokyoJob],
+    repositories: [makeRepo()],
+  };
+  const { calls } = installMockApi(state);
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByLabelText('Timezone')).toHaveValue('Asia/Tokyo');
+
+  // Make an unrelated contract edit (and clear branch to verify fallback to 'main'); Asia/Tokyo must be preserved
+  await page.getByRole('button', { name: 'High' }).click();
+  await page.getByLabelText('Target branch').fill('   ');
+  await page.getByRole('button', { name: 'Save contract' }).click();
+
+  const patchCall = calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/contract'));
+  expect((patchCall?.body?.['contract'] as Record<string, unknown>)?.['timezone']).toBe('Asia/Tokyo');
+  expect((patchCall?.body?.['contract'] as Record<string, unknown>)?.['targetBranch']).toBe('main');
+  await expect.element(page.getByLabelText('Timezone')).toHaveValue('Asia/Tokyo');
+});
+
+it('preserves unsaved edits in the untouched pane when saving contract or instructions on the same job', async () => {
+  const state: MockServerState = {
+    jobs: [makeSeededJobs()[0]!],
+    repositories: [makeRepo()],
+  };
+  const { calls } = installMockApi(state);
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
+
+  // Direction 1: Unsaved instructions + changeNote survive saving the contract
+  const editor = page.getByLabelText('Session instructions in Markdown');
+  const noteInput = page.getByLabelText('Version change note');
+  await editor.fill('# Unsaved instruction edits');
+  await noteInput.fill('Pending instruction note');
+
+  await page.getByLabelText('Target branch').fill('staging');
+  await page.getByRole('button', { name: 'Save contract' }).click();
+  await expect.element(page.getByText('Saved execution contract for ci-triage.')).toBeVisible();
+  expect(calls.some((c) => c.method === 'PATCH' && c.url.endsWith('/contract'))).toBe(true);
+  await expect.element(editor).toHaveValue('# Unsaved instruction edits');
+  await expect.element(noteInput).toHaveValue('Pending instruction note');
+
+  // Direction 2: Unsaved contract edits survive saving a new instruction version
+  await page.getByLabelText('Target branch').fill('canary');
+  await expect.element(page.getByText('Unsaved contract changes')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Save as v3' }).click();
+  await expect.element(page.getByText('Saved ci-triage instructions as v3.')).toBeVisible();
+  expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/versions'))).toBe(true);
+  await expect.element(page.getByLabelText('Target branch')).toHaveValue('canary');
+  await expect.element(page.getByText('Unsaved contract changes')).toBeVisible();
+  await expect.element(noteInput).toHaveValue('');
 });

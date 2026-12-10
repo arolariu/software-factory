@@ -39,6 +39,7 @@
     healthMetaText,
     isRepoReadyForJobs,
     jobAttention,
+    jobKey,
     jobMetricsText,
     loadFactoryCatalogs,
     nextScheduledRuns,
@@ -88,7 +89,7 @@
   let railMode = $state<RailMode>('jobs');
   let filterText = $state('');
   let filterStatus = $state<FilterMode>('all');
-  let selectedJobId = $state<string | null>(null);
+  let selectedJobKey = $state<string | null>(null);
   let selectedTemplateId = $state<string>(starterTemplates[0]!.id);
   let templateConnectionId = $state('');
   let creating = $state(false);
@@ -108,7 +109,10 @@
   let draftContract = $state<JobContract | null>(null);
   let draftInstructions = $state('');
   let changeNote = $state('');
-  let syncedJobKey = $state('');
+  let syncedBaseKey = '';
+  let syncedJobKey = '';
+  let syncedContract: JobContract | null = null;
+  let syncedInstructions = '';
 
   // New blank job form state
   let newName = $state('');
@@ -161,7 +165,35 @@
     });
   });
 
-  const selectedJob = $derived(jobs.find((job) => job.id === selectedJobId) ?? null);
+  function cloneContract(c: JobContract): JobContract {
+    return {
+      cron: c.cron,
+      timezone: c.timezone,
+      targetBranch: c.targetBranch,
+      model: c.model,
+      reasoningEffort: c.reasoningEffort,
+      runtime: c.runtime,
+      skills: [...c.skills],
+      mcpServers: [...c.mcpServers],
+      outputPolicy: c.outputPolicy,
+    };
+  }
+
+  function contractsEqual(a: JobContract, b: JobContract): boolean {
+    return (
+      a.cron === b.cron &&
+      a.timezone === b.timezone &&
+      a.targetBranch === b.targetBranch &&
+      a.model === b.model &&
+      a.reasoningEffort === b.reasoningEffort &&
+      a.runtime === b.runtime &&
+      a.outputPolicy === b.outputPolicy &&
+      a.skills.join(',') === b.skills.join(',') &&
+      a.mcpServers.join(',') === b.mcpServers.join(',')
+    );
+  }
+
+  const selectedJob = $derived(jobs.find((job) => jobKey(job) === selectedJobKey) ?? null);
   const selectedTemplate = $derived<JobTemplate>(starterTemplates.find((tpl) => tpl.id === selectedTemplateId)!);
 
   const selectedRun = $derived.by<JobExecution | null>(() => {
@@ -173,32 +205,22 @@
   );
   const anyRunning = $derived(hasRunningExecution(jobs));
 
-  const cronState = $derived(describeCron(draftContract!.cron));
-  const upcomingRuns = $derived(cronState.valid ? nextScheduledRuns(draftContract!.cron, draftContract!.timezone) : []);
+  const cronState = $derived(draftContract ? describeCron(draftContract.cron) : { valid: false, text: '' });
+  const upcomingRuns = $derived(
+    draftContract && cronState.valid ? nextScheduledRuns(draftContract.cron, draftContract.timezone) : [],
+  );
   const newCronState = $derived(describeCron(newCron));
   const newUpcomingRuns = $derived(newCronState.valid ? nextScheduledRuns(newCron, newTimezone) : []);
 
   const contractDirty = $derived.by(() => {
-    const saved = selectedJob!.contract;
-    const draft = draftContract!;
-    return (
-      draft.cron !== saved.cron ||
-      draft.timezone !== saved.timezone ||
-      draft.targetBranch !== saved.targetBranch ||
-      draft.model !== saved.model ||
-      draft.reasoningEffort !== saved.reasoningEffort ||
-      draft.runtime !== saved.runtime ||
-      draft.outputPolicy !== saved.outputPolicy ||
-      draft.skills.join(',') !== saved.skills.join(',') ||
-      draft.mcpServers.join(',') !== saved.mcpServers.join(',')
-    );
+    if (!selectedJob || !draftContract) return false;
+    return !contractsEqual(draftContract, selectedJob.contract);
   });
 
   const activeDiff = $derived.by(() => {
-    const job = selectedJob!;
-    if (job.versions.length < 2) return null;
-    const targetVer = job.versions.at(-1)!;
-    const baseVer = job.versions.find((v) => v.version === diffBaseVersion) ?? job.versions.at(-2)!;
+    if (!selectedJob || selectedJob.versions.length < 2) return null;
+    const targetVer = selectedJob.versions.at(-1)!;
+    const baseVer = selectedJob.versions.find((v) => v.version === diffBaseVersion) ?? selectedJob.versions.at(-2)!;
     return {
       from: baseVer.version,
       to: targetVer.version,
@@ -206,6 +228,11 @@
     };
   });
 
+  const timezoneOptions = $derived.by(() => {
+    const set = new Set(availableTimezones);
+    if (draftContract?.timezone) set.add(draftContract.timezone);
+    return [...set];
+  });
   const modelOptions = $derived.by(() => {
     const set = new Set(modelCatalog);
     if (draftContract?.model) set.add(draftContract.model);
@@ -213,47 +240,72 @@
   });
   const skillOptions = $derived.by(() => {
     const set = new Set(skillCatalog);
-    for (const s of draftContract!.skills) set.add(s);
+    if (draftContract) {
+      for (const s of draftContract.skills) set.add(s);
+    }
     return [...set];
   });
   const mcpOptions = $derived.by(() => {
     const set = new Set(mcpCatalog);
-    for (const m of draftContract!.mcpServers) set.add(m);
+    if (draftContract) {
+      for (const m of draftContract.mcpServers) set.add(m);
+    }
     return [...set];
   });
 
-  function syncDraftFromJob(job: ScheduledJob | null, resetRun = true) {
-    if (!job) {
-      draftContract = null;
-      draftInstructions = '';
-      inspectedVersion = null;
-      diffBaseVersion = null;
-      selectedRunNumber = null;
-      syncedJobKey = '';
-      return;
-    }
-    const c = job.contract;
-    draftContract = {
-      cron: c.cron,
-      timezone: c.timezone,
-      targetBranch: c.targetBranch,
-      model: c.model,
-      reasoningEffort: c.reasoningEffort,
-      runtime: c.runtime,
-      skills: [...c.skills],
-      mcpServers: [...c.mcpServers],
-      outputPolicy: c.outputPolicy,
-    };
+  function syncContractFromJob(job: ScheduledJob) {
+    draftContract = cloneContract(job.contract);
+    syncedContract = cloneContract(job.contract);
+  }
+
+  function syncInstructionsFromJob(job: ScheduledJob) {
     const latest = job.versions.at(-1)!;
     inspectedVersion = latest.version;
     diffBaseVersion = job.versions.length >= 2 ? job.versions.at(-2)!.version : null;
     draftInstructions = latest.instructions;
-    if (resetRun || !job.executions.some((run) => run.number === selectedRunNumber)) {
+    changeNote = '';
+    syncedInstructions = latest.instructions;
+  }
+
+  function syncDraftFromJob(job: ScheduledJob | null, preserveUnsaved = false) {
+    if (!job) {
+      draftContract = null;
+      draftInstructions = '';
+      changeNote = '';
+      inspectedVersion = null;
+      diffBaseVersion = null;
+      selectedRunNumber = null;
+      syncedBaseKey = '';
+      syncedJobKey = '';
+      syncedContract = null;
+      syncedInstructions = '';
+      return;
+    }
+
+    const contractUnsaved = preserveUnsaved
+      && draftContract !== null
+      && syncedContract !== null
+      && !contractsEqual(draftContract, syncedContract);
+    if (!contractUnsaved) {
+      syncContractFromJob(job);
+    } else {
+      syncedContract = cloneContract(job.contract);
+    }
+
+    const instructionsUnsaved = preserveUnsaved
+      && (draftInstructions !== syncedInstructions || changeNote !== '');
+    if (!instructionsUnsaved) {
+      syncInstructionsFromJob(job);
+    } else {
+      syncedInstructions = job.versions.at(-1)!.instructions;
+    }
+
+    if (!preserveUnsaved || !job.executions.some((run) => run.number === selectedRunNumber)) {
       selectedRunNumber = job.executions.at(-1)?.number ?? null;
     }
-    changeNote = '';
     confirmingDelete = false;
-    syncedJobKey = `${job.id}:${job.updatedAt}:${job.currentVersion}`;
+    syncedBaseKey = jobKey(job);
+    syncedJobKey = `${syncedBaseKey}:${job.updatedAt}:${job.currentVersion}`;
   }
 
   $effect(() => {
@@ -261,10 +313,10 @@
       if (syncedJobKey !== '') syncDraftFromJob(null);
       return;
     }
-    const nextKey = `${selectedJob.id}:${selectedJob.updatedAt}:${selectedJob.currentVersion}`;
+    const baseKey = jobKey(selectedJob);
+    const nextKey = `${baseKey}:${selectedJob.updatedAt}:${selectedJob.currentVersion}`;
     if (nextKey !== syncedJobKey) {
-      const switchedJob = !syncedJobKey.startsWith(`${selectedJob.id}:`);
-      syncDraftFromJob(selectedJob, switchedJob);
+      syncDraftFromJob(selectedJob, syncedBaseKey === baseKey);
     }
   });
 
@@ -305,13 +357,14 @@
   function applySnapshot(nextJobs: ScheduledJob[], nextRepos: JobRepositoryStatus[]) {
     jobs = nextJobs;
     repositories = nextRepos;
-    if (selectedJobId === null || !nextJobs.some((job) => job.id === selectedJobId)) {
-      selectedJobId = nextJobs[0]?.id ?? null;
+    if (selectedJobKey === null || !nextJobs.some((job) => jobKey(job) === selectedJobKey)) {
+      selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
     }
   }
 
   function replaceJob(updated: ScheduledJob) {
-    jobs = jobs.map((job) => (job.id === updated.id && job.connectionId === updated.connectionId ? updated : job));
+    const key = jobKey(updated);
+    jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
   }
 
   async function refreshJobs(signal?: AbortSignal) {
@@ -320,10 +373,10 @@
     applySnapshot(data.items, data.repositories);
   }
 
-  function selectJob(id: string) {
+  function selectJob(key: string) {
     railMode = 'jobs';
     creating = false;
-    selectedJobId = id;
+    selectedJobKey = key;
     studioTab = 'instructions';
     statusNotice = '';
     errorNotice = '';
@@ -369,13 +422,14 @@
         expectedUpdatedAt: job.updatedAt,
         contract: payloadContract,
       });
+      syncContractFromJob(updated);
       replaceJob(updated);
       statusNotice = `Saved execution contract for ${updated.name}.`;
     });
   }
 
   function revertContract(job: ScheduledJob) {
-    syncDraftFromJob(job, false);
+    syncContractFromJob(job);
     statusNotice = 'Reverted unsaved contract changes.';
     errorNotice = '';
   }
@@ -401,10 +455,9 @@
         note,
         instructions: draftInstructions,
       });
-      replaceJob(updated);
-      inspectedVersion = updated.currentVersion;
+      syncInstructionsFromJob(updated);
       diffBaseVersion = latestVersion;
-      changeNote = '';
+      replaceJob(updated);
       statusNotice = `Saved ${updated.name} instructions as v${updated.currentVersion}.`;
     });
   }
@@ -450,26 +503,29 @@
   function deleteSelectedJob(job: ScheduledJob) {
     return runAction(`Could not delete job ${job.name}.`, async () => {
       await deleteJob(job.connectionId, job.id, { expectedUpdatedAt: job.updatedAt });
-      const remaining = jobs.filter((item) => !(item.id === job.id && item.connectionId === job.connectionId));
+      const deletedKey = jobKey(job);
+      const remaining = jobs.filter((item) => jobKey(item) !== deletedKey);
       jobs = remaining;
-      selectedJobId = remaining[0]?.id ?? null;
+      selectedJobKey = remaining[0] ? jobKey(remaining[0]) : null;
       confirmingDelete = false;
       statusNotice = `Deleted job ${job.name}.`;
     });
   }
 
-  function cloneTemplate(template: JobTemplate) {
-    const connId = templateConnectionId;
+  function cloneTemplate(
+    template: JobTemplate,
+    target: { connectionId: string; targetBranch: string } = { connectionId: templateConnectionId, targetBranch: 'main' },
+  ) {
     return runAction(`Could not create job from ${template.name}.`, async () => {
       const sameRepoNames = jobs
-        .filter((job) => job.connectionId === connId)
+        .filter((job) => job.connectionId === target.connectionId)
         .map((job) => job.name);
-      const input = buildTemplateCreateInput(template, sameRepoNames, modelCatalog[0] ?? '', 'main');
-      const created = await createJob(connId, input);
+      const input = buildTemplateCreateInput(template, sameRepoNames, modelCatalog[0] ?? '', target.targetBranch);
+      const created = await createJob(target.connectionId, input);
       jobs = [created, ...jobs];
       railMode = 'jobs';
       creating = false;
-      selectedJobId = created.id;
+      selectedJobKey = jobKey(created);
       studioTab = 'instructions';
       statusNotice = `Created ${created.name} from ${template.name} on ${created.targetRepo}.`;
     });
@@ -523,7 +579,7 @@
       });
       jobs = [created, ...jobs];
       creating = false;
-      selectedJobId = created.id;
+      selectedJobKey = jobKey(created);
       studioTab = 'instructions';
       statusNotice = `Created scheduled job ${created.name} (v1).`;
     } catch (error) {
@@ -801,16 +857,17 @@
           </div>
         {:else}
           <ul class="job-list">
-            {#each filteredJobs as job (job.id)}
+            {#each filteredJobs as job (jobKey(job))}
               {@const attn = jobAttention(job)}
-              {@const current = !creating && selectedJobId === job.id}
+              {@const key = jobKey(job)}
+              {@const current = !creating && selectedJobKey === key}
               <li>
                 <button
                   type="button"
                   class="job-row"
                   class:selected={current}
                   aria-current={current ? 'true' : undefined}
-                  onclick={() => selectJob(job.id)}
+                  onclick={() => selectJob(key)}
                 >
                   <div class="row-top">
                     <span class="job-name">{job.name}</span>
@@ -1075,7 +1132,14 @@
                 <div class="quick-fill">
                   <span class="muted">Or start from a recipe:</span>
                   {#each starterTemplates.slice(0, 3) as tpl (tpl.id)}
-                    <button type="button" class="preset-btn" disabled={busy} onclick={() => cloneTemplate(tpl)}>{tpl.name}</button>
+                    <button
+                      type="button"
+                      class="preset-btn"
+                      disabled={busy}
+                      onclick={() => cloneTemplate(tpl, { connectionId: newConnectionId, targetBranch: newBranch.trim() || 'main' })}
+                    >
+                      {tpl.name}
+                    </button>
                   {/each}
                 </div>
               {/if}
@@ -1184,7 +1248,7 @@
                 <div class="field-pair">
                   <input id={`${uid}-cron`} class="mono-input" type="text" bind:value={contract.cron} />
                   <select aria-label="Timezone" bind:value={contract.timezone}>
-                    {#each availableTimezones as tz (tz)}<option>{tz}</option>{/each}
+                    {#each timezoneOptions as tz (tz)}<option>{tz}</option>{/each}
                   </select>
                 </div>
                 <div class="preset-row">
