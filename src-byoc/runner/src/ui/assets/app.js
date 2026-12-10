@@ -13,7 +13,7 @@ const state = {
   serviceBusy: false,
   serviceError: null,
   serviceWarnings: [],
-  settingsDirty: false,
+  dirtySettingsFields: new Set(),
   settingsBusy: false,
   shuttingDown: false,
   ticketDraft: "",
@@ -540,20 +540,28 @@ function setFieldError(field, message) {
 }
 
 function populateSettingsForm(settings) {
-  els.inputCapacity.value =
-    settings.capacity !== null && settings.capacity !== undefined
-      ? String(settings.capacity)
-      : "";
-  els.inputCpus.value =
-    settings.cpusPerSession !== null && settings.cpusPerSession !== undefined
-      ? String(settings.cpusPerSession)
-      : "";
-  els.inputMemory.value =
-    settings.memoryGibPerSession !== null &&
-    settings.memoryGibPerSession !== undefined
-      ? String(settings.memoryGibPerSession)
-      : "";
-  els.inputMountPaths.value = settings.mountPaths || "";
+  if (!state.dirtySettingsFields.has("capacity")) {
+    els.inputCapacity.value =
+      settings.capacity !== null && settings.capacity !== undefined
+        ? String(settings.capacity)
+        : "";
+  }
+  if (!state.dirtySettingsFields.has("cpusPerSession")) {
+    els.inputCpus.value =
+      settings.cpusPerSession !== null && settings.cpusPerSession !== undefined
+        ? String(settings.cpusPerSession)
+        : "";
+  }
+  if (!state.dirtySettingsFields.has("memoryGibPerSession")) {
+    els.inputMemory.value =
+      settings.memoryGibPerSession !== null &&
+      settings.memoryGibPerSession !== undefined
+        ? String(settings.memoryGibPerSession)
+        : "";
+  }
+  if (!state.dirtySettingsFields.has("mountPaths")) {
+    els.inputMountPaths.value = settings.mountPaths || "";
+  }
 }
 
 function renderAll(snap) {
@@ -566,10 +574,8 @@ function renderAll(snap) {
   renderService(snap);
   renderDoctor();
 
-  if (!state.settingsDirty) {
-    populateSettingsForm(snap.settings || {});
-  }
-  if (snap.settingsError && !state.settingsDirty) {
+  populateSettingsForm(snap.settings || {});
+  if (snap.settingsError && state.dirtySettingsFields.size === 0) {
     els.settingsFeedback.textContent = snap.settingsError;
     els.settingsFeedback.className = "feedback-line is-error";
   }
@@ -755,19 +761,46 @@ async function onSettingsSave(event) {
   els.settingsFeedback.textContent = "";
   els.settingsFeedback.className = "feedback-line";
 
-  const cap = parseOptionalInt(els.inputCapacity, "capacity");
-  const cpus = parseOptionalFloat(els.inputCpus, "cpusPerSession");
-  const mem = parseOptionalInt(els.inputMemory, "memoryGibPerSession");
-  const mount = els.inputMountPaths.value || null;
-
+  const patch = {};
   let clientInvalid = false;
-  for (const parsed of [cap, cpus, mem]) {
-    if (!parsed.ok) {
-      setFieldError(parsed.field, parsed.message);
+
+  if (state.dirtySettingsFields.has("capacity")) {
+    const cap = parseOptionalInt(els.inputCapacity, "capacity");
+    if (!cap.ok) {
+      setFieldError(cap.field, cap.message);
       clientInvalid = true;
+    } else {
+      patch.capacity = cap.value;
     }
   }
+  if (state.dirtySettingsFields.has("cpusPerSession")) {
+    const cpus = parseOptionalFloat(els.inputCpus, "cpusPerSession");
+    if (!cpus.ok) {
+      setFieldError(cpus.field, cpus.message);
+      clientInvalid = true;
+    } else {
+      patch.cpusPerSession = cpus.value;
+    }
+  }
+  if (state.dirtySettingsFields.has("memoryGibPerSession")) {
+    const mem = parseOptionalInt(els.inputMemory, "memoryGibPerSession");
+    if (!mem.ok) {
+      setFieldError(mem.field, mem.message);
+      clientInvalid = true;
+    } else {
+      patch.memoryGibPerSession = mem.value;
+    }
+  }
+  if (state.dirtySettingsFields.has("mountPaths")) {
+    patch.mountPaths = els.inputMountPaths.value || null;
+  }
+
   if (clientInvalid) {
+    return;
+  }
+  if (Object.keys(patch).length === 0) {
+    els.settingsFeedback.textContent = "No changes to save.";
+    els.settingsFeedback.className = "feedback-line";
     return;
   }
 
@@ -776,17 +809,11 @@ async function onSettingsSave(event) {
   els.settingsResetBtn.disabled = true;
 
   try {
-    const patch = {
-      capacity: cap.value,
-      cpusPerSession: cpus.value,
-      memoryGibPerSession: mem.value,
-      mountPaths: mount,
-    };
     const result = await apiFetch("/api/settings", {
       method: "PUT",
       body: JSON.stringify(patch),
     });
-    state.settingsDirty = false;
+    state.dirtySettingsFields.clear();
     els.settingsFeedback.textContent = result.reloaded
       ? "Saved and reloaded running daemon."
       : "Saved to settings.json.";
@@ -819,7 +846,7 @@ async function onSettingsReset() {
       method: "POST",
       body: JSON.stringify({}),
     });
-    state.settingsDirty = false;
+    state.dirtySettingsFields.clear();
     els.settingsFeedback.textContent = result.reloaded
       ? "Reset to defaults and reloaded running daemon."
       : "Reset to defaults.";
@@ -864,17 +891,17 @@ function wireEvents() {
   els.settingsResetBtn.addEventListener("click", onSettingsReset);
   els.shutdownBtn.addEventListener("click", onShutdown);
 
-  for (const input of [
-    els.inputCapacity,
-    els.inputCpus,
-    els.inputMemory,
-    els.inputMountPaths,
+  for (const [field, input] of [
+    ["capacity", els.inputCapacity],
+    ["cpusPerSession", els.inputCpus],
+    ["memoryGibPerSession", els.inputMemory],
+    ["mountPaths", els.inputMountPaths],
   ]) {
     input.addEventListener("input", () => {
-      state.settingsDirty = true;
+      state.dirtySettingsFields.add(field);
     });
     input.addEventListener("change", () => {
-      state.settingsDirty = true;
+      state.dirtySettingsFields.add(field);
     });
   }
 
