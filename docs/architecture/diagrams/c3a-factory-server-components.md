@@ -12,9 +12,9 @@ flowchart TB
 
   subgraph server["Factory server: one Node 24 process, Fastify 5"]
     mHttp["http<br/>[Module]<br/>Routes, CSRF, problem codes"]
-    mManagement["management<br/>[Module]<br/>Setup, owner claim,<br/>settings, desktop sidecar"]
+    mManagement["management<br/>[Module]<br/>Setup, owner claim, settings,<br/>device identity, desktop sidecar"]
     mIdentity["identity<br/>[Module]<br/>Sign-in, device flows, grants,<br/>token service, portal sessions"]
-    mRepositories["repositories<br/>[Module]<br/>Reads, Sync and ArtifactStore"]
+    mRepositories["repositories<br/>[Module]<br/>Reads, Sync, ArtifactStore<br/>and metadata sync"]
     mTasks["tasks<br/>[Module]<br/>Single-session tasks"]
     mPersistence["persistence<br/>[Module]<br/>Migrations and stores"]
     mRuns["runs<br/>[Module, planned]<br/>Run engine, effect ledger,<br/>Needs you, Insights reads"]
@@ -70,7 +70,8 @@ flowchart TB
   mIdentity -->|"Catalog and quota"| copilotRuntime
   mPersistence -->|"Migrations, SQL"| sFactory
   mRuns -->|"Scoped session and checkpoint reads"| mPersistence
-  mRepositories -->|"REST reads, Git Data API<br/>(orphan artifact branch)"| extGithub
+  mRepositories -->|"REST reads, Git Data API &amp; GraphQL<br/>createCommitOnBranch (orphan artifact branch)"| extGithub
+  mRuns -->|"Milestone outbox, delta hydration,<br/>ETag guard, Take over CAS"| mRepositories
   mRepositories -->|"REST reads, legacy mode"| extAzure
   mTasks -->|"Agent task status"| extGithub
   mRuns -.->|"Operations, advance"| pContract
@@ -134,10 +135,10 @@ flowchart TB
 | Module | Owns | Status |
 |---|---|---|
 | `http` | Routes, `Origin` and CSRF checks, problem codes; the event-stream endpoint ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed) | Built |
-| `management` | Setup code, owner claim and rebind, instance settings, the desktop sidecar | Built |
+| `management` | Setup code, owner claim and rebind, instance settings, persistent device identity (`factory_instance`), the desktop sidecar | Built |
 | `identity` | Sign-in, device flows, grants and the token service, portal sessions (`portal_sessions`, `oauth_intents`, `delegated_grants`, `credential_issuances`), and the vault in `credentials.sqlite` | Built; [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) decides the grants |
 | `persistence` | The database connection and migrations; the migration ledger and backups | Built; ADR 0021 (proposed) renames migrations and adds the ledger and backups |
-| `repositories` | Reads and Sync into snapshots; `ArtifactStore` (`artifact_branches`, `artifact_effects`) and receipt-bound work-item attachments | Built; manages the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`, `manifest.json`, `attachments/`, reserved `jobs/` and `workers/`) via serialized CAS Git Data API commits (`force: false`), read-only drift inspection on Sync, and evidence-based reconciliation following the [issue #91 decision](../../plans/issue-91/adr.md) and [artifact branch design](../../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); resolves owner alias through `identity` (`identities.login`); becomes the read/artifact half of `connectors` ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
+| `repositories` | Reads and Sync into snapshots; `ArtifactStore` (`artifact_branches`, `artifact_effects`) and receipt-bound work-item attachments; cross-device metadata sync (`work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox`) | Built; manages the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`, `manifest.json` v2 with v1 auto-upgrade, `attachments/`, `work-items/`, `runs/`, strictly drift-gated `jobs/` and `workers/`) via serialized CAS Git Data API commits (`force: false`) and GitHub-signed GraphQL `createCommitOnBranch` metadata batches, safe-namespace fast-forward, periodic zero-quota ETag polling, delta blob hydration, and evidence-based reconciliation following the [issue #91 decision](../../plans/issue-91/adr.md), [artifact branch design](../../superpowers/specs/2026-12-09-artifact-branch-storage-design.md) and [branch metadata sync design](../../superpowers/specs/2026-12-10-branch-metadata-sync-design.md); resolves owner alias through `identity` (`identities.login`); becomes the read/artifact half of `connectors` ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
 | `tasks` | Single-session tasks | Built; replaced by runs |
 | `instructions` | Runtime-agnostic instruction blueprint engine, transport profiles, fencing and neutralizer helpers, and v2 plan and review artifact validators (`src/server/instructions/`) | Built; shared across runtimes and future drafting ([spec](../../superpowers/specs/2026-12-07-github-managed-instruction-schemas-design.md); [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md); [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed) |
 | `runs` | The run engine and its state machine, `RunHost`, requests, messages, sessions, the effect ledger, `run_events`, `needs_you_items`, pieces | Planned ([ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md), proposed) |

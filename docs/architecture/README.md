@@ -59,7 +59,7 @@ The owner uses the portal in a browser and, for BYOC, installs and pairs runners
 | Live updates | Poll every connection in the background within a rate budget; write run events and change notices; push them over one event stream per tab | ADR 0005 points 6–7; [ADR 0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed) |
 | Repository recovery | An unavailable snapshot returns immediately and schedules one background Sync through the existing queue; a per-connection cooldown limits repeated triggers and later reads report syncing | [Issue #39 ADR](../plans/issue-39/adr.md) (proposed) |
 | Issue views | Sync normalizes close reasons and indexes each work item as Open, Closed or Archived without changing its binary lifecycle state | [Issue #85 ADR](../plans/issue-85/adr.md) (proposed); [S2](diagrams/s2-connect-a-repository-and-sync.md) |
-| Artifact storage | One owner-scoped orphan branch (`software-factory-artifacts-<owner-alias>`) per connected repository, rooted at `manifest.json` with `attachments/` (active) and reserved `jobs/` and `workers/` namespaces; serialized CAS Git Data API writes, read-only drift inspection and `artifact_branches`/`artifact_effects` | [Issue #91 decision](../plans/issue-91/adr.md) (proposed); [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md) |
+| Artifact storage | One owner-scoped orphan branch (`software-factory-artifacts-<owner-alias>`) per connected repository, rooted at `manifest.json` (v2, backwards-compatible with v1) with `attachments/`, cross-device `work-items/` and `runs/` metadata snapshots (Mirror + explicit Take over), and strictly drift-gated `jobs/` and `workers/` namespaces; serialized CAS Git Data API writes (`artifact_effects`), signed GraphQL `createCommitOnBranch` metadata batches (`artifact_metadata_outbox`), safe-namespace fast-forward and read-only drift inspection | [Issue #91 decision](../plans/issue-91/adr.md) (proposed); [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); [branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md) |
 | BYOC dispatch | One runner per run; sessions start as it has room, within an account limit of 3 running sessions | [ADR 0019](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) (proposed) |
 | Identity | One GitHub App; signing in creates the owner grant; short-lived tokens, refreshed by one token service | [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) |
 | Trust | Agents and platform text are untrusted at every boundary | [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) (proposed); [threat model](threat-model.md) |
@@ -97,8 +97,8 @@ Server modules on `main`, and the ones planned:
 | Module | Owns | Status |
 |---|---|---|
 | `identity` | Sign-in, device flows, grants and the token service, portal sessions, the vault | Built; one owner grant in [ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) |
-| `management` | Setup, owner claim, settings, desktop sidecar | Built |
-| `repositories` | GitHub and Azure DevOps reads, sync, unavailable-snapshot recovery and `ArtifactStore` (`artifact_branches`, `artifact_effects`, work-item attachments) | Built; unavailable reads use the existing single-flight Sync worker ([issue #39 ADR](../plans/issue-39/adr.md)); `ArtifactStore` eagerly initializes an owner-scoped orphan branch (`software-factory-artifacts-<owner-alias>`) with `manifest.json` after connect, writes via serialized compare-and-swap Git Data API commits (`force: false`), inspects drift read-only on Sync, pauses on drift until explicit owner recovery, and serves work-item screenshots under `attachments/` with receipt-bound publication after neutralization and authenticated same-origin preview ([issue #91 decision](../plans/issue-91/adr.md); [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md)). Becomes the read/artifact half of `connectors` ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
+| `management` | Setup, owner claim, settings, device identity (`factory_instance`), desktop sidecar | Built |
+| `repositories` | GitHub and Azure DevOps reads, sync, unavailable-snapshot recovery, `ArtifactStore` (`artifact_branches`, `artifact_effects`, work-item attachments) and cross-device metadata sync (`work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox`) | Built; unavailable reads use the existing single-flight Sync worker ([issue #39 ADR](../plans/issue-39/adr.md)); `ArtifactStore` eagerly initializes an owner-scoped orphan branch (`software-factory-artifacts-<owner-alias>`) with `manifest.json` (schema v2, v1 auto-upgraded on first metadata write) after connect, writes attachments via serialized compare-and-swap Git Data API commits (`force: false`) and coalesced `work-items/` and `runs/` snapshots via GitHub-signed GraphQL `createCommitOnBranch` CAS batches, fast-forwards valid safe-namespace commits while keeping `jobs/` and `workers/` strictly drift-gated, hydrates delta blobs into local SQLite via periodic zero-quota ETag polling and Sync, and serves work-item screenshots under `attachments/` with receipt-bound publication after neutralization and authenticated same-origin preview ([issue #91 decision](../plans/issue-91/adr.md); [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); [branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md)). Becomes the read/artifact half of `connectors` ([ADR 0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
 | `tasks` | Single-session tasks | Built; replaced by runs |
 | `persistence` | Migrations and stores | Built; [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (proposed): timestamped migrations, a ledger, pre-migration backups |
 | `http` | Routes | Built |
@@ -116,16 +116,26 @@ The current GitHub issue composer accepts up to 10 screenshots of 10 MiB each
 through `ArtifactStore`. Validated PNG, JPEG, GIF or WebP images are committed
 via compare-and-swap Git Data API writes to `attachments/<uuid>.<ext>` on the
 connection's bound orphan branch `software-factory-artifacts-<owner-alias>`
-(rooted at `manifest.json`, with `jobs/` and `workers/` reserved for later
-phases), and receipt-bound images are previewed through the authenticated
+(rooted at `manifest.json` schema v2, with `work-items/` and `runs/` active for
+cross-device metadata sync and `jobs/` and `workers/` strictly drift-gated for
+later phases), and receipt-bound images are previewed through the authenticated
 same-origin proxy (`no-store`, `nosniff`, verified blob SHA and SHA-256). The
 issue body carries a token-free commit-pinned URL; private access still depends
 on GitHub authorizing the viewer. Unreferenced uploads remain as orphans on
 the artifact branch; the factory never force-pushes or automatically deletes
-them. Missing write permission or 0-commit empty repositories degrade only
-`artifact_branches` to `unavailable` without breaking repository reads. The
-live private-repository rendering and zero-CI-trigger smoke proof remains open
-before this proposed decision can be accepted.
+them. Cross-device work-item provenance (`work-items/<key>.json`) and full
+structured run snapshots (`runs/<run-id>.json`, excluding secrets, tokens and
+raw transcripts) publish asynchronously from `artifact_metadata_outbox` in
+coalesced GitHub-signed `createCommitOnBranch` batches and hydrate read-only
+into other installations (**Mirror + explicit Take over**): active runs owned
+by another device display *"Active on `<device>`"* until the owner explicitly
+takes over (`POST /api/runs/:id/takeover`, bumping `ownership_epoch` via CAS),
+while a pre-write conditional ETag guard causes the prior device to step down
+before making external mutations. Missing write permission or 0-commit empty
+repositories degrade only `artifact_branches` to `unavailable` without breaking
+repository reads or local run execution. The live private-repository rendering
+and zero-CI-trigger smoke proof remains open before this proposed decision can
+be accepted.
 
 Planned module names are proposals; the [data model](data-model.md) gives each table one owner module ([ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md), proposed), and [C3a](diagrams/c3a-factory-server-components.md) draws the modules and their ports.
 

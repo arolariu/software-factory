@@ -6,7 +6,7 @@ import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun } from '../persistence/run-store.js';
 import type { RunConnection } from './capabilities.js';
-import { hydrateRunBlob } from './snapshot-hydrator.js';
+import { hydrateRunBlob, hydrateRunSnapshot, type HydratorConnection } from './snapshot-hydrator.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -732,3 +732,244 @@ it('binds repoOwner/repoName from verified connection, canonicalizes or verifies
     'docs/clean.md',
   ]);
 });
+
+it('hydrates rich optional plan/verdict fields, Azure DevOps canonical URLs, null pull/conflictStage, clipped UTF-16 text, and drops blank activity', () => {
+  const { db, store } = fixture();
+  db.exec(`
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo-ado','azure_devops','dev.azure.com','org','ado-1','https://dev.azure.com/org/proj/_git/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,generation,connected_at)
+      VALUES ('conn-ado','repo-ado','alice','identity-local',2,1);
+  `);
+  const adoConnection: RunConnection = {
+    id: 'conn-ado',
+    repoId: 'repo-ado',
+    generation: 2,
+    grantId: 'grant-ado',
+    provider: 'azure_devops',
+    repositoryId: 'ado-1',
+    scope: 'org',
+    target: { host: 'dev.azure.com', scope: 'org', project: 'proj', name: 'repo' },
+    identityId: 'identity-local',
+  };
+
+  const base = makeSnapshot();
+  const emojiTitle = `${'😀'.repeat(600)}tail`;
+  const snapshot: RunBranchSnapshot = {
+    ...base,
+    runId: 'run-ado-1',
+    provider: 'azure_devops',
+    repository: { repositoryId: 'ado-1', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    workItem: { ...base.workItem, title: emojiTitle },
+    status: { ...base.status, pull: null },
+    revisions: [{
+      ...base.revisions[0]!,
+      plan: {
+        schemaVersion: 2,
+        issueNumber: 42,
+        summary: 'Summary',
+        goal: 'Goal @team',
+        nonGoals: ['Non-goal @user'],
+        constraints: ['Constraint @bot'],
+        risks: [{ risk: 'Risk @x', mitigation: 'Mitigation @y' }],
+        pieces: [{
+          id: 'p1',
+          title: 'Piece',
+          scope: 'Scope',
+          targetPaths: ['src/a.ts'],
+          acceptanceChecks: ['Check'],
+          verification: ['npm test @bot'],
+          dependsOn: [],
+          visualEvidenceRequired: true,
+        }],
+      },
+    }],
+    pieces: [{
+      ...base.pieces[0]!,
+      issueNumber: null,
+      issueId: null,
+      issueUrl: null,
+      prNumber: 9,
+      prUrl: 'https://dev.azure.com/org/proj/_git/repo/pullrequest/9',
+      closedPrs: [{ number: 5, url: 'https://dev.azure.com/org/proj/_git/repo/pullrequest/5' }],
+    }],
+    sessions: [
+      { ...base.sessions[0]!, usageSource: null, usage: null },
+      { ...base.sessions[1]!, usageSource: 'tasks_api', usage: { aiCredits: null, premiumRequests: null } },
+    ],
+    reviewRounds: [
+      {
+        ...base.reviewRounds[0]!,
+        verdict: {
+          schemaVersion: 2,
+          pieceId: 'p1',
+          round: 1,
+          headSha: 'a'.repeat(40),
+          verdict: 'approve',
+          criteriaChecks: [{ index: 1, status: 'pass', evidence: 'Verified @alice' }],
+          findings: [{
+            severity: 'low',
+            criterionIndex: 1,
+            path: 'src/a.ts',
+            line: 2,
+            summary: 'Minor',
+            suggestion: 'Polish',
+          }],
+        },
+      },
+      {
+        ...base.reviewRounds[0]!,
+        attempt: 2,
+        verdict: null,
+      },
+    ],
+    conflictStage: null,
+    conflictAttempts: [],
+    activity: [
+      { pieceId: null, kind: 'note', label: '   ', occurredAt: '2026-12-10T10:04:59.000Z' },
+      { pieceId: 'p1', kind: 'state', label: 'Valid note', occurredAt: '2026-12-10T10:05:00.000Z' },
+    ],
+  };
+
+  const outcome = hydrateRunSnapshot({
+    snapshot,
+    blobSha: shaOf('ado-blob'),
+    connection: adoConnection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  });
+
+  expect(outcome).toBe('inserted');
+  const hydrated = store.run('run-ado-1')!;
+  expect(hydrated.issueUrl).toBe('https://dev.azure.com/org/proj/_workitems/edit/42');
+  expect(hydrated.pull).toBeNull();
+  expect(hydrated.title.length).toBeLessThanOrEqual(1024);
+  expect(store.pieces('run-ado-1')[0]).toMatchObject({
+    issueUrl: null,
+    prUrl: 'https://dev.azure.com/org/proj/_git/repo/pullrequest/9',
+  });
+  expect(store.revisions('run-ado-1')[0]?.plan).toMatchObject({
+    goal: 'Goal @\u200bteam',
+    nonGoals: ['Non-goal @\u200buser'],
+    constraints: ['Constraint @\u200bbot'],
+    risks: [{ risk: 'Risk @\u200bx', mitigation: 'Mitigation @\u200by' }],
+  });
+  expect(store.sessions('run-ado-1')[1]?.usageSource).toBeNull();
+  expect(store.rounds('run-ado-1', 'p1')).toHaveLength(2);
+  expect(store.activity('run-ado-1', 10).map((a) => a.label)).toEqual(['Valid note']);
+});
+
+it('rejects snapshots violating structural, referential, or SQLite constraint invariants as invalid', () => {
+  const { store } = fixture();
+  const base = makeSnapshot();
+  const validSha = shaOf('valid');
+  const runCheck = (
+    snap: RunBranchSnapshot,
+    opts?: { blobSha?: string; conn?: HydratorConnection; identityId?: string },
+  ) => hydrateRunSnapshot({
+    snapshot: snap,
+    blobSha: opts?.blobSha ?? validSha,
+    connection: opts?.conn ?? connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+    ...(opts?.identityId !== undefined && { identityId: opts.identityId }),
+  });
+
+  // Connection & top-level guard checks
+  const { identityId: _omitted, ...connWithoutIdentity } = connection;
+  expect(runCheck(base, { conn: connWithoutIdentity })).toBe('invalid');
+  expect(runCheck(base, { blobSha: 'not-a-sha' })).toBe('invalid');
+  expect(runCheck({ ...base, provider: 'azure_devops' })).toBe('invalid');
+  expect(runCheck(base, { conn: { ...connection, target: { ...connection.target, host: '' } } })).toBe('invalid');
+  expect(runCheck(base, { conn: { ...connection, generation: 0 } })).toBe('invalid');
+  expect(runCheck({ ...base, status: { ...base.status, resumeState: 'completed' } })).toBe('invalid');
+
+  // Revision guard checks
+  expect(runCheck({ ...base, revisions: [base.revisions[0]!, base.revisions[0]!] })).toBe('invalid');
+  expect(runCheck({ ...base, revisions: [{ ...base.revisions[0]!, headSha: null, outsideFiles: 1 }] })).toBe('invalid');
+  expect(runCheck({ ...base, revisions: [{ ...base.revisions[0]!, decision: null, decidedAt: '2026-12-10T10:02:00.000Z' }] })).toBe('invalid');
+  expect(runCheck({
+    ...base,
+    revisions: [
+      { ...base.revisions[0]!, revision: 1, decision: 'approve', feedback: null },
+      { ...base.revisions[1]!, revision: 2, decision: 'approve', feedback: null },
+    ],
+  })).toBe('invalid');
+  expect(runCheck({
+    ...base,
+    revisions: [{ ...base.revisions[0]!, plan: { ...base.revisions[0]!.plan, summary: 'a'.repeat(39_990) } }],
+  })).toBe('invalid');
+
+  // Piece guard checks
+  expect(runCheck({ ...base, pieces: [{ ...base.pieces[0]!, ordinal: 7 }] })).toBe('invalid');
+  expect(runCheck({ ...base, pieces: [{ ...base.pieces[0]!, roundsUsed: 3 }] })).toBe('invalid');
+  expect(runCheck({ ...base, pieces: [base.pieces[0]!, base.pieces[0]!] })).toBe('invalid');
+  expect(runCheck({ ...base, pieces: [{ ...base.pieces[0]!, issueNumber: 1, issueId: null }] })).toBe('invalid');
+  expect(runCheck({ ...base, pieces: [{ ...base.pieces[0]!, prNumber: 1, headSha: null }] })).toBe('invalid');
+  expect(runCheck({ ...base, pieces: [{ ...base.pieces[0]!, checksPassed: 1, checksTotal: null }] })).toBe('invalid');
+  expect(runCheck({ ...base, pieces: [{ ...base.pieces[0]!, title: '   ' }] })).toBe('invalid');
+
+  // Session, review round, cost checkpoint guard checks
+  expect(runCheck({ ...base, sessions: [base.sessions[0]!, base.sessions[0]!] })).toBe('invalid');
+  expect(runCheck({ ...base, sessions: [{ ...base.sessions[0]!, role: 'planner', pieceId: 'p1' }] })).toBe('invalid');
+  expect(runCheck({ ...base, sessions: [{ ...base.sessions[1]!, role: 'reviewer', pieceId: 'missing' }] })).toBe('invalid');
+  expect(runCheck({ ...base, reviewRounds: [{ ...base.reviewRounds[0]!, reviewerSession: 'unknown' }] })).toBe('invalid');
+  expect(runCheck({
+    ...base,
+    reviewRounds: [{
+      ...base.reviewRounds[0]!,
+      verdict: {
+        verdict: 'changes_requested',
+        findings: Array.from({ length: 25 }, () => ({
+          severity: 'high' as const,
+          path: 'src/file.ts',
+          summary: 's'.repeat(1_800),
+          suggestion: 't'.repeat(1_800),
+        })),
+      },
+    }],
+  })).toBe('invalid');
+  expect(runCheck({ ...base, costCheckpoints: [{ ...base.costCheckpoints[0]!, runSessionId: 'unknown' }] })).toBe('invalid');
+
+  // Conflict stage, conflict attempt, effect guard checks
+  expect(runCheck({
+    ...base,
+    conflictStage: { ...base.conflictStage!, deadlineAt: '2026-12-10T10:00:00.000Z', startedAt: '2026-12-10T10:05:00.000Z' },
+  })).toBe('invalid');
+  expect(runCheck({
+    ...base,
+    conflictStage: { ...base.conflictStage!, outcome: 'failed', problemCode: null },
+  })).toBe('invalid');
+  expect(runCheck({
+    ...base,
+    conflictAttempts: [{ ...base.conflictAttempts[0]!, state: 'completed', outcome: null }],
+  })).toBe('invalid');
+  expect(runCheck({
+    ...base,
+    conflictAttempts: [{ ...base.conflictAttempts[0]!, state: 'completed', outcome: 'resolved', problemCode: 'ERR', problemNote: null }],
+  })).toBe('invalid');
+  expect(runCheck({
+    ...base,
+    effects: [{ ...base.effects[0]!, state: 'confirmed', providerRef: null }],
+  })).toBe('invalid');
+
+  // Missing runId when expectedRunId is omitted in hydrateRunBlob
+  expect(hydrateRunBlob({
+    rawText: JSON.stringify({ kind: 'software-factory-run' }),
+    blobSha: validSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('invalid');
+
+  // SQLITE_CONSTRAINT error maps to invalid; non-constraint error rethrows
+  const constraintErr = Object.assign(new Error('constraint'), { code: 'SQLITE_CONSTRAINT_CHECK' });
+  const spy = vi.spyOn(store, 'hydrateMirroredRun').mockImplementationOnce(() => { throw constraintErr; });
+  expect(runCheck(base)).toBe('invalid');
+  spy.mockImplementationOnce(() => { throw new Error('unexpected io error'); });
+  expect(() => runCheck(base)).toThrow('unexpected io error');
+});
+

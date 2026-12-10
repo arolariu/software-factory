@@ -994,3 +994,172 @@ it('notifyWorkItemRunChanged enqueues work-items/<key>.json with updated runs[] 
   expect(metadata.getWorkItem('conn-1', '999')).toBeUndefined();
   expect(metadata.pendingCount('conn-1')).toBe(0);
 });
+
+it('handles hydration edge cases, outbox deferral branches, and abort/error resilience', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Desktop',
+    newId: () => 'dev-1',
+    now: () => clock,
+  });
+
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+  const invalidRunBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    kind: 'software-factory-run',
+    runId: 'run-bad-2',
+    provider: 'github',
+    repository: { repositoryId: '123456', owner: 'octo', name: 'widgets', defaultBranch: 'main' },
+    ownership: { deviceId: 'd2', deviceName: 'L', epoch: 1, claimedAt: '2026-12-10T10:00:00.000Z', lastHeartbeatAt: '2026-12-10T10:00:00.000Z' },
+    snapshotVersion: 1,
+    updatedAt: '2026-12-10T10:00:00.000Z',
+    createdAt: '2026-12-10T10:00:00.000Z',
+    requester: { login: 'octo', githubId: '999' },
+    workItem: { key: '1', parentIssueNumber: 1, title: 'T', issueUrl: 'https://github.com/octo/widgets/issues/1' },
+    config: {
+      workMode: 'github_managed',
+      customInstructions: null,
+      planner: { model: 'm', reasoningEffort: null },
+      implementer: { model: 'm', reasoningEffort: null },
+      reviewer: { model: 'm', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'm', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 60_000 },
+    },
+    status: { state: 'working', resumeState: null, attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [], conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  }), 'utf8');
+  const badJsonBytes = Buffer.from('{bad json', 'utf8');
+
+  const blobsBySha = new Map<string, Buffer | null>([
+    [sha('1'), null],
+    [sha('2'), badJsonBytes],
+    [sha('3'), invalidRunBytes],
+  ]);
+
+  const artifacts = makeArtifactsMock({
+    listMetadataTree: vi.fn(async () => [
+      { repositoryPath: 'work-items/1.json', blobSha: sha('0'), size: 70_000 }, // oversized
+      { repositoryPath: 'work-items/2.json', blobSha: sha('1'), size: 100 }, // null read
+      { repositoryPath: 'runs/run-bad-1.json', blobSha: sha('2'), size: badJsonBytes.length }, // invalid run json
+      { repositoryPath: 'runs/run-bad-2.json', blobSha: sha('3'), size: invalidRunBytes.length }, // hydrator returns 'invalid'
+      { repositoryPath: 'other/ignored.json', blobSha: sha('4'), size: 10 }, // non work-item/run path
+    ]),
+    readBlobBySha: vi.fn(async (_req, _connId, blobSha) => blobsBySha.get(blobSha) ?? null),
+    checkRefHead: vi.fn(async () => { throw new Error('poll failure'); }),
+  });
+
+  // 1. Non-github or missing connection short-circuits hydrateConnection.
+  const adoConn: RepositoryAccess = { ...connection, provider: 'azure_devops' };
+  const syncNoSerializer = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-ado' ? adoConn : id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => { throw new Error('no alias'); },
+    runHydrator: () => 'invalid',
+    now: () => clock,
+  });
+
+  expect(await syncNoSerializer.hydrateConnection(requester, 'conn-missing', sha('a'))).toEqual({
+    workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0,
+  });
+  expect(await syncNoSerializer.hydrateConnection(requester, 'conn-ado', sha('a'))).toEqual({
+    workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0,
+  });
+
+  // 2. Hydrating oversized, unreadable, invalid JSON, and hydrator-rejected blobs skips all cleanly.
+  const hydrated = await syncNoSerializer.hydrateConnection(requester, 'conn-1', sha('a'));
+  expect(hydrated).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 4 });
+  expect(warnSpy).toHaveBeenCalled();
+
+  // 3. Aborted signal short-circuits flushDueOutbox & pollBranches; pollBranches swallows per-connection errors.
+  const aborted = new AbortController();
+  aborted.abort();
+  await syncNoSerializer.flushDueOutbox(aborted.signal);
+  await syncNoSerializer.pollBranches(aborted.signal);
+  await syncNoSerializer.pollBranches();
+
+  // 4. Outbox deferral when runSerializer is absent, or when branch/connection/workItem is missing.
+  syncNoSerializer.enqueueRunSnapshot('conn-1', 'user-1', 'run-missing-ser', 1, { urgent: true });
+  // Orphan work-item outbox row whose work_item_metadata row was deleted -> canceled cleanly.
+  metadata.enqueueOutbox({
+    connectionId: 'conn-1',
+    userId: 'user-1',
+    entityKind: 'work_item',
+    entityKey: '777',
+    repositoryPath: 'work-items/777.json',
+    targetVersion: 1,
+    readyAt: clock,
+  });
+  await syncNoSerializer.flushDueOutbox();
+  expect(metadata.listDueOutbox()).toEqual([]);
+  const runRow = db.prepare<[string, string], { last_error_code: string | null }>(
+    "SELECT last_error_code FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_key = ?",
+  ).get('conn-1', 'run-missing-ser');
+  expect(runRow?.last_error_code).toBe('RUN_SERIALIZER_UNAVAILABLE');
+
+  // 5. Missing connection or non-ready branch defers outbox cleanly.
+  db.exec(`
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo-2','github','github.com','octo','654321','https://github.com/octo/two');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,generation,connected_at)
+      VALUES ('conn-2','repo-2','user-1','ident-1',1,1);
+  `);
+  syncNoSerializer.enqueueRunSnapshot('conn-2', 'user-1', 'run-unready', 1, { urgent: false });
+  clock += 120_000;
+  await syncNoSerializer.flushDueOutbox();
+  const conn2Row = db.prepare<[string, string], { last_error_code: string | null }>(
+    "SELECT last_error_code FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_key = ?",
+  ).get('conn-2', 'run-unready');
+  expect(conn2Row?.last_error_code).toBe('CONNECTION_UNAVAILABLE');
+
+  // 6. runSerializer returning null cancels outbox; invalid snapshot defers with METADATA_SERIALIZATION_INVALID.
+  const syncWithSerializer = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    runSerializer: (_conn, _uid, runId) => (
+      runId === 'run-gone'
+        ? null
+        : ({ ...(JSON.parse(invalidRunBytes.toString('utf8')) as RunBranchSnapshot), runId: 'wrong-id' })
+    ),
+    now: () => clock,
+  });
+  syncWithSerializer.enqueueRunSnapshot('conn-1', 'user-1', 'run-gone', 1, { urgent: true });
+  syncWithSerializer.enqueueRunSnapshot('conn-1', 'user-1', 'run-invalid-ser', 1, { urgent: true });
+  await syncWithSerializer.flushDueOutbox();
+  const goneRow = db.prepare<[string, string], { entity_key: string }>(
+    "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_key = ?",
+  ).get('conn-1', 'run-gone');
+  expect(goneRow).toBeUndefined();
+  const invalidSerRow = db.prepare<[string, string], { last_error_code: string | null }>(
+    "SELECT last_error_code FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_key = ?",
+  ).get('conn-1', 'run-invalid-ser');
+  expect(invalidSerRow?.last_error_code).toBe('METADATA_SERIALIZATION_INVALID');
+
+  // 7. Backfill skips invalid issue URLs and handles cached issue title with emojis/corrupt JSON gracefully.
+  db.exec(`
+    INSERT INTO repository_sources (connection_id, source, generation, revision, fetched_at, failed)
+      VALUES ('conn-1', 'work_items', 1, 'r1', 1, 0);
+    INSERT INTO repository_rows (connection_id, source, view_state, ordinal, payload)
+      VALUES ('conn-1', 'work_items', 'open', 0, '{"key":"55","title":"${'🚀'.repeat(600)}"}');
+    INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+      VALUES ('user-1', 'conn-1', 'b-bad', 'published', 'https://github.com/octo/widgets/pulls/9', 1, 1),
+             ('user-1', 'conn-1', 'b-55', 'published', 'https://github.com/octo/widgets/issues/55', 10, 20);
+  `);
+  expect(syncWithSerializer.enqueueWorkItemBackfill()).toBe(1);
+  expect(metadata.getWorkItem('conn-1', '55')?.title.length).toBeLessThanOrEqual(1024);
+
+  warnSpy.mockRestore();
+  errSpy.mockRestore();
+});
+

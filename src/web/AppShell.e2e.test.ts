@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { buildArtifactManifest } from '../shared/artifacts.js';
 import { buildApp } from '../server/build-app.js';
 import { createConfiguredPortal } from '../server/identity/portal.js';
 import { openCredentialVault } from '../server/identity/credentials.js';
@@ -285,6 +286,402 @@ test('publishes the composer through real factory routes and a mocked private Gi
         expect(headSha).toBe(commits[1]);
         expect(urls).toEqual(paths.map((path, index) => `https://github.com/me/disposable/raw/${commits[index]}/${path}`));
         expect(JSON.stringify(published)).not.toContain('fixture-access');
+      } finally {
+        await server.close();
+        await auth.close();
+        db.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+});
+
+test('hydrates a Factory-created work item and mirrored active run across devices, then takes over locally', async ({ page, context }) => {
+      const listener = createServer();
+      await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
+      const port = (listener.address() as { port: number }).port;
+      await new Promise<void>((done, reject) => listener.close((error) => error ? reject(error) : done()));
+      const origin = `http://127.0.0.1:${port}`;
+      const root = mkdtempSync(join(tmpdir(), 'factory-metadata-sync-e2e-'));
+      const db = openDatabase(join(root, 'factory.sqlite'));
+      migrate(db);
+
+      const gitBlobSha = (buf: Buffer) => createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
+      const initialCommitSha = '1'.repeat(40);
+      const takeoverCommitSha = '2'.repeat(40);
+      const rootTreeSha = '3'.repeat(40);
+      const runId = 'run-cross-42';
+
+      const manifestBytes = Buffer.from(`${JSON.stringify(buildArtifactManifest({
+        ownerAlias: 'me',
+        provider: 'github',
+        repositoryId: '91',
+        createdAt: '2026-12-10T00:00:00.000Z',
+      }), null, 2)}\n`, 'utf8');
+      const manifestBlobSha = gitBlobSha(manifestBytes);
+
+      const workItemBytes = Buffer.from(`${JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-work-item',
+        provider: 'github',
+        repositoryId: '91',
+        workItemKey: '42',
+        issueUrl: 'https://github.com/me/disposable/issues/42',
+        title: 'Cross-device hydrated work item',
+        createdInFactory: true,
+        origin: 'composer',
+        createdAt: '2026-12-10T09:00:00.000Z',
+        updatedAt: '2026-12-10T09:05:00.000Z',
+        createdBy: {
+          ownerAlias: 'me',
+          deviceId: 'remote-work-laptop',
+          deviceName: 'Work-Laptop',
+        },
+        draft: {
+          enhancedWithCopilot: true,
+          visualEvidenceIncluded: false,
+        },
+        attachments: [],
+        runs: [{
+          runId,
+          relation: 'parent',
+          state: 'working',
+          startedAt: '2026-12-10T09:05:00.000Z',
+        }],
+      }, null, 2)}\n`, 'utf8');
+      const workItemBlobSha = gitBlobSha(workItemBytes);
+
+      const initialRunBytes = Buffer.from(`${JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-run',
+        runId,
+        provider: 'github',
+        repository: {
+          repositoryId: '91',
+          owner: 'me',
+          name: 'disposable',
+          defaultBranch: 'main',
+        },
+        ownership: {
+          deviceId: 'remote-work-laptop',
+          deviceName: 'Work-Laptop',
+          epoch: 1,
+          claimedAt: '2026-12-10T09:05:00.000Z',
+          lastHeartbeatAt: '2026-12-10T09:10:00.000Z',
+        },
+        snapshotVersion: 3,
+        updatedAt: '2026-12-10T09:10:00.000Z',
+        createdAt: '2026-12-10T09:05:00.000Z',
+        requester: {
+          login: 'me',
+          githubId: '42',
+        },
+        workItem: {
+          key: '42',
+          parentIssueNumber: 42,
+          title: 'Cross-device hydrated work item',
+          issueUrl: 'https://github.com/me/disposable/issues/42',
+        },
+        config: {
+          workMode: 'github_managed',
+          customInstructions: 'Verify cross-device takeover flow.',
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        },
+        status: {
+          state: 'working',
+          resumeState: null,
+          attentionCode: null,
+          attentionNote: null,
+          pendingFeedback: null,
+          planCorrectionUsed: false,
+          pull: {
+            number: 118,
+            url: 'https://github.com/me/disposable/pull/118',
+            headSha: 'a'.repeat(40),
+            draft: true,
+          },
+        },
+        revisions: [],
+        pieces: [{
+          pieceId: 'p1',
+          ordinal: 1,
+          title: 'Hydrate branch snapshots',
+          scope: 'Implement metadata sync.',
+          acceptanceChecks: ['Tests pass'],
+          dependsOn: [],
+          state: 'implementing',
+          blocker: null,
+          issueNumber: null,
+          issueId: null,
+          issueUrl: null,
+          prNumber: 118,
+          prUrl: 'https://github.com/me/disposable/pull/118',
+          headSha: 'a'.repeat(40),
+          headRef: 'copilot/hydrate-branch-snapshots',
+          roundsUsed: 0,
+          openFindings: 0,
+          checks: 'pending',
+          checksPassed: 0,
+          checksTotal: 1,
+          checksWaitStartedAt: null,
+          assignedAt: '2026-12-10T09:05:00.000Z',
+          attempts: 1,
+          retryGuidance: null,
+          closedPrs: [],
+          updatedAt: '2026-12-10T09:10:00.000Z',
+        }],
+        sessions: [],
+        reviewRounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [{
+          pieceId: null,
+          kind: 'state',
+          label: 'Run started on Work-Laptop',
+          occurredAt: '2026-12-10T09:05:00.000Z',
+        }],
+      }, null, 2)}\n`, 'utf8');
+      const blobs = new Map<string, Buffer>([
+        [manifestBlobSha, manifestBytes],
+        [workItemBlobSha, workItemBytes],
+        [gitBlobSha(initialRunBytes), initialRunBytes],
+      ]);
+      const treeFiles = new Map<string, string>([
+        ['manifest.json', manifestBlobSha],
+        ['work-items/42.json', workItemBlobSha],
+        [`runs/${runId}.json`, gitBlobSha(initialRunBytes)],
+      ]);
+
+      let headSha = initialCommitSha;
+      let committedTakeoverSnapshot: Record<string, unknown> | null = null;
+
+      const github: typeof fetch = async (input, init) => {
+        const url = new URL(String(input));
+        const method = init?.method ?? 'GET';
+        if (url.pathname === '/user' && method === 'GET') {
+          return Response.json({ id: 42, login: 'me' });
+        }
+        if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+          return Response.json({
+            id: 91,
+            node_id: 'R_kgDO91',
+            private: true,
+            name: 'disposable',
+            default_branch: 'main',
+            owner: { id: 42, login: 'me' },
+            permissions: { push: true },
+          });
+        }
+        if (url.pathname === '/user/installations') {
+          return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } }] });
+        }
+        if (url.pathname === '/user/installations/13/repositories') {
+          return Response.json({ repositories: [{ id: 91 }] });
+        }
+        if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+          return Response.json({ object: { sha: headSha } }, { headers: { etag: `"etag-${headSha.slice(0, 8)}"` } });
+        }
+        if (url.pathname.startsWith('/repos/me/disposable/git/commits/') && method === 'GET') {
+          const sha = url.pathname.slice('/repos/me/disposable/git/commits/'.length);
+          return Response.json({
+            sha,
+            tree: { sha: rootTreeSha },
+            parents: sha === initialCommitSha ? [] : [{ sha: initialCommitSha }],
+          });
+        }
+        if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && method === 'GET') {
+          if (url.searchParams.get('recursive') === '1') {
+            return Response.json({
+              sha: rootTreeSha,
+              truncated: false,
+              tree: [...treeFiles.entries()].map(([path, sha]) => ({
+                path,
+                type: 'blob',
+                sha,
+                size: blobs.get(sha)?.length ?? 0,
+              })),
+            });
+          }
+          return Response.json({
+            sha: rootTreeSha,
+            truncated: false,
+            tree: [
+              { path: 'manifest.json', type: 'blob', sha: manifestBlobSha },
+              { path: 'work-items', type: 'tree', sha: '4'.repeat(40) },
+              { path: 'runs', type: 'tree', sha: '5'.repeat(40) },
+            ],
+          });
+        }
+        if (url.pathname.startsWith('/repos/me/disposable/git/blobs/') && method === 'GET') {
+          const sha = url.pathname.slice('/repos/me/disposable/git/blobs/'.length);
+          const content = blobs.get(sha);
+          if (!content) return new Response('', { status: 404 });
+          return Response.json({
+            sha,
+            size: content.length,
+            encoding: 'base64',
+            content: content.toString('base64'),
+          });
+        }
+        if (url.pathname.startsWith('/repos/me/disposable/contents/') && method === 'GET') {
+          const path = decodeURIComponent(url.pathname.slice('/repos/me/disposable/contents/'.length));
+          const sha = treeFiles.get(path);
+          if (!sha) return new Response('', { status: 404 });
+          return Response.json({ type: 'file', sha });
+        }
+        if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+          return Response.json([{
+            sha: headSha,
+            author: { id: 42, login: 'me' },
+            commit: { verification: { verified: true, reason: 'valid' } },
+          }]);
+        }
+        if (url.pathname === '/graphql' && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            query?: string;
+            variables?: {
+              input?: {
+                expectedHeadOid?: string;
+                fileChanges?: { additions?: Array<{ path: string; contents: string }> };
+              };
+            };
+          };
+          if (body.query?.includes('createCommitOnBranch')) {
+            const inputData = body.variables?.input;
+            expect(inputData?.expectedHeadOid).toBe(headSha);
+            for (const addition of inputData?.fileChanges?.additions ?? []) {
+              const raw = Buffer.from(addition.contents, 'base64');
+              const blobSha = gitBlobSha(raw);
+              blobs.set(blobSha, raw);
+              treeFiles.set(addition.path, blobSha);
+              if (addition.path === `runs/${runId}.json`) {
+                committedTakeoverSnapshot = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+              }
+            }
+            headSha = takeoverCommitSha;
+            return Response.json({
+              data: { createCommitOnBranch: { commit: { oid: takeoverCommitSha } } },
+            });
+          }
+          return Response.json({ data: {} });
+        }
+        return new Response('', { status: 404 });
+      };
+
+      const registry = createRegistry([{
+        hostname: 'github.com',
+        label: 'GitHub',
+        deviceClientId: 'fixture-app',
+        copilotEnabled: true,
+      }]);
+      const auth = createConfiguredPortal(
+        db,
+        { origin, registry },
+        openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+        randomBytes(32),
+        github,
+        async () => ({ models: [], quota: [], credits: null }),
+        undefined,
+        { settings: () => ({ mode: 'all' }) },
+      );
+      const server = await buildApp({
+        db,
+        staticRoot: resolve('dist/web'),
+        build: { revision: null, builtAt: null, runUrl: null },
+        portal: auth.portal,
+      });
+
+      try {
+        const { identity } = auth;
+        const pre = identity.csrf(undefined).sessionId!;
+        const person = {
+          subject: '42',
+          label: 'me',
+          avatarUrl: null,
+          tokens: { accessToken: 'fixture-access', refreshToken: null, expiresAt: null },
+        };
+        const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+        const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person).sessionId!;
+        const principal = identity.resolveRequester(signed)!;
+        const connect = identity.selectAuthorization(
+          'github',
+          { intent: 'connect', repositoryUrl: 'https://github.com/me/disposable' },
+          signed,
+          principal,
+        );
+        identity.persistAuthorization(signed, connect.pending, connect.registration, {
+          ...person,
+          repo: { id: '91', scope: '42', name: 'disposable', host: 'github.com', url: 'https://github.com/me/disposable' },
+        });
+        const copilotAuth = identity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed, principal);
+        identity.persistAuthorization(signed, copilotAuth.pending, copilotAuth.registration, person);
+
+        const connection = identity.connections(principal).items[0]!;
+        const now = Date.now();
+        db.prepare(`INSERT OR REPLACE INTO repository_sources
+          (connection_id, source, generation, revision, fetched_at, failed)
+          VALUES (?, 'work_items', ?, 'rev-1', ?, 0)`).run(connection.id, 1, now);
+        db.prepare(`INSERT OR REPLACE INTO repository_rows
+          (connection_id, source, view_state, ordinal, payload)
+          VALUES (?, 'work_items', 'open', 0, ?)`).run(
+          connection.id,
+          JSON.stringify({
+            key: '42',
+            title: 'Cross-device hydrated work item',
+            url: 'https://github.com/me/disposable/issues/42',
+            state: 'open',
+            author: { id: '42', displayName: 'me' },
+            createdAt: '2026-12-10T09:00:00.000Z',
+            assignees: [],
+            revision: 'rev-1',
+            taskId: null,
+            linkedPr: null,
+            launch: { available: false, reasonCode: 'NOT_APPLICABLE' },
+          }),
+        );
+
+        await auth.initializeArtifactBranch(principal, connection.id);
+        await auth.metadataSync.hydrateConnection(principal, connection.id, initialCommitSha);
+
+        await server.listen({ host: '127.0.0.1', port });
+        await context.addCookies([{ name: 'factory_session', value: signed, url: origin, httpOnly: true, sameSite: 'Lax' }]);
+
+        await page.goto(`${origin}/issues`);
+        await expect(page.getByText('Cross-device hydrated work item')).toBeVisible();
+        await expect(page.locator('.factory-badge', { hasText: 'Created in Factory' })).toBeVisible();
+        await page.getByRole('link', { name: 'Run in flight' }).click();
+        await expect(page).toHaveURL(new RegExp(`/runs/${runId}$`));
+        await expect(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
+        await expect(page.getByText('Active on Work-Laptop — read-only on this device', { exact: true })).toBeVisible();
+
+        const previewResponse = page.waitForResponse((response) =>
+          response.url() === `${origin}/api/runs/${runId}/takeover-preview` && response.request().method() === 'GET');
+        await page.getByRole('button', { name: 'Take over on this device' }).click();
+        expect((await previewResponse).status()).toBe(200);
+
+        await expect(page.getByRole('heading', { name: 'Take over run on this device' })).toBeVisible();
+        await expect(page.getByText('Work-Laptop (epoch 1)')).toBeVisible();
+        await expect(page.getByText('Verify cross-device takeover flow.')).toBeVisible();
+
+        const takeoverResponse = page.waitForResponse((response) =>
+          response.url() === `${origin}/api/runs/${runId}/takeover` && response.request().method() === 'POST');
+        await page.getByRole('button', { name: 'Take over run' }).click();
+        expect((await takeoverResponse).status()).toBe(200);
+
+        await expect(page.getByRole('heading', { name: 'Take over run on this device' })).toBeHidden();
+        await expect(page.getByRole('button', { name: 'Take over on this device' })).toBeHidden();
+        await expect(page.getByText('Active on Work-Laptop — read-only on this device', { exact: true })).toBeHidden();
+
+        const runRow = db.prepare('SELECT sync_mode, ownership_epoch FROM runs WHERE id = ?').get(runId) as {
+          sync_mode: string;
+          ownership_epoch: number;
+        };
+        expect(runRow).toEqual({ sync_mode: 'owned', ownership_epoch: 2 });
+        expect(committedTakeoverSnapshot?.['ownership']).toMatchObject({ epoch: 2 });
       } finally {
         await server.close();
         await auth.close();

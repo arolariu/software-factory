@@ -28,6 +28,8 @@ src/shared/api/**
 !src/shared/attachment-limits.ts
 !src/shared/attachments.ts
 !src/shared/attachments.test.ts
+!src/shared/branch-metadata.ts
+!src/shared/branch-metadata.test.ts
 !src/server/
 src/server/**
 !src/server/build-app.ts
@@ -79,6 +81,9 @@ src/server/persistence/**
 !src/server/persistence/20261209083000-runs-insights-scope.sql
 !src/server/persistence/20261209170000-identity-login.sql
 !src/server/persistence/20261209170100-repositories-artifact-branch-store.sql
+!src/server/persistence/20261210120000-management-factory-instance.sql
+!src/server/persistence/20261210120100-repositories-branch-metadata-sync.sql
+!src/server/persistence/20261210120200-runs-cross-device-ownership.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -122,6 +127,8 @@ src/server/management/**
 !src/server/management/owner-rebind.test.ts
 !src/server/management/owner.ts
 !src/server/management/owner.test.ts
+!src/server/management/instance.ts
+!src/server/management/instance.test.ts
 !src/server/capabilities/
 src/server/capabilities/**
 !src/server/capabilities/audit.ts
@@ -182,6 +189,10 @@ src/server/repositories/**
 !src/server/repositories/attachment-image-validation.test.ts
 !src/server/repositories/attachment-publication.ts
 !src/server/repositories/attachment-publication.test.ts
+!src/server/repositories/metadata-store.ts
+!src/server/repositories/metadata-store.test.ts
+!src/server/repositories/metadata-sync.ts
+!src/server/repositories/metadata-sync.test.ts
 !src/server/identity/
 src/server/identity/**
 !src/server/identity/credentials.ts
@@ -278,6 +289,10 @@ src/server/runs/**
 !src/server/runs/access.test.ts
 !src/server/runs/module.ts
 !src/server/runs/module.test.ts
+!src/server/runs/snapshot-codec.ts
+!src/server/runs/snapshot-codec.test.ts
+!src/server/runs/snapshot-hydrator.ts
+!src/server/runs/snapshot-hydrator.test.ts
 !src/server/runs/github/
 src/server/runs/github/**
 !src/server/runs/github/rest.ts
@@ -457,6 +472,8 @@ src/web/runs/**
 !src/web/runs/RunsPage.test.ts
 !src/web/runs/RunDetailPage.svelte
 !src/web/runs/RunDetailPage.test.ts
+!src/web/runs/TakeoverDialog.svelte
+!src/web/runs/TakeoverDialog.test.ts
 !src/web/overview/
 src/web/overview/**
 !src/web/overview/CreditsChart.svelte
