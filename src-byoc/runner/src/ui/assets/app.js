@@ -12,6 +12,7 @@ const state = {
   pairConfirmUnpair: false,
   serviceBusy: false,
   serviceError: null,
+  serviceWarnings: [],
   settingsDirty: false,
   settingsBusy: false,
   shuttingDown: false,
@@ -414,10 +415,20 @@ function renderService(snap) {
     els.serviceBody.appendChild(detailRow);
   }
 
-  if (Array.isArray(svc.warnings)) {
-    for (const warning of svc.warnings) {
-      els.serviceBody.appendChild(el("div", "notice-strip", warning));
+  const combinedWarnings = [];
+  const seenWarnings = new Set();
+  for (const list of [svc.warnings, state.serviceWarnings]) {
+    if (Array.isArray(list)) {
+      for (const warning of list) {
+        if (warning && !seenWarnings.has(warning)) {
+          seenWarnings.add(warning);
+          combinedWarnings.push(warning);
+        }
+      }
     }
+  }
+  for (const warning of combinedWarnings) {
+    els.serviceBody.appendChild(el("div", "notice-strip", warning));
   }
 
   if (state.serviceError) {
@@ -671,14 +682,18 @@ async function onServiceAction(action) {
   }
   state.serviceBusy = true;
   state.serviceError = null;
+  state.serviceWarnings = [];
   if (state.snapshot) {
     renderService(state.snapshot);
   }
   try {
-    await apiFetch("/api/service", {
+    const result = await apiFetch("/api/service", {
       method: "POST",
       body: JSON.stringify({ action }),
     });
+    if (result && Array.isArray(result.warnings)) {
+      state.serviceWarnings = result.warnings.filter(Boolean);
+    }
     await refreshState();
   } catch (err) {
     state.serviceError = err.message || `Service action "${action}" failed.`;
