@@ -146,12 +146,12 @@ pub enum ServiceError {
     ForegroundDaemonRunning { data_dir: PathBuf },
 }
 
+/// Resolves the concrete absolute data directory to persist in installed OS service definitions,
+/// even when `FACTORY_RUNNER_HOME` is unset (so shell-scoped `XDG_DATA_HOME` or platform defaults
+/// cannot drift between install time and background service startup).
 pub(crate) fn configured_data_dir_override() -> Result<Option<PathBuf>, ServiceError> {
-    let Some(raw) = std::env::var_os("FACTORY_RUNNER_HOME").filter(|v| !v.is_empty()) else {
-        return Ok(None);
-    };
-    let resolved = crate::paths::resolve_data_dir(Some(PathBuf::from(raw)), None)
-        .map_err(|err| ServiceError::InvalidPath(err.to_string()))?;
+    let resolved =
+        crate::paths::data_dir().map_err(|err| ServiceError::InvalidPath(err.to_string()))?;
     validate_service_path(&resolved)?;
     Ok(Some(resolved))
 }

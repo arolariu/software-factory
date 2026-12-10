@@ -1319,6 +1319,14 @@ fn service_install_refuses_when_foreground_daemon_holds_lock_but_allows_live_ser
 }
 
 #[test]
+fn configured_data_dir_always_resolves_concrete_absolute_path() {
+    let resolved = super::configured_data_dir_override()
+        .expect("resolved data dir")
+        .expect("must always return a concrete data dir even without FACTORY_RUNNER_HOME");
+    assert!(resolved.is_absolute());
+}
+
+#[test]
 fn service_definitions_retain_custom_data_dir_across_all_three_platforms() {
     let linux_unit = linux::render_systemd_unit_with_data_dir(
         Path::new("/home/alice/.local/bin/factory-runner"),
