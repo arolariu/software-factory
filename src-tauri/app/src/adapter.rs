@@ -1,11 +1,16 @@
-use std::{fs, io, path::Path, sync::Mutex};
+use std::{
+    fmt::Write as _,
+    fs, io,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use url::Url;
 
-use crate::proxy::NativeProxy;
+use crate::{proxy::NativeProxy, storage::DesktopStorage};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DesktopOrigin(Url);
@@ -60,6 +65,7 @@ impl DesktopOrigin {
 pub struct WindowBinding {
     pub origin: DesktopOrigin,
     pub proof: cookie::Cookie<'static>,
+    pub init_script: String,
 }
 
 struct DesktopSession {
@@ -67,14 +73,21 @@ struct DesktopSession {
     proxy: NativeProxy,
 }
 
+enum LifecycleState {
+    Idle,
+    Starting,
+    Running(Box<DesktopSession>),
+    Stopped,
+}
+
 pub struct DesktopAdapter {
-    session: Mutex<Option<DesktopSession>>,
+    state: Mutex<LifecycleState>,
 }
 
 impl Default for DesktopAdapter {
     fn default() -> Self {
         Self {
-            session: Mutex::new(None),
+            state: Mutex::new(LifecycleState::Idle),
         }
     }
 }
@@ -87,42 +100,116 @@ impl DesktopAdapter {
         github_client_id: Option<&str>,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<WindowBinding> {
-        create_data_directory(data_dir)?;
-        let mut slot = self
-            .session
-            .lock()
-            .map_err(|_| io::Error::other("Desktop lifecycle state is unavailable."))?;
-        if slot.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "Software Factory is already running.",
-            ));
+        {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("Desktop lifecycle state is unavailable."))?;
+            match *state {
+                LifecycleState::Idle => *state = LifecycleState::Starting,
+                LifecycleState::Stopped => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Desktop startup was cancelled.",
+                    ));
+                }
+                LifecycleState::Starting | LifecycleState::Running(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "Software Factory is already running.",
+                    ));
+                }
+            }
         }
-        let sidecar = factory_desktop_supervisor::Sidecar::start_with_exit_handler(
-            stage_dir,
-            data_dir,
-            github_client_id,
-            on_exit,
-        )?;
-        let proxy = tauri::async_runtime::block_on(NativeProxy::start(
-            sidecar.port(),
-            sidecar.channel_token(),
-        ))?;
-        let origin = DesktopOrigin::loopback(proxy.port())?;
-        let proof = proxy.proof_cookie();
-        *slot = Some(DesktopSession { sidecar, proxy });
-        Ok(WindowBinding { origin, proof })
+
+        let result = (|| -> io::Result<(DesktopSession, WindowBinding)> {
+            create_data_directory(data_dir)?;
+            let storage = Arc::new(DesktopStorage::open(data_dir)?);
+            let sidecar = factory_desktop_supervisor::Sidecar::start_with_exit_handler(
+                stage_dir,
+                data_dir,
+                github_client_id,
+                on_exit,
+            )?;
+            let proxy = tauri::async_runtime::block_on(NativeProxy::start(
+                sidecar.port(),
+                sidecar.channel_token(),
+                Some(Arc::clone(&storage)),
+            ))?;
+            let origin = DesktopOrigin::loopback(proxy.port())?;
+            let proof = proxy.proof_cookie();
+            let launch_nonce = random_nonce()?;
+            let init_script = storage.init_script(
+                origin.as_url().as_str().trim_end_matches('/'),
+                &launch_nonce,
+            )?;
+            Ok((
+                DesktopSession { sidecar, proxy },
+                WindowBinding {
+                    origin,
+                    proof,
+                    init_script,
+                },
+            ))
+        })();
+
+        match result {
+            Ok((mut session, binding)) => {
+                let mut state = self
+                    .state
+                    .lock()
+                    .map_err(|_| io::Error::other("Desktop lifecycle state is unavailable."))?;
+                if matches!(*state, LifecycleState::Stopped) {
+                    drop(state);
+                    tauri::async_runtime::block_on(session.proxy.stop());
+                    let _ = session.sidecar.stop();
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Desktop startup was cancelled.",
+                    ));
+                }
+                *state = LifecycleState::Running(Box::new(session));
+                Ok(binding)
+            }
+            Err(error) => {
+                if let Ok(mut state) = self.state.lock()
+                    && matches!(*state, LifecycleState::Starting)
+                {
+                    *state = LifecycleState::Idle;
+                }
+                Err(error)
+            }
+        }
     }
 
     pub fn stop(&self) {
-        let Ok(mut slot) = self.session.lock() else {
+        let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if let Some(mut session) = slot.take() {
+        let previous = std::mem::replace(&mut *state, LifecycleState::Stopped);
+        drop(state);
+        if let LifecycleState::Running(mut session) = previous {
             tauri::async_runtime::block_on(session.proxy.stop());
             let _ = session.sidecar.stop();
         }
     }
+
+    pub fn is_stopped(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| matches!(*state, LifecycleState::Stopped))
+    }
+}
+
+fn random_nonce() -> io::Result<String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| io::Error::other("Could not generate the desktop launch nonce."))?;
+    let mut nonce = String::with_capacity(32);
+    for byte in bytes {
+        let _ = write!(nonce, "{byte:02x}");
+    }
+    Ok(nonce)
 }
 
 pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {

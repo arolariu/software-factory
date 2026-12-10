@@ -7,7 +7,7 @@ use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri,
     header::{CONNECTION, COOKIE, HOST, LOCATION, ORIGIN, REFERER, SET_COOKIE},
 };
-use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
@@ -20,11 +20,14 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+use crate::storage::{DesktopStorage, MAX_STORAGE_BYTES, STORAGE_ROUTE, StorageWriteError};
+
 const PROOF_COOKIE: &str = "factory_desktop_proxy";
 const CHANNEL_HEADER: &str = "x-factory-desktop-channel";
 const DESKTOP_HOST: &str = "factory.localhost";
 const DESKTOP_ORIGIN: &str = "https://factory.localhost";
-const DEFAULT_PROXY_PORT: u16 = 47_821;
+const DEFAULT_PROXY_PORT: u16 = 27_419;
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const HOP_HEADERS: [HeaderName; 9] = [
     CONNECTION,
@@ -49,6 +52,7 @@ struct ProxyState {
     upstream_authority: String,
     proof: Arc<Zeroizing<String>>,
     channel: Arc<Zeroizing<String>>,
+    storage: Option<Arc<DesktopStorage>>,
     client: ProxyClient,
 }
 
@@ -62,14 +66,20 @@ pub struct NativeProxy {
 }
 
 impl NativeProxy {
-    pub async fn start(upstream_port: u16, channel: Zeroizing<String>) -> io::Result<Self> {
-        Self::start_with_preferred_port(upstream_port, channel, Some(DEFAULT_PROXY_PORT)).await
+    pub async fn start(
+        upstream_port: u16,
+        channel: Zeroizing<String>,
+        storage: Option<Arc<DesktopStorage>>,
+    ) -> io::Result<Self> {
+        Self::start_with_preferred_port(upstream_port, channel, Some(DEFAULT_PROXY_PORT), storage)
+            .await
     }
 
     pub async fn start_with_preferred_port(
         upstream_port: u16,
         channel: Zeroizing<String>,
         preferred_port: Option<u16>,
+        storage: Option<Arc<DesktopStorage>>,
     ) -> io::Result<Self> {
         let proof = Arc::new(Zeroizing::new(random_hex()?));
         let listener = bind_loopback_listener(preferred_port).await?;
@@ -86,6 +96,7 @@ impl NativeProxy {
             upstream_authority,
             proof: Arc::clone(&proof),
             channel: Arc::new(channel),
+            storage,
             client,
         };
         let (shutdown, receive) = watch::channel(false);
@@ -168,9 +179,18 @@ async fn run_listener(
     loop {
         tokio::select! {
             result = listener.accept() => {
-                let Ok((stream, _)) = result else { continue };
-                let _ = stream.set_nodelay(true);
-                spawn_connection(stream, state.clone(), shutdown.clone());
+                match result {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nodelay(true);
+                        spawn_connection(stream, state.clone(), shutdown.clone());
+                    }
+                    Err(_) => {
+                        tokio::select! {
+                            _ = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => {}
+                            _ = shutdown.changed() => break,
+                        }
+                    }
+                }
             }
             _ = shutdown.changed() => break,
         }
@@ -199,6 +219,9 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
             Full::new(Bytes::new()).boxed_unsync(),
         );
     };
+    if prepared.uri().path() == STORAGE_ROUTE {
+        return handle_storage_request(prepared, state.storage.as_deref()).await;
+    }
     let response = match state.client.request(prepared).await {
         Ok(response) => response,
         Err(_) => {
@@ -209,6 +232,40 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
         }
     };
     prepare_response(response, &state.proxy_authority)
+}
+
+async fn handle_storage_request(
+    request: Request<Incoming>,
+    storage: Option<&DesktopStorage>,
+) -> Response<ProxyBody> {
+    let Some(storage) = storage else {
+        return response(
+            StatusCode::NOT_FOUND,
+            Full::new(Bytes::new()).boxed_unsync(),
+        );
+    };
+    if request.method() != Method::PUT {
+        return response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            Full::new(Bytes::new()).boxed_unsync(),
+        );
+    }
+    let Ok(collected) = Limited::new(request.into_body(), MAX_STORAGE_BYTES)
+        .collect()
+        .await
+    else {
+        return response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Full::new(Bytes::new()).boxed_unsync(),
+        );
+    };
+    let status = match storage.replace_from_json(&collected.to_bytes()) {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(StorageWriteError::Invalid) => StatusCode::BAD_REQUEST,
+        Err(StorageWriteError::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
+        Err(StorageWriteError::Io) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    response(status, Full::new(Bytes::new()).boxed_unsync())
 }
 
 fn prepare_request(
@@ -459,6 +516,7 @@ mod tests {
             1,
             Zeroizing::new("ab".repeat(32)),
             Some(preferred_port),
+            None,
         )
         .await
         .unwrap();
@@ -471,6 +529,7 @@ mod tests {
             1,
             Zeroizing::new("cd".repeat(32)),
             Some(preferred_port),
+            None,
         )
         .await
         .unwrap();
@@ -479,6 +538,71 @@ mod tests {
 
         fallback.stop().await;
         primary.stop().await;
+    }
+
+    #[tokio::test]
+    async fn persists_desktop_storage_through_proved_proxy_requests_across_ports() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "software-factory-proxy-storage-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Arc::new(DesktopStorage::open(&dir).unwrap());
+        let mut first = NativeProxy::start_with_preferred_port(
+            1,
+            Zeroizing::new("ab".repeat(32)),
+            None,
+            Some(Arc::clone(&storage)),
+        )
+        .await
+        .unwrap();
+        let authority = first.origin().strip_prefix("http://").unwrap().to_string();
+        let proof = format!("{PROOF_COOKIE}={}", first.proof.as_str());
+        let body = r#"{"factory.jobs.v1":"[{\"id\":\"job-1\"}]","factory.shortcuts":"modifier"}"#;
+
+        let unproved = put_storage(&authority, "", body).await;
+        assert!(unproved.starts_with("HTTP/1.1 404"));
+
+        let saved = put_storage(
+            &authority,
+            &format!("Cookie: {proof}\r\nOrigin: http://{authority}\r\n"),
+            body,
+        )
+        .await;
+        assert!(saved.starts_with("HTTP/1.1 204"));
+        first.stop().await;
+
+        let reopened = Arc::new(DesktopStorage::open(&dir).unwrap());
+        assert_eq!(reopened.snapshot_json().unwrap(), body);
+        let mut second = NativeProxy::start_with_preferred_port(
+            1,
+            Zeroizing::new("cd".repeat(32)),
+            None,
+            Some(Arc::clone(&reopened)),
+        )
+        .await
+        .unwrap();
+        let script = reopened.init_script(second.origin(), "nonce-2").unwrap();
+        assert!(script.contains("factory.jobs.v1"));
+        assert!(script.contains("job-1"));
+        second.stop().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    async fn put_storage(authority: &str, extra: &str, body: &str) -> String {
+        let mut stream = TcpStream::connect(authority).await.unwrap();
+        let payload = format!(
+            "PUT {STORAGE_ROUTE} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}",
+            body.len()
+        );
+        stream.write_all(payload.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        String::from_utf8(bytes).unwrap()
     }
 
     #[tokio::test]
@@ -501,7 +625,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)))
+        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)), None)
             .await
             .unwrap();
         let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();
@@ -578,7 +702,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)))
+        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)), None)
             .await
             .unwrap();
         let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();

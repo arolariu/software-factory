@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { runDesktopSidecar } from './desktop-sidecar.js';
+import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar.js';
 import * as main from '../main.js';
 import { lockDataDirectory } from '../persistence/instance-lock.js';
 import { openDatabase } from '../persistence/open.js';
@@ -309,4 +309,43 @@ it('omits readiness frames when the parent closes during startup and rejects rea
     control.write(Buffer.alloc(64, 5));
     await child;
   }
+});
+
+it('shuts down gracefully on abort signal and signals only an owned Unix process group', async () => {
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const controller = new AbortController();
+  const pending = once(readiness, 'data');
+  const running = runDesktopSidecar(control, readiness, {
+    dataDir,
+    artifactDir,
+    signal: controller.signal,
+  });
+  control.write(Buffer.alloc(64, 5));
+  const [frame] = await pending;
+  const port = frame.toString().trim().split(' ')[1];
+  controller.abort();
+  await running;
+  await expect(fetch(`http://127.0.0.1:${port}/healthz`)).rejects.toThrow();
+
+  // Pre-aborted signal exits cleanly without writing readiness
+  const preAbortedControl = new PassThrough();
+  const preAbortedReadiness = new PassThrough();
+  const preAborted = runDesktopSidecar(preAbortedControl, preAbortedReadiness, {
+    dataDir,
+    artifactDir,
+    signal: AbortSignal.abort(),
+  });
+  preAbortedControl.write(Buffer.alloc(64, 5));
+  await preAborted;
+  expect(preAbortedReadiness.read()).toBeNull();
+
+  const kill = vi.fn(() => true);
+  terminateOwnedProcessGroup(4242, 'linux', kill);
+  expect(kill).toHaveBeenCalledExactlyOnceWith(-4242, 'SIGTERM');
+  kill.mockClear();
+  terminateOwnedProcessGroup(4242, 'win32', kill);
+  terminateOwnedProcessGroup(1, 'linux', kill);
+  expect(kill).not.toHaveBeenCalled();
+  expect(() => terminateOwnedProcessGroup(4242, 'darwin', () => { throw new Error('ESRCH'); })).not.toThrow();
 });

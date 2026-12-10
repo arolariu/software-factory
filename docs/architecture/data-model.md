@@ -16,6 +16,7 @@ Every table the factory has or plans, by owner module, with its key columns, sou
 | `credentials.sqlite` | The vault: 2 tables | `identity` | As a pair with `factory.sqlite` |
 | `.factory-instance.sqlite` | The instance lock, no tables | `persistence` | No |
 | `desktop-instance.lock` | The desktop supervisor's single-instance claim | `runtimes.desktop-supervisor` | No |
+| `desktop-storage.json` | Port-independent desktop portal preferences and local jobs (`factory.*` keys) | `runtimes.desktop-shell` | Optional |
 | `desktop-vault-key.lock` | Cross-process publication lock for vault-key creation/loading | `identity.vault-key` | No |
 | `desktop-vault.key.dpapi` (Windows) | DPAPI-protected 32-byte desktop vault key | `identity.vault-key` | Separately, with the desktop data directory |
 | `management-vault.key` (hosted) | The vault key (desktop: Secret Service, DPAPI, or Keychain) | `identity` | Separately, escrowed (ADR 0004) |

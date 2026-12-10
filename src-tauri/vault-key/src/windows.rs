@@ -157,4 +157,12 @@ impl KeyStore for WindowsKeyStore {
             Err(error) => Err(error.error),
         }
     }
+
+    fn delete(&self, identity: &KeyIdentity) -> io::Result<()> {
+        match std::fs::remove_file(identity.data_dir().join(KEY_FILE)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }

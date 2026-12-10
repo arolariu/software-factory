@@ -64,4 +64,11 @@ impl KeyStore for UnixKeyStore {
             io::Error::other("The desktop vault key was not retained by the secure store.")
         })
     }
+
+    fn delete(&self, identity: &KeyIdentity) -> io::Result<()> {
+        match entry(identity)?.delete_credential() {
+            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
+            Err(_) => Err(unavailable_store_error()),
+        }
+    }
 }

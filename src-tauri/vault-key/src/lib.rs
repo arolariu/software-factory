@@ -41,6 +41,34 @@ pub fn load_or_initialize(data_dir: &Path) -> io::Result<VaultKey> {
     }
 }
 
+/// Removes the platform-protected vault key for a data directory if present.
+pub fn delete_if_present(data_dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        delete_if_present_with(&windows::WindowsKeyStore, data_dir)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        delete_if_present_with(&unix::UnixKeyStore, data_dir)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = data_dir;
+        Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "This platform does not provide a supported desktop vault key store.",
+        ))
+    }
+}
+
+fn delete_if_present_with(store: &impl KeyStore, data_dir: &Path) -> io::Result<()> {
+    let identity = KeyIdentity::from_data_dir(data_dir)?;
+    let _lock_file = acquire_publication_lock(identity.data_dir())?;
+    store.delete(&identity)
+}
+
 fn load_or_initialize_with(store: &impl KeyStore, data_dir: &Path) -> io::Result<VaultKey> {
     let identity = KeyIdentity::from_data_dir(data_dir)?;
     let _lock_file = acquire_publication_lock(identity.data_dir())?;

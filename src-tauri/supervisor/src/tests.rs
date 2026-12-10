@@ -300,11 +300,52 @@ fn read_marker(child: &mut Child, marker: &str) -> String {
     read_line_marker(&mut BufReader::new(child.stdout.take().unwrap()), marker)
 }
 
+struct TestDataDir {
+    dir: tempfile::TempDir,
+}
+
+impl TestDataDir {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+impl Drop for TestDataDir {
+    fn drop(&mut self) {
+        let _ = factory_desktop_vault_key::delete_if_present(self.dir.path());
+    }
+}
+
+#[test]
+fn forced_supervisor_exit_kills_process_group_grandchild() {
+    let mut supervisor = test_fixture("tests::forced_parent_crash_fixture")
+        .spawn()
+        .expect("could not start forced-crash supervisor fixture");
+    let ports = read_marker(&mut supervisor, "ready ");
+    let mut ports = ports.split_whitespace();
+    let child_port = ports.next().unwrap().parse::<u16>().unwrap();
+    let grandchild_port = ports.next().unwrap().parse::<u16>().unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, child_port)).unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, grandchild_port)).unwrap();
+
+    supervisor.kill().unwrap();
+    supervisor.wait().unwrap();
+
+    listener_closes(child_port);
+    listener_closes(grandchild_port);
+}
+
 #[test]
 #[ignore = "requires a desktop staging directory with the packaged Node runtime"]
 fn packaged_sidecar_starts_and_stops() {
     let stage = stage();
-    let data = tempfile::tempdir().unwrap();
+    let data = TestDataDir::new();
     let mut child = Sidecar::start(&stage, data.path(), None).unwrap();
 
     assert!(child.port() > 0);
@@ -324,7 +365,7 @@ fn packaged_sidecar_starts_and_stops() {
 #[ignore = "requires a desktop staging directory with the packaged Node runtime"]
 fn second_sidecar_cannot_claim_directory() {
     let stage = stage();
-    let data = tempfile::tempdir().unwrap();
+    let data = TestDataDir::new();
     let mut child = Sidecar::start(&stage, data.path(), None).unwrap();
 
     assert_eq!(
@@ -341,7 +382,7 @@ fn second_sidecar_cannot_claim_directory() {
 #[test]
 #[ignore = "requires a desktop staging directory with the packaged Node runtime"]
 fn forced_supervisor_exit_kills_descendants() {
-    let data = tempfile::tempdir().unwrap();
+    let data = TestDataDir::new();
     let mut fixture = test_fixture("tests::crash_fixture");
     fixture
         .env("FACTORY_TEST_CRASH_ROOT", data.path())
@@ -370,6 +411,64 @@ fn crash_fixture() {
     println!("ready {}", child.port());
     io::stdout().flush().unwrap();
     thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+#[ignore = "subprocess fixture for process-tree cleanup tests"]
+fn forced_parent_crash_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
+        return;
+    }
+    let mut command = test_fixture("tests::sigterm_group_cleanup_child_fixture");
+    command.stdin(Stdio::piped());
+    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+    let ports = read_line_marker(&mut output, "ready ");
+    println!("ready {ports}");
+    io::stdout().flush().unwrap();
+    thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+#[ignore = "subprocess fixture matching desktop-sidecar SIGTERM and stdin-EOF process-group cleanup"]
+fn sigterm_group_cleanup_child_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        extern "C" fn on_sigterm(_: libc::c_int) {
+            let pid = unsafe { libc::getpid() };
+            unsafe {
+                libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                libc::kill(-pid, libc::SIGTERM);
+                libc::_exit(0);
+            }
+        }
+        unsafe {
+            libc::signal(libc::SIGTERM, on_sigterm as *const () as libc::sighandler_t);
+        }
+    }
+    let parent_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let mut descendant = test_fixture("tests::descendant_listener_fixture")
+        .spawn()
+        .expect("could not start descendant fixture");
+    let descendant_port = read_marker(&mut descendant, "listening ")
+        .parse::<u16>()
+        .unwrap();
+    println!(
+        "ready {} {descendant_port}",
+        parent_listener.local_addr().unwrap().port()
+    );
+    io::stdout().flush().unwrap();
+    let mut byte = [0_u8; 1];
+    let _ = io::Read::read(&mut io::stdin(), &mut byte);
+    #[cfg(unix)]
+    unsafe {
+        let pid = libc::getpid();
+        libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        libc::kill(-pid, libc::SIGTERM);
+    }
 }
 
 #[test]

@@ -19,14 +19,12 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 rfd.workspace = true
+serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-opener.workspace = true
 tokio.workspace = true
 url.workspace = true
 zeroize.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [build-dependencies]
 tauri-build.workspace = true

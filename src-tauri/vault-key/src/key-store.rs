@@ -37,6 +37,8 @@ pub(crate) trait KeyStore: Sync {
     fn load(&self, identity: &KeyIdentity) -> io::Result<Option<VaultKey>>;
 
     fn create_if_absent(&self, identity: &KeyIdentity, key: &VaultKey) -> io::Result<VaultKey>;
+
+    fn delete(&self, identity: &KeyIdentity) -> io::Result<()>;
 }
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
@@ -114,6 +116,11 @@ mod memory {
 
             entries.insert(identity.clone(), Zeroizing::new(key.to_vec()));
             Ok(key.clone())
+        }
+
+        fn delete(&self, identity: &KeyIdentity) -> io::Result<()> {
+            self.lock()?.remove(identity);
+            Ok(())
         }
     }
 }

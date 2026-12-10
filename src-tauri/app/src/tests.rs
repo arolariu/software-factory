@@ -89,7 +89,7 @@ fn declares_exact_cross_platform_bundle_targets() {
                 "targets": ["dmg"],
                 "macOS": {
                     "hardenedRuntime": true,
-                    "minimumSystemVersion": "13.5"
+                    "minimumSystemVersion": "14.4"
                 }
             }
         })
@@ -282,18 +282,40 @@ fn successful_startup_does_not_repeat_cleanup_or_show_a_dialog() {
 }
 
 #[test]
-fn runtime_failures_stop_without_showing_a_startup_dialog() {
+fn runtime_failures_stop_and_show_a_sanitized_dialog() {
     use std::cell::RefCell;
 
-    use crate::{StartupFailure, finish_startup};
+    use crate::{StartupFailure, StartupIssue, finish_startup};
 
     let actions = RefCell::new(Vec::new());
     let exit_code = finish_startup(
         Err(StartupFailure::Runtime(2)),
         || actions.borrow_mut().push("stop"),
-        |_| actions.borrow_mut().push("dialog"),
+        |issue| {
+            assert_eq!(issue, StartupIssue::RuntimeExited);
+            assert!(issue.message().contains("background service stopped"));
+            actions.borrow_mut().push("dialog");
+        },
     );
 
     assert_eq!(exit_code, crate::RUNTIME_EXIT_CODE);
-    assert_eq!(actions.into_inner(), ["stop"]);
+    assert_eq!(actions.into_inner(), ["stop", "dialog"]);
+}
+
+#[test]
+fn stopped_adapter_rejects_late_startup() {
+    let adapter = crate::adapter::DesktopAdapter::default();
+    adapter.stop();
+    assert!(adapter.is_stopped());
+
+    let error = adapter
+        .start(
+            std::path::Path::new("."),
+            std::path::Path::new("."),
+            None,
+            || {},
+        )
+        .err()
+        .expect("stopped adapter must reject start");
+    assert_eq!(error.kind(), ErrorKind::Interrupted);
 }

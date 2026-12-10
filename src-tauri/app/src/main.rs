@@ -11,8 +11,13 @@ compile_error!(
 pub mod adapter;
 mod external;
 mod proxy;
+mod storage;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    thread,
+};
 
 const STARTUP_EXIT_CODE: i32 = 1;
 const RUNTIME_EXIT_CODE: i32 = 2;
@@ -24,6 +29,7 @@ enum StartupIssue {
     Owner,
     Vault,
     Runtime,
+    RuntimeExited,
     Unknown,
 }
 
@@ -91,6 +97,9 @@ impl StartupIssue {
             Self::Runtime => {
                 "The Software Factory installation is incomplete. Repair or reinstall the application, then try again."
             }
+            Self::RuntimeExited => {
+                "The Software Factory background service stopped unexpectedly. Restart the application to continue."
+            }
             Self::Unknown => {
                 "Software Factory could not start. Verify the installation and data directory, then try again."
             }
@@ -146,20 +155,16 @@ fn finish_startup(
     match result {
         Ok(()) => 0,
         Err(failure) => {
-            let exit_code = if matches!(failure, StartupFailure::Runtime(_)) {
-                RUNTIME_EXIT_CODE
-            } else {
-                STARTUP_EXIT_CODE
+            let (exit_code, issue) = match failure {
+                StartupFailure::Setup(issue) => (STARTUP_EXIT_CODE, issue),
+                StartupFailure::Runtime(_) => (RUNTIME_EXIT_CODE, StartupIssue::RuntimeExited),
+                StartupFailure::Builder | StartupFailure::Run(_) => {
+                    (STARTUP_EXIT_CODE, StartupIssue::Unknown)
+                }
             };
             stop();
-            eprintln!("Software Factory could not start: {failure}");
-            if !matches!(failure, StartupFailure::Runtime(_)) {
-                let issue = match failure {
-                    StartupFailure::Setup(issue) => issue,
-                    _ => StartupIssue::Unknown,
-                };
-                show_error(issue);
-            }
+            eprintln!("Software Factory stopped: {failure}");
+            show_error(issue);
             exit_code
         }
     }
@@ -174,17 +179,68 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
 
     let app = builder
         .setup(move |app| {
-            if let Err(error) = start_shell(app) {
-                let issue = StartupIssue::from_error(error.as_ref());
-                eprintln!(
-                    "Software Factory desktop startup failed: {}",
-                    issue.message()
-                );
-                app.state::<Arc<adapter::DesktopAdapter>>().stop();
-                if let Ok(mut failure) = setup_failure_for_hook.lock() {
-                    *failure = Some(issue);
+            let paths = (|| -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+                Ok((
+                    app.path().resource_dir()?.join("runtime"),
+                    app.path().app_local_data_dir()?,
+                ))
+            })();
+            let (stage_dir, data_dir) = match paths {
+                Ok(paths) => paths,
+                Err(error) => {
+                    record_setup_failure(app.handle(), &setup_failure_for_hook, error.as_ref());
+                    return Ok(());
                 }
-                app.handle().exit(STARTUP_EXIT_CODE);
+            };
+            let handle = app.handle().clone();
+            let failure_slot = Arc::clone(&setup_failure_for_hook);
+            let spawn_result = thread::Builder::new()
+                .name("factory-desktop-startup".into())
+                .spawn(move || {
+                    let github_client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
+                    let exit_handle = handle.clone();
+                    let adapter = handle.state::<Arc<adapter::DesktopAdapter>>();
+                    match adapter.start(
+                        &stage_dir,
+                        &data_dir,
+                        github_client_id.as_deref(),
+                        move || {
+                            exit_handle.exit(RUNTIME_EXIT_CODE);
+                        },
+                    ) {
+                        Ok(binding) => {
+                            let window_handle = handle.clone();
+                            let window_failure = Arc::clone(&failure_slot);
+                            if handle
+                                .run_on_main_thread(move || {
+                                    if window_handle
+                                        .state::<Arc<adapter::DesktopAdapter>>()
+                                        .is_stopped()
+                                    {
+                                        return;
+                                    }
+                                    if let Err(error) = open_window(&window_handle, binding) {
+                                        record_setup_failure(
+                                            &window_handle,
+                                            &window_failure,
+                                            error.as_ref(),
+                                        );
+                                    }
+                                })
+                                .is_err()
+                            {
+                                adapter.stop();
+                            }
+                        }
+                        Err(error) => {
+                            if !adapter.is_stopped() {
+                                record_setup_failure(&handle, &failure_slot, &error);
+                            }
+                        }
+                    }
+                });
+            if let Err(error) = spawn_result {
+                record_setup_failure(app.handle(), &setup_failure_for_hook, &error);
             }
             Ok(())
         })
@@ -215,35 +271,44 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
     }
 }
 
-fn start_shell<R: tauri::Runtime>(
-    app: &mut tauri::App<R>,
+fn record_setup_failure<R: tauri::Runtime>(
+    handle: &tauri::AppHandle<R>,
+    slot: &Mutex<Option<StartupIssue>>,
+    error: &(dyn std::error::Error + 'static),
+) {
+    use tauri::Manager as _;
+
+    let issue = StartupIssue::from_error(error);
+    eprintln!(
+        "Software Factory desktop startup failed: {}",
+        issue.message()
+    );
+    handle.state::<Arc<adapter::DesktopAdapter>>().stop();
+    if let Ok(mut failure) = slot.lock() {
+        *failure = Some(issue);
+    }
+    handle.exit(STARTUP_EXIT_CODE);
+}
+
+fn open_window<R: tauri::Runtime>(
+    handle: &tauri::AppHandle<R>,
+    binding: adapter::WindowBinding,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::{
-        Manager, WebviewUrl,
+        WebviewUrl,
         webview::{NewWindowResponse, WebviewWindowBuilder},
     };
 
-    let stage_dir = app.path().resource_dir()?.join("runtime");
-    let data_dir = app.path().app_data_dir()?;
-    let github_client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
-    let exit_handle = app.handle().clone();
-    let binding = app.state::<Arc<adapter::DesktopAdapter>>().start(
-        &stage_dir,
-        &data_dir,
-        github_client_id.as_deref(),
-        move || {
-            exit_handle.exit(RUNTIME_EXIT_CODE);
-        },
-    )?;
-    let origin = binding.origin.clone();
+    let origin = binding.origin;
     let navigation_origin = origin.clone();
     let new_window_origin = origin.clone();
     let window_builder =
-        WebviewWindowBuilder::new(app, "main", WebviewUrl::External("about:blank".parse()?))
+        WebviewWindowBuilder::new(handle, "main", WebviewUrl::External("about:blank".parse()?))
             .title("Software Factory")
             .inner_size(1280.0, 840.0)
             .min_inner_size(960.0, 640.0)
             .visible(false)
+            .initialization_script(&binding.init_script)
             .on_navigation(move |url| {
                 if url.as_str() == "about:blank" || navigation_origin.allows_navigation(url) {
                     return true;

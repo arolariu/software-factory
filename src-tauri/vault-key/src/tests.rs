@@ -8,7 +8,7 @@ use std::{
 use tempfile::tempdir;
 
 use super::{
-    VaultKey,
+    VaultKey, delete_if_present_with,
     key_store::{InMemoryKeyStore, KeyIdentity, KeyStore},
     load_or_initialize_with,
 };
@@ -61,10 +61,15 @@ impl KeyStore for LockObservingStore {
         Self::assert_lock_is_held(identity);
         Ok(key.clone())
     }
+
+    fn delete(&self, identity: &KeyIdentity) -> std::io::Result<()> {
+        Self::assert_lock_is_held(identity);
+        Ok(())
+    }
 }
 
 #[test]
-fn creates_and_reopens_one_key() {
+fn creates_reopens_and_deletes_one_key() {
     let data = tempdir().unwrap();
     let store = InMemoryKeyStore::default();
 
@@ -75,6 +80,10 @@ fn creates_and_reopens_one_key() {
 
     assert_eq!(first.as_slice(), reopened.as_slice());
     assert_eq!(reopened_store.entry_count(), 1);
+
+    delete_if_present_with(&reopened_store, data.path()).unwrap();
+    assert_eq!(reopened_store.entry_count(), 0);
+    delete_if_present_with(&reopened_store, data.path()).unwrap();
 }
 
 #[test]

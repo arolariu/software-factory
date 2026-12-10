@@ -309,6 +309,7 @@ fi
 if [[ $target == x86_64-unknown-linux-gnu ]]; then
   export APPIMAGE_EXTRACT_AND_RUN=1
 fi
+bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
 (
   cd "$repo"
   "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" build \
@@ -316,6 +317,7 @@ fi
     --ci \
     --no-sign \
     --no-bundle
+  rm -rf -- "$bundle_dir"
   "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" bundle \
     "${tauri_args[@]}" \
     --bundles "$bundle" \
@@ -325,7 +327,6 @@ fi
     --no-binary-patching
 )
 
-bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
 package_count=$(
   find "$bundle_dir" -type f -iname "*.$extension" -print | wc -l |
     tr -d '[:space:]'
