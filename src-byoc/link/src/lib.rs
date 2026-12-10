@@ -262,6 +262,18 @@ impl LinkConnection {
     pub async fn accept_stream(&self) -> Result<(SendStream, RecvStream), LinkError> {
         Ok(self.connection.accept_bi().await?)
     }
+
+    /// Closes the connection with `NOT_ALLOWED` (code 1), signalling that the peer's key is not
+    /// allowed.
+    pub fn close_refused(&self) {
+        self.connection
+            .close(NOT_ALLOWED, b"this key is not allowed");
+    }
+
+    /// Closes the connection cleanly with application error code 0.
+    pub fn close_graceful(&self) {
+        self.connection.close(VarInt::from_u32(0), b"closed");
+    }
 }
 
 /// How long to wait before reconnect attempt `attempt`, counting from 0: 1, 2, 4, 8 and 16

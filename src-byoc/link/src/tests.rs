@@ -110,3 +110,46 @@ fn addr_round_trips_through_json() {
 
     assert_eq!(serde_json::from_str::<LinkAddr>(&json).unwrap(), addr);
 }
+
+#[tokio::test]
+async fn close_refused_and_close_graceful_send_distinct_codes() {
+    let gateway = loopback_endpoint().await;
+    let runner_refused = loopback_endpoint().await;
+    let runner_graceful = loopback_endpoint().await;
+    let gateway_addr = gateway.addr().await.unwrap();
+
+    let server = tokio::spawn(async move {
+        let conn1 = gateway.accept(&|_| true).await.unwrap();
+        conn1.close_refused();
+
+        let conn2 = gateway.accept(&|_| true).await.unwrap();
+        conn2.close_graceful();
+
+        gateway
+    });
+
+    let refused_err = within(async {
+        let conn = runner_refused.dial(&gateway_addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(refused_err, Err(LinkError::Refused)),
+        "expected LinkError::Refused, got {refused_err:?}"
+    );
+
+    let graceful_err = within(async {
+        let conn = runner_graceful.dial(&gateway_addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(graceful_err, Err(LinkError::Connection(_))),
+        "expected non-refused LinkError::Connection, got {graceful_err:?}"
+    );
+
+    let gateway = within(server).await.unwrap();
+    runner_refused.close().await;
+    runner_graceful.close().await;
+    gateway.close().await;
+}
