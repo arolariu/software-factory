@@ -445,6 +445,71 @@ fn linux_platform_error_classification_separates_unavailable_from_locked() {
 }
 
 #[test]
+fn delete_fails_when_keyring_backed_key_cannot_be_deleted_because_secret_service_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let available = MockKeyringAdapter::available();
+    let store_online = KeyStore::with_adapter(dir.path(), true, true, Box::new(available.clone()));
+    let old_key = sample_key(0xaa);
+    assert_eq!(
+        store_online.store(&old_key).unwrap(),
+        KeyBackendKind::OsKeyring
+    );
+
+    // Secret Service disappears (e.g. headless SSH session): delete MUST fail rather than
+    // reporting success while leaving `old_key` behind in the keyring.
+    let store_offline = KeyStore::with_adapter(
+        dir.path(),
+        true,
+        true,
+        Box::new(MockKeyringAdapter::unavailable(
+            "secret service unavailable",
+        )),
+    );
+    assert!(matches!(
+        store_offline.delete(),
+        Err(KeyStoreError::Keyring(KeyringProbeError::Unavailable(_)))
+    ));
+    // And loading while offline also refuses to silently treat the runner as unpaired.
+    assert!(matches!(
+        store_offline.load(),
+        Err(KeyStoreError::Keyring(KeyringProbeError::Unavailable(_)))
+    ));
+    // Once Secret Service returns, deletion succeeds and removes metadata.
+    store_online.delete().unwrap();
+    assert!(store_online.load().unwrap().is_none());
+}
+
+#[test]
+fn load_respects_persisted_file_0600_backend_even_when_stale_keyring_reappears() {
+    let dir = tempfile::tempdir().unwrap();
+    let keyring = MockKeyringAdapter::available();
+    let store_online = KeyStore::with_adapter(dir.path(), true, true, Box::new(keyring.clone()));
+    let stale_key = sample_key(0x11);
+    keyring.store(store_online.account(), &stale_key).unwrap();
+
+    // Headless session stores a new key via file-0600 fallback.
+    let store_headless = KeyStore::with_adapter(
+        dir.path(),
+        true,
+        true,
+        Box::new(MockKeyringAdapter::unavailable(
+            "secret service unavailable",
+        )),
+    );
+    let new_key = sample_key(0x22);
+    assert_eq!(
+        store_headless.store(&new_key).unwrap(),
+        KeyBackendKind::File0600
+    );
+
+    // When Secret Service later becomes available with the older stale entry still present,
+    // `load()` must still honor the persisted `file-0600` backend and return `new_key`.
+    let (loaded, backend) = store_online.load().unwrap().unwrap();
+    assert_eq!(backend, KeyBackendKind::File0600);
+    assert_eq!(*loaded, new_key);
+}
+
+#[test]
 fn debug_output_never_contains_secret_key_material() {
     let dir = tempfile::tempdir().unwrap();
     let store = KeyStore::with_adapter(

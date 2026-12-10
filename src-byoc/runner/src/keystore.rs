@@ -28,7 +28,14 @@ use crate::atomic;
 const SERVICE_NAME: &str = "software-factory-runner";
 const ACCOUNT_PREFIX: &str = "runner-key-";
 const KEY_FILE_NAME: &str = "runner.key";
+const METADATA_FILE_NAME: &str = "keystore.json";
 const KEY_LEN: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KeyStoreMetadata {
+    backend: KeyBackendKind,
+}
 
 /// A 32-byte runner Ed25519 secret key that is zeroized on drop.
 pub type RunnerSecretKey = Zeroizing<[u8; KEY_LEN]>;
@@ -157,7 +164,36 @@ impl KeyStore {
     }
 
     /// Loads the stored runner key and reports which backend held it, or `Ok(None)` when unpaired.
+    ///
+    /// Honors any persisted backend selection in `keystore.json` so a headless `file-0600` key is
+    /// never shadowed by a stale keyring entry if Secret Service becomes available later, and an
+    /// `os-keyring` key never silently falls back to a file if the keyring becomes unavailable.
     pub fn load(&self) -> Result<Option<(RunnerSecretKey, KeyBackendKind)>, KeyStoreError> {
+        if let Some(recorded) = read_metadata(&self.metadata_file_path())? {
+            return match recorded.backend {
+                KeyBackendKind::File0600 => {
+                    if !self.allow_file_fallback {
+                        return Err(KeyStoreError::Keyring(KeyringProbeError::Unavailable(
+                            "recorded file-0600 backend is not permitted by policy".to_owned(),
+                        )));
+                    }
+                    Ok(read_key_file(&self.key_file_path())?
+                        .map(|key| (key, KeyBackendKind::File0600)))
+                }
+                KeyBackendKind::OsKeyring => {
+                    if !self.use_os_keyring {
+                        return Err(KeyStoreError::Keyring(KeyringProbeError::Unavailable(
+                            "recorded os-keyring backend is not enabled".to_owned(),
+                        )));
+                    }
+                    self.adapter
+                        .load(&self.account)
+                        .map(|opt| opt.map(|key| (key, KeyBackendKind::OsKeyring)))
+                        .map_err(KeyStoreError::Keyring)
+                }
+            };
+        }
+
         if self.use_os_keyring {
             match self.adapter.load(&self.account) {
                 Ok(Some(key)) => return Ok(Some((key, KeyBackendKind::OsKeyring))),
@@ -179,7 +215,8 @@ impl KeyStore {
         Ok(read_key_file(&path)?.map(|key| (key, KeyBackendKind::File0600)))
     }
 
-    /// Stores `key` using the highest-priority permitted backend and returns which backend took it.
+    /// Stores `key` using the highest-priority permitted backend, persists the selected backend in
+    /// `keystore.json`, and returns which backend took it.
     pub fn store(&self, key: &[u8; KEY_LEN]) -> Result<KeyBackendKind, KeyStoreError> {
         if self.use_os_keyring {
             match self.adapter.store(&self.account, key) {
@@ -187,6 +224,12 @@ impl KeyStore {
                     if self.allow_file_fallback {
                         remove_key_file_if_exists(&self.key_file_path())?;
                     }
+                    write_metadata(
+                        &self.metadata_file_path(),
+                        KeyStoreMetadata {
+                            backend: KeyBackendKind::OsKeyring,
+                        },
+                    )?;
                     return Ok(KeyBackendKind::OsKeyring);
                 }
                 Err(KeyringProbeError::Unavailable(_)) if self.allow_file_fallback => {}
@@ -201,11 +244,49 @@ impl KeyStore {
         let path = self.key_file_path();
         atomic::write_private_atomic(&path, key)
             .map_err(|source| KeyStoreError::WriteFile { path, source })?;
+        write_metadata(
+            &self.metadata_file_path(),
+            KeyStoreMetadata {
+                backend: KeyBackendKind::File0600,
+            },
+        )?;
         Ok(KeyBackendKind::File0600)
     }
 
     /// Deletes any stored runner key. Succeeds idempotently when no key exists.
+    ///
+    /// When `keystore.json` records `os-keyring`, deletion requires the OS keyring to actually
+    /// delete the stored key (returning an error rather than reporting cleanup complete if Secret
+    /// Service is currently unavailable).
     pub fn delete(&self) -> Result<(), KeyStoreError> {
+        let recorded = read_metadata(&self.metadata_file_path())
+            .ok()
+            .flatten()
+            .map(|meta| meta.backend);
+
+        match recorded {
+            Some(KeyBackendKind::OsKeyring) => {
+                if !self.use_os_keyring {
+                    return Err(KeyStoreError::Keyring(KeyringProbeError::Unavailable(
+                        "cannot delete os-keyring key while OS keyring backend is disabled"
+                            .to_owned(),
+                    )));
+                }
+                self.adapter.delete(&self.account)?;
+                if self.allow_file_fallback {
+                    remove_key_file_if_exists(&self.key_file_path())?;
+                }
+                remove_key_file_if_exists(&self.metadata_file_path())?;
+                return Ok(());
+            }
+            Some(KeyBackendKind::File0600) => {
+                remove_key_file_if_exists(&self.key_file_path())?;
+                remove_key_file_if_exists(&self.metadata_file_path())?;
+                return Ok(());
+            }
+            None => {}
+        }
+
         if self.use_os_keyring {
             match self.adapter.delete(&self.account) {
                 Ok(()) => {}
@@ -221,6 +302,7 @@ impl KeyStore {
         if self.allow_file_fallback {
             remove_key_file_if_exists(&self.key_file_path())?;
         }
+        remove_key_file_if_exists(&self.metadata_file_path())?;
         Ok(())
     }
 
@@ -232,6 +314,42 @@ impl KeyStore {
     fn key_file_path(&self) -> PathBuf {
         self.data_dir.join(KEY_FILE_NAME)
     }
+
+    fn metadata_file_path(&self) -> PathBuf {
+        self.data_dir.join(METADATA_FILE_NAME)
+    }
+}
+
+fn read_metadata(path: &Path) -> Result<Option<KeyStoreMetadata>, KeyStoreError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(KeyStoreError::ReadFile {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let meta: KeyStoreMetadata =
+        serde_json::from_str(&text).map_err(|err| KeyStoreError::InvalidKeyFile {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?;
+    Ok(Some(meta))
+}
+
+fn write_metadata(path: &Path, meta: KeyStoreMetadata) -> Result<(), KeyStoreError> {
+    let mut bytes =
+        serde_json::to_vec_pretty(&meta).map_err(|err| KeyStoreError::InvalidKeyFile {
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?;
+    bytes.push(b'\n');
+    atomic::write_atomic(path, &bytes).map_err(|source| KeyStoreError::WriteFile {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn account_name_for_dir(data_dir: &Path) -> String {
