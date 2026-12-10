@@ -1,11 +1,14 @@
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { parseRunBranchSnapshot } from '../../shared/branch-metadata.js';
 import { ApiFailure } from '../http/problems.js';
+import { createFactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
+import { createMetadataStore } from '../repositories/metadata-store.js';
 import type { RunConnection } from './capabilities.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { pollMs } from './engine.js';
@@ -629,3 +632,319 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   });
   vi.restoreAllMocks();
 });
+
+function syncFixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  const instance = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Alex-Workstation',
+    newId: () => 'instance-device-1',
+    now: () => clock.now,
+  });
+  const metadataStore = createMetadataStore(db, () => clock.now);
+  const enqueued: Array<{
+    connectionId: string; userId: string; runId: string; snapshotVersion: number; urgent: boolean; at: number;
+  }> = [];
+  const recordedWorkItems: Array<{ workItemKey: string; issueUrl: string; title: string; origin: string }> = [];
+  const workItemRunChanges: Array<{ connectionId: string; userId: string; workItemKey: string }> = [];
+
+  const metadataSync = {
+    enqueueRunSnapshot: vi.fn((
+      connectionId: string,
+      userId: string,
+      runId: string,
+      snapshotVersion: number,
+      opts?: { urgent?: boolean },
+    ) => {
+      const urgent = opts?.urgent ?? true;
+      enqueued.push({ connectionId, userId, runId, snapshotVersion, urgent, at: clock.now });
+      metadataStore.enqueueOutbox({
+        connectionId,
+        userId,
+        entityKind: 'run',
+        entityKey: runId,
+        repositoryPath: `runs/${runId}.json`,
+        targetVersion: snapshotVersion,
+        readyAt: urgent ? clock.now : clock.now + 60_000,
+      });
+    }),
+    recordCreatedWorkItem: vi.fn((_requester, _conn, input) => {
+      recordedWorkItems.push({
+        workItemKey: input.workItemKey,
+        issueUrl: input.issueUrl,
+        title: input.title,
+        origin: input.origin,
+      });
+    }),
+    notifyWorkItemRunChanged: vi.fn((connectionId: string, userId: string, workItemKey: string) => {
+      workItemRunChanges.push({ connectionId, userId, workItemKey });
+    }),
+  };
+
+  const identity = {
+    repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+    readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+    readTokens: () => Promise.reject(new Error('unused')),
+    readCopilotToken: () => Promise.reject(new Error('unused')),
+    copilotLaunchAccount: () => undefined,
+    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+      defaultAccountId: 'copilot',
+    }),
+  };
+  const catalog = vi.fn(async () => ({
+    models: [
+      catalogModel('gpt-5', 'enabled', ['low', 'high']),
+      catalogModel('claude-sonnet-4', 'enabled'),
+    ],
+    quota: null,
+    credits: null,
+  }));
+  const access = { open: async () => ports, forRequester: async () => ports };
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(3),
+    identity,
+    catalog,
+    access,
+    instance,
+    metadataSync,
+    now: () => clock.now,
+  });
+  const store = createRunStore(db, () => clock.now);
+  return { db, clock, ports, instance, metadataStore, metadataSync, enqueued, recordedWorkItems, workItemRunChanges, runs, store };
+}
+
+it('records owner device on start, publishes urgent milestones, skips no-op ticks, and coalesces routine cost updates to >= 60s', async () => {
+  const { db, runs, store, ports, clock, enqueued, recordedWorkItems, workItemRunChanges, metadataStore } = syncFixture();
+
+  // 1. Start a run -> records ownerDeviceId/ownerDeviceName, enqueues urgent v1, notifies work item.
+  const started = await runs.port.start(alice, 'conn', startRun());
+  const stored = store.run(started.runId)!;
+  expect(stored.ownerDeviceId).toBe('instance-device-1');
+  expect(stored.ownerDeviceName).toBe('Alex-Workstation');
+  expect(stored.snapshotVersion).toBe(1);
+  expect(enqueued).toEqual([
+    { connectionId: 'conn', userId: 'alice', runId: started.runId, snapshotVersion: 1, urgent: true, at: 1_000_000 },
+  ]);
+  expect(workItemRunChanges).toEqual([{ connectionId: 'conn', userId: 'alice', workItemKey: '42' }]);
+
+  // Replaying start with the same startRequestId does NOT enqueue again.
+  await runs.port.start(alice, 'conn', startRun());
+  expect(enqueued).toHaveLength(1);
+
+  // 2. serializeRunForBranch returns valid RunBranchSnapshot with repositoryPath.
+  const serialized = runs.serializeRunForBranch(started.runId);
+  expect(serialized).not.toBeNull();
+  expect(serialized!.repositoryPath).toBe(`runs/${started.runId}.json`);
+  expect(serialized!.snapshotVersion).toBe(1);
+  expect(
+    parseRunBranchSnapshot(serialized!.bytes.toString('utf8'), {
+      provider: 'github',
+      repositoryId: '7',
+      runId: started.runId,
+    }),
+  ).toMatchObject({
+    runId: started.runId,
+    ownership: { deviceId: 'instance-device-1', deviceName: 'Alex-Workstation', epoch: 1 },
+    snapshotVersion: 1,
+    status: { state: 'planning' },
+  });
+
+  // 3. Stop the github_managed run -> urgent enqueue on stop and on transition to stopped.
+  enqueued.length = 0;
+  await runs.port.stop(alice, started.runId);
+  expect(enqueued).toEqual([
+    expect.objectContaining({ runId: started.runId, snapshotVersion: 2, urgent: true }),
+  ]);
+  await runs.runNext(); // stopping -> stopped
+  expect(enqueued.at(-1)).toMatchObject({ runId: started.runId, snapshotVersion: 3, urgent: true });
+  expect(store.run(started.runId)?.state).toBe('stopped');
+
+  // 4. Factory-managed run: planner start -> first observation -> no-op poll -> plan revision -> decide -> filing (records run_piece provenance!) -> working.
+  enqueued.length = 0;
+  recordedWorkItems.length = 0;
+  const runId = seedRun(db, store, { planner: { model: 'gpt-5', reasoningEffort: 'low' } }).id;
+  await runs.runNext(); // starts planner session (session created, no state change -> coalesced)
+  expect(enqueued).toHaveLength(1);
+  expect(enqueued[0]).toMatchObject({ runId, urgent: false });
+
+  // First poll observes providerState = in_progress (coalesced routine update).
+  enqueued.length = 0;
+  clock.now += pollMs.active;
+  await runs.runNext();
+  expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: false })]);
+
+  // Subsequent no-op poll tick while planner turn is still pending (only observedAt ticks) -> enqueues NOTHING!
+  enqueued.length = 0;
+  clock.now += pollMs.active;
+  await runs.runNext();
+  expect(enqueued).toEqual([]);
+
+  // Planner finishes with plan -> transitions to awaiting_approval (urgent!)
+  const [planner] = ports.state.sessions;
+  const [turnId] = [...planner!.turns.keys()];
+  planner!.turns.set(turnId!, { status: 'ended', text: reply(plan), activity: [], usage: null });
+  clock.now += pollMs.active;
+  ports.copilot.task(planner!.id, 'idle');
+  await runs.runNext();
+  expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: true })]);
+  expect(store.run(runId)?.state).toBe('awaiting_approval');
+
+  // Deciding plan -> urgent enqueue (and replay does NOT enqueue again).
+  enqueued.length = 0;
+  await runs.port.decide(alice, runId, { requestId: 'dec-1', revision: 1, decision: 'approve' });
+  expect(enqueued).toHaveLength(1);
+  expect(enqueued[0]).toMatchObject({ runId, urgent: true });
+  await runs.port.decide(alice, runId, { requestId: 'dec-1', revision: 1, decision: 'approve' });
+  expect(enqueued).toHaveLength(1);
+
+  // Filing tick -> files piece sub-issues, records origin: 'run_piece' provenance, transitions to working (urgent!).
+  enqueued.length = 0;
+  await runs.runNext();
+  expect(store.run(runId)?.state).toBe('working');
+  expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: true })]);
+  expect(recordedWorkItems).toEqual([
+    expect.objectContaining({ workItemKey: '43', origin: 'run_piece', title: 'Page cursor encoding' }),
+    expect.objectContaining({ workItemKey: '44', origin: 'run_piece', title: 'Docs for large imports' }),
+  ]);
+
+  // 5. Routine cost-only updates via hydrateCosts are coalesced to >= 60s.
+  // Clear prior outbox entries so we can inspect next_attempt_at for this run directly.
+  metadataStore.cancelOutbox('conn', 'run', started.runId);
+  metadataStore.cancelOutbox('conn', 'run', runId);
+  enqueued.length = 0;
+  const plannerSession = store.sessions(runId)[0]!;
+  const plannerTask = ports.state.tasks.find((t) => t.id === plannerSession.sessionId)!;
+  plannerTask.state = 'completed';
+  plannerTask.usage = { aiCredits: 2.5, premiumRequests: 1 };
+  const costTickAt = clock.now;
+  await runs.hydrateCosts(new AbortController().signal, (_sig, work) => work());
+  expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: false })]);
+  // Outbox item must NOT be due before costTickAt + 60_000!
+  expect(metadataStore.listDueOutbox()).toEqual([]);
+
+  // A second cost-only update 20s later with higher usage stays coalesced (still not due before costTickAt + 60_000).
+  clock.now = costTickAt + 20_000;
+  plannerTask.usage = { aiCredits: 4.0, premiumRequests: 2 };
+  await runs.hydrateCosts(new AbortController().signal, (_sig, work) => work());
+  expect(enqueued).toHaveLength(2);
+  expect(enqueued[1]).toMatchObject({ runId, urgent: false });
+  expect(metadataStore.listDueOutbox()).toEqual([]);
+
+  // At costTickAt + 60_000, the coalesced outbox entry becomes due (single merged row with latest targetVersion).
+  clock.now = costTickAt + 60_000;
+  const due = metadataStore.listDueOutbox();
+  expect(due).toHaveLength(1);
+  expect(due[0]!.items).toEqual([
+    expect.objectContaining({
+      entityKind: 'run',
+      entityKey: runId,
+      targetVersion: enqueued[1]!.snapshotVersion,
+    }),
+  ]);
+
+  // Re-hydrating identical cost values enqueues NOTHING (no-op).
+  enqueued.length = 0;
+  await runs.hydrateCosts(new AbortController().signal, (_sig, work) => work());
+  expect(enqueued).toEqual([]);
+
+  // 6. Completing a run via merge enqueues an urgent update.
+  const mergeRunId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '99', parentIssueNumber: 99, title: 'Merge test',
+    issueUrl: 'https://github.com/org/repo/issues/99', workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  const { pullNumber } = ports.copilot.openPull({ closes: 99, files: { 'src/a.ts': 'ok' } });
+  const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  pull.draft = false;
+  pull.mergeable = true;
+  pull.mergeableState = 'clean';
+  store.setPull(mergeRunId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(mergeRunId, ['planning'], 'ready_for_review');
+  store.startConflictStage(mergeRunId, pull.headSha);
+  store.updateConflictStage(mergeRunId, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  enqueued.length = 0;
+  await runs.port.merge!(alice, mergeRunId, { requestId: 'merge-99', method: 'squash', expectedHeadSha: pull.headSha });
+  expect(store.run(mergeRunId)?.state).toBe('completed');
+  expect(enqueued).toEqual([expect.objectContaining({ runId: mergeRunId, urgent: true })]);
+});
+
+it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced or mirrored runs', () => {
+  const { db, runs, store, enqueued, clock } = syncFixture();
+  const makeLocal = (issue: number) => store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issue), parentIssueNumber: issue,
+    title: `Issue ${issue}`, issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+
+  const pendingA = makeLocal(42);
+  clock.now += 100;
+  const syncedB = makeLocal(43);
+  store.markSnapshotSynced(syncedB, 'a'.repeat(40));
+  clock.now += 100;
+  const pendingC = makeLocal(44);
+  store.bumpSnapshotVersion(pendingC);
+
+  // Hydrate a mirrored run (must NEVER be backfilled or serialized as owned).
+  store.hydrateMirroredRun({
+    run: {
+      id: 'mirrored-run-1',
+      requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+      copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+      requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '45', parentIssueNumber: 45,
+      title: 'Mirrored issue', issueUrl: 'https://github.com/org/repo/issues/45', workMode: 'github_managed',
+      customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+      ownerDeviceId: 'other-device', ownerDeviceName: 'Other-Laptop',
+      ownershipEpoch: 1, snapshotVersion: 4, remoteBlobSha: null,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+  // Verify mirrored run returns null from serializeRunForBranch.
+  expect(runs.serializeRunForBranch('mirrored-run-1')).toBeNull();
+  expect(runs.serializeRunForBranch('nonexistent-run')).toBeNull();
+  expect(db.prepare("SELECT sync_mode FROM runs WHERE id = 'mirrored-run-1'").get()).toEqual({ sync_mode: 'mirrored' });
+
+  enqueued.length = 0;
+  const count = runs.enqueueStartupBackfill();
+  expect(count).toBe(2);
+  expect(enqueued).toEqual([
+    { connectionId: 'conn', userId: 'alice', runId: pendingA, snapshotVersion: 1, urgent: false, at: clock.now },
+    { connectionId: 'conn', userId: 'alice', runId: pendingC, snapshotVersion: 2, urgent: false, at: clock.now },
+  ]);
+
+  // Without metadataSync wired, enqueueStartupBackfill returns 0 safely.
+  expect(fixture().runs.enqueueStartupBackfill()).toBe(0);
+});
+
+

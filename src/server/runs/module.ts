@@ -1,11 +1,15 @@
 import { createHmac } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { runSnapshotPath } from '../../shared/artifacts.js';
+import { RUN_SNAPSHOT_MAX_ACTIVITY, type RunBranchSnapshot } from '../../shared/branch-metadata.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import { createFactoryInstanceStore, type FactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
+import type { MetadataSyncService } from '../repositories/metadata-sync.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
 import { createRunCapabilities, type CatalogModel } from './capabilities.js';
 import { createRunCommands } from './commands.js';
@@ -13,11 +17,24 @@ import { createRunEngine } from './engine.js';
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
+import type { FiledPieceIssue } from './phase.js';
 import { createRunReads } from './reads.js';
+import { serializeRunSnapshot } from './snapshot-codec.js';
 import { isTerminal } from './states.js';
 import { RunAccessLost, type AccessLostCode } from './types.js';
 
 export interface RunsOptions { settings(): TeamRunSettings }
+export interface RunMetadataSync {
+  enqueueRunSnapshot(
+    connectionId: string,
+    userId: string,
+    runId: string,
+    snapshotVersion: number,
+    options?: { urgent?: boolean },
+  ): void;
+  recordCreatedWorkItem?: MetadataSyncService['recordCreatedWorkItem'];
+  notifyWorkItemRunChanged?(connectionId: string, userId: string, workItemKey: string): void;
+}
 type IssueRow = ApiDto<'issue'>['issue'];
 
 const noDefaults: ApiDto<'runDefaults'> = {
@@ -33,13 +50,80 @@ export function createRuns(deps: {
   };
   // Copilot's catalog, whose models are null while it can't list them.
   catalog?: (requester: Requester, accountId: string) => Promise<Pick<ApiDto<'copilotCatalog'>, 'models'>>;
-  access?: RunAccessService; now?: () => number;
+  access?: RunAccessService;
+  instance?: FactoryInstanceStore;
+  metadataSync?: RunMetadataSync;
+  onWorkItemRunChanged?: (connectionId: string, userId: string, workItemKey: string) => void;
+  onPieceIssueFiled?: (input: FiledPieceIssue & { requester: Requester; connectionId: string; runId: string }) => void;
+  now?: () => number;
 }) {
-  const { db, options, cursorKey, identity, catalog, now = Date.now } = deps;
+  const { db, options, cursorKey, identity, catalog, metadataSync, now = Date.now } = deps;
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
+  const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
+
+  function publishRunChange(
+    runId: string,
+    change: { urgent: boolean; initial?: boolean; stateChanged?: boolean },
+  ): void {
+    const run = store.run(runId);
+    if (!run || run.syncMode !== 'owned') return;
+    const version = change.initial ? run.snapshotVersion : store.bumpSnapshotVersion(runId);
+    if (version <= 0) return;
+    metadataSync?.enqueueRunSnapshot(run.connectionId, run.requesterId, run.id, version, {
+      urgent: change.urgent,
+    });
+    if (change.initial || change.stateChanged) {
+      deps.onWorkItemRunChanged?.(run.connectionId, run.requesterId, run.workItemKey);
+      metadataSync?.notifyWorkItemRunChanged?.(run.connectionId, run.requesterId, run.workItemKey);
+    }
+  }
+
+  function serializeRunForBranch(runId: string): {
+    repositoryPath: string;
+    snapshot: RunBranchSnapshot;
+    bytes: Buffer;
+    snapshotVersion: number;
+  } | null {
+    const run = store.run(runId);
+    if (!run || run.syncMode !== 'owned') return null;
+    const pieces = store.pieces(runId);
+    const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
+    const { snapshot, bytes } = serializeRunSnapshot({
+      run,
+      revisions: store.revisions(runId),
+      pieces,
+      closedPrs: store.closedPrs(runId),
+      sessions: store.sessions(runId),
+      rounds,
+      costCheckpoints: store.costCheckpoints(runId),
+      conflictStage: store.conflictStage(runId) ?? null,
+      conflictAttempts: store.conflictAttempts(runId),
+      effects: effects.all(runId),
+      activity: store.activity(runId, RUN_SNAPSHOT_MAX_ACTIVITY),
+      instance: factoryInstance.get(),
+      now: now(),
+    });
+    return {
+      repositoryPath: runSnapshotPath(run.id),
+      snapshot,
+      bytes,
+      snapshotVersion: snapshot.snapshotVersion,
+    };
+  }
+
+  function enqueueStartupBackfill(): number {
+    if (!metadataSync) return 0;
+    const pending = store.listRunsPendingBackfill();
+    for (const row of pending) {
+      metadataSync.enqueueRunSnapshot(row.connectionId, row.requesterId, row.id, row.snapshotVersion, {
+        urgent: false,
+      });
+    }
+    return pending.length;
+  }
 
   async function models(requester: Requester, accountId: string): Promise<CatalogModel[]> {
     const listed = catalog && (await catalog(requester, accountId)).models;
@@ -53,7 +137,10 @@ export function createRuns(deps: {
     portsFor: access.forRequester, defaults: (requester) => store.runDefaults(requester.id),
     activePieces: (repoId) => store.activePiecesIn(repoId), now,
   });
-  const commands = createRunCommands({ store, effects, capabilities, access: identity.readGrant, requestKey, now });
+  const commands = createRunCommands({
+    store, effects, capabilities, access: identity.readGrant, requestKey, instance: factoryInstance,
+    onRunChanged: publishRunChange, now,
+  });
   const reads = createRunReads({
     store, effects, access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
@@ -65,6 +152,24 @@ export function createRuns(deps: {
     store, effects, access, requestKey, now,
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
+    onRunChanged: publishRunChange,
+    onPieceIssueFiled(run, issue) {
+      if (run.syncMode !== 'owned') return;
+      const requester: Requester = { id: run.requesterId };
+      deps.onPieceIssueFiled?.({ requester, connectionId: run.connectionId, runId: run.id, ...issue });
+      if (metadataSync?.recordCreatedWorkItem) {
+        const connection = identity.repositoryContext(run.connectionId, requester);
+        if (connection) {
+          metadataSync.recordCreatedWorkItem(requester, connection, {
+            workItemKey: issue.workItemKey,
+            issueUrl: issue.issueUrl,
+            title: issue.title,
+            origin: 'run_piece',
+            createdAt: issue.createdAt,
+          });
+        }
+      }
+    },
   });
 
   const maxLiveFiles = 100;
@@ -250,7 +355,16 @@ export function createRuns(deps: {
     runNext: engine.runNext,
     recoverInterrupted: engine.recoverInterrupted,
     hydrateCosts: (signal: AbortSignal, signalScope: <T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>) =>
-      hydrateCosts({ store, access, signal, now, signalScope }),
+      hydrateCosts({
+        store,
+        access,
+        signal,
+        now,
+        signalScope,
+        onCostCaptured: (runId) => publishRunChange(runId, { urgent: false, stateChanged: false }),
+      }),
+    serializeRunForBranch,
+    enqueueStartupBackfill,
     // Names each issue's nonterminal run and keeps Start run from an issue that has one or is a piece of one. An issue says
     // `run: null` only where runs are offered on the connection, so the portal offers Start run only there.
     issueRows(requester: Requester, connectionId: string): (row: IssueRow) => IssueRow {

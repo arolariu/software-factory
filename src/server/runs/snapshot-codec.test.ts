@@ -1,0 +1,664 @@
+import { describe, expect, it } from 'vitest';
+import {
+  parseRunBranchSnapshot,
+  RUN_SNAPSHOT_MAX_ACTIVITY,
+  RUN_SNAPSHOT_MAX_BYTES,
+} from '../../shared/branch-metadata.js';
+import type { FactoryInstanceIdentity } from '../management/instance.js';
+import { serializeRunSnapshot, type SerializablePiece } from './snapshot-codec.js';
+import type {
+  ActivityRecord,
+  ConflictAttemptRecord,
+  ConflictStageRecord,
+  EffectRecord,
+  RevisionRecord,
+  RoundRecord,
+  RunCostCheckpoint,
+  RunRecord,
+  SessionRecord,
+} from './types.js';
+
+const instance: FactoryInstanceIdentity = {
+  instanceId: 'device-uuid-1',
+  deviceLabel: 'Alex-Desktop',
+  createdAt: 1_700_000_000_000,
+  updatedAt: 1_700_000_000_000,
+};
+
+function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id: 'run-550e8400-e29b-41d4-a716-446655440000',
+    requesterId: 'local-secret-user-id',
+    connectionId: 'local-secret-connection-id',
+    repoId: 'local-secret-repo-id',
+    identityId: 'local-secret-identity-id',
+    connectionGeneration: 7,
+    copilotAccountId: 'local-secret-copilot-account-id',
+    repoOwner: 'arolariu',
+    repoName: 'software-factory',
+    providerRepoId: '123456789',
+    defaultBranch: 'main',
+    requesterLogin: 'arolariu',
+    requesterGithubId: '12345',
+    workItemKey: '42',
+    parentIssueNumber: 42,
+    title: 'Add cross-device metadata sync',
+    issueUrl: 'https://github.com/arolariu/software-factory/issues/42',
+    workMode: 'github_managed',
+    customInstructions: 'Follow ADR 0021 strictly.',
+    planner: { model: 'claude-opus-4.6', reasoningEffort: 'high' },
+    implementer: { model: 'gpt-5.3-codex', reasoningEffort: null },
+    reviewer: { model: 'claude-sonnet-4.6', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5.3-codex', reasoningEffort: null },
+    conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    state: 'working',
+    resumeState: null,
+    attentionCode: null,
+    attentionNote: null,
+    pendingFeedback: 'Please split migration from service logic.',
+    planCorrectionUsed: true,
+    pull: {
+      number: 118,
+      url: 'https://github.com/arolariu/software-factory/pull/118',
+      headSha: 'deadbeef0123456789abcdef0123456789abcdef',
+      draft: true,
+    },
+    nextPollAt: 1_700_000_090_000,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_060_000,
+    syncMode: 'owned',
+    ownerDeviceId: 'device-uuid-1',
+    ownerDeviceName: 'Alex-Desktop',
+    ownershipEpoch: 2,
+    snapshotVersion: 7,
+    remoteBlobSha: '0123456789abcdef0123456789abcdef01234567',
+    ...overrides,
+  };
+}
+
+function makeRevision(overrides: Partial<RevisionRecord> = {}): RevisionRecord {
+  return {
+    runId: 'run-550e8400-e29b-41d4-a716-446655440000',
+    revision: 1,
+    plan: {
+      schemaVersion: 2,
+      issueNumber: 42,
+      summary: 'Implement cross-device snapshot codec.',
+      goal: 'Sync run state safely across devices.',
+      nonGoals: ['Multi-tenant sharing'],
+      constraints: ['ADR 0021'],
+      risks: [{ risk: 'Oversized snapshot', mitigation: 'Trim activity' }],
+      pieces: [
+        {
+          id: 'p1',
+          title: 'Codec',
+          scope: 'Serialize run snapshots.',
+          targetPaths: ['src/server/runs/snapshot-codec.ts'],
+          acceptanceChecks: ['Validates against RunBranchSnapshot'],
+          verification: ['npx vitest run'],
+          dependsOn: [],
+          visualEvidenceRequired: false,
+        },
+      ],
+    },
+    headSha: 'abc1234567890abcdef1234567890abcdef12345',
+    outsideFiles: 0,
+    decision: 'approve',
+    feedback: 'Looks great.',
+    decidedAt: 1_700_000_020_000,
+    createdAt: 1_700_000_010_000,
+    ...overrides,
+  };
+}
+
+function makePiece(overrides: Partial<SerializablePiece> = {}): SerializablePiece {
+  return {
+    runId: 'run-550e8400-e29b-41d4-a716-446655440000',
+    pieceId: 'p1',
+    ordinal: 1,
+    title: 'Codec',
+    scope: 'Serialize run snapshots.',
+    acceptanceChecks: ['Validates against RunBranchSnapshot'],
+    dependsOn: [],
+    state: 'implementing',
+    blocker: null,
+    issueNumber: 43,
+    issueId: 'I_43',
+    issueUrl: 'https://github.com/arolariu/software-factory/issues/43',
+    prNumber: 118,
+    prUrl: 'https://github.com/arolariu/software-factory/pull/118',
+    headSha: 'deadbeef0123456789abcdef0123456789abcdef',
+    headRef: 'copilot/fix-42',
+    roundsUsed: 1,
+    openFindings: 0,
+    checks: 'passed',
+    checksPassed: 3,
+    checksTotal: 3,
+    checksWaitStartedAt: 1_700_000_030_000,
+    assignedAt: 1_700_000_025_000,
+    attempts: 2,
+    retryGuidance: 'Preserve deterministic ordering.',
+    updatedAt: 1_700_000_055_000,
+    ...overrides,
+  };
+}
+
+function makeSession(overrides: Partial<SessionRecord> = {}): SessionRecord {
+  return {
+    id: 'sess-1',
+    runId: 'run-550e8400-e29b-41d4-a716-446655440000',
+    pieceId: 'p1',
+    role: 'implementer',
+    workMode: 'github_managed',
+    model: 'gpt-5.3-codex',
+    modelSource: 'provider',
+    reasoningEffort: null,
+    sessionId: 'task-101',
+    sessionUrl: 'https://github.com/arolariu/software-factory/copilot/tasks/task-101',
+    headSha: 'deadbeef0123456789abcdef0123456789abcdef',
+    pendingTurnId: 'turn-1',
+    providerState: 'in_progress',
+    observedAt: 1_700_000_050_000,
+    readMarker: 1_700_000_045_000,
+    turnEndedAt: null,
+    active: true,
+    usageSource: 'tasks_api',
+    usage: { aiCredits: 1.5, premiumRequests: 2 },
+    createdAt: 1_700_000_025_000,
+    updatedAt: 1_700_000_050_000,
+    ...overrides,
+  };
+}
+
+function makeRound(overrides: Partial<RoundRecord> = {}): RoundRecord {
+  return {
+    runId: 'run-550e8400-e29b-41d4-a716-446655440000',
+    pieceId: 'p1',
+    attempt: 1,
+    headSha: 'deadbeef0123456789abcdef0123456789abcdef',
+    reviewerSession: 'sess-1',
+    state: 'concluded',
+    counted: true,
+    verdict: {
+      schemaVersion: 2,
+      pieceId: 'p1',
+      round: 1,
+      headSha: 'deadbeef0123456789abcdef0123456789abcdef',
+      verdict: 'approve',
+      criteriaChecks: [{ index: 1, status: 'pass', evidence: 'Schema passes.' }],
+      findings: [],
+    },
+    commentId: 'IC_99',
+    followUpRef: null,
+    apiReviewStatus: 'completed',
+    apiReviewHeadSha: 'deadbeef0123456789abcdef0123456789abcdef',
+    apiReviewProviderRef: 'rev-1',
+    apiReviewRequestedAt: 1_700_000_035_000,
+    apiReviewCompletedAt: 1_700_000_040_000,
+    apiReviewReason: null,
+    apiReviewFindingCount: 0,
+    createdAt: 1_700_000_035_000,
+    updatedAt: 1_700_000_040_000,
+    ...overrides,
+  };
+}
+
+function makeCostCheckpoint(overrides: Partial<RunCostCheckpoint> = {}): RunCostCheckpoint {
+  return {
+    runId: 'run-550e8400-e29b-41d4-a716-446655440000',
+    stage: 'implementation',
+    runSessionId: 'sess-1',
+    source: 'tasks_api',
+    sourceId: 'task-101',
+    usage: { aiCredits: 1.5, premiumRequests: 2 },
+    sourceCoverage: { aiCredits: 1.5, premiumRequests: 2 },
+    observationMarker: 1_700_000_050_000,
+    createdAt: 1_700_000_045_000,
+    updatedAt: 1_700_000_050_000,
+    ...overrides,
+  };
+}
+
+function makeConflictStage(overrides: Partial<ConflictStageRecord> = {}): ConflictStageRecord {
+  return {
+    runId: 'run-550e8400-e29b-41d4-a716-446655440000',
+    outcome: 'resolved',
+    attempts: 1,
+    maxAttempts: 3,
+    expectedBaseSha: 'ba5e000000000000000000000000000000000000',
+    expectedHeadSha: 'deadbeef0123456789abcdef0123456789abcdef',
+    testMergeBaseSha: 'ba5e000000000000000000000000000000000000',
+    testMergeSha: 'feedface00000000000000000000000000000000',
+    startedAt: 1_700_000_040_000,
+    deadlineAt: 1_700_001_840_000,
+    problemCode: null,
+    manualRecheck: false,
+    updatedAt: 1_700_000_055_000,
+    ...overrides,
+  };
+}
+
+function makeConflictAttempt(overrides: Partial<ConflictAttemptRecord> = {}): ConflictAttemptRecord {
+  return {
+    runId: 'run-550e8400-e29b-41d4-a716-446655440000',
+    attempt: 1,
+    trigger: 'owner',
+    guidance: 'Keep base branch migration order.',
+    mergerModel: 'gpt-5.3-codex',
+    observedModel: 'gpt-5.3-codex',
+    expectedBaseSha: 'ba5e000000000000000000000000000000000000',
+    expectedHeadSha: 'deadbeef0123456789abcdef0123456789abcdef',
+    state: 'completed',
+    outcome: 'resolved',
+    problemCode: null,
+    problemNote: null,
+    createdAt: 1_700_000_041_000,
+    updatedAt: 1_700_000_055_000,
+    ...overrides,
+  };
+}
+
+function makeEffect(overrides: Partial<EffectRecord> = {}): EffectRecord {
+  return {
+    id: 'eff-1',
+    runId: 'run-550e8400-e29b-41d4-a716-446655440000',
+    pieceId: 'p1',
+    kind: 'post_comment',
+    subject: 'comment:plan',
+    state: 'confirmed',
+    providerRef: 'IC_99',
+    problemCode: null,
+    connectionGeneration: 7,
+    attempts: 1,
+    reservedAt: 1_700_000_020_000,
+    updatedAt: 1_700_000_021_000,
+    ...overrides,
+  };
+}
+
+describe('serializeRunSnapshot', () => {
+  it('emits allow-listed RunBranchSnapshot passing parseRunBranchSnapshot with zero local keys or secrets', () => {
+    const run = makeRun();
+    const activity: ActivityRecord[] = [
+      { id: 1, runId: run.id, pieceId: null, kind: 'state', label: 'Planning', occurredAt: 1_700_000_000_000 },
+      { id: 2, runId: run.id, pieceId: 'p1', kind: 'note', label: 'Piece started', occurredAt: 1_700_000_025_000 },
+    ];
+    const closedPrs = new Map([['p1', [{ number: 110, url: 'https://github.com/arolariu/software-factory/pull/110' }]]]);
+
+    const { snapshot, bytes } = serializeRunSnapshot({
+      run,
+      revisions: [makeRevision()],
+      pieces: [makePiece()],
+      closedPrs,
+      sessions: [makeSession()],
+      rounds: [makeRound()],
+      costCheckpoints: [makeCostCheckpoint()],
+      conflictStage: makeConflictStage(),
+      conflictAttempts: [makeConflictAttempt()],
+      effects: [makeEffect()],
+      activity,
+      instance,
+      now: 1_700_000_065_000,
+    });
+
+    const jsonText = bytes.toString('utf8');
+    const parsed = parseRunBranchSnapshot(jsonText, {
+      provider: 'github',
+      repositoryId: run.providerRepoId,
+      runId: run.id,
+    });
+    expect(parsed).toEqual(snapshot);
+    expect(snapshot.config.customInstructions).toBe('Follow ADR 0021 strictly.');
+    expect(snapshot.status.pendingFeedback).toBe('Please split migration from service logic.');
+    expect(snapshot.pieces[0]?.retryGuidance).toBe('Preserve deterministic ordering.');
+    expect(snapshot.pieces[0]?.closedPrs).toEqual([
+      { number: 110, url: 'https://github.com/arolariu/software-factory/pull/110' },
+    ]);
+    expect(snapshot.conflictStage).toMatchObject({ outcome: 'resolved', attempts: 1 });
+    expect(snapshot.conflictAttempts).toHaveLength(1);
+    expect(snapshot.conflictAttempts[0]?.guidance).toBe('Keep base branch migration order.');
+    expect(snapshot.costCheckpoints).toHaveLength(1);
+    expect(snapshot.effects).toEqual([
+      expect.objectContaining({
+        id: 'eff-1',
+        pieceId: 'p1',
+        kind: 'post_comment',
+        subject: 'comment:plan',
+        state: 'confirmed',
+        providerRef: 'IC_99',
+      }),
+    ]);
+
+    for (const forbidden of [
+      'requesterId',
+      'connectionId',
+      'identityId',
+      'copilotAccountId',
+      'repoId',
+      'connectionGeneration',
+      'userId',
+      'syncMode',
+      'remoteBlobSha',
+      'nextPollAt',
+      'local-secret-user-id',
+      'local-secret-connection-id',
+      'local-secret-repo-id',
+      'local-secret-identity-id',
+      'local-secret-copilot-account-id',
+    ]) {
+      expect(jsonText).not.toContain(forbidden);
+    }
+  });
+
+  it('normalizes empty customInstructions, retryGuidance, pendingFeedback, feedback, and guidance to null and falls back to instance identity', () => {
+    const run = makeRun({
+      customInstructions: '   ',
+      pendingFeedback: '',
+      ownerDeviceId: null,
+      ownerDeviceName: null,
+    });
+
+    const { snapshot, bytes } = serializeRunSnapshot({
+      run,
+      revisions: [makeRevision({ feedback: '' })],
+      pieces: [makePiece({ retryGuidance: '' })],
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [makeConflictAttempt({ guidance: '  ' })],
+      effects: [],
+      activity: [],
+      instance,
+      now: 1_700_000_065_000,
+    });
+
+    expect(snapshot.config.customInstructions).toBeNull();
+    expect(snapshot.status.pendingFeedback).toBeNull();
+    expect(snapshot.revisions[0]?.feedback).toBeNull();
+    expect(snapshot.pieces[0]?.retryGuidance).toBeNull();
+    expect(snapshot.conflictAttempts[0]?.guidance).toBeNull();
+    expect(snapshot.ownership.deviceId).toBe(instance.instanceId);
+    expect(snapshot.ownership.deviceName).toBe(instance.deviceLabel);
+    expect(
+      parseRunBranchSnapshot(bytes.toString('utf8'), {
+        provider: 'github',
+        repositoryId: run.providerRepoId,
+        runId: run.id,
+      }),
+    ).toEqual(snapshot);
+  });
+
+  it('truncates activity > 100 entries to the latest 100 entries in chronological order deterministically', () => {
+    const run = makeRun();
+    // Provide entries in descending order (just like RunStore.activity) to prove chronological ordering.
+    const activity: ActivityRecord[] = Array.from({ length: 140 }, (_, index) => {
+      const n = 140 - index;
+      return {
+        id: n,
+        runId: run.id,
+        pieceId: null,
+        kind: 'note',
+        label: `Event #${n}`,
+        occurredAt: 1_700_000_000_000 + n * 1_000,
+      };
+    });
+
+    const first = serializeRunSnapshot({
+      run,
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity,
+      instance,
+      now: 1_700_000_200_000,
+    });
+    const second = serializeRunSnapshot({
+      run,
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [...activity].reverse(),
+      instance,
+      now: 1_700_000_200_000,
+    });
+
+    expect(first.snapshot.activity).toHaveLength(RUN_SNAPSHOT_MAX_ACTIVITY);
+    expect(first.snapshot.activity[0]?.label).toBe('Event #41');
+    expect(first.snapshot.activity.at(-1)?.label).toBe('Event #140');
+    expect(first.bytes.equals(second.bytes)).toBe(true);
+  });
+
+  it('trims oldest activity entries when approaching 512 KiB and throws when still oversized with zero activity', () => {
+    const run = makeRun();
+    // Build a large valid payload right near 512 KiB by combining 3 revisions with max-length plans and 100 long activity entries.
+    const bigSummary = 'S'.repeat(39_000);
+    const bigGoal = 'G'.repeat(39_000);
+    const bigScope = 'C'.repeat(3_900);
+    const bigPieces = Array.from({ length: 18 }, (_, i) => ({
+      id: `p${i + 1}`,
+      title: `Piece ${i + 1}`,
+      scope: bigScope,
+      acceptanceChecks: ['A'.repeat(1_000)],
+      dependsOn: [],
+    }));
+    const largeRevisions: RevisionRecord[] = [1, 2, 3].map((rev) =>
+      makeRevision({
+        revision: rev,
+        plan: {
+          schemaVersion: 2,
+          summary: bigSummary,
+          goal: bigGoal,
+          pieces: bigPieces,
+        },
+      }),
+    );
+    const activity: ActivityRecord[] = Array.from({ length: 100 }, (_, i) => ({
+      id: i + 1,
+      runId: run.id,
+      pieceId: null,
+      kind: 'note',
+      label: `A${String(i + 1).padStart(3, '0')}-${'x'.repeat(185)}`,
+      occurredAt: 1_700_000_000_000 + (i + 1) * 1_000,
+    }));
+
+    // Verify base with all 100 activity entries exceeds 512 KiB, while trimming activity fits under 512 KiB.
+    const trimmed = serializeRunSnapshot({
+      run,
+      revisions: largeRevisions,
+      pieces: [],
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity,
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(trimmed.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(trimmed.snapshot.activity.length).toBeLessThan(100);
+    expect(trimmed.snapshot.activity.at(-1)?.label).toBe(activity.at(-1)?.label);
+    expect(
+      parseRunBranchSnapshot(trimmed.bytes.toString('utf8'), {
+        provider: 'github',
+        repositoryId: run.providerRepoId,
+        runId: run.id,
+      }),
+    ).toEqual(trimmed.snapshot);
+
+    // Push past 512 KiB even with 0 activity entries -> must throw a clear error.
+    const hugePieces = Array.from({ length: 20 }, (_, i) => ({
+      id: `p${i + 1}`,
+      title: `Piece ${i + 1}`,
+      scope: bigScope,
+      acceptanceChecks: Array.from({ length: 10 }, () => 'K'.repeat(1_800)),
+      dependsOn: [],
+    }));
+    const oversizedRevisions: RevisionRecord[] = [1, 2, 3].map((rev) =>
+      makeRevision({
+        revision: rev,
+        plan: {
+          schemaVersion: 2,
+          summary: bigSummary,
+          goal: bigGoal,
+          pieces: hugePieces,
+        },
+      }),
+    );
+    expect(() =>
+      serializeRunSnapshot({
+        run,
+        revisions: oversizedRevisions,
+        pieces: [],
+        sessions: [],
+        rounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity,
+        instance,
+        now: 1_700_000_200_000,
+      }),
+    ).toThrow(/524288|RUN_SNAPSHOT_MAX_BYTES|exceeds/i);
+    // Also throws when activity is already empty.
+    expect(() =>
+      serializeRunSnapshot({
+        run,
+        revisions: oversizedRevisions,
+        pieces: [],
+        sessions: [],
+        rounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [],
+        instance,
+        now: 1_700_000_200_000,
+      }),
+    ).toThrow(/524288|RUN_SNAPSHOT_MAX_BYTES|exceeds/i);
+  });
+
+  it('sorts multi-item collections deterministically, serializes verdict findings and null optional fields, clips oversized strings, and rejects invalid run data', () => {
+    const run = makeRun({
+      title: `Title ${'🚀'.repeat(600)}`,
+      pull: null,
+    });
+    const rev1 = makeRevision({ revision: 1 });
+    const rev2 = makeRevision({ revision: 2 });
+    const p1 = makePiece({ pieceId: 'p1', ordinal: 1 });
+    const p2 = makePiece({ pieceId: 'p2', ordinal: 2, closedPrs: [{ number: 55, url: 'https://github.com/arolariu/software-factory/pull/55' }] });
+    const p2b = makePiece({ pieceId: 'p2b', ordinal: 2 });
+    const s1 = makeSession({ id: 'sess-a', createdAt: 1_700_000_010_000, usage: null, usageSource: null });
+    const s2 = makeSession({ id: 'sess-b', createdAt: 1_700_000_010_000 });
+    const r1 = makeRound({
+      pieceId: 'p1',
+      attempt: 1,
+      verdict: {
+        schemaVersion: 2,
+        pieceId: 'p1',
+        round: 1,
+        headSha: 'deadbeef0123456789abcdef0123456789abcdef',
+        verdict: 'changes_requested',
+        criteriaChecks: [{ index: 1, status: 'fail', evidence: 'Missing check.' }],
+        findings: [{
+          severity: 'high',
+          criterionIndex: 1,
+          path: 'src/a.ts',
+          line: 12,
+          summary: 'Missing guard',
+          suggestion: 'Add guard',
+        }],
+      },
+    });
+    const r2 = makeRound({ pieceId: 'p1', attempt: 2, verdict: null });
+    const r3 = makeRound({ pieceId: 'p2', attempt: 1, verdict: null });
+    const c1 = makeCostCheckpoint({ stage: 'planning', runSessionId: 'sess-a', sourceCoverage: null, observationMarker: 10, createdAt: 10 });
+    const c2 = makeCostCheckpoint({ stage: 'implementation', runSessionId: 'sess-b', observationMarker: 10, createdAt: 10 });
+    const ca1 = makeConflictAttempt({ attempt: 1 });
+    const ca2 = makeConflictAttempt({ attempt: 2 });
+    const e1 = makeEffect({ id: 'eff-a', reservedAt: 1_700_000_020_000 });
+    const e2 = makeEffect({ id: 'eff-b', reservedAt: 1_700_000_020_000 });
+
+    const outA = serializeRunSnapshot({
+      run,
+      revisions: [rev2, rev1],
+      pieces: [p2b, p2, p1],
+      sessions: [s2, s1],
+      rounds: [r3, r2, r1],
+      costCheckpoints: [c2, c1],
+      conflictStage: null,
+      conflictAttempts: [ca2, ca1],
+      effects: [e2, e1],
+      activity: [
+        { id: 2, runId: run.id, pieceId: null, kind: 'note', label: 'b', occurredAt: 1_700_000_010_000 },
+        { id: 1, runId: run.id, pieceId: null, kind: 'note', label: 'a', occurredAt: 1_700_000_010_000 },
+      ],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    const outB = serializeRunSnapshot({
+      run,
+      revisions: [rev1, rev2],
+      pieces: [p1, p2, p2b],
+      sessions: [s1, s2],
+      rounds: [r1, r2, r3],
+      costCheckpoints: [c1, c2],
+      conflictStage: null,
+      conflictAttempts: [ca1, ca2],
+      effects: [e1, e2],
+      activity: [
+        { id: 1, runId: run.id, pieceId: null, kind: 'note', label: 'a', occurredAt: 1_700_000_010_000 },
+        { id: 2, runId: run.id, pieceId: null, kind: 'note', label: 'b', occurredAt: 1_700_000_010_000 },
+      ],
+      instance,
+      now: 1_700_000_200_000,
+    });
+
+    expect(outA.bytes.equals(outB.bytes)).toBe(true);
+    expect(outA.snapshot.workItem.title.length).toBeLessThanOrEqual(1024);
+    expect(outA.snapshot.status.pull).toBeNull();
+    expect(outA.snapshot.revisions.map((r) => r.revision)).toEqual([1, 2]);
+    expect(outA.snapshot.pieces.map((p) => p.pieceId)).toEqual(['p1', 'p2', 'p2b']);
+    expect(outA.snapshot.pieces[1]?.closedPrs).toEqual([
+      { number: 55, url: 'https://github.com/arolariu/software-factory/pull/55' },
+    ]);
+    expect(outA.snapshot.sessions.map((s) => s.id)).toEqual(['sess-a', 'sess-b']);
+    expect(outA.snapshot.reviewRounds.map((r) => `${r.pieceId}:${r.attempt}`)).toEqual(['p1:1', 'p1:2', 'p2:1']);
+    expect(outA.snapshot.reviewRounds[0]?.verdict?.findings).toHaveLength(1);
+    expect(outA.snapshot.conflictAttempts.map((a) => a.attempt)).toEqual([1, 2]);
+    expect(outA.snapshot.effects.map((e) => e.id)).toEqual(['eff-a', 'eff-b']);
+    expect(outA.snapshot.activity.map((a) => a.label)).toEqual(['a', 'b']);
+
+    // Schema validation fails cleanly if a run has a malformed workItemKey.
+    expect(() =>
+      serializeRunSnapshot({
+        run: makeRun({ workItemKey: 'not-a-number' }),
+        revisions: [],
+        pieces: [],
+        sessions: [],
+        rounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [],
+        instance,
+        now: 1_700_000_200_000,
+      }),
+    ).toThrow(/schema validation/i);
+  });
+});

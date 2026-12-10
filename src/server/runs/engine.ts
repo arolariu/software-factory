@@ -15,7 +15,7 @@ import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
 import { mention, retire } from './github-managed/mentions.js';
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
-import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
+import type { FiledPieceIssue, Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
 import { planning } from './phases/planning.js';
@@ -81,6 +81,8 @@ const accessLossProblem: Record<AccessLostCode, ApiFailure['code']> = {
 export function createRunEngine(deps: {
   store: RunStore; effects: RunEffects; access: RunAccess; workModes?: (mode: WorkMode) => WorkModeStrategy;
   offered?: (run: RunRecord) => boolean; visualEvidenceEnabled?: () => boolean;
+  onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean }) => void;
+  onPieceIssueFiled?: (run: RunRecord, issue: FiledPieceIssue) => void;
   requestKey?: Uint8Array; now?: () => number; newId?: () => string;
   phases?: Partial<Record<PhaseName, Phase>>;
 }): {
@@ -106,9 +108,73 @@ export function createRunEngine(deps: {
   };
   let running: Promise<void> | undefined;
 
+  type RunChangeFingerprint = { state: RunState; milestone: string; routine: string };
+
+  function captureFingerprint(runId: string): RunChangeFingerprint | null {
+    const run = store.run(runId);
+    if (!run || run.syncMode !== 'owned') return null;
+    const revisions = store.revisions(runId);
+    const pieces = store.pieces(runId);
+    const rounds = pieces.map((piece) => store.rounds(runId, piece.pieceId));
+    const stage = store.conflictStage(runId) ?? null;
+    const attempts = store.conflictAttempts(runId);
+    const sessions = store.sessions(runId);
+    const costs = store.costCheckpoints(runId);
+    const allEffects = effects.all(runId);
+
+    const milestone = JSON.stringify({
+      state: run.state,
+      resumeState: run.resumeState,
+      attentionCode: run.attentionCode,
+      attentionNote: run.attentionNote,
+      pendingFeedback: run.pendingFeedback,
+      planCorrectionUsed: run.planCorrectionUsed,
+      pull: run.pull,
+      revisions: revisions.map((r) => [r.revision, r.decision, r.headSha, r.decidedAt]),
+      pieces: pieces.map((p) => [
+        p.pieceId, p.state, p.blocker, p.issueNumber, p.issueId, p.prNumber, p.headSha,
+        p.roundsUsed, p.openFindings, p.attempts, p.retryGuidance,
+      ]),
+      rounds: rounds.map((pieceRounds) =>
+        pieceRounds.map((r) => [r.attempt, r.state, r.counted, r.verdict?.verdict ?? null, r.commentId, r.apiReviewStatus])),
+      conflictStage: stage
+        ? [stage.outcome, stage.attempts, stage.expectedBaseSha, stage.expectedHeadSha, stage.problemCode, stage.manualRecheck]
+        : null,
+      conflictAttempts: attempts.map((a) => [a.attempt, a.state, a.outcome, a.problemCode]),
+    });
+
+    const routine = JSON.stringify({
+      checks: pieces.map((p) => [p.pieceId, p.checks, p.checksPassed, p.checksTotal]),
+      sessions: sessions.map((s) => [
+        s.id, s.pieceId, s.role, s.model, s.modelSource ?? null, s.sessionId, s.sessionUrl, s.headSha,
+        s.pendingTurnId, s.providerState, s.readMarker, s.turnEndedAt, s.active, s.usageSource,
+        s.usage?.aiCredits ?? null, s.usage?.premiumRequests ?? null,
+      ]),
+      costs: costs.map((c) => [
+        c.stage, c.runSessionId, c.source, c.sourceId, c.usage.aiCredits, c.usage.premiumRequests,
+        c.sourceCoverage?.aiCredits ?? null, c.sourceCoverage?.premiumRequests ?? null,
+      ]),
+      effects: allEffects.map((e) => [e.id, e.state, e.providerRef, e.problemCode, e.attempts]),
+    });
+
+    return { state: run.state, milestone, routine };
+  }
+
+  function notifyIfChanged(runId: string, before: RunChangeFingerprint | null): void {
+    if (!before || !deps.onRunChanged) return;
+    const after = captureFingerprint(runId);
+    if (!after) return;
+    if (after.milestone !== before.milestone) {
+      deps.onRunChanged(runId, { urgent: true, stateChanged: after.state !== before.state });
+    } else if (after.routine !== before.routine) {
+      deps.onRunChanged(runId, { urgent: false, stateChanged: false });
+    }
+  }
+
   const context = (run: RunRecord, ports: RunPorts, signal: AbortSignal | undefined): PhaseContext =>
     ({ run, ports, store, effects: runner, workMode: workModes(run.workMode), now, newId, signal,
-      visualEvidenceEnabled: visualEvidenceEnabled() });
+      visualEvidenceEnabled: visualEvidenceEnabled(),
+      ...(deps.onPieceIssueFiled && { onPieceIssueFiled: (issue: FiledPieceIssue) => deps.onPieceIssueFiled!(run, issue) }) });
 
   function end(runId: string, to: 'failed' | 'stopped', code: string) {
     store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
@@ -533,24 +599,29 @@ export function createRunEngine(deps: {
   }
 
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
-    if (expireConflict(due.id)) return;
-    schedule(due.id, now() + cadence(due));
+    const before = deps.onRunChanged ? captureFingerprint(due.id) : null;
     try {
-      const opened = await open(due, signal);
-      if (!opened) return;
-      if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
-      if (!offer(due.id)) return;
       if (expireConflict(due.id)) return;
-      // The run as it is now: a stop may have landed while the tick awaited the provider.
-      const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
-      if (opened.settled || await settled(current())) await dispatch(current());
-    } catch (error) {
-      recover(due.id, error, signal);
-      if (propagateErrors && !(error instanceof RunStopping) && !signal?.aborted) {
-        if (error instanceof RunAccessLost) throw new ApiFailure(accessLossProblem[error.code]);
-        if (error instanceof ApiFailure) throw error;
-        throw new ApiFailure('PROVIDER_ERROR');
+      schedule(due.id, now() + cadence(due));
+      try {
+        const opened = await open(due, signal);
+        if (!opened) return;
+        if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
+        if (!offer(due.id)) return;
+        if (expireConflict(due.id)) return;
+        // The run as it is now: a stop may have landed while the tick awaited the provider.
+        const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
+        if (opened.settled || await settled(current())) await dispatch(current());
+      } catch (error) {
+        recover(due.id, error, signal);
+        if (propagateErrors && !(error instanceof RunStopping) && !signal?.aborted) {
+          if (error instanceof RunAccessLost) throw new ApiFailure(accessLossProblem[error.code]);
+          if (error instanceof ApiFailure) throw error;
+          throw new ApiFailure('PROVIDER_ERROR');
+        }
       }
+    } finally {
+      notifyIfChanged(due.id, before);
     }
   }
 
@@ -631,6 +702,7 @@ export function createRunEngine(deps: {
       (kind === 'mark_ready' || kind === 'merge_pull') && (state === 'in_flight' || state === 'uncertain'));
     if (pendingMerge) throw new ApiFailure('ACTION_UNAVAILABLE');
 
+    const before = deps.onRunChanged ? captureFingerprint(runId) : null;
     try {
       const opened = await openForMerge(run, signal);
       if (!opened) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
@@ -740,6 +812,8 @@ export function createRunEngine(deps: {
         throw new ApiFailure(accessLossProblem[error.code]);
       }
       throw error;
+    } finally {
+      notifyIfChanged(runId, before);
     }
   }
 
@@ -769,12 +843,15 @@ export function createRunEngine(deps: {
         if (!approved || !isAdaptableApprovedPlan(approved)) continue;
         const pieceIds = new Set(approved.pieces.map(({ id }) => id));
         if (!pieces.every(({ pieceId }) => pieceIds.has(pieceId))) continue;
+        let resumed = false;
         store.atomic(() => {
           if (store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null })) {
             store.addActivity(run.id, 'note', 'Resumed legacy plan run');
             store.schedule(run.id, now());
+            resumed = true;
           }
         });
+        if (resumed) deps.onRunChanged?.(run.id, { urgent: true, stateChanged: true });
       }
     },
   };

@@ -41,6 +41,13 @@ export const filing: Phase = async (ctx) => {
     const issueNumber = Number(ref.slice(separator + 1));
     const issueUrl = `https://github.com/${run.repoOwner}/${run.repoName}/issues/${issueNumber}`;
     store.updatePiece(run.id, id, { issueId: ref.slice(0, separator), issueNumber, issueUrl });
+    ctx.onPieceIssueFiled?.({
+      workItemKey: String(issueNumber),
+      issueUrl,
+      title,
+      pieceId: id,
+      createdAt: ctx.now(),
+    });
   }
   const pieces = store.pieces(run.id).filter(isFiled);
   for (const piece of pieces) {

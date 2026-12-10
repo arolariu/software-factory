@@ -26,7 +26,9 @@ const titles = ['Fix pagination on large imports', ...plan.pieces.map(({ title }
 const unused = () => Promise.reject(new Error('Filing never uses the work mode.'));
 const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 
-function fixture() {
+function fixture(onPieceIssueFiled?: (input: {
+  workItemKey: string; issueUrl: string; title: string; pieceId: string; createdAt: number;
+}) => void) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -43,7 +45,10 @@ function fixture() {
   store.createPieces(run.id, plan);
   store.transition(run.id, ['planning'], 'filing');
   const runner = createEffectsRunner({ effects, store, now });
-  const ctx = () => ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
+  const ctx = () => ({
+    run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined,
+    ...(onPieceIssueFiled && { onPieceIssueFiled }),
+  });
   const tick = () => filing(ctx());
   async function settleLater() {
     clock.now += reconcileDelayMs;
@@ -149,4 +154,36 @@ it('waits out a rate limit and resumes filing where it stopped', async () => {
   expect(ports.state.comments).toHaveLength(1);
   expect(ports.calls.filter((call) => call === 'github.createIssue')).toHaveLength(3);
   expect(store.run(run.id)?.state).toBe('working');
+});
+
+it('invokes onPieceIssueFiled with provenance metadata for each filed sub-issue', async () => {
+  const filed: Array<{ workItemKey: string; issueUrl: string; title: string; pieceId: string; createdAt: number }> = [];
+  const { tick, clock } = fixture((entry) => filed.push(entry));
+  await tick();
+  expect(filed).toEqual([
+    {
+      workItemKey: '43',
+      issueUrl: 'https://github.com/org/repo/issues/43',
+      title: 'Page cursor encoding',
+      pieceId: 'p1',
+      createdAt: clock.now,
+    },
+    {
+      workItemKey: '44',
+      issueUrl: 'https://github.com/org/repo/issues/44',
+      title: 'Docs for large imports',
+      pieceId: 'p2',
+      createdAt: clock.now,
+    },
+    {
+      workItemKey: '45',
+      issueUrl: 'https://github.com/org/repo/issues/45',
+      title: 'Changelog entry',
+      pieceId: 'p3',
+      createdAt: clock.now,
+    },
+  ]);
+  // Re-running after pieces are already filed does not emit duplicates.
+  await tick();
+  expect(filed).toHaveLength(3);
 });

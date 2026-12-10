@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import type { FactoryInstanceIdentity } from '../management/instance.js';
 import type { RunEffects } from '../persistence/run-effects.js';
 import type { Receipt, RequestKind, RunStore } from '../persistence/run-store.js';
 import type { RunCapabilities } from './capabilities.js';
@@ -32,6 +33,8 @@ function ensure(availability: Availability): void {
 export function createRunCommands(deps: {
   store: RunStore; effects: RunEffects; capabilities: RunCapabilities;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; requestKey: Uint8Array;
+  instance?: { get(): FactoryInstanceIdentity };
+  onRunChanged?: (runId: string, change: { urgent: boolean; initial?: boolean; stateChanged?: boolean }) => void;
   newId?: () => string; now?: () => number;
 }) {
   const { store, effects, capabilities, requestKey, newId = randomUUID, now = Date.now } = deps;
@@ -50,15 +53,22 @@ export function createRunCommands(deps: {
   // Replays the request's receipt, or applies it, schedules the run now and records a receipt, all in one transaction.
   function command(requester: Requester, runId: string, kind: 'plan_decision' | 'action', input: { requestId: string },
     apply: (run: RunRecord) => void): ApiDto<'operationAccepted'> {
-    return store.atomic(() => {
+    let applied = false;
+    let stateChanged = false;
+    const outcome = store.atomic(() => {
       const run = owned(requester, runId);
       const signed = fingerprint(kind, runId, input);
       const receipt = store.receipt(requester.id, input.requestId, kind, signed);
       if (receipt) return { operationId: receipt.operationId };
+      const beforeState = run.state;
       apply(run);
+      applied = true;
+      stateChanged = store.run(runId)?.state !== beforeState;
       store.schedule(runId, now());
       return { operationId: store.recordRequest(requester.id, input.requestId, kind, signed, runId).operationId };
     });
+    if (applied) deps.onRunChanged?.(runId, { urgent: true, stateChanged });
+    return outcome;
   }
 
   function deactivatePlanner(runId: string): void {
@@ -180,9 +190,24 @@ export function createRunCommands(deps: {
       const receipt = store.receipt(requester.id, input.startRequestId, 'start', signed);
       if (receipt) return accepted(receipt);
       const run = await capabilities.admit(requester, connectionId, input);
+      const localInstance = deps.instance?.get();
+      let createdRunId: string | null = null;
       // A duplicate of this request may have been admitted meanwhile; it then holds the receipt.
-      return accepted(store.atomic(() => store.receipt(requester.id, input.startRequestId, 'start', signed) ??
-        store.recordRequest(requester.id, input.startRequestId, 'start', signed, store.createRun(run))));
+      const outcome = store.atomic(() => {
+        const existing = store.receipt(requester.id, input.startRequestId, 'start', signed);
+        if (existing) return existing;
+        const runId = store.createRun({
+          ...run,
+          ...(localInstance && {
+            ownerDeviceId: localInstance.instanceId,
+            ownerDeviceName: localInstance.deviceLabel,
+          }),
+        });
+        createdRunId = runId;
+        return store.recordRequest(requester.id, input.startRequestId, 'start', signed, runId);
+      });
+      if (createdRunId !== null) deps.onRunChanged?.(createdRunId, { urgent: true, initial: true, stateChanged: true });
+      return accepted(outcome);
     },
     decide(requester: Requester, runId: string, input: ApiDto<'planDecision'>): ApiDto<'operationAccepted'> {
       return command(requester, runId, 'plan_decision', input, (run) => {
@@ -262,13 +287,15 @@ export function createRunCommands(deps: {
     },
     // A stop carries no request ID, so each one is a new request with its own operation.
     stop(requester: Requester, runId: string): ApiDto<'operationAccepted'> {
-      return store.atomic(() => {
+      const outcome = store.atomic(() => {
         owned(requester, runId);
         if (!store.transition(runId, nonterminal, 'stopping')) throw new ApiFailure('ACTION_UNAVAILABLE');
         store.schedule(runId, now());
         const { operationId } = store.recordRequest(requester.id, `stop:${newId()}`, 'stop', fingerprint('stop', runId, {}), runId);
         return { operationId };
       });
+      deps.onRunChanged?.(runId, { urgent: true, stateChanged: true });
+      return outcome;
     },
   };
 }
