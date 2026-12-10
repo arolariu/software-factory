@@ -16,7 +16,10 @@ export function isVisualEvidenceSession(
 
 const terminal = new Set<RunState>(terminalRunStates);
 const progressing = new Set<PieceState>(['pending', 'filed', 'implementing', 'in_review', 'revising']);
-const planningAttention = new Set<string | null>(['PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING', 'PLAN_UNCHANGED']);
+const planningAttention = new Set<string | null>([
+  'PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING', 'PLAN_UNCHANGED',
+  'LOCAL_SESSION_TIMEOUT', 'WORKSPACE_DIVERGED',
+]);
 const check = (passes: boolean, reasonCode: string) => passes ? null : reasonCode;
 // The first failing check names the reason.
 const availability = (...reasons: (string | null)[]): Availability => {

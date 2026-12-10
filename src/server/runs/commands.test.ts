@@ -300,6 +300,14 @@ it('retries planning from scratch', () => {
   store.block(runId, 'needs_attention', 'PLANNING_FAILED');
   commands.act(alice, runId, { ...retry, requestId: 'action-3' });
   expect(store.run(runId)?.state).toBe('planning');
+
+  store.block(runId, 'needs_attention', 'LOCAL_SESSION_TIMEOUT', 'Planning timed out.');
+  commands.act(alice, runId, { ...retry, requestId: 'action-4' });
+  expect(store.run(runId)).toMatchObject({ state: 'planning', attentionCode: null, attentionNote: null, planCorrectionUsed: false });
+
+  store.block(runId, 'needs_attention', 'WORKSPACE_DIVERGED', 'Remote branch diverged. Retry planning or stop the run.');
+  commands.act(alice, runId, { ...retry, requestId: 'action-5' });
+  expect(store.run(runId)).toMatchObject({ state: 'planning', attentionCode: null, attentionNote: null, planCorrectionUsed: false });
 });
 
 it('keeps the planner when planning is retried while it waits for the requester', () => {

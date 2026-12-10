@@ -98,7 +98,9 @@ it('closes change requests at the third revision', () => {
   expect(requestChanges([revision(1), revision(2), revision(3)])).toEqual({ available: false, reasonCode: 'REVISION_LIMIT' });
 });
 
-it.each(['PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING'])('offers retry planning when planning needs attention (%s)', (attentionCode) => {
+it.each([
+  'PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING', 'LOCAL_SESSION_TIMEOUT', 'WORKSPACE_DIVERGED',
+])('offers retry planning when planning needs attention (%s)', (attentionCode) => {
   expect(runActions({ run: run({ state: 'needs_attention', attentionCode }), revisions: [], pieces: [] }).retryPlanning)
     .toEqual({ available: true });
 });

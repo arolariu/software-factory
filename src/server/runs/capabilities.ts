@@ -163,7 +163,12 @@ export function createRunCapabilities(deps: CapabilityDeps) {
   }
 
   // The first failing check names the reason. A missing connection or a failed access check is an error instead.
-  async function check(requester: Requester, connectionId: string, query: ApiDto<'runOptionsQuery'>): Promise<Offer | Refusal> {
+  async function check(
+    requester: Requester,
+    connectionId: string,
+    query: ApiDto<'runOptionsQuery'>,
+    probeGithubManaged = true,
+  ): Promise<Offer | Refusal> {
     const { mode } = deps.settings();
     if (mode === 'off') return { accountId: null, reason: 'RUNS_DISABLED' };
     const connection = deps.connection(requester, connectionId);
@@ -177,7 +182,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (!account) return { accountId: null, reason: 'COPILOT_ACCOUNT_REQUIRED' };
     if (account.state === 'needs_auth') return { accountId: account.id, reason: 'COPILOT_REAUTH_REQUIRED' };
     if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE' };
-    const found = await probe(requester, connection, account.id, mode === 'all');
+    const found = await probe(requester, connection, account.id, mode === 'all' && probeGithubManaged);
     if (found.start !== null) return { accountId: account.id, reason: found.start };
     return {
       connection, accountId: account.id, githubManaged: found.githubManaged, factoryManaged: found.factoryManaged,
@@ -220,7 +225,12 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       return 'reason' in offer ? closed(offer) : present(offer);
     },
     async admit(requester: Requester, connectionId: string, input: ApiDto<'startRun'>): Promise<NewRun> {
-      const offer = await check(requester, connectionId, { copilotAccountId: input.copilotAccountId });
+      const offer = await check(
+        requester,
+        connectionId,
+        { copilotAccountId: input.copilotAccountId },
+        input.workMode !== 'factory_managed',
+      );
       if ('reason' in offer) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const options = present(offer);
       const workMode = workModes.find((mode) => mode === input.workMode && options.workModes[mode].available);

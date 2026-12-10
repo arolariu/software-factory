@@ -8,7 +8,7 @@ import {
 } from './effects-runner.js';
 import { enterFactoryConflictStage, factoryConflicts, recoverFactoryVisual } from './factory-managed/conflicts.js';
 import {
-  resolveWorkspacePath, retainOrCleanupWorkspace, retireLocalSession, workspaceRetentionMs, type LocalPhaseContext,
+  resolveWorkspacePath, retireLocalSession, workspaceRetentionMs, type LocalPhaseContext,
 } from './factory-managed/context.js';
 import type { LocalSessionSupervisor } from './factory-managed/local-sessions.js';
 import { factoryPieces } from './factory-managed/pieces.js';
@@ -191,11 +191,15 @@ export function createRunEngine(deps: {
     }
   }
 
-  function scheduleTerminalWorkspaceCleanup(runId: string): void {
+  function markWorkspaceForCleanup(runId: string): void {
     const ws = store.workspace(runId);
     if (ws && ws.state !== 'cleaned') {
       store.updateWorkspace(runId, { state: 'retained', retainUntil: now() });
     }
+  }
+
+  function scheduleTerminalWorkspaceCleanup(runId: string): void {
+    markWorkspaceForCleanup(runId);
     if (!local) return;
     void Promise.resolve()
       .then(async () => {
@@ -238,6 +242,7 @@ export function createRunEngine(deps: {
       if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
       const run = store.run(runId) as RunRecord;
       for (const session of store.sessions(runId).filter(({ active }) => active)) detachRemediation(run, session);
+      markWorkspaceForCleanup(runId);
       return true;
     });
   }
@@ -364,7 +369,7 @@ export function createRunEngine(deps: {
         if (!(error instanceof RunAccessLost) && !lostAccess(error)) throw error;
         if (endStopping(run.id)) {
           await localCtx.supervisor.abortForRun(run.id);
-          await retainOrCleanupWorkspace(localCtx, 'cleanup');
+          await cleanupWorkspace(run.id);
         } else {
           schedule(run.id, now() + pollMs.auth);
         }
@@ -505,21 +510,23 @@ export function createRunEngine(deps: {
   async function stopLocal(localCtx: LocalPhaseContext): Promise<void> {
     const { run } = localCtx;
     await localCtx.supervisor.abortForRun(run.id);
-    await retainOrCleanupWorkspace(localCtx, 'cleanup');
     store.atomic(() => {
       for (const session of store.sessions(run.id).filter(({ active }) => active)) retireLocalSession(localCtx, session);
       store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
+      markWorkspaceForCleanup(run.id);
     });
+    await cleanupWorkspace(run.id);
   }
 
   async function endLocal(localCtx: LocalPhaseContext, to: 'failed' | 'stopped', code: string): Promise<void> {
     const { run } = localCtx;
     await localCtx.supervisor.abortForRun(run.id);
-    await retainOrCleanupWorkspace(localCtx, 'cleanup');
     store.atomic(() => {
       for (const session of store.sessions(run.id).filter(({ active }) => active)) retireLocalSession(localCtx, session);
       end(run.id, to, code);
+      markWorkspaceForCleanup(run.id);
     });
+    await cleanupWorkspace(run.id);
   }
 
   // Stopping never closes issues or pull requests: the run waits until no session is queued or in progress. A run stopped
@@ -730,10 +737,7 @@ export function createRunEngine(deps: {
       const moved = current?.state === 'completed' ||
         store.transition(runId, ['ready_for_review', 'stopping'], 'completed', { attentionCode: null, attentionNote: null });
       if (!moved) throw new ApiFailure('ACTION_UNAVAILABLE');
-      const ws = store.workspace(runId);
-      if (ws && ws.state !== 'cleaned') {
-        store.updateWorkspace(runId, { state: 'retained', retainUntil: now() });
-      }
+      markWorkspaceForCleanup(runId);
       store.recordRequest(requesterId, requestId, 'action', signed, runId);
       return { status: 'merged' as const };
     });

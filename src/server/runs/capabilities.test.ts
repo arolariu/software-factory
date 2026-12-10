@@ -540,6 +540,15 @@ it('admits a factory-managed run with per-role models, reasoning efforts, auto m
   await expect(admit()).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 });
 
+it('never calls github.copilotAssignable on a cold probe cache when admitting factory_managed under mode all', async () => {
+  const { state, capabilities } = world();
+  state.settings = { mode: 'all' };
+  const admitted = await capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' }));
+  expect(admitted).toMatchObject({ workMode: 'factory_managed' });
+  expect(state.calls).not.toContain('copilotAssignable');
+  expect(state.calls).toContain('probeGit');
+});
+
 it('refuses an unknown work mode with CAPABILITY_UNAVAILABLE', async () => {
   const { capabilities } = world();
   await expect(capabilities.admit(requester, 'conn', start({ workMode: 'copilot_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');

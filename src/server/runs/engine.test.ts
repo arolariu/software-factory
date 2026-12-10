@@ -2856,3 +2856,73 @@ it('cleans up local workspaces on ISSUE_GONE, reauth stop/failure, access loss, 
   engine.recoverInterrupted();
   expect(store.run(run5.id)?.nextPollAt).toBe(clock.now);
 });
+
+it('persists terminal state and retries cleanup on sweep when workspace.cleanup throws in stopLocal, endLocal, and reauthorized', async () => {
+  const { db, clock, store, workspace, supervisor, copilotToken, cleanedPaths, engine, run } = localFixture();
+  const seedWs = (id: string) => store.upsertWorkspace({
+    runId: id, branchName: `factory/issue-${id.slice(0, 8)}`, workspacePath: id,
+    baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, state: 'busy', retainUntil: null,
+  });
+  let failCleanup = true;
+  vi.mocked(workspace.cleanup).mockImplementation(async (wsPath: string) => {
+    if (failCleanup) throw new Error('EBUSY: file locked');
+    cleanedPaths.push(wsPath);
+  });
+
+  // 1. stopLocal(): transient cleanup error still transitions run to 'stopped', retires session, marks workspace retained <= now().
+  seedWs(run.id);
+  const stopSession = store.addSession({
+    runId: run.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
+    reasoningEffort: 'high', sessionId: 'local-stop', headSha: fakeBaseMainSha, pendingTurnId: 'planner_initial',
+  });
+  store.transition(run.id, ['planning'], 'stopping');
+  store.schedule(run.id, clock.now);
+  await engine.runNext();
+  expect(supervisor.abortForRun).toHaveBeenCalledWith(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'stopped', attentionCode: null });
+  expect(store.sessions(run.id).find((s) => s.id === stopSession.id)?.active).toBe(false);
+  expect(store.workspace(run.id)).toMatchObject({ state: 'retained' });
+  expect(store.workspace(run.id)!.retainUntil).toBeLessThanOrEqual(clock.now);
+
+  // 2. endLocal(): transient cleanup error on ISSUE_GONE still transitions run to 'failed', retires session, marks workspace retained <= now().
+  const run2 = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 92, workItemKey: '92' });
+  seedWs(run2.id);
+  const endSession = store.addSession({
+    runId: run2.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
+    reasoningEffort: 'high', sessionId: 'local-end', headSha: fakeBaseMainSha, pendingTurnId: 'planner_initial',
+  });
+  store.schedule(run2.id, clock.now);
+  await engine.runNext();
+  expect(store.run(run2.id)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
+  expect(store.sessions(run2.id).find((s) => s.id === endSession.id)?.active).toBe(false);
+  expect(store.workspace(run2.id)).toMatchObject({ state: 'retained' });
+  expect(store.workspace(run2.id)!.retainUntil).toBeLessThanOrEqual(clock.now);
+
+  // 3. reauthorized(): transient cleanup error after endStopping() still leaves run 'stopped', retires session, marks workspace retained <= now().
+  const run3 = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 42, workItemKey: '42' });
+  seedWs(run3.id);
+  const reauthSession = store.addSession({
+    runId: run3.id, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
+    reasoningEffort: 'high', sessionId: 'local-reauth', headSha: fakeBaseMainSha, pendingTurnId: 'planner_initial',
+  });
+  store.block(run3.id, 'needs_auth', 'REAUTH_REQUIRED');
+  store.schedule(run3.id, clock.now);
+  copilotToken.mockImplementationOnce(async () => {
+    store.transition(run3.id, ['needs_auth'], 'stopping');
+    throw new RunAccessLost('REAUTH_REQUIRED');
+  });
+  await engine.runNext();
+  expect(store.run(run3.id)).toMatchObject({ state: 'stopped', attentionCode: null });
+  expect(store.sessions(run3.id).find((s) => s.id === reauthSession.id)?.active).toBe(false);
+  expect(store.workspace(run3.id)).toMatchObject({ state: 'retained' });
+  expect(store.workspace(run3.id)!.retainUntil).toBeLessThanOrEqual(clock.now);
+  expect(cleanedPaths).toEqual([]);
+
+  // Subsequent sweep (on next engine tick) cleans up all three retained workspaces once the transient lock clears.
+  failCleanup = false;
+  await engine.runNext();
+  for (const id of [run.id, run2.id, run3.id]) {
+    expect(store.workspace(id)).toMatchObject({ state: 'cleaned', retainUntil: null });
+    expect(cleanedPaths).toContain(`C:\\workspaces-root\\${id}`);
+  }
+});
