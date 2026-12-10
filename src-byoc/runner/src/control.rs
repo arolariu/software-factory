@@ -189,13 +189,16 @@ impl ControlClient {
     /// Reads the live [`LinkSnapshot`] from a running daemon, or returns `None` when no daemon is
     /// running or `control.json` is missing, invalid, or stale.
     pub async fn query_status(data_dir: &Path) -> Option<LinkSnapshot> {
-        let (status, body) = send_request(
+        let SendOutcome::Response(status, body) = send_request(
             data_dir,
             Method::GET,
             "/control/status",
             CLIENT_REQUEST_TIMEOUT,
         )
-        .await?;
+        .await
+        else {
+            return None;
+        };
         if status != StatusCode::OK {
             return None;
         }
@@ -214,7 +217,7 @@ impl ControlClient {
                 CLIENT_REQUEST_TIMEOUT,
             )
             .await,
-            Some((status, _)) if status.is_success()
+            SendOutcome::Response(status, _) if status.is_success()
         )
     }
 
@@ -225,19 +228,26 @@ impl ControlClient {
     /// offline, while keeping the 1 s connect timeout so stale `control.json` files fail fast.
     ///
     /// Returns [`ControlUnpairOutcome::Handled`] with the daemon's [`UnpairOutcome`] on success,
-    /// [`ControlUnpairOutcome::DaemonError`] when an authenticated daemon fails the unpair, and
-    /// [`ControlUnpairOutcome::NotRunning`] when no matching daemon is reachable.
+    /// [`ControlUnpairOutcome::DaemonError`] when an authenticated daemon fails the unpair or a
+    /// delivered request times out/disconnects before replying (so callers never race a live
+    /// daemon with a local fallback), and [`ControlUnpairOutcome::NotRunning`] only when no
+    /// matching daemon could be reached.
     pub async fn notify_unpair(data_dir: &Path) -> ControlUnpairOutcome {
-        let Some((status, body)) = send_request(
-            data_dir,
-            Method::POST,
-            "/control/unpair",
-            CLIENT_UNPAIR_REQUEST_TIMEOUT,
-        )
-        .await
-        else {
-            return ControlUnpairOutcome::NotRunning;
-        };
+        Self::notify_unpair_with_timeout(data_dir, CLIENT_UNPAIR_REQUEST_TIMEOUT).await
+    }
+
+    pub(crate) async fn notify_unpair_with_timeout(
+        data_dir: &Path,
+        request_timeout: Duration,
+    ) -> ControlUnpairOutcome {
+        let (status, body) =
+            match send_request(data_dir, Method::POST, "/control/unpair", request_timeout).await {
+                SendOutcome::Response(status, body) => (status, body),
+                SendOutcome::NotReachable => return ControlUnpairOutcome::NotRunning,
+                SendOutcome::InFlightUncertain(msg) => {
+                    return ControlUnpairOutcome::DaemonError(msg.to_owned());
+                }
+            };
 
         if status.is_success() {
             return match serde_json::from_slice::<UnpairOutcome>(&body) {
@@ -261,55 +271,82 @@ impl ControlClient {
     }
 }
 
+enum SendOutcome {
+    Response(StatusCode, Bytes),
+    NotReachable,
+    InFlightUncertain(&'static str),
+}
+
 async fn send_request(
     data_dir: &Path,
     method: Method,
     path: &'static str,
     request_timeout: Duration,
-) -> Option<(StatusCode, Bytes)> {
-    let control = ControlFile::load(data_dir).ok()??;
-    let addr: SocketAddr = control.addr.parse().ok()?;
+) -> SendOutcome {
+    let Ok(Some(control)) = ControlFile::load(data_dir) else {
+        return SendOutcome::NotReachable;
+    };
+    let Ok(addr) = control.addr.parse::<SocketAddr>() else {
+        return SendOutcome::NotReachable;
+    };
     if !addr.ip().is_loopback() || addr.port() == 0 || control.token.is_empty() {
-        return None;
+        return SendOutcome::NotReachable;
     }
 
     let token = Zeroizing::new(control.token);
     let host = addr.to_string();
 
-    timeout(request_timeout, async move {
-        let stream = timeout(CLIENT_CONNECT_TIMEOUT, TcpStream::connect(addr))
-            .await
-            .ok()?
-            .ok()?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .ok()?;
-        let _conn_guard = AbortOnDrop(tokio::spawn(async move {
-            let _ = conn.await;
-        }));
+    let Ok(Ok(stream)) = timeout(CLIENT_CONNECT_TIMEOUT, TcpStream::connect(addr)).await else {
+        return SendOutcome::NotReachable;
+    };
+    let Ok(Ok((mut sender, conn))) = timeout(
+        CLIENT_CONNECT_TIMEOUT,
+        hyper::client::conn::http1::handshake(TokioIo::new(stream)),
+    )
+    .await
+    else {
+        return SendOutcome::NotReachable;
+    };
+    let _conn_guard = AbortOnDrop(tokio::spawn(async move {
+        let _ = conn.await;
+    }));
 
-        let auth = Zeroizing::new(format!("Bearer {}", token.as_str()));
-        let req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::HOST, &host)
-            .header(header::AUTHORIZATION, auth.as_str())
-            .header(header::CONNECTION, "close")
-            .body(Empty::<Bytes>::new())
-            .ok()?;
+    let auth = Zeroizing::new(format!("Bearer {}", token.as_str()));
+    let Ok(req) = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, &host)
+        .header(header::AUTHORIZATION, auth.as_str())
+        .header(header::CONNECTION, "close")
+        .body(Empty::<Bytes>::new())
+    else {
+        return SendOutcome::NotReachable;
+    };
 
-        let resp = sender.send_request(req).await.ok()?;
+    // From this point on, the request may have been delivered to the live daemon.
+    let response_result = timeout(request_timeout, async move {
+        let resp = sender.send_request(req).await.map_err(|_| {
+            "running daemon closed the connection before completing the request; check status before retrying"
+        })?;
         let status = resp.status();
         let body = Limited::new(resp.into_body(), MAX_RESPONSE_BODY_BYTES)
             .collect()
             .await
-            .ok()?
+            .map_err(|_| {
+                "running daemon response was interrupted before completing; check status before retrying"
+            })?
             .to_bytes();
-        Some((status, body))
+        Ok::<(StatusCode, Bytes), &'static str>((status, body))
     })
-    .await
-    .ok()
-    .flatten()
+    .await;
+
+    match response_result {
+        Ok(Ok((status, body))) => SendOutcome::Response(status, body),
+        Ok(Err(msg)) => SendOutcome::InFlightUncertain(msg),
+        Err(_) => SendOutcome::InFlightUncertain(
+            "timed out waiting for running daemon to finish; check status before retrying",
+        ),
+    }
 }
 
 struct ControlState {

@@ -506,6 +506,43 @@ async fn notify_unpair_returns_daemon_error_on_server_500() {
 }
 
 #[tokio::test]
+async fn notify_unpair_returns_daemon_error_on_post_delivery_timeout_instead_of_not_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // Accept the request and read headers, then stall before responding.
+    let slow_server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+
+    let control = ControlFile {
+        pid: std::process::id(),
+        addr: addr.to_string(),
+        token: "ab".repeat(32),
+    };
+    control.save(dir.path()).unwrap();
+
+    match ControlClient::notify_unpair_with_timeout(dir.path(), Duration::from_millis(200)).await {
+        ControlUnpairOutcome::DaemonError(msg) => {
+            assert!(
+                msg.contains("timed out"),
+                "expected timeout guidance, got: {msg}"
+            );
+        }
+        other => panic!("expected DaemonError (not NotRunning) after delivery, got: {other:?}"),
+    }
+
+    slow_server.abort();
+}
+
+#[tokio::test]
 async fn hung_control_server_times_out_within_client_bound() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
