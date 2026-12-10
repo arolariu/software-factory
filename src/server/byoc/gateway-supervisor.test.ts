@@ -25,6 +25,8 @@ interface MockChild extends ChildProcessLike {
   killMock: ReturnType<typeof vi.fn>;
   stdinEnded: boolean;
   emitExit(code: number | null, signal?: NodeJS.Signals | null): void;
+  emitExitOnly(code: number | null, signal?: NodeJS.Signals | null): void;
+  emitClose(code: number | null, signal?: NodeJS.Signals | null): void;
   emitError(err: Error): void;
   readCommands(): Array<Record<string, unknown>>;
 }
@@ -36,12 +38,30 @@ function createMockChild(options?: { exitOnShutdown?: boolean; exitOnKill?: bool
   const stderr = new PassThrough();
   const stdinChunks: string[] = [];
   let exitCode: number | null = null;
+  let closed = false;
   let killed = false;
 
-  const emitExit = (code: number | null, signal: NodeJS.Signals | null = null) => {
+  const emitExitOnly = (code: number | null, signal: NodeJS.Signals | null = null) => {
     if (exitCode !== null) return;
     exitCode = code ?? 0;
     emitter.emit('exit', code, signal);
+  };
+
+  const emitClose = (code: number | null, signal: NodeJS.Signals | null = null) => {
+    if (closed) return;
+    closed = true;
+    if (!stdout.writableEnded) {
+      stdout.end();
+    }
+    if (!stderr.writableEnded) {
+      stderr.end();
+    }
+    emitter.emit('close', code, signal);
+  };
+
+  const emitExit = (code: number | null, signal: NodeJS.Signals | null = null) => {
+    emitExitOnly(code, signal);
+    emitClose(code, signal);
   };
 
   stdin.on('data', (chunk: Buffer | string) => {
@@ -87,13 +107,15 @@ function createMockChild(options?: { exitOnShutdown?: boolean; exitOnKill?: bool
     },
     kill: killMock,
     on(
-      event: 'exit' | 'error',
+      event: 'exit' | 'close' | 'error',
       listener: ((code: number | null, signal: NodeJS.Signals | null) => void) | ((err: Error) => void),
     ) {
       emitter.on(event, listener as (...args: unknown[]) => void);
       return child;
     },
     emitExit,
+    emitExitOnly,
+    emitClose,
     emitError(err: Error) {
       emitter.emit('error', err);
     },
@@ -583,6 +605,92 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
     await supervisor.stop();
   });
 
+  it('retries with port 0 when exit arrives before buffered stdout fatal bind_failed line and close', async () => {
+    const children: MockChild[] = [];
+    const onReady = vi.fn();
+    const onReset = vi.fn();
+    const supervisor = makeSupervisor(
+      () => {
+        const child = createMockChild({ exitOnShutdown: true });
+        children.push(child);
+        return child;
+      },
+      {
+        envBin: process.execPath,
+        loadLaunchConfig: () => defaultLaunchConfig({ port: 43000 }),
+        onReady,
+        onReset,
+      },
+    );
+
+    supervisor.start();
+    expect(children).toHaveLength(1);
+    expect(children[0]?.readCommands()[0]?.['bindAddr']).toBe('127.0.0.1:43000');
+
+    // Simulate real child_process race: 'exit' fires before buffered stdout delivers fatal line
+    children[0]?.emitExitOnly(1, null);
+    expect(onReset).not.toHaveBeenCalled();
+    expect(children).toHaveLength(1);
+
+    children[0]?.stdout.write(
+      `${JSON.stringify({ type: 'fatal', code: 'bind_failed', message: 'address already in use' })}\n`,
+    );
+    children[0]?.emitClose(1, null);
+
+    expect(children).toHaveLength(2);
+    expect(children[1]?.readCommands()[0]?.['bindAddr']).toBe('127.0.0.1:0');
+    expect(onReset).not.toHaveBeenCalled();
+
+    children[1]?.stdout.write(
+      `${JSON.stringify({
+        type: 'ready',
+        addr: { id: 'ep-raced-fallback', direct: ['127.0.0.1:51999'], relay: null },
+        boundPort: 51999,
+      })}\n`,
+    );
+
+    expect(onReady).toHaveBeenCalledWith(51999, {
+      id: 'ep-raced-fallback',
+      direct: ['127.0.0.1:51999'],
+      relay: null,
+    });
+    expect(supervisor.status().state).toBe('ready');
+
+    await supervisor.stop();
+  });
+
+  it('reports GATEWAY_FATAL reason when exit arrives before non-retryable stdout fatal line and close', async () => {
+    const children: MockChild[] = [];
+    const onReset = vi.fn();
+    const supervisor = makeSupervisor(
+      () => {
+        const child = createMockChild({ exitOnShutdown: true });
+        children.push(child);
+        return child;
+      },
+      {
+        envBin: process.execPath,
+        pinnedPort: 44444,
+        loadLaunchConfig: () => defaultLaunchConfig({ port: 43000 }),
+        onReset,
+      },
+    );
+
+    supervisor.start();
+    children[0]?.emitExitOnly(1, null);
+    children[0]?.stdout.write(
+      `${JSON.stringify({ type: 'fatal', code: 'bind_failed', message: 'address already in use' })}\n`,
+    );
+    children[0]?.emitClose(1, null);
+
+    expect(children).toHaveLength(1);
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(supervisor.status().state).toBe('unavailable');
+    expect(supervisor.status().reason).toBe('GATEWAY_FATAL:bind_failed');
+
+    await supervisor.stop();
+  });
+
   it('logs non-secret warnings for malformed JSON and > 1 MiB stdout lines without crashing', async () => {
     const child = createMockChild({ exitOnShutdown: true });
     const onFrame = vi.fn();
@@ -847,6 +955,135 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
     await vi.advanceTimersByTimeAsync(100);
     await Promise.all([restartPromise, stopPromise]);
     expect(children).toHaveLength(2);
+    expect(supervisor.status().state).toBe('unavailable');
+  });
+
+  it('serializes concurrent restart()/start() without orphaned children and keeps status consistent mid-restart', async () => {
+    vi.useFakeTimers();
+    const children: MockChild[] = [];
+    const supervisor = makeSupervisor(
+      () => {
+        const child = createMockChild({ exitOnShutdown: false, exitOnKill: false });
+        children.push(child);
+        return child;
+      },
+      {
+        envBin: process.execPath,
+        shutdownTimeoutMs: 200,
+      },
+    );
+
+    supervisor.start();
+    children[0]?.stdout.write(
+      `${JSON.stringify({
+        type: 'ready',
+        addr: { id: 'ep-initial', direct: ['127.0.0.1:41000'], relay: null },
+        boundPort: 41000,
+      })}\n`,
+    );
+    expect(supervisor.status().state).toBe('ready');
+    expect(supervisor.status().endpointId).toBe('ep-initial');
+
+    // Start first restart; child[0] is still alive during teardown
+    const r1 = supervisor.restart();
+    expect(supervisor.status()).toEqual({
+      state: 'starting',
+      reason: null,
+      endpointId: null,
+      directAddresses: [],
+      relayUrl: null,
+    });
+    expect(supervisor.ticketAddresses()).toBeNull();
+
+    // Concurrent restart() and start() while child[0] is tearing down must not spawn overlapping children
+    const r2 = supervisor.restart();
+    supervisor.start();
+    expect(children).toHaveLength(1);
+    expect(supervisor.status().state).toBe('starting');
+    expect(supervisor.status().endpointId).toBeNull();
+
+    // Complete child[0] teardown -> exactly one new child spawns
+    children[0]?.emitExit(0, null);
+    await Promise.all([r1, r2]);
+    expect(children).toHaveLength(2);
+    expect(supervisor.status().state).toBe('starting');
+
+    children[1]?.stdout.write(
+      `${JSON.stringify({
+        type: 'ready',
+        addr: { id: 'ep-restarted', direct: ['127.0.0.1:41000'], relay: null },
+        boundPort: 41000,
+      })}\n`,
+    );
+    expect(supervisor.status().state).toBe('ready');
+    expect(supervisor.status().endpointId).toBe('ep-restarted');
+
+    const stopP = supervisor.stop();
+    children[1]?.emitExit(0, null);
+    await stopP;
+  });
+
+  it('awaits in-flight teardown on concurrent stop() and defers start() during stop() teardown', async () => {
+    vi.useFakeTimers();
+    const children: MockChild[] = [];
+    const supervisor = makeSupervisor(
+      () => {
+        const child = createMockChild({ exitOnShutdown: false, exitOnKill: false });
+        children.push(child);
+        return child;
+      },
+      {
+        envBin: process.execPath,
+        shutdownTimeoutMs: 200,
+      },
+    );
+
+    supervisor.start();
+    expect(children).toHaveLength(1);
+
+    let s1Done = false;
+    let s2Done = false;
+    const s1 = supervisor.stop().then(() => {
+      s1Done = true;
+    });
+    const s2 = supervisor.stop().then(() => {
+      s2Done = true;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(s1Done).toBe(false);
+    expect(s2Done).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(200);
+    await Promise.all([s1, s2]);
+    expect(s1Done).toBe(true);
+    expect(s2Done).toBe(true);
+    expect(children[0]?.killMock).toHaveBeenCalledTimes(1);
+
+    // start() called during stop() teardown must wait for teardown before spawning
+    supervisor.start();
+    expect(children).toHaveLength(2);
+    const s3 = supervisor.stop();
+    supervisor.start();
+    // Idempotent second start() during teardown does not double-spawn
+    supervisor.start();
+    expect(children).toHaveLength(2);
+    expect(supervisor.status().state).toBe('starting');
+
+    children[1]?.emitExit(0, null);
+    await s3;
+    await Promise.resolve();
+    expect(children).toHaveLength(3);
+
+    // stop() supersedes a deferred start() waiting on teardown
+    const s4 = supervisor.stop();
+    supervisor.start();
+    const s5 = supervisor.stop();
+    children[2]?.emitExit(0, null);
+    await Promise.all([s4, s5]);
+    await Promise.resolve();
+    expect(children).toHaveLength(3);
     expect(supervisor.status().state).toBe('unavailable');
   });
 

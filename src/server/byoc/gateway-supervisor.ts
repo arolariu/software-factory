@@ -45,6 +45,7 @@ export interface ChildProcessLike {
   readonly killed?: boolean;
   kill(signal?: NodeJS.Signals | number): boolean;
   on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+  on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
   on(event: 'error', listener: (err: Error) => void): unknown;
 }
 
@@ -379,10 +380,11 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
   let reason: string | null = null;
   let readyAddr: GatewayAddr | null = null;
   let activeSession: ChildSession | null = null;
+  let teardownPromise: Promise<void> | null = null;
   let backoffTimer: ReturnType<typeof setTimeout> | null = null;
   let backoffAttempt = 0;
   let ephemeralRetryUsed = false;
-  let stopGeneration = 0;
+  let lifecycleGeneration = 0;
 
   const log = (level: 'warn' | 'error', message: string) => {
     options.onLog?.(level, message);
@@ -416,15 +418,6 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
   };
 
   const stopSession = async (session: ChildSession): Promise<void> => {
-    session.stopping = true;
-    session.secretHex = '';
-    if (activeSession === session) {
-      activeSession = null;
-    }
-    if (session.exited || session.proc.exitCode != null) {
-      return;
-    }
-
     writeJsonLine(session.proc.stdin, { type: 'shutdown' });
     try {
       session.proc.stdin?.end();
@@ -451,6 +444,24 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
       timer.unref();
       void session.exitPromise.then(done);
     });
+  };
+
+  const teardownActiveSession = (): Promise<void> => {
+    const session = activeSession;
+    if (!session) {
+      return teardownPromise ?? Promise.resolve();
+    }
+    activeSession = null;
+    session.stopping = true;
+    session.secretHex = '';
+    if (session.exited || session.proc.exitCode != null) {
+      return Promise.resolve();
+    }
+    const tracked = stopSession(session).finally(() => {
+      teardownPromise = null;
+    });
+    teardownPromise = tracked;
+    return tracked;
   };
 
   const handleUnexpectedExit = (
@@ -659,7 +670,12 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
       );
     });
 
-    proc.on('exit', (code, signal) => {
+    proc.on('exit', () => {
+      session.exited = true;
+      session.resolveExit();
+    });
+
+    proc.on('close', (code, signal) => {
       session.exited = true;
       session.resolveExit();
       const exitReason = session.fatalCode ? `GATEWAY_FATAL:${session.fatalCode}` : 'GATEWAY_EXITED';
@@ -684,18 +700,34 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
   };
 
   const start = (): void => {
-    if (running && (activeSession !== null || backoffTimer !== null)) {
+    if (running && (activeSession !== null || backoffTimer !== null || teardownPromise !== null)) {
       return;
     }
+    lifecycleGeneration += 1;
+    const gen = lifecycleGeneration;
     clearBackoffTimer();
     backoffAttempt = 0;
     ephemeralRetryUsed = false;
     running = true;
+
+    if (teardownPromise !== null) {
+      state = 'starting';
+      reason = null;
+      readyAddr = null;
+      void teardownPromise.then(() => {
+        if (lifecycleGeneration !== gen) {
+          return;
+        }
+        spawnChild(false);
+      });
+      return;
+    }
+
     spawnChild(false);
   };
 
   const stop = async (): Promise<void> => {
-    stopGeneration += 1;
+    lifecycleGeneration += 1;
     running = false;
     clearBackoffTimer();
     backoffAttempt = 0;
@@ -704,29 +736,26 @@ export function createGatewaySupervisor(options: GatewaySupervisorOptions): Gate
     reason = null;
     readyAddr = null;
 
-    const session = activeSession;
-    if (session) {
-      await stopSession(session);
-    }
+    await teardownActiveSession();
   };
 
   const restart = async (): Promise<void> => {
-    const gen = stopGeneration;
+    lifecycleGeneration += 1;
+    const gen = lifecycleGeneration;
     clearBackoffTimer();
     backoffAttempt = 0;
     ephemeralRetryUsed = false;
+    running = true;
+    state = 'starting';
+    reason = null;
     readyAddr = null;
 
-    const session = activeSession;
-    if (session) {
-      await stopSession(session);
-    }
+    await teardownActiveSession();
 
-    if (stopGeneration !== gen) {
+    if (lifecycleGeneration !== gen) {
       return;
     }
 
-    running = true;
     spawnChild(false);
   };
 
