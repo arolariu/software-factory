@@ -17,24 +17,16 @@ import { createRunEngine } from './engine.js';
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
-import type { FiledPieceIssue } from './phase.js';
 import { createRunReads } from './reads.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
 import { isTerminal } from './states.js';
 import { RunAccessLost, type AccessLostCode } from './types.js';
 
 export interface RunsOptions { settings(): TeamRunSettings }
-export interface RunMetadataSync {
-  enqueueRunSnapshot(
-    connectionId: string,
-    userId: string,
-    runId: string,
-    snapshotVersion: number,
-    options?: { urgent?: boolean },
-  ): void;
-  recordCreatedWorkItem?: MetadataSyncService['recordCreatedWorkItem'];
-  notifyWorkItemRunChanged?(connectionId: string, userId: string, workItemKey: string): void;
-}
+export type RunMetadataSync = Pick<
+  MetadataSyncService,
+  'enqueueRunSnapshot' | 'recordCreatedWorkItem' | 'notifyWorkItemRunChanged'
+>;
 type IssueRow = ApiDto<'issue'>['issue'];
 
 const noDefaults: ApiDto<'runDefaults'> = {
@@ -53,8 +45,6 @@ export function createRuns(deps: {
   access?: RunAccessService;
   instance?: FactoryInstanceStore;
   metadataSync?: RunMetadataSync;
-  onWorkItemRunChanged?: (connectionId: string, userId: string, workItemKey: string) => void;
-  onPieceIssueFiled?: (input: FiledPieceIssue & { requester: Requester; connectionId: string; runId: string }) => void;
   now?: () => number;
 }) {
   const { db, options, cursorKey, identity, catalog, metadataSync, now = Date.now } = deps;
@@ -76,8 +66,7 @@ export function createRuns(deps: {
       urgent: change.urgent,
     });
     if (change.initial || change.stateChanged) {
-      deps.onWorkItemRunChanged?.(run.connectionId, run.requesterId, run.workItemKey);
-      metadataSync?.notifyWorkItemRunChanged?.(run.connectionId, run.requesterId, run.workItemKey);
+      metadataSync?.notifyWorkItemRunChanged(run.connectionId, run.requesterId, run.workItemKey);
     }
   }
 
@@ -154,21 +143,17 @@ export function createRuns(deps: {
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
     onRunChanged: publishRunChange,
     onPieceIssueFiled(run, issue) {
-      if (run.syncMode !== 'owned') return;
+      if (run.syncMode !== 'owned' || !metadataSync) return;
       const requester: Requester = { id: run.requesterId };
-      deps.onPieceIssueFiled?.({ requester, connectionId: run.connectionId, runId: run.id, ...issue });
-      if (metadataSync?.recordCreatedWorkItem) {
-        const connection = identity.repositoryContext(run.connectionId, requester);
-        if (connection) {
-          metadataSync.recordCreatedWorkItem(requester, connection, {
-            workItemKey: issue.workItemKey,
-            issueUrl: issue.issueUrl,
-            title: issue.title,
-            origin: 'run_piece',
-            createdAt: issue.createdAt,
-          });
-        }
-      }
+      const connection = identity.repositoryContext(run.connectionId, requester);
+      if (!connection) return;
+      metadataSync.recordCreatedWorkItem(requester, connection, {
+        workItemKey: issue.workItemKey,
+        issueUrl: issue.issueUrl,
+        title: issue.title,
+        origin: 'run_piece',
+        createdAt: issue.createdAt,
+      });
     },
   });
 

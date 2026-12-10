@@ -1,14 +1,18 @@
+import { createHash } from 'node:crypto';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
-import { parseRunBranchSnapshot } from '../../shared/branch-metadata.js';
+import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../shared/branch-metadata.js';
 import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
+import { createArtifactBranchStore } from '../repositories/artifact-branch-store.js';
+import type { ArtifactGitHubService, PutMetadataBatchInput } from '../repositories/artifact-github.js';
 import { createMetadataStore } from '../repositories/metadata-store.js';
+import { createMetadataSyncService } from '../repositories/metadata-sync.js';
 import type { RunConnection } from './capabilities.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { pollMs } from './engine.js';
@@ -945,6 +949,176 @@ it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced
 
   // Without metadataSync wired, enqueueStartupBackfill returns 0 safely.
   expect(fixture().runs.enqueueStartupBackfill()).toBe(0);
+});
+
+it('integrates directly with MetadataSyncService to refresh work-items/<key>.json runs[] only for existing work_item_metadata rows', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_800_000_000_000 };
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  ports.state.issues.push({
+    ...ports.state.issues[0]!,
+    number: 99,
+    id: '100099',
+    url: 'https://github.com/org/repo/issues/99',
+    title: 'GitHub-native issue',
+  });
+
+  const instance = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Alex-Workstation',
+    newId: () => 'instance-device-1',
+    now: () => clock.now,
+  });
+  const metadataStore = createMetadataStore(db, () => clock.now);
+  const branches = createArtifactBranchStore(db, () => clock.now);
+  const baseCommit = 'a'.repeat(40);
+  branches.ensureRecord({ connectionId: 'conn', userId: 'alice', host: 'github.com', ownerAlias: 'alice' });
+  branches.markReady('conn', {
+    rootCommitSha: baseCommit,
+    lastFactoryCommitSha: baseCommit,
+    observedHeadSha: baseCommit,
+    etag: '"etag-1"',
+  });
+  db.prepare('UPDATE artifact_branches SET manifest_version = 2 WHERE connection_id = ?').run('conn');
+
+  const store = createRunStore(db, () => clock.now);
+  const flushedFiles: Array<{ repositoryPath: string; bytes: Buffer }> = [];
+  const gitBlob = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  const artifacts = {
+    putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+      flushedFiles.push(...input.files);
+      return {
+        commitSha: 'b'.repeat(40),
+        headEtag: '"etag-2"',
+        blobs: input.files.map((file) => ({ repositoryPath: file.repositoryPath, blobSha: gitBlob(file.bytes) })),
+      };
+    }),
+  } as unknown as ArtifactGitHubService;
+
+  let runsRef: ReturnType<typeof createRuns> | undefined;
+  const metadataSync = createMetadataSyncService({
+    db,
+    metadata: metadataStore,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'alice' }),
+    runSerializer: (_conn, _userId, runId) => runsRef?.serializeRunForBranch(runId)?.snapshot ?? null,
+    listWorkItemRuns: (connectionId, workItemKey) =>
+      store.runs('alice', { connectionId, active: false }, null, 50)
+        .filter((run) => run.workItemKey === workItemKey)
+        .map((run) => ({
+          runId: run.id,
+          relation: 'parent' as const,
+          state: run.state,
+          startedAt: new Date(run.createdAt).toISOString(),
+        })),
+    now: () => clock.now,
+  });
+
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(3),
+    identity: {
+      repositoryContext: (connectionId: string) => (connectionId === 'conn' ? connection : undefined),
+      readGrant: (connectionId: string) => (connectionId === 'conn' ? 'valid' as const : 'denied' as const),
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: () => undefined,
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    catalog: vi.fn(async () => ({
+      models: [
+        catalogModel('gpt-5', 'enabled', ['low', 'high']),
+        catalogModel('claude-sonnet-4', 'enabled'),
+      ],
+      quota: null,
+      credits: null,
+    })),
+    access: { open: async () => ports, forRequester: async () => ports },
+    instance,
+    metadataSync,
+    now: () => clock.now,
+  });
+  runsRef = runs;
+
+  // Record a Factory-created work item for #42 and flush initial metadata.
+  metadataSync.recordCreatedWorkItem(alice, connection, {
+    workItemKey: '42',
+    issueUrl: 'https://github.com/org/repo/issues/42',
+    title: 'Fix pagination on large imports',
+    origin: 'composer',
+    createdAt: clock.now,
+  });
+  await metadataSync.flushDueOutbox();
+  expect(metadataStore.pendingCount('conn')).toBe(0);
+
+  // Starting a run on #42 enqueues both runs/<id>.json and work-items/42.json with updated runs[].
+  flushedFiles.length = 0;
+  const started42 = await runs.port.start(alice, 'conn', startRun({ startRequestId: 'start-42', workItemKey: '42' }));
+  await metadataSync.flushDueOutbox();
+  const workItem42Start = flushedFiles.find((file) => file.repositoryPath === 'work-items/42.json');
+  expect(workItem42Start).toBeDefined();
+  expect(
+    parseWorkItemBranchMetadata(workItem42Start!.bytes.toString('utf8'), {
+      provider: 'github',
+      repositoryId: '7',
+      workItemKey: '42',
+    })?.runs,
+  ).toEqual([{
+    runId: started42.runId,
+    relation: 'parent',
+    state: 'planning',
+    startedAt: new Date(clock.now).toISOString(),
+  }]);
+
+  // Stopping the run transitions state to stopped and refreshes work-items/42.json runs[].
+  flushedFiles.length = 0;
+  await runs.port.stop(alice, started42.runId);
+  await runs.runNext();
+  expect(store.run(started42.runId)?.state).toBe('stopped');
+  await metadataSync.flushDueOutbox();
+  const workItem42Stopped = flushedFiles.find((file) => file.repositoryPath === 'work-items/42.json');
+  expect(workItem42Stopped).toBeDefined();
+  expect(
+    parseWorkItemBranchMetadata(workItem42Stopped!.bytes.toString('utf8'), {
+      provider: 'github',
+      repositoryId: '7',
+      workItemKey: '42',
+    })?.runs,
+  ).toEqual([{
+    runId: started42.runId,
+    relation: 'parent',
+    state: 'stopped',
+    startedAt: new Date(clock.now).toISOString(),
+  }]);
+
+  // Starting and stopping a run on GitHub-native issue #99 creates neither work_item_metadata nor any work_item outbox row.
+  flushedFiles.length = 0;
+  const started99 = await runs.port.start(alice, 'conn', startRun({ startRequestId: 'start-99', workItemKey: '99' }));
+  await runs.port.stop(alice, started99.runId);
+  await runs.runNext();
+  expect(metadataStore.getWorkItem('conn', '99')).toBeUndefined();
+  const dueKeys = metadataStore.listDueOutbox().flatMap((group) => group.items.map((item) => item.repositoryPath));
+  expect(dueKeys).toEqual([`runs/${started99.runId}.json`]);
+  await metadataSync.flushDueOutbox();
+  expect(flushedFiles.map((file) => file.repositoryPath)).toEqual([`runs/${started99.runId}.json`]);
 });
 
 

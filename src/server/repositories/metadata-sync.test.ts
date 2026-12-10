@@ -859,3 +859,138 @@ it('pollBranches calls refreshConnection when checkRefHead reports missing so de
   await sync.pollBranches();
   expect(checkRefHead).toHaveBeenCalledTimes(1);
 });
+
+it('notifyWorkItemRunChanged enqueues work-items/<key>.json with updated runs[] for existing rows and ignores GitHub-native issues', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Desktop',
+    newId: () => 'dev-1',
+    now: () => clock,
+  });
+
+  let runsFor42: WorkItemBranchMetadata['runs'] = [];
+  const flushedFiles: Array<{ repositoryPath: string; bytes: Buffer }> = [];
+  let triggerConcurrentRunChange = false;
+
+  const artifacts = makeArtifactsMock({
+    putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+      flushedFiles.push(...input.files);
+      if (triggerConcurrentRunChange) {
+        triggerConcurrentRunChange = false;
+        runsFor42 = [{
+          runId: 'run-1',
+          relation: 'parent',
+          state: 'working',
+          startedAt: '2026-12-10T10:00:00.000Z',
+        }];
+        sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+      }
+      return {
+        commitSha: sha('b'),
+        headEtag: '"etag-2"',
+        blobs: input.files.map((file) => ({
+          repositoryPath: file.repositoryPath,
+          blobSha: gitBlob(file.bytes),
+        })),
+      };
+    }),
+  });
+
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    listWorkItemRuns: (connId, workItemKey) => (connId === 'conn-1' && workItemKey === '42' ? runsFor42 : []),
+    now: () => clock,
+  });
+
+  // 1. Seed and flush an existing Factory-created work item.
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '42',
+    issueUrl: 'https://github.com/octo/widgets/issues/42',
+    title: 'Tracked work item',
+    origin: 'composer',
+    createdAt: clock,
+    draftMeta: { enhancedWithCopilot: true, visualEvidenceIncluded: false },
+  });
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  const initialRecord = metadata.getWorkItem('conn-1', '42')!;
+  expect(initialRecord.remoteBlobSha).toMatch(/^[0-9a-f]{40}$/);
+
+  // 2. Run starts in the same millisecond: notifyWorkItemRunChanged advances updatedAt monotonically and enqueues work-items/42.json.
+  runsFor42 = [{
+    runId: 'run-1',
+    relation: 'parent',
+    state: 'planning',
+    startedAt: '2026-12-10T10:00:00.000Z',
+  }];
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+
+  const updatedRecord = metadata.getWorkItem('conn-1', '42')!;
+  expect(updatedRecord.updatedAt).toBe(initialRecord.updatedAt + 1);
+  expect(updatedRecord.draftMeta).toEqual({ enhancedWithCopilot: true, visualEvidenceIncluded: false });
+  expect(updatedRecord.createdByDeviceId).toBe('dev-1');
+  expect(updatedRecord.remoteBlobSha).toBe(initialRecord.remoteBlobSha);
+  expect(metadata.listDueOutbox()).toEqual([
+    expect.objectContaining({
+      connectionId: 'conn-1',
+      items: [expect.objectContaining({
+        entityKind: 'work_item',
+        entityKey: '42',
+        repositoryPath: 'work-items/42.json',
+        targetVersion: initialRecord.updatedAt + 1,
+      })],
+    }),
+  ]);
+
+  // 3. Flush with a concurrent state transition in flight -> stale commit leaves newer outbox version queued, next flush publishes 'working'.
+  flushedFiles.length = 0;
+  triggerConcurrentRunChange = true;
+  await sync.flushDueOutbox();
+  expect(flushedFiles).toHaveLength(1);
+  expect(
+    parseWorkItemBranchMetadata(flushedFiles[0]!.bytes.toString('utf8'), {
+      provider: 'github',
+      repositoryId: '123456',
+      workItemKey: '42',
+    })?.runs,
+  ).toEqual([{
+    runId: 'run-1',
+    relation: 'parent',
+    state: 'planning',
+    startedAt: '2026-12-10T10:00:00.000Z',
+  }]);
+  // Concurrent transition kept outbox pending and preserved previous remoteBlobSha until latest version flushes.
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.getWorkItem('conn-1', '42')?.updatedAt).toBe(initialRecord.updatedAt + 2);
+  expect(metadata.getWorkItem('conn-1', '42')?.remoteBlobSha).toBe(initialRecord.remoteBlobSha);
+
+  flushedFiles.length = 0;
+  await sync.flushDueOutbox();
+  expect(flushedFiles).toHaveLength(1);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(metadata.getWorkItem('conn-1', '42')?.remoteBlobSha).toBe(gitBlob(flushedFiles[0]!.bytes));
+  expect(
+    parseWorkItemBranchMetadata(flushedFiles[0]!.bytes.toString('utf8'), {
+      provider: 'github',
+      repositoryId: '123456',
+      workItemKey: '42',
+    })?.runs,
+  ).toEqual([{
+    runId: 'run-1',
+    relation: 'parent',
+    state: 'working',
+    startedAt: '2026-12-10T10:00:00.000Z',
+  }]);
+
+  // 4. Absent work_item_metadata row (GitHub-native issue) -> creates neither work_item_metadata nor any outbox row.
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '999');
+  expect(metadata.getWorkItem('conn-1', '999')).toBeUndefined();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});

@@ -54,6 +54,11 @@ export interface MetadataSyncService {
     connection: RepositoryAccess,
     input: RecordCreatedWorkItemInput,
   ): void;
+  notifyWorkItemRunChanged(
+    connectionId: string,
+    userId: string,
+    workItemKey: string,
+  ): void;
   enqueueWorkItemBackfill(): number;
   enqueueRunSnapshot(
     connectionId: string,
@@ -741,6 +746,34 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         entityKey: record.workItemKey,
         repositoryPath: workItemMetadataPath(record.workItemKey),
         targetVersion: Math.max(1, record.updatedAt),
+        readyAt: at + debounceMs,
+      });
+    },
+
+    notifyWorkItemRunChanged(connectionId, userId, workItemKey) {
+      const existing = metadata.getWorkItem(connectionId, workItemKey);
+      if (!existing) return;
+      const at = now();
+      const nextVersion = Math.max(1, at, existing.updatedAt + 1);
+      const updated = metadata.upsertWorkItem({
+        connectionId: existing.connectionId,
+        workItemKey: existing.workItemKey,
+        userId: existing.userId,
+        repoId: existing.repoId,
+        createdInFactory: existing.createdInFactory,
+        origin: existing.origin,
+        issueUrl: existing.issueUrl,
+        title: existing.title,
+        createdAt: existing.createdAt,
+        updatedAt: nextVersion,
+      });
+      metadata.enqueueOutbox({
+        connectionId,
+        userId,
+        entityKind: 'work_item',
+        entityKey: updated.workItemKey,
+        repositoryPath: workItemMetadataPath(updated.workItemKey),
+        targetVersion: updated.updatedAt,
         readyAt: at + debounceMs,
       });
     },
