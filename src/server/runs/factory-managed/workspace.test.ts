@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { runGit, type GitAuth } from './git-exec.js';
 import {
   assertValidRemoteUrl,
@@ -42,6 +43,47 @@ afterEach(() => {
   }
 });
 
+interface RepoTemplate {
+  root: string;
+  bareRemote: string;
+  seedDir: string;
+  initialSha: string;
+}
+
+let repoTemplate: RepoTemplate | null = null;
+
+beforeAll(async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-workspace-template-'));
+  const bareRemote = join(root, 'remote.git');
+  const emptyHooksDir = join(root, 'empty-hooks');
+  const seedDir = join(root, 'seed');
+
+  mkdirSync(bareRemote, { recursive: true });
+  mkdirSync(emptyHooksDir, { recursive: true });
+  mkdirSync(seedDir, { recursive: true });
+
+  await runGit(['init', '--bare', '--initial-branch', 'main'], { cwd: bareRemote, emptyHooksDir });
+  await runGit(['init', '--initial-branch', 'main'], { cwd: seedDir, emptyHooksDir });
+
+  writeFileSync(join(seedDir, 'README.md'), '# Sample Repo\n\nLine 1\nLine 2\n', 'utf8');
+  mkdirSync(join(seedDir, 'src'), { recursive: true });
+  writeFileSync(join(seedDir, 'src', 'app.ts'), 'export const value = 1;\n', 'utf8');
+
+  await runGit(['add', '-A'], { cwd: seedDir, emptyHooksDir });
+  await runGit(['commit', '-m', 'Initial commit'], { cwd: seedDir, emptyHooksDir, env: authorEnv });
+  await runGit(['push', bareRemote, 'HEAD:refs/heads/main'], { cwd: seedDir, emptyHooksDir });
+  const initialSha = (await runGit(['rev-parse', 'HEAD'], { cwd: seedDir, emptyHooksDir })).stdout.trim();
+
+  repoTemplate = { root, bareRemote, seedDir, initialSha };
+});
+
+afterAll(() => {
+  if (repoTemplate !== null) {
+    rmSync(repoTemplate.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    repoTemplate = null;
+  }
+});
+
 interface TestFixture {
   root: string;
   bareRemote: string;
@@ -52,33 +94,23 @@ interface TestFixture {
   port: GitWorkspacePort;
 }
 
-async function createRepoFixture(defaultBranch = 'main'): Promise<TestFixture> {
+function createRepoFixture(): TestFixture {
+  if (repoTemplate === null) {
+    throw new Error('Repo template not initialized.');
+  }
   const root = makeTempDir('factory-workspace-fixture-');
   const bareRemote = join(root, 'remote.git');
   const workspacesRoot = join(root, 'workspaces');
   const emptyHooksDir = join(root, 'empty-hooks');
   const seedDir = join(root, 'seed');
 
-  mkdirSync(bareRemote, { recursive: true });
   mkdirSync(workspacesRoot, { recursive: true });
   mkdirSync(emptyHooksDir, { recursive: true });
-  mkdirSync(seedDir, { recursive: true });
-
-  await runGit(['init', '--bare', '--initial-branch', defaultBranch], { cwd: bareRemote, emptyHooksDir });
-  await runGit(['clone', '--', bareRemote, seedDir], { cwd: root, emptyHooksDir });
-  await runGit(['checkout', '-b', defaultBranch], { cwd: seedDir, emptyHooksDir });
-
-  writeFileSync(join(seedDir, 'README.md'), '# Sample Repo\n\nLine 1\nLine 2\n', 'utf8');
-  mkdirSync(join(seedDir, 'src'), { recursive: true });
-  writeFileSync(join(seedDir, 'src', 'app.ts'), 'export const value = 1;\n', 'utf8');
-
-  await runGit(['add', '-A'], { cwd: seedDir, emptyHooksDir });
-  await runGit(['commit', '-m', 'Initial commit'], { cwd: seedDir, emptyHooksDir, env: authorEnv });
-  await runGit(['push', '-u', 'origin', defaultBranch], { cwd: seedDir, emptyHooksDir });
-  const initialSha = (await runGit(['rev-parse', 'HEAD'], { cwd: seedDir, emptyHooksDir })).stdout.trim();
+  cpSync(repoTemplate.bareRemote, bareRemote, { recursive: true });
+  cpSync(repoTemplate.seedDir, seedDir, { recursive: true });
 
   const port = createGitWorkspacePort({ workspacesRoot, allowLocalRemotes: true });
-  return { root, bareRemote, workspacesRoot, emptyHooksDir, seedDir, initialSha, port };
+  return { root, bareRemote, workspacesRoot, emptyHooksDir, seedDir, initialSha: repoTemplate.initialSha, port };
 }
 
 async function pushRemoteCommit(
@@ -87,14 +119,16 @@ async function pushRemoteCommit(
   files: Record<string, string>,
   message: string,
 ): Promise<string> {
-  try {
-    await runGit(['fetch', 'origin', branch], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir });
-    await runGit(['checkout', '-B', branch, 'FETCH_HEAD'], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir });
-  } catch {
-    await runGit(['fetch', 'origin', 'main'], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir });
-    await runGit(['checkout', '-B', branch, 'FETCH_HEAD'], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir });
-  }
-  await runGit(['clean', '-fd'], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir });
+  const remoteBranchRef = join(fixture.bareRemote, 'refs', 'heads', ...branch.split('/'));
+  const fetchBranch = existsSync(remoteBranchRef) ? branch : 'main';
+  await runGit(['fetch', fixture.bareRemote, fetchBranch], {
+    cwd: fixture.seedDir,
+    emptyHooksDir: fixture.emptyHooksDir,
+  });
+  await runGit(['checkout', '-B', branch, 'FETCH_HEAD'], {
+    cwd: fixture.seedDir,
+    emptyHooksDir: fixture.emptyHooksDir,
+  });
   for (const [relPath, content] of Object.entries(files)) {
     const abs = join(fixture.seedDir, relPath);
     mkdirSync(join(abs, '..'), { recursive: true });
@@ -102,11 +136,11 @@ async function pushRemoteCommit(
   }
   await runGit(['add', '-A'], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir });
   await runGit(['commit', '-m', message], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir, env: authorEnv });
-  await runGit(['push', 'origin', `HEAD:refs/heads/${branch}`], {
+  await runGit(['push', fixture.bareRemote, `HEAD:refs/heads/${branch}`], {
     cwd: fixture.seedDir,
     emptyHooksDir: fixture.emptyHooksDir,
   });
-  return (await runGit(['rev-parse', 'HEAD'], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir })).stdout.trim();
+  return readFileSync(remoteBranchRef, 'utf8').trim();
 }
 
 describe('runBranchName', () => {
@@ -118,7 +152,7 @@ describe('runBranchName', () => {
 
 describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
   it('clones defaultBranch, creates run branch, disables hooks & submodules, and refuses unsafe runId or non-HTTPS remote in strict mode', async () => {
-    const fixture = await createRepoFixture();
+    const fixture = createRepoFixture();
     const runId = 'run_1234567890abcdef';
     const branchName = runBranchName(42, runId);
 
@@ -195,7 +229,7 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
   });
 
   it('Review Focus #1: rejects .github/workflows/**, .git/** tampering, and symlink/junction escapes in validateChanges and readFile', async () => {
-    const fixture = await createRepoFixture();
+    const fixture = createRepoFixture();
     const runId = 'run_focus1_security_check';
     const branchName = runBranchName(42, runId);
     const { workspacePath, headSha } = await fixture.port.ensureWorkspace({
@@ -320,7 +354,7 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
   });
 
   it('commits owner-authored changes with Software-Factory-Run trailer, diffs files including renames, and returns null when clean', async () => {
-    const fixture = await createRepoFixture();
+    const fixture = createRepoFixture();
     const runId = 'run_commit_test_123456';
     const branchName = runBranchName(10, runId);
     const { workspacePath, baseSha } = await fixture.port.ensureWorkspace({
@@ -376,7 +410,7 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
   });
 
   it('Review Focus #3: fast-forwards linear remote commits, flags diverged commits without clobbering, and refuses non-fast-forward push', async () => {
-    const fixture = await createRepoFixture();
+    const fixture = createRepoFixture();
     const runId = 'run_focus3_divergence_01';
     const branchName = runBranchName(42, runId);
 
@@ -478,7 +512,7 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
   });
 
   it('Review Focus #4: resetToHead aborts an active merge, restores tracked modifications, and cleans untracked files', async () => {
-    const fixture = await createRepoFixture();
+    const fixture = createRepoFixture();
     const runId = 'run_focus4_dirty_reset';
     const branchName = runBranchName(42, runId);
 
@@ -531,8 +565,8 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     expect(await fixture.port.readFile(workspacePath, 'src/app.ts')).toBe('export const value = 1;\n');
   });
 
-  it('detects clean merges, real merge conflicts, conflict markers, ancestry, and safely cleans up workspaces', async () => {
-    const fixture = await createRepoFixture();
+  it('detects clean merges, real merge conflicts, conflict markers, and ancestry', async () => {
+    const fixture = createRepoFixture();
     const runId = 'run_merge_and_cleanup_1';
     const branchName = runBranchName(99, runId);
 
@@ -633,14 +667,26 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
 
     // abortMergeIfActive is a safe no-op when no merge is active
     await fixture.port.abortMergeIfActive(workspacePath);
+  });
 
-    // 4. cleanup refuses paths outside workspacesRoot, root itself, nested subdirs, and .empty-hooks
+  it('safely cleans up direct workspace children and refuses paths outside workspacesRoot', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_cleanup_safety_01';
+    const branchName = runBranchName(98, runId);
+
+    const { workspacePath } = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
+
     await expect(fixture.port.cleanup(fixture.workspacesRoot)).rejects.toThrow(/WORKSPACE_ESCAPE/);
     await expect(fixture.port.cleanup(fixture.root)).rejects.toThrow(/WORKSPACE_ESCAPE/);
     await expect(fixture.port.cleanup(join(fixture.workspacesRoot, '.empty-hooks'))).rejects.toThrow(/WORKSPACE_ESCAPE/);
     await expect(fixture.port.cleanup(join(workspacePath, 'src'))).rejects.toThrow(/WORKSPACE_ESCAPE/);
 
-    // cleanup removes the direct child workspace cleanly
     await fixture.port.cleanup(workspacePath);
     expect(existsSync(workspacePath)).toBe(false);
     // Idempotent if called again on already-deleted direct child
@@ -648,7 +694,7 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
   });
 
   it('freshly clones an existing remote run branch when workspace does not exist locally yet', async () => {
-    const fixture = await createRepoFixture();
+    const fixture = createRepoFixture();
     const runId = 'run_fresh_remote_branch';
     const branchName = runBranchName(55, runId);
 
@@ -674,12 +720,16 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     expect(await fixture.port.readFile(ensured.workspacePath, 'docs/plans/issue-55/plan.md')).toBe('# Plan\n');
   });
 
-  it('covers edge cases: HTTPS URL validation, invalid refs/SHAs, cold-start tamper detection, staged renames, intra-workspace links, and ensureWorkspace states', async () => {
-    const fixture = await createRepoFixture();
-    const runId = 'run_edge_cases_123456';
+  it('validates remote URLs, ref names, commit SHAs, and missing-root cleanup targets strictly', async () => {
+    const root = makeTempDir('factory-workspace-validation-');
+    const workspacesRoot = join(root, 'workspaces');
+    const bareDir = join(root, 'fake-remote');
+    mkdirSync(bareDir, { recursive: true });
+    const port = createGitWorkspacePort({ workspacesRoot, allowLocalRemotes: true });
+    const runId = 'run_validate_inputs_01';
     const branchName = runBranchName(77, runId);
 
-    // Valid HTTPS URL passes; malformed HTTPS URL and scheme URLs with allowLocalRemotes fail
+    // Valid HTTPS URL passes; malformed HTTPS URL and scheme/SCP URLs with allowLocalRemotes fail
     expect(() => assertValidRemoteUrl('https://github.com/owner/repo.git', false)).not.toThrow();
     expect(() => assertValidRemoteUrl('https://[invalid-url', false)).toThrow(/HTTPS/i);
     expect(() => assertValidRemoteUrl('http://github.com/owner/repo.git', true)).toThrow(/HTTPS/i);
@@ -687,24 +737,36 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
 
     // Invalid ref name & SHA (including force-push '+' prefix) are rejected
     await expect(
-      fixture.port.ensureWorkspace({
+      port.ensureWorkspace({
         runId,
-        remoteUrl: fixture.bareRemote,
+        remoteUrl: bareDir,
         defaultBranch: 'main',
         branchName: '--evil-branch',
         auth: testAuth,
       }),
     ).rejects.toThrow(/Invalid branchName/);
     await expect(
-      fixture.port.ensureWorkspace({
+      port.ensureWorkspace({
         runId,
-        remoteUrl: fixture.bareRemote,
+        remoteUrl: bareDir,
         defaultBranch: 'main',
         branchName,
         expectedHeadSha: '+deadbeef',
         auth: testAuth,
       }),
     ).rejects.toThrow(/Invalid expectedHeadSha/);
+
+    // cleanup on a port whose workspacesRoot does not exist yet refuses invalid targets cleanly
+    const missingRootPort = createGitWorkspacePort({ workspacesRoot: join(root, 'not-created-yet') });
+    await expect(missingRootPort.cleanup(join(root, 'not-created-yet', 'run_missing'))).rejects.toThrow(
+      /WORKSPACE_ESCAPE/,
+    );
+  });
+
+  it('recovers partial non-git directories and re-syncs existing workspaces before remote branch exists', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_recover_partial_01';
+    const branchName = runBranchName(77, runId);
 
     // Partial non-git directory at workspacePath is recovered cleanly on ensureWorkspace
     const staleDir = join(fixture.workspacesRoot, runId);
@@ -720,7 +782,7 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     });
     expect(existsSync(join(ensured.workspacePath, 'leftover.txt'))).toBe(false);
 
-    // Existing workspace when remote branch does NOT exist yet (both with and without expectedHeadSha)
+    // Existing workspace when remote branch does NOT exist yet cleans untracked files
     writeFileSync(join(ensured.workspacePath, 'untracked.txt'), 'dirty', 'utf8');
     const resyncNoRemote = await fixture.port.ensureWorkspace({
       runId,
@@ -731,10 +793,25 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     });
     expect(resyncNoRemote.diverged).toBe(false);
     expect(existsSync(join(ensured.workspacePath, 'untracked.txt'))).toBe(false);
+  });
 
-    // Cold-start port (no in-memory config hash) validates clean config and catches tampered core.hooksPath
+  it('detects cold-start .git/config tampering, unset security keys, and deleted .git/config as FORBIDDEN_PATH_MODIFIED', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_cold_config_check1';
+    const branchName = runBranchName(78, runId);
+
+    const ensured = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
+
     const coldPort = createGitWorkspacePort({ workspacesRoot: fixture.workspacesRoot, allowLocalRemotes: true });
     expect(await coldPort.validateChanges(ensured.workspacePath)).toEqual({ ok: true, files: [] });
+
+    // Tampered core.hooksPath value
     await runGit(['config', '--local', 'core.hooksPath', '.git/hooks'], {
       cwd: ensured.workspacePath,
       emptyHooksDir: fixture.emptyHooksDir,
@@ -744,7 +821,19 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
       code: 'FORBIDDEN_PATH_MODIFIED',
       paths: ['.git/config'],
     });
-    // Re-sync restores safe config
+
+    // Unset core.hooksPath key (git config --local --get exits 1)
+    await runGit(['config', '--local', '--unset', 'core.hooksPath'], {
+      cwd: ensured.workspacePath,
+      emptyHooksDir: fixture.emptyHooksDir,
+    });
+    expect(await coldPort.validateChanges(ensured.workspacePath)).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.git/config'],
+    });
+
+    // Restore safe config, then unset submodule.recurse key (git config --local --get exits 1)
     await fixture.port.ensureWorkspace({
       runId,
       remoteUrl: fixture.bareRemote,
@@ -753,8 +842,49 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
       expectedHeadSha: ensured.headSha,
       auth: testAuth,
     });
+    await runGit(['config', '--local', '--unset', 'submodule.recurse'], {
+      cwd: ensured.workspacePath,
+      emptyHooksDir: fixture.emptyHooksDir,
+    });
+    expect(await coldPort.validateChanges(ensured.workspacePath)).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.git/config'],
+    });
 
-    // Deleted tracked file & staged rename are parsed properly; staged rename targeting .github/workflows is rejected
+    // Pre-aborted signal on cold-start config read still rejects (does not swallow non-exit-1 errors)
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(coldPort.validateChanges(ensured.workspacePath, aborted.signal)).rejects.toThrow();
+
+    // Deleting .git/config returns FORBIDDEN_PATH_MODIFIED for both warm and cold ports instead of throwing ENOENT
+    rmSync(join(ensured.workspacePath, '.git', 'config'));
+    expect(await fixture.port.validateChanges(ensured.workspacePath)).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.git/config'],
+    });
+    expect(await coldPort.validateChanges(ensured.workspacePath)).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.git/config'],
+    });
+  });
+
+  it('handles deleted tracked files, staged renames, intra-workspace links, and dangling escape symlinks', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_files_and_links_01';
+    const branchName = runBranchName(79, runId);
+
+    const ensured = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
+
+    // Deleted tracked file
     rmSync(join(ensured.workspacePath, 'README.md'));
     expect(await fixture.port.validateChanges(ensured.workspacePath)).toEqual({
       ok: true,
@@ -762,6 +892,7 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     });
     await fixture.port.resetToHead(ensured.workspacePath, ensured.headSha);
 
+    // Staged rename
     await runGit(['mv', 'src/app.ts', 'src/app-moved.ts'], {
       cwd: ensured.workspacePath,
       emptyHooksDir: fixture.emptyHooksDir,
@@ -796,6 +927,20 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
       await expect(fixture.port.readFile(ensured.workspacePath, 'dangling-escape')).rejects.toThrow(/WORKSPACE_ESCAPE/);
       rmSync(danglingLink, { force: true });
     }
+  });
+
+  it('deduplicates commit trailers and preserves ahead local commits on ensureWorkspace', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_ahead_and_trailer1';
+    const branchName = runBranchName(80, runId);
+
+    const ensured = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
 
     // commitAll does not duplicate Software-Factory-Run trailer when already present
     writeFileSync(join(ensured.workspacePath, 'src', 'trailer.ts'), 'export const t = 1;\n', 'utf8');
@@ -854,10 +999,23 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     });
     expect(aheadSyncOmitted.diverged).toBe(false);
     expect(aheadSyncOmitted.headSha).toBe(c2!.sha);
+  });
 
-    // Local cleanly ahead of remote with unknown expectedHeadSha -> diverged: true
+  it('flags unexpected expectedHeadSha as diverged on ahead, linear, and fresh-clone ensureWorkspace', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_expected_sha_div01';
+    const branchName = runBranchName(83, runId);
     const badExpectedSha = '0'.repeat(40);
-    const aheadDiverged = await fixture.port.ensureWorkspace({
+
+    const remoteBranchSha = await pushRemoteCommit(
+      fixture,
+      branchName,
+      { 'src/remote.ts': 'export const r = 1;\n' },
+      'Remote branch commit',
+    );
+
+    // Fresh clone with unknown expectedHeadSha -> diverged: true
+    const freshDiverged = await fixture.port.ensureWorkspace({
       runId,
       remoteUrl: fixture.bareRemote,
       defaultBranch: 'main',
@@ -865,10 +1023,10 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
       expectedHeadSha: badExpectedSha,
       auth: testAuth,
     });
-    expect(aheadDiverged.diverged).toBe(true);
+    expect(freshDiverged.diverged).toBe(true);
+    expect(freshDiverged.headSha).toBe(remoteBranchSha);
 
-    // Reset local back to c1, then pass unknown expectedHeadSha while local is ancestor of remote -> diverged: true
-    await fixture.port.resetToHead(ensured.workspacePath, c1!.sha);
+    // Local is ancestor of remote (equal), unknown expectedHeadSha -> diverged: true
     const linearButUnexpected = await fixture.port.ensureWorkspace({
       runId,
       remoteUrl: fixture.bareRemote,
@@ -879,9 +1037,16 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     });
     expect(linearButUnexpected.diverged).toBe(true);
 
-    // Fresh clone with diverged expectedHeadSha -> diverged: true
-    await fixture.port.cleanup(ensured.workspacePath);
-    const freshDiverged = await fixture.port.ensureWorkspace({
+    // Local cleanly ahead of remote with unknown expectedHeadSha -> diverged: true
+    writeFileSync(join(freshDiverged.workspacePath, 'src', 'local-ahead.ts'), 'export const a = 1;\n', 'utf8');
+    await fixture.port.commitAll({
+      workspacePath: freshDiverged.workspacePath,
+      message: 'Unpushed local commit',
+      authorName: 'Owner',
+      authorEmail: 'owner@example.test',
+      runId,
+    });
+    const aheadDiverged = await fixture.port.ensureWorkspace({
       runId,
       remoteUrl: fixture.bareRemote,
       defaultBranch: 'main',
@@ -889,31 +1054,107 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
       expectedHeadSha: badExpectedSha,
       auth: testAuth,
     });
-    expect(freshDiverged.diverged).toBe(true);
+    expect(aheadDiverged.diverged).toBe(true);
+  });
+
+  it('commits active conflict merges even when resolved identically to HEAD (ours)', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_ours_merge_commit1';
+    const branchName = runBranchName(81, runId);
+
+    const { workspacePath } = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
+
+    writeFileSync(join(workspacePath, 'src', 'app.ts'), 'export const value = 100;\n', 'utf8');
+    const branchCommit = await fixture.port.commitAll({
+      workspacePath,
+      message: 'Branch edit',
+      authorName: 'Owner',
+      authorEmail: 'owner@example.test',
+      runId,
+    });
+    expect(branchCommit).not.toBeNull();
+
+    const mainConflictSha = await pushRemoteCommit(
+      fixture,
+      'main',
+      { 'src/app.ts': 'export const value = 200;\n' },
+      'Main conflicting edit',
+    );
+
+    const started = await fixture.port.startConflictMerge({
+      workspacePath,
+      defaultBranch: 'main',
+      auth: testAuth,
+    });
+    expect(started).toEqual({ baseSha: mainConflictSha, conflictedFiles: ['src/app.ts'] });
+    expect(existsSync(join(workspacePath, '.git', 'MERGE_HEAD'))).toBe(true);
+
+    // Resolve the conflict identically to HEAD (ours) so staged diff against HEAD is empty
+    writeFileSync(join(workspacePath, 'src', 'app.ts'), 'export const value = 100;\n', 'utf8');
+
+    const mergeCommit = await fixture.port.commitAll({
+      workspacePath,
+      message: 'Resolve conflict keeping ours',
+      authorName: 'Owner',
+      authorEmail: 'owner@example.test',
+      runId,
+    });
+
+    expect(mergeCommit).not.toBeNull();
+    expect(mergeCommit!.sha).toMatch(/^[0-9a-f]{40}$/);
+    expect(mergeCommit!.sha).not.toBe(branchCommit!.sha);
+    expect(mergeCommit!.files).toEqual([]);
+    expect(existsSync(join(workspacePath, '.git', 'MERGE_HEAD'))).toBe(false);
+    expect(await fixture.port.isAncestor(workspacePath, mainConflictSha, mergeCommit!.sha)).toBe(true);
+    expect(await fixture.port.isAncestor(workspacePath, branchCommit!.sha, mergeCommit!.sha)).toBe(true);
+    expect(await fixture.port.readFile(workspacePath, 'src/app.ts')).toBe('export const value = 100;\n');
+    expect(await fixture.port.validateChanges(workspacePath)).toEqual({ ok: true, files: [] });
+  });
+
+  it('handles clean startConflictMerge, unknown isAncestor SHAs, and aborted signals', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_abort_and_clean_01';
+    const branchName = runBranchName(82, runId);
+
+    const ensured = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
 
     // Clean startConflictMerge (when main advanced without conflicts) returns empty conflictedFiles
     await pushRemoteCommit(fixture, 'main', { 'docs/clean.md': 'ok\n' }, 'Clean main commit');
     const cleanMerge = await fixture.port.startConflictMerge({
-      workspacePath: freshDiverged.workspacePath,
+      workspacePath: ensured.workspacePath,
       defaultBranch: 'main',
       auth: testAuth,
     });
     expect(cleanMerge.conflictedFiles).toEqual([]);
-    await fixture.port.resetToHead(freshDiverged.workspacePath, freshDiverged.headSha);
+    await fixture.port.resetToHead(ensured.workspacePath, ensured.headSha);
 
     // isAncestor returns false for unknown SHA; pre-aborted signals reject across git operations
-    expect(await fixture.port.isAncestor(freshDiverged.workspacePath, badExpectedSha, freshDiverged.headSha)).toBe(false);
+    const unknownSha = '0'.repeat(40);
+    expect(await fixture.port.isAncestor(ensured.workspacePath, unknownSha, ensured.headSha)).toBe(false);
+
     const aborted = new AbortController();
     aborted.abort();
     await expect(
-      fixture.port.isAncestor(freshDiverged.workspacePath, freshDiverged.baseSha, freshDiverged.headSha, aborted.signal),
+      fixture.port.isAncestor(ensured.workspacePath, ensured.baseSha, ensured.headSha, aborted.signal),
     ).rejects.toThrow();
     await expect(
-      fixture.port.readFile(freshDiverged.workspacePath, 'README.md', freshDiverged.headSha, aborted.signal),
+      fixture.port.readFile(ensured.workspacePath, 'README.md', ensured.headSha, aborted.signal),
     ).rejects.toThrow();
     await expect(
       fixture.port.syncBaseAndTestMerge({
-        workspacePath: freshDiverged.workspacePath,
+        workspacePath: ensured.workspacePath,
         defaultBranch: 'main',
         branchName,
         auth: testAuth,
@@ -922,17 +1163,11 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     ).rejects.toThrow();
     await expect(
       fixture.port.startConflictMerge({
-        workspacePath: freshDiverged.workspacePath,
+        workspacePath: ensured.workspacePath,
         defaultBranch: 'main',
         auth: testAuth,
         signal: aborted.signal,
       }),
     ).rejects.toThrow();
-
-    // cleanup on a port whose workspacesRoot does not exist yet refuses invalid targets cleanly
-    const missingRootPort = createGitWorkspacePort({ workspacesRoot: join(fixture.root, 'not-created-yet') });
-    await expect(missingRootPort.cleanup(join(fixture.root, 'not-created-yet', 'run_missing'))).rejects.toThrow(
-      /WORKSPACE_ESCAPE/,
-    );
   });
 });

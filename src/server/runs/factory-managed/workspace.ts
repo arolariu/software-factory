@@ -315,6 +315,17 @@ function hashFile(filePath: string): string {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
+function hashFileOrNull(filePath: string): string | null {
+  try {
+    return hashFile(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export function createGitWorkspacePort(options: {
   workspacesRoot: string;
   allowLocalRemotes?: boolean;
@@ -540,6 +551,22 @@ export function createGitWorkspacePort(options: {
     return { workspacePath, relativePath, baseSha, headSha, diverged: false };
   }
 
+  async function readLocalGitConfigValue(
+    workspacePath: string,
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    try {
+      const { stdout } = await git(workspacePath, ['config', '--local', '--get', key], { signal });
+      return stdout.trim();
+    } catch (error) {
+      if (error instanceof GitExecError && error.code === 1) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
   async function validateChanges(workspacePath: string, signal?: AbortSignal): Promise<WorkspaceValidation> {
     const wsCanonical = realpathSync(workspacePath);
     const forbiddenPaths: string[] = [];
@@ -548,17 +575,21 @@ export function createGitWorkspacePort(options: {
     // Detect direct tampering with .git/config or .git/hooks that `git status` does not report.
     const configPath = join(wsCanonical, '.git', 'config');
     const baselineHash = gitConfigHashes.get(normalizeForCompare(wsCanonical));
-    if (baselineHash !== undefined) {
-      if (hashFile(configPath) !== baselineHash) {
+    const currentConfigHash = hashFileOrNull(configPath);
+    if (currentConfigHash === null) {
+      forbiddenPaths.push('.git/config');
+    } else if (baselineHash !== undefined) {
+      if (currentConfigHash !== baselineHash) {
         forbiddenPaths.push('.git/config');
       }
     } else {
       const { emptyHooksDir } = ensureRootDirs();
-      const hooksResult = await git(workspacePath, ['config', '--local', '--get', 'core.hooksPath'], { signal });
-      const subResult = await git(workspacePath, ['config', '--local', '--get', 'submodule.recurse'], { signal });
+      const hooksPath = await readLocalGitConfigValue(workspacePath, 'core.hooksPath', signal);
+      const subRecurse = await readLocalGitConfigValue(workspacePath, 'submodule.recurse', signal);
       if (
-        normalizeForCompare(hooksResult.stdout.trim()) !== normalizeForCompare(emptyHooksDir) ||
-        subResult.stdout.trim() !== 'false'
+        hooksPath === null ||
+        normalizeForCompare(hooksPath) !== normalizeForCompare(emptyHooksDir) ||
+        subRecurse !== 'false'
       ) {
         forbiddenPaths.push('.git/config');
       }
@@ -676,7 +707,8 @@ export function createGitWorkspacePort(options: {
       { signal: input.signal },
     );
     const files = parseNameStatusZ(stagedStdout);
-    if (files.length === 0) {
+    const mergeInProgress = existsSync(join(input.workspacePath, '.git', 'MERGE_HEAD'));
+    if (files.length === 0 && !mergeInProgress) {
       return null;
     }
 
