@@ -5,7 +5,10 @@ use std::{
 
 use tokio::time::timeout;
 
-use super::{LinkAddr, LinkEndpoint, LinkError, PathKind, RelayChoice, backoff, generate_secret};
+use super::{
+    AcceptDecision, LinkAddr, LinkEndpoint, LinkError, PathKind, RelayChoice, backoff,
+    generate_secret,
+};
 
 /// Binds without a relay, and on loopback only, so that Windows Firewall never prompts.
 async fn loopback_endpoint() -> LinkEndpoint {
@@ -151,5 +154,65 @@ async fn close_refused_and_close_graceful_send_distinct_codes() {
     let gateway = within(server).await.unwrap();
     runner_refused.close().await;
     runner_graceful.close().await;
+    gateway.close().await;
+}
+
+#[tokio::test]
+async fn accept_with_distinguishes_close_graceful_from_refuse() {
+    let gateway = loopback_endpoint().await;
+    let busy_peer = loopback_endpoint().await;
+    let refused_peer = loopback_endpoint().await;
+    let allowed_peer = loopback_endpoint().await;
+    let gateway_addr = gateway.addr().await.unwrap();
+
+    let busy_id = busy_peer.id();
+    let refused_id = refused_peer.id();
+    let allowed_id = allowed_peer.id();
+
+    let busy_match = busy_id.clone();
+    let refused_match = refused_id.clone();
+    let accepting = tokio::spawn(async move {
+        let accepted = gateway
+            .accept_with(&|id| {
+                if id == busy_match {
+                    AcceptDecision::CloseGraceful
+                } else if id == refused_match {
+                    AcceptDecision::Refuse
+                } else {
+                    AcceptDecision::Allow
+                }
+            })
+            .await;
+        (accepted, gateway)
+    });
+
+    let busy_err = within(async {
+        let conn = busy_peer.dial(&gateway_addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(busy_err, Err(LinkError::Connection(_))),
+        "expected graceful LinkError::Connection for CloseGraceful, got {busy_err:?}"
+    );
+
+    let refused_err = within(async {
+        let conn = refused_peer.dial(&gateway_addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(refused_err, Err(LinkError::Refused)),
+        "expected LinkError::Refused for Refuse, got {refused_err:?}"
+    );
+
+    let allowed_conn = within(allowed_peer.dial(&gateway_addr)).await.unwrap();
+    let (accepted, gateway) = within(accepting).await.unwrap();
+    assert_eq!(accepted.unwrap().remote_id(), allowed_id);
+    assert_eq!(allowed_conn.remote_id(), gateway.id());
+
+    busy_peer.close().await;
+    refused_peer.close().await;
+    allowed_peer.close().await;
     gateway.close().await;
 }

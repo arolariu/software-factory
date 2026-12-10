@@ -11,8 +11,9 @@ use tokio::{
 };
 
 use super::{
-    Admit, BoundedLineReader, GatewayCommand, GatewayEvent, MAX_LINE_BYTES,
-    MAX_UNAUTHENTICATED_CONNS, PolicyState, ReadLineError, RelaySetting, run_gateway,
+    Admit, BoundedLineReader, EVENT_QUEUE_CAPACITY, GatewayCommand, GatewayEvent, MAX_LINE_BYTES,
+    MAX_STDOUT_EVENT_BYTES, MAX_UNAUTHENTICATED_CONNS, PolicyState, ReadLineError, RelaySetting,
+    WriteEventError, run_gateway, write_event,
 };
 
 async fn within<T>(future: impl Future<Output = T>) -> T {
@@ -104,7 +105,7 @@ fn policy_rejects_revoked_key_even_while_pairing_is_open() {
         assert_eq!(policy.admit(&format!("stranger-{i}")), Admit::Pairing);
     }
     assert_eq!(policy.unauth_active(), MAX_UNAUTHENTICATED_CONNS);
-    assert_eq!(policy.admit("stranger-overflow"), Admit::Reject);
+    assert_eq!(policy.admit("stranger-overflow"), Admit::Busy);
 
     // Releasing a slot allows a new pairing connection.
     policy.release_unauth();
@@ -564,4 +565,251 @@ async fn init_invalid_secret_emits_fatal_without_leaking_secret() {
     );
     let event: GatewayEvent = serde_json::from_str(out_str.trim()).unwrap();
     assert!(matches!(event, GatewayEvent::Fatal { .. }), "{event:?}");
+}
+
+#[test]
+fn policy_returns_busy_when_pairing_slots_full_and_reject_for_revoked() {
+    let mut policy = PolicyState::new(["allowed-key".to_owned()], ["revoked-key".to_owned()], true);
+
+    for i in 0..MAX_UNAUTHENTICATED_CONNS {
+        assert_eq!(policy.admit(&format!("stranger-{i}")), Admit::Pairing);
+    }
+    assert_eq!(policy.unauth_active(), MAX_UNAUTHENTICATED_CONNS);
+
+    // 9th unknown pairing attempt gets Busy (not Reject), without incrementing unauth_active.
+    assert_eq!(policy.admit("stranger-9th"), Admit::Busy);
+    assert_eq!(policy.unauth_active(), MAX_UNAUTHENTICATED_CONNS);
+
+    // A revoked key is still rejected even when all pairing slots are full.
+    assert_eq!(policy.admit("revoked-key"), Admit::Reject);
+
+    // Paired keys remain authenticated even when pairing slots are full.
+    assert_eq!(policy.admit("allowed-key"), Admit::Authenticated);
+
+    // Releasing a slot allows the next pairing attempt.
+    policy.release_unauth();
+    assert_eq!(policy.admit("stranger-9th"), Admit::Pairing);
+}
+
+#[tokio::test]
+async fn gateway_closes_excess_pairing_connection_gracefully_not_refused() {
+    let revoked_runner = loopback_runner().await;
+    let ninth_runner = loopback_runner().await;
+    let mut pairing_runners = Vec::with_capacity(MAX_UNAUTHENTICATED_CONNS);
+    for _ in 0..MAX_UNAUTHENTICATED_CONNS {
+        pairing_runners.push(loopback_runner().await);
+    }
+
+    let (mut cmd_tx, mut evt_reader, handle, addr) = spawn_test_gateway(
+        Duration::from_secs(10),
+        Vec::new(),
+        vec![revoked_runner.id()],
+        true,
+    )
+    .await;
+
+    // Fill all 8 pairing slots and hold them open.
+    let mut held_conns = Vec::with_capacity(MAX_UNAUTHENTICATED_CONNS);
+    for (idx, runner) in pairing_runners.iter().enumerate() {
+        let conn = within(runner.dial(&addr)).await.unwrap();
+        let (mut send, recv) = within(conn.open()).await.unwrap();
+        send.write_all(format!("{{\"slot\":{idx}}}\n").as_bytes())
+            .await
+            .unwrap();
+        send.flush().await.unwrap();
+
+        match next_event(&mut evt_reader).await {
+            GatewayEvent::ConnOpened { authenticated, .. } => assert!(!authenticated),
+            other => panic!("expected unauthenticated ConnOpened for slot {idx}, got {other:?}"),
+        }
+        match next_event(&mut evt_reader).await {
+            GatewayEvent::Frame { .. } => {}
+            other => panic!("expected Frame for slot {idx}, got {other:?}"),
+        }
+        held_conns.push((conn, send, recv));
+    }
+
+    // 9th unknown peer must receive a graceful close (NOT LinkError::Refused).
+    let ninth_result = within(async {
+        let conn = ninth_runner.dial(&addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(ninth_result, Err(LinkError::Connection(_))),
+        "9th pairing attempt must close gracefully, got {ninth_result:?}"
+    );
+
+    // A revoked key must still receive LinkError::Refused even while all pairing slots are full.
+    let revoked_result = within(async {
+        let conn = revoked_runner.dial(&addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(revoked_result, Err(LinkError::Refused)),
+        "revoked key must still get LinkError::Refused when slots are full, got {revoked_result:?}"
+    );
+
+    send_cmd(&mut cmd_tx, &GatewayCommand::Shutdown).await;
+    assert_eq!(within(handle).await.unwrap(), ExitCode::SUCCESS);
+
+    drop(held_conns);
+    for runner in pairing_runners {
+        runner.close().await;
+    }
+    ninth_runner.close().await;
+    revoked_runner.close().await;
+}
+
+#[tokio::test]
+async fn gateway_shutdown_remains_responsive_under_stalled_stdout_backpressure() {
+    let runner1 = loopback_runner().await;
+    let runner2 = loopback_runner().await;
+
+    let (mut cmd_tx, cmd_rx) = duplex(1 << 16);
+    // Tiny stdout buffer so unread events quickly stall stdout and fill the bounded channel.
+    let (evt_tx, evt_rx) = duplex(512);
+    let mut evt_reader = BufReader::new(evt_rx);
+
+    let handle = tokio::spawn(async move {
+        run_gateway(BufReader::new(cmd_rx), evt_tx, Duration::from_secs(5)).await
+    });
+
+    send_cmd(
+        &mut cmd_tx,
+        &GatewayCommand::Init {
+            secret_hex: hex::encode(generate_secret()),
+            bind_addr: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
+            direct_paths: true,
+            relay: RelaySetting::None,
+            allowed_keys: vec![runner1.id(), runner2.id()],
+            revoked_keys: Vec::new(),
+            allow_pairing: false,
+        },
+    )
+    .await;
+
+    let addr = match next_event(&mut evt_reader).await {
+        GatewayEvent::Ready { addr, .. } => addr,
+        other => panic!("expected Ready event, got {other:?}"),
+    };
+
+    // Establish two authenticated connections and record their conn_ids.
+    let conn1 = within(runner1.dial(&addr)).await.unwrap();
+    let (mut send1, _recv1) = within(conn1.open()).await.unwrap();
+    send1.write_all(b"{\"m\":\"init1\"}\n").await.unwrap();
+    send1.flush().await.unwrap();
+
+    let conn1_id = match next_event(&mut evt_reader).await {
+        GatewayEvent::ConnOpened { conn_id, .. } => conn_id,
+        other => panic!("expected conn1 ConnOpened, got {other:?}"),
+    };
+    match next_event(&mut evt_reader).await {
+        GatewayEvent::Frame { conn_id, .. } => assert_eq!(conn_id, conn1_id),
+        other => panic!("expected conn1 init Frame, got {other:?}"),
+    }
+
+    let conn2 = within(runner2.dial(&addr)).await.unwrap();
+    let (mut send2, _recv2) = within(conn2.open()).await.unwrap();
+    send2.write_all(b"{\"m\":\"init2\"}\n").await.unwrap();
+    send2.flush().await.unwrap();
+
+    let conn2_id = match next_event(&mut evt_reader).await {
+        GatewayEvent::ConnOpened { conn_id, .. } => conn_id,
+        other => panic!("expected conn2 ConnOpened, got {other:?}"),
+    };
+    match next_event(&mut evt_reader).await {
+        GatewayEvent::Frame { conn_id, .. } => assert_eq!(conn_id, conn2_id),
+        other => panic!("expected conn2 init Frame, got {other:?}"),
+    }
+
+    // Stop reading `evt_reader` (keep it alive so stdout stalls instead of returning BrokenPipe),
+    // and flood more than EVENT_QUEUE_CAPACITY frames so both stdout and the bounded channel fill.
+    let frame_payload = format!("{}\n", "x".repeat(512));
+    let flood_count = EVENT_QUEUE_CAPACITY + 32;
+    let flood_task = tokio::spawn(async move {
+        for _ in 0..flood_count {
+            if send1.write_all(frame_payload.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+        let _ = send1.flush().await;
+    });
+
+    // Give the gateway time to stall stdout and saturate the bounded event channel.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // Close on conn1 must still take effect promptly even while stdout is stalled and full.
+    send_cmd(
+        &mut cmd_tx,
+        &GatewayCommand::Close {
+            conn_id: conn1_id,
+            refused: false,
+        },
+    )
+    .await;
+    let conn1_closed = timeout(Duration::from_secs(2), conn1.accept_stream())
+        .await
+        .expect("Close command must close conn1 promptly under stdout backpressure");
+    assert!(
+        matches!(conn1_closed, Err(LinkError::Connection(_))),
+        "expected graceful close on conn1, got {conn1_closed:?}"
+    );
+
+    // Shutdown must also complete promptly without hanging on the stalled stdout pipe.
+    send_cmd(&mut cmd_tx, &GatewayCommand::Shutdown).await;
+    let exit_code = timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("Shutdown must complete promptly under stalled stdout backpressure")
+        .unwrap();
+    assert_eq!(exit_code, ExitCode::SUCCESS);
+
+    let conn2_closed = timeout(Duration::from_secs(2), conn2.accept_stream())
+        .await
+        .expect("conn2 closes on shutdown");
+    assert!(
+        matches!(conn2_closed, Err(LinkError::Connection(_))),
+        "expected graceful close on conn2, got {conn2_closed:?}"
+    );
+
+    flood_task.abort();
+    drop(evt_reader);
+    drop(send2);
+    drop(conn1);
+    drop(conn2);
+    runner1.close().await;
+    runner2.close().await;
+}
+
+#[tokio::test]
+async fn write_event_bounds_serialized_size_and_allows_worst_case_1mib_frame() {
+    assert_eq!(MAX_STDOUT_EVENT_BYTES, 6 * MAX_LINE_BYTES + 4096);
+
+    // Worst-case 1 MiB line: every byte escapes to 6 bytes (`\u0000`) in JSON.
+    let worst_case_frame = GatewayEvent::Frame {
+        conn_id: "00000000-0000-0000-0000-000000000000".to_owned(),
+        line: "\0".repeat(MAX_LINE_BYTES),
+    };
+    let mut ok_out = Vec::new();
+    write_event(&mut ok_out, &worst_case_frame)
+        .await
+        .expect("worst-case 1 MiB JSON-escaped frame must fit within MAX_STDOUT_EVENT_BYTES");
+    assert!(ok_out.len() <= MAX_STDOUT_EVENT_BYTES + 1);
+
+    // An event whose serialized JSON exceeds MAX_STDOUT_EVENT_BYTES must never be emitted.
+    let oversized_frame = GatewayEvent::Frame {
+        conn_id: "00000000-0000-0000-0000-000000000000".to_owned(),
+        line: "a".repeat(MAX_STDOUT_EVENT_BYTES),
+    };
+    let mut blocked_out = Vec::new();
+    let res = write_event(&mut blocked_out, &oversized_frame).await;
+    assert!(
+        matches!(res, Err(WriteEventError::Oversized)),
+        "expected WriteEventError::Oversized, got {res:?}"
+    );
+    assert!(
+        blocked_out.is_empty(),
+        "oversized event must write 0 bytes to stdout"
+    );
 }

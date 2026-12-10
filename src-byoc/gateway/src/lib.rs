@@ -10,7 +10,10 @@ use std::{
     time::Duration,
 };
 
-use factory_link::{LinkAddr, LinkConnection, LinkEndpoint, LinkError, PathKind, RelayChoice};
+use factory_link::{
+    AcceptDecision, LinkAddr, LinkConnection, LinkEndpoint, LinkError, PathKind, RelayChoice,
+    SendStream,
+};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -22,6 +25,13 @@ use zeroize::{Zeroize, Zeroizing};
 /// Hard cap on incoming QUIC stream lines (1 MiB).
 pub const MAX_LINE_BYTES: usize = 1 << 20;
 
+/// Hard cap on serialized NDJSON gateway stdout events: worst-case JSON-escaped 1 MiB link frame
+/// plus `frame` event envelope overhead.
+pub const MAX_STDOUT_EVENT_BYTES: usize = 6 * MAX_LINE_BYTES + 4096;
+
+/// Bounded capacity for the internal event channel feeding gateway stdout.
+pub const EVENT_QUEUE_CAPACITY: usize = 64;
+
 /// Maximum concurrent unauthenticated pairing connections admitted at once.
 pub const MAX_UNAUTHENTICATED_CONNS: usize = 8;
 
@@ -29,6 +39,8 @@ pub const MAX_UNAUTHENTICATED_CONNS: usize = 8;
 pub const PAIRING_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 const READ_CHUNK_BYTES: usize = 8192;
+const CONN_CLOSED_SEND_TIMEOUT: Duration = Duration::from_millis(250);
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -169,6 +181,7 @@ pub enum GatewayEvent {
 pub enum Admit {
     Authenticated,
     Pairing,
+    Busy,
     Reject,
 }
 
@@ -212,9 +225,12 @@ impl PolicyState {
         if self.allowed_keys.contains(key) {
             return Admit::Authenticated;
         }
-        if self.allow_pairing && self.unauth_active < MAX_UNAUTHENTICATED_CONNS {
-            self.unauth_active += 1;
-            return Admit::Pairing;
+        if self.allow_pairing {
+            if self.unauth_active < MAX_UNAUTHENTICATED_CONNS {
+                self.unauth_active += 1;
+                return Admit::Pairing;
+            }
+            return Admit::Busy;
         }
         Admit::Reject
     }
@@ -336,10 +352,16 @@ impl<R: AsyncRead + Unpin> BoundedLineReader<R> {
 
 enum ConnCommand {
     Send(String),
-    Close { refused: bool },
+    Close { refused: bool, reason: &'static str },
 }
 
 type ConnectionMap = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ConnCommand>>>>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum WriteEventError {
+    Oversized,
+    Io,
+}
 
 fn decode_secret_hex(mut secret_hex: String) -> Result<Zeroizing<[u8; 32]>, String> {
     let decoded_result = hex::decode(secret_hex.trim());
@@ -368,12 +390,25 @@ fn path_label(path: Option<PathKind>) -> Option<String> {
 async fn write_event<W: AsyncWrite + Unpin>(
     writer: &mut W,
     event: &GatewayEvent,
-) -> std::io::Result<()> {
-    let mut line = serde_json::to_string(event)
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+) -> Result<(), WriteEventError> {
+    let mut line = serde_json::to_string(event).map_err(|_| WriteEventError::Io)?;
+    if line.len() > MAX_STDOUT_EVENT_BYTES {
+        return Err(WriteEventError::Oversized);
+    }
     line.push('\n');
-    writer.write_all(line.as_bytes()).await?;
-    writer.flush().await
+    writer
+        .write_all(line.as_bytes())
+        .await
+        .map_err(|_| WriteEventError::Io)?;
+    writer.flush().await.map_err(|_| WriteEventError::Io)
+}
+
+async fn write_fatal_event<W: AsyncWrite + Unpin>(writer: &mut W, code: &str, message: String) {
+    let event = GatewayEvent::Fatal {
+        code: code.to_owned(),
+        message,
+    };
+    let _ = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, write_event(writer, &event)).await;
 }
 
 async fn wait_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
@@ -387,7 +422,7 @@ fn dispatch_command(
     mut raw_line: Vec<u8>,
     policy: &Arc<Mutex<PolicyState>>,
     connections: &ConnectionMap,
-    events: &mpsc::UnboundedSender<GatewayEvent>,
+    events: &mpsc::Sender<GatewayEvent>,
 ) -> bool {
     let trimmed = trim_ascii_whitespace(&raw_line);
     if trimmed.is_empty() {
@@ -401,7 +436,7 @@ fn dispatch_command(
     match parsed {
         Ok(GatewayCommand::Init { mut secret_hex, .. }) => {
             secret_hex.zeroize();
-            let _ = events.send(GatewayEvent::Error {
+            let _ = events.try_send(GatewayEvent::Error {
                 message: "gateway already initialized".to_owned(),
             });
             false
@@ -427,7 +462,7 @@ fn dispatch_command(
             match sender {
                 Some(tx) if tx.send(ConnCommand::Send(line)).is_ok() => {}
                 _ => {
-                    let _ = events.send(GatewayEvent::Error {
+                    let _ = events.try_send(GatewayEvent::Error {
                         message: format!("unknown connection: {conn_id}"),
                     });
                 }
@@ -441,13 +476,14 @@ fn dispatch_command(
                 .get(&conn_id)
                 .cloned();
             if let Some(tx) = sender {
-                let _ = tx.send(ConnCommand::Close { refused });
+                let reason = if refused { "refused" } else { "closed" };
+                let _ = tx.send(ConnCommand::Close { refused, reason });
             }
             false
         }
         Ok(GatewayCommand::Shutdown) => true,
         Err(err) => {
-            let _ = events.send(GatewayEvent::Error {
+            let _ = events.try_send(GatewayEvent::Error {
                 message: format!("invalid command ({:?})", err.classify()),
             });
             false
@@ -467,15 +503,99 @@ fn trim_ascii_whitespace(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
+async fn write_conn_line(send_stream: &mut SendStream, line: &str) -> Result<(), ()> {
+    let mut payload = Vec::with_capacity(line.len() + 1);
+    payload.extend_from_slice(line.as_bytes());
+    payload.push(b'\n');
+    if send_stream.write_all(&payload).await.is_err() || send_stream.flush().await.is_err() {
+        return Err(());
+    }
+    Ok(())
+}
+
+async fn handle_conn_command(
+    cmd: Option<ConnCommand>,
+    conn: &LinkConnection,
+    send_stream: &mut SendStream,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> Result<(), String> {
+    match cmd {
+        Some(ConnCommand::Send(line)) => {
+            let write_res = tokio::select! {
+                biased;
+                _ = wait_shutdown(shutdown_rx) => {
+                    conn.close_graceful();
+                    return Err("shutdown".to_owned());
+                }
+                res = write_conn_line(send_stream, &line) => res,
+            };
+            if write_res.is_err() {
+                conn.close_graceful();
+                return Err("write_error".to_owned());
+            }
+            Ok(())
+        }
+        Some(ConnCommand::Close { refused, reason }) => {
+            if refused {
+                conn.close_refused();
+            } else {
+                conn.close_graceful();
+            }
+            Err(reason.to_owned())
+        }
+        None => {
+            conn.close_graceful();
+            Err("closed".to_owned())
+        }
+    }
+}
+
+async fn send_conn_event(
+    event: GatewayEvent,
+    conn: &LinkConnection,
+    send_stream: &mut SendStream,
+    cmd_rx: &mut mpsc::UnboundedReceiver<ConnCommand>,
+    events: &mpsc::Sender<GatewayEvent>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> Result<(), String> {
+    let mut pending = Some(event);
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_shutdown(shutdown_rx) => {
+                conn.close_graceful();
+                return Err("shutdown".to_owned());
+            }
+            cmd = cmd_rx.recv() => {
+                handle_conn_command(cmd, conn, send_stream, shutdown_rx).await?;
+            }
+            permit = events.reserve() => {
+                match permit {
+                    Ok(permit) => {
+                        if let Some(ev) = pending.take() {
+                            permit.send(ev);
+                        }
+                        return Ok(());
+                    }
+                    Err(_) => {
+                        conn.close_graceful();
+                        return Err("shutdown".to_owned());
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_connection(
     conn: LinkConnection,
     conn_id: String,
     authenticated: bool,
-    _pairing_guard: Option<PairingSlotGuard>,
+    pairing_guard: Option<PairingSlotGuard>,
     pairing_timeout: Duration,
     connections: ConnectionMap,
-    events: mpsc::UnboundedSender<GatewayEvent>,
+    events: mpsc::Sender<GatewayEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let stream_result = if authenticated {
@@ -518,12 +638,29 @@ async fn handle_connection(
         .unwrap_or_else(|e| e.into_inner())
         .insert(conn_id.clone(), cmd_tx);
 
-    let _ = events.send(GatewayEvent::ConnOpened {
-        conn_id: conn_id.clone(),
-        remote_key: conn.remote_id(),
-        path: path_label(conn.path()),
-        authenticated,
-    });
+    if send_conn_event(
+        GatewayEvent::ConnOpened {
+            conn_id: conn_id.clone(),
+            remote_key: conn.remote_id(),
+            path: path_label(conn.path()),
+            authenticated,
+        },
+        &conn,
+        &mut send_stream,
+        &mut cmd_rx,
+        &events,
+        &mut shutdown_rx,
+    )
+    .await
+    .is_err()
+    {
+        drop(pairing_guard);
+        connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&conn_id);
+        return;
+    }
 
     let mut line_reader = BoundedLineReader::new(recv_stream, MAX_LINE_BYTES);
     let mut idle_deadline = tokio::time::Instant::now() + pairing_timeout;
@@ -544,30 +681,15 @@ async fn handle_connection(
                 break "shutdown".to_owned();
             }
             cmd = cmd_rx.recv() => {
-                match cmd {
-                    Some(ConnCommand::Send(line)) => {
-                        let mut payload = Vec::with_capacity(line.len() + 1);
-                        payload.extend_from_slice(line.as_bytes());
-                        payload.push(b'\n');
-                        if send_stream.write_all(&payload).await.is_err()
-                            || send_stream.flush().await.is_err()
-                        {
-                            conn.close_graceful();
-                            break "write_error".to_owned();
-                        }
-                    }
-                    Some(ConnCommand::Close { refused }) => {
-                        if refused {
-                            conn.close_refused();
-                            break "refused".to_owned();
-                        }
-                        conn.close_graceful();
-                        break "closed".to_owned();
-                    }
-                    None => {
-                        conn.close_graceful();
-                        break "closed".to_owned();
-                    }
+                if let Err(close_reason) = handle_conn_command(
+                    cmd,
+                    &conn,
+                    &mut send_stream,
+                    &mut shutdown_rx,
+                )
+                .await
+                {
+                    break close_reason;
                 }
             }
             _ = deadline_sleep => {
@@ -580,10 +702,21 @@ async fn handle_connection(
                         if !authenticated {
                             idle_deadline = tokio::time::Instant::now() + pairing_timeout;
                         }
-                        let _ = events.send(GatewayEvent::Frame {
-                            conn_id: conn_id.clone(),
-                            line,
-                        });
+                        if let Err(close_reason) = send_conn_event(
+                            GatewayEvent::Frame {
+                                conn_id: conn_id.clone(),
+                                line,
+                            },
+                            &conn,
+                            &mut send_stream,
+                            &mut cmd_rx,
+                            &events,
+                            &mut shutdown_rx,
+                        )
+                        .await
+                        {
+                            break close_reason;
+                        }
                     }
                     Ok(None) => {
                         conn.close_graceful();
@@ -606,11 +739,19 @@ async fn handle_connection(
         }
     };
 
+    drop(pairing_guard);
     connections
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&conn_id);
-    let _ = events.send(GatewayEvent::ConnClosed { conn_id, reason });
+    tokio::select! {
+        biased;
+        _ = wait_shutdown(&mut shutdown_rx) => {}
+        _ = tokio::time::timeout(
+            CONN_CLOSED_SEND_TIMEOUT,
+            events.send(GatewayEvent::ConnClosed { conn_id, reason }),
+        ) => {}
+    };
 }
 
 pub async fn run_gateway<R, W>(mut reader: R, mut writer: W, pairing_timeout: Duration) -> ExitCode
@@ -634,26 +775,19 @@ where
                     Ok(GatewayCommand::Shutdown) => return ExitCode::SUCCESS,
                     Ok(cmd @ GatewayCommand::Init { .. }) => break cmd,
                     Ok(_) => {
-                        let _ = write_event(
+                        write_fatal_event(
                             &mut writer,
-                            &GatewayEvent::Fatal {
-                                code: "invalid_init".to_owned(),
-                                message: "first command must be init".to_owned(),
-                            },
+                            "invalid_init",
+                            "first command must be init".to_owned(),
                         )
                         .await;
                         return ExitCode::FAILURE;
                     }
                     Err(err) => {
-                        let _ = write_event(
+                        write_fatal_event(
                             &mut writer,
-                            &GatewayEvent::Fatal {
-                                code: "invalid_init".to_owned(),
-                                message: format!(
-                                    "failed to parse init command ({:?})",
-                                    err.classify()
-                                ),
-                            },
+                            "invalid_init",
+                            format!("failed to parse init command ({:?})", err.classify()),
                         )
                         .await;
                         return ExitCode::FAILURE;
@@ -661,14 +795,7 @@ where
                 }
             }
             Err(err) => {
-                let _ = write_event(
-                    &mut writer,
-                    &GatewayEvent::Fatal {
-                        code: "stdin_read_error".to_owned(),
-                        message: err.to_string(),
-                    },
-                )
-                .await;
+                write_fatal_event(&mut writer, "stdin_read_error", err.to_string()).await;
                 return ExitCode::FAILURE;
             }
         }
@@ -690,14 +817,7 @@ where
     let secret = match decode_secret_hex(secret_hex) {
         Ok(secret) => secret,
         Err(message) => {
-            let _ = write_event(
-                &mut writer,
-                &GatewayEvent::Fatal {
-                    code: "invalid_secret".to_owned(),
-                    message,
-                },
-            )
-            .await;
+            write_fatal_event(&mut writer, "invalid_secret", message).await;
             return ExitCode::FAILURE;
         }
     };
@@ -708,14 +828,7 @@ where
     let endpoint = match bind_result {
         Ok(endpoint) => endpoint,
         Err(err) => {
-            let _ = write_event(
-                &mut writer,
-                &GatewayEvent::Fatal {
-                    code: "bind_failed".to_owned(),
-                    message: err.to_string(),
-                },
-            )
-            .await;
+            write_fatal_event(&mut writer, "bind_failed", err.to_string()).await;
             return ExitCode::FAILURE;
         }
     };
@@ -724,14 +837,7 @@ where
         Ok(addr) => addr,
         Err(err) => {
             endpoint.close().await;
-            let _ = write_event(
-                &mut writer,
-                &GatewayEvent::Fatal {
-                    code: "addr_failed".to_owned(),
-                    message: err.to_string(),
-                },
-            )
-            .await;
+            write_fatal_event(&mut writer, "addr_failed", err.to_string()).await;
             return ExitCode::FAILURE;
         }
     };
@@ -751,7 +857,7 @@ where
         allow_pairing,
     )));
     let connections: ConnectionMap = Arc::new(Mutex::new(HashMap::new()));
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<GatewayEvent>();
+    let (event_tx, mut event_rx) = mpsc::channel::<GatewayEvent>(EVENT_QUEUE_CAPACITY);
     let (shutdown_tx, mut accept_shutdown_rx) = watch::channel(false);
 
     let accept_policy = Arc::clone(&policy);
@@ -761,26 +867,27 @@ where
     let accept_handle = tokio::spawn(async move {
         loop {
             let decision: Mutex<Option<(Admit, Option<PairingSlotGuard>)>> = Mutex::new(None);
-            let allow = |remote_id: &str| {
+            let decide = |remote_id: &str| {
                 let (admit, guard) = admit_with_guard(&accept_policy, remote_id);
                 match admit {
-                    Admit::Reject => false,
+                    Admit::Reject => AcceptDecision::Refuse,
+                    Admit::Busy => AcceptDecision::CloseGraceful,
                     Admit::Authenticated | Admit::Pairing => {
                         *decision.lock().unwrap_or_else(|e| e.into_inner()) = Some((admit, guard));
-                        true
+                        AcceptDecision::Allow
                     }
                 }
             };
             let accepted = tokio::select! {
                 _ = wait_shutdown(&mut accept_shutdown_rx) => break,
-                res = endpoint.accept(&allow) => res,
+                res = endpoint.accept_with(&decide) => res,
             };
 
             let conn = match accepted {
                 Ok(conn) => conn,
                 Err(LinkError::Closed) => break,
                 Err(err) => {
-                    let _ = accept_events.send(GatewayEvent::Error {
+                    let _ = accept_events.try_send(GatewayEvent::Error {
                         message: format!("accept failed: {err}"),
                     });
                     continue;
@@ -819,20 +926,13 @@ where
     });
 
     let mut stdin_buf = Vec::new();
-    loop {
-        tokio::select! {
-            maybe_event = event_rx.recv() => {
-                match maybe_event {
-                    Some(event) => {
-                        if write_event(&mut writer, &event).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break,
-                }
-            }
-            read_res = reader.read_until(b'\n', &mut stdin_buf) => {
-                match read_res {
+    let mut write_in_progress = false;
+    let mut stdout_failed = false;
+
+    {
+        let stdin_loop = async {
+            loop {
+                match reader.read_until(b'\n', &mut stdin_buf).await {
                     Ok(0) => break,
                     Ok(_) => {
                         let line_bytes = std::mem::take(&mut stdin_buf);
@@ -843,6 +943,41 @@ where
                     Err(_) => break,
                 }
             }
+        };
+
+        let stdout_loop = async {
+            while let Some(event) = event_rx.recv().await {
+                write_in_progress = true;
+                let res = write_event(&mut writer, &event).await;
+                write_in_progress = false;
+                match res {
+                    Ok(()) => {}
+                    Err(WriteEventError::Oversized) => {
+                        if let GatewayEvent::Frame { conn_id, .. } = &event {
+                            let sender = connections
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(conn_id)
+                                .cloned();
+                            if let Some(tx) = sender {
+                                let _ = tx.send(ConnCommand::Close {
+                                    refused: false,
+                                    reason: "frame_too_large",
+                                });
+                            }
+                        }
+                    }
+                    Err(WriteEventError::Io) => {
+                        stdout_failed = true;
+                        break;
+                    }
+                }
+            }
+        };
+
+        tokio::select! {
+            _ = stdin_loop => {}
+            _ = stdout_loop => {}
         }
     }
 
@@ -850,10 +985,16 @@ where
     let _ = accept_handle.await;
 
     drop(event_tx);
-    while let Some(event) = event_rx.recv().await {
-        if write_event(&mut writer, &event).await.is_err() {
-            break;
-        }
+    if !stdout_failed && !write_in_progress {
+        let _ = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, async {
+            while let Some(event) = event_rx.recv().await {
+                match write_event(&mut writer, &event).await {
+                    Ok(()) | Err(WriteEventError::Oversized) => {}
+                    Err(WriteEventError::Io) => break,
+                }
+            }
+        })
+        .await;
     }
 
     ExitCode::SUCCESS
