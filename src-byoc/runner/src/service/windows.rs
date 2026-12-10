@@ -86,7 +86,7 @@ pub fn render_task_xml_with_data_dir(
     };
 
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
+        r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Software Factory BYOC Runner</Description>
@@ -134,6 +134,17 @@ pub fn render_task_xml_with_data_dir(
 </Task>
 "#
     )
+}
+
+/// Encodes a Task Scheduler XML document as UTF-16LE with a leading BOM (`0xFF 0xFE`), matching
+/// `encoding="UTF-16"` so `schtasks /Create /XML` imports it without MSXML encoding-switch errors.
+pub fn encode_task_xml_utf16le(xml: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2 + xml.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in xml.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
 }
 
 fn format_command(launcher_path: &Path) -> String {
@@ -393,7 +404,8 @@ impl ServiceManager for WindowsServiceManager {
                 source,
             },
         )?;
-        atomic::write_atomic(&xml_path, xml.as_bytes()).map_err(|source| {
+        let xml_bytes = encode_task_xml_utf16le(&xml);
+        atomic::write_atomic(&xml_path, &xml_bytes).map_err(|source| {
             ServiceError::WriteDefinition {
                 path: xml_path.clone(),
                 source,

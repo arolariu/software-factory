@@ -435,7 +435,19 @@ fn windows_install_stages_runner_and_sibling_runnerw_and_stops_before_upgrade() 
                 xml_path,
                 "/F",
             ] => {
-                let text = fs::read_to_string(xml_path).expect("temp xml should exist");
+                let raw = fs::read(xml_path).expect("temp xml should exist");
+                assert!(
+                    raw.starts_with(&[0xFF, 0xFE]),
+                    "Task Scheduler XML must start with a UTF-16LE BOM"
+                );
+                let (pairs, rem) = raw[2..].as_chunks::<2>();
+                assert!(rem.is_empty(), "UTF-16LE XML must have even byte length");
+                let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+                let text = String::from_utf16(&units).expect("valid UTF-16LE task XML");
+                assert!(
+                    text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-16\"?>"),
+                    "XML declaration must declare UTF-16: {text}"
+                );
                 *captured_xml_clone.lock().expect("lock") = Some(text);
                 ok_out(
                     "SUCCESS: The scheduled task \"SoftwareFactoryRunner\" has successfully been created.\n",
