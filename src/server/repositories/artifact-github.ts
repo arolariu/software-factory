@@ -1,13 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   ARTIFACT_MANIFEST_PATH,
+  ARTIFACT_MANIFEST_SCHEMA_VERSION,
   assertArtifactPath,
   buildArtifactManifest,
   parseArtifactManifest,
   type ArtifactBranchStatus,
+  type ArtifactManifest,
   type ArtifactNamespace,
 } from '../../shared/artifacts.js';
 import { ATTACHMENT_MAX_BYTES, AttachmentValidationError } from '../../shared/attachments.js';
+import {
+  parseRunBranchSnapshot,
+  parseWorkItemBranchMetadata,
+  RUN_SNAPSHOT_MAX_BYTES,
+  WORK_ITEM_METADATA_MAX_BYTES,
+} from '../../shared/branch-metadata.js';
 import { ApiFailure } from '../http/problems.js';
 import type { Requester } from '../http/portal-modules.js';
 import { isGitHubName } from '../identity/github-hosts.js';
@@ -55,13 +63,84 @@ export interface PutArtifactInput {
   enforceAttachmentBatchLimit?: boolean;
 }
 
+export interface FastForwardDelta {
+  previousHeadSha: string;
+  newHeadSha: string;
+  etag: string | null;
+  changedPaths: string[];
+  manifestVersion: number;
+}
+
+export interface PutMetadataFile {
+  repositoryPath: string;
+  bytes: Buffer;
+}
+
+export interface PutMetadataBatchInput {
+  files: PutMetadataFile[];
+  commitMessage: string;
+  upgradeManifestIfV1?: boolean;
+  onFastForward?: (delta: FastForwardDelta) => Promise<PutMetadataFile[] | null>;
+}
+
+export interface PutMetadataBatchResult {
+  commitSha: string;
+  headEtag: string | null;
+  blobs: Array<{ repositoryPath: string; blobSha: string }>;
+}
+
+export interface MetadataTreeEntry {
+  repositoryPath: string;
+  blobSha: string;
+  size: number;
+}
+
+export type RefHeadCheckResult =
+  | { status: 'not_modified' }
+  | { status: 'moved'; headSha: string; etag: string | null }
+  | { status: 'missing' }
+  | { status: 'unavailable' };
+
+export type FileCommitProvenanceReason =
+  | 'verified_owner'
+  | 'unsigned_commit'
+  | 'different_author'
+  | 'not_found'
+  | 'provider_error';
+
+export interface FileCommitProvenance {
+  verified: boolean;
+  reason: FileCommitProvenanceReason;
+  commitSha: string | null;
+  authorLogin: string | null;
+}
+
+export interface InspectBranchDeltaResult {
+  status: ArtifactBranchStatus;
+  headChanged: boolean;
+  fastForwarded: boolean;
+  headSha: string | null;
+}
+
 export interface ArtifactGitHubService {
   getBranchStatus(requester: Requester, connectionId: string): ArtifactBranchStatus | null;
   ensureBranch(requester: Requester, connectionId: string, options?: EnsureBranchOptions): Promise<ArtifactBranchStatus>;
   inspectBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
+  inspectBranchWithDelta(requester: Requester, connectionId: string): Promise<InspectBranchDeltaResult>;
   acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   putArtifact(requester: Requester, connectionId: string, input: PutArtifactInput):
     Promise<{ effect: ArtifactEffect; branch: ArtifactBranchRecord; connection: RepositoryAccess }>;
+  putMetadataBatch(requester: Requester, connectionId: string, input: PutMetadataBatchInput):
+    Promise<PutMetadataBatchResult>;
+  listMetadataTree(requester: Requester, connectionId: string, commitSha: string): Promise<MetadataTreeEntry[]>;
+  readBlobBySha(requester: Requester, connectionId: string, blobSha: string, maxBytes: number): Promise<Buffer | null>;
+  checkRefHead(requester: Requester, connectionId: string): Promise<RefHeadCheckResult>;
+  inspectFileCommitProvenance(
+    requester: Requester,
+    connectionId: string,
+    repositoryPath: string,
+    ownerGithubId: string,
+  ): Promise<FileCommitProvenance>;
   readArtifactBlob(requester: Requester, connectionId: string, effect: ArtifactEffect): Promise<Buffer>;
   recheckEffect(requester: Requester, connectionId: string, effectId: string):
     Promise<{ effect: ArtifactEffect; connection: RepositoryAccess }>;
@@ -70,6 +149,12 @@ export interface ArtifactGitHubService {
 }
 
 const MANIFEST_MAX_BYTES = 64 * 1024;
+const MAX_COMPARE_COMMITS = 250;
+const MAX_COMPARE_FILES = 300;
+const MAX_METADATA_BATCH_FILES = 25;
+const MAX_METADATA_BATCH_BYTES = 4 * 1024 * 1024;
+const MAX_CAS_ATTEMPTS = 3;
+const SAFE_ATTACHMENT_PATH = /^attachments\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:png|jpg|gif|webp)$/u;
 const locks = new Map<string, Promise<void>>();
 
 async function locked<T>(key: string, operation: () => Promise<T>): Promise<T> {
@@ -87,8 +172,58 @@ async function locked<T>(key: string, operation: () => Promise<T>): Promise<T> {
 }
 
 const sha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-const ALLOWED_ARTIFACT_ROOT_TREES = new Set(['attachments', 'jobs', 'workers']);
+const ALLOWED_ARTIFACT_ROOT_TREES = new Set(['attachments', 'work-items', 'runs', 'jobs', 'workers']);
 const MAX_ORPHAN_WALK_DEPTH = 20;
+
+function classifyMetadataPath(repositoryPath: string): { namespace: 'work-items' | 'runs'; key: string } | null {
+  if (repositoryPath.startsWith('work-items/')) {
+    try {
+      assertArtifactPath('work-items', repositoryPath);
+      return { namespace: 'work-items', key: repositoryPath.slice('work-items/'.length, -'.json'.length) };
+    } catch {
+      return null;
+    }
+  }
+  if (repositoryPath.startsWith('runs/')) {
+    try {
+      assertArtifactPath('runs', repositoryPath);
+      return { namespace: 'runs', key: repositoryPath.slice('runs/'.length, -'.json'.length) };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function validateMetadataFiles(files: PutMetadataFile[]): PutMetadataFile[] {
+  if (!Array.isArray(files) || files.length === 0 || files.length > MAX_METADATA_BATCH_FILES) {
+    throw new ApiFailure('INVALID_REQUEST');
+  }
+  const seen = new Set<string>();
+  let totalBytes = 0;
+  for (const file of files) {
+    const classified = classifyMetadataPath(file.repositoryPath);
+    if (!classified || seen.has(file.repositoryPath)) {
+      throw new ApiFailure('INVALID_REQUEST');
+    }
+    const maxBytes = classified.namespace === 'work-items' ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
+    if (!Buffer.isBuffer(file.bytes) || file.bytes.length < 1 || file.bytes.length > maxBytes) {
+      throw new ApiFailure('INVALID_REQUEST');
+    }
+    seen.add(file.repositoryPath);
+    totalBytes += file.bytes.length;
+    if (totalBytes > MAX_METADATA_BATCH_BYTES) {
+      throw new ApiFailure('INVALID_REQUEST');
+    }
+  }
+  return files;
+}
+
+class ResponseTooLargeError extends Error {
+  constructor() {
+    super('GitHub response too large');
+  }
+}
 function requireSha(value: unknown, label: string): string {
   if (!sha(value)) throw new Error(`Invalid GitHub ${label} response`);
   return value;
@@ -256,6 +391,7 @@ export function createArtifactGitHubService({
     const origin = host === 'github.com' ? 'https://api.github.com' : `https://api.${host}`;
     const base = `/repos/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
     let guardFailure: BeforeDispatchFailure | undefined;
+    let tooLargeFailure = false;
 
     const guardedFetcher: typeof fetch = async (url, init) => {
       if (init?.method !== 'GET') {
@@ -279,7 +415,8 @@ export function createArtifactGitHubService({
       const length = response.headers.get('content-length');
       if (length !== null && (!/^\d+$/.test(length) || Number(length) > limit)) {
         await response.body?.cancel();
-        throw new Error('GitHub response too large');
+        tooLargeFailure = true;
+        throw new ResponseTooLargeError();
       }
       if (!response.body) return response;
       const reader = response.body.getReader();
@@ -292,7 +429,8 @@ export function createArtifactGitHubService({
           total += value.byteLength;
           if (total > limit) {
             await reader.cancel();
-            throw new Error('GitHub response too large');
+            tooLargeFailure = true;
+            throw new ResponseTooLargeError();
           }
           chunks.push(value);
         }
@@ -325,6 +463,10 @@ export function createArtifactGitHubService({
           const failure = guardFailure;
           guardFailure = undefined;
           throw failure;
+        }
+        if (tooLargeFailure) {
+          tooLargeFailure = false;
+          throw new ResponseTooLargeError();
         }
         throw error;
       }
@@ -417,12 +559,15 @@ export function createArtifactGitHubService({
       };
     }
 
-    async function commitParents(commitSha: string): Promise<string[]> {
-      return (await commit(commitSha)).parents;
-    }
-
-    async function tree(treeSha: string): Promise<{ truncated: boolean; entries: Array<{ path: string; type: string }> }> {
-      const data = object(await request(`/git/trees/${treeSha}`));
+    async function tree(
+      treeOrCommitSha: string,
+      options?: { recursive?: boolean },
+    ): Promise<{
+      truncated: boolean;
+      entries: Array<{ path: string; type: string; sha: string | null; size: number | null }>;
+    }> {
+      const suffix = options?.recursive ? '?recursive=1' : '';
+      const data = object(await request(`/git/trees/${treeOrCommitSha}${suffix}`));
       const rawEntries = data['tree'];
       if (!Array.isArray(rawEntries)) throw new Error('Invalid GitHub tree');
       const entries = rawEntries.map((entry) => {
@@ -430,9 +575,62 @@ export function createArtifactGitHubService({
         if (typeof rec['path'] !== 'string' || typeof rec['type'] !== 'string') {
           throw new Error('Invalid GitHub tree entry');
         }
-        return { path: rec['path'], type: rec['type'] };
+        return {
+          path: rec['path'],
+          type: rec['type'],
+          sha: sha(rec['sha']) ? rec['sha'] : null,
+          size: typeof rec['size'] === 'number' && Number.isSafeInteger(rec['size']) && rec['size'] >= 0
+            ? rec['size']
+            : null,
+        };
       });
       return { truncated: data['truncated'] === true, entries };
+    }
+
+    async function compare(
+      baseSha: string,
+      headSha: string,
+    ): Promise<{
+      status: string;
+      baseCommitSha: string | null;
+      totalCommits: number;
+      files: Array<{ filename: string; status: string; sha: string | null }>;
+    } | null> {
+      let data: Record<string, unknown>;
+      try {
+        data = object(await request(`/compare/${pathEncode(baseSha)}...${pathEncode(headSha)}`));
+      } catch (error) {
+        if (error instanceof ProviderFailure && (error.status === 404 || error.status === 422)) return null;
+        throw error;
+      }
+      const status = typeof data['status'] === 'string' ? data['status'] : '';
+      const baseCommit = object(data['base_commit']);
+      const baseCommitSha = sha(baseCommit['sha']) ? baseCommit['sha'] : null;
+      const totalCommits = typeof data['total_commits'] === 'number' && Number.isInteger(data['total_commits'])
+        ? data['total_commits']
+        : -1;
+      const rawFiles = data['files'];
+      if (!Array.isArray(rawFiles)) return null;
+      const files = rawFiles.map((entry) => {
+        const rec = object(entry);
+        return {
+          filename: typeof rec['filename'] === 'string' ? rec['filename'] : '',
+          status: typeof rec['status'] === 'string' ? rec['status'] : '',
+          sha: sha(rec['sha']) ? rec['sha'] : null,
+        };
+      });
+      return { status, baseCommitSha, totalCommits, files };
+    }
+
+    async function listFileCommits(branch: string, repositoryPath: string): Promise<unknown[] | null> {
+      try {
+        const query = `sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(repositoryPath)}&per_page=1`;
+        const data = await request(`/commits?${query}`);
+        return Array.isArray(data) ? data : null;
+      } catch (error) {
+        if (error instanceof ProviderFailure && error.status === 404) return null;
+        throw error;
+      }
     }
 
     async function hasCommonAncestor(baseRef: string, headSha: string): Promise<boolean> {
@@ -445,32 +643,15 @@ export function createArtifactGitHubService({
       }
     }
 
-    async function updateRefCas(
-      repositoryNodeId: string,
-      branch: string,
-      beforeOid: string,
-      afterOid: string,
-    ): Promise<void> {
-      const query = `mutation UpdateArtifactRef($repositoryId: ID!, $refName: String!, $beforeOid: GitObjectID!, $afterOid: GitObjectID!) {
-        updateRefs(input: {
-          repositoryId: $repositoryId,
-          refUpdates: [{ name: $refName, beforeOid: $beforeOid, afterOid: $afterOid, force: false }]
-        }) {
-          clientMutationId
-        }
-      }`;
+    async function graphql(
+      query: string,
+      variables: Record<string, unknown>,
+      label: string,
+    ): Promise<Record<string, unknown>> {
       let response;
       try {
         response = await rest.request<unknown>('POST', '/graphql', {
-          body: {
-            query,
-            variables: {
-              repositoryId: repositoryNodeId,
-              refName: `refs/heads/${branch}`,
-              beforeOid,
-              afterOid,
-            },
-          },
+          body: { query, variables },
           acceptedStatuses: [400, 401, 403, 404, 409, 422],
         });
       } catch (error) {
@@ -504,19 +685,88 @@ export function createArtifactGitHubService({
         if (
           entries.some((entry) =>
             entry['type'] === 'UNPROCESSABLE'
-            || /beforeoid|not a fast forward|cannot be updated|ruleset|rule|protected|expected|mismatch|conflict/i.test(String(entry['message'] ?? '')))
+            || /beforeoid|expectedHeadOid|expected branch|not a fast forward|cannot be updated|ruleset|rule|protected|expected|mismatch|conflict/i.test(String(entry['message'] ?? '')))
         ) {
           throw new ProviderFailure(422, { message: messages });
         }
-        throw new Error('GitHub GraphQL updateRefs failed');
+        throw new Error(`GitHub GraphQL ${label} failed`);
       }
-      if (object(payload['data'])['updateRefs'] === undefined) {
+      return object(payload['data']);
+    }
+
+    async function updateRefCas(
+      repositoryNodeId: string,
+      branch: string,
+      beforeOid: string,
+      afterOid: string,
+    ): Promise<void> {
+      const query = `mutation UpdateArtifactRef($repositoryId: ID!, $refName: String!, $beforeOid: GitObjectID!, $afterOid: GitObjectID!) {
+        updateRefs(input: {
+          repositoryId: $repositoryId,
+          refUpdates: [{ name: $refName, beforeOid: $beforeOid, afterOid: $afterOid, force: false }]
+        }) {
+          clientMutationId
+        }
+      }`;
+      const data = await graphql(query, {
+        repositoryId: repositoryNodeId,
+        refName: `refs/heads/${branch}`,
+        beforeOid,
+        afterOid,
+      }, 'updateRefs');
+      if (data['updateRefs'] === undefined) {
         throw new Error('Invalid GitHub GraphQL updateRefs response');
       }
     }
 
+    async function createCommitOnBranch(params: {
+      branch: string;
+      expectedHeadOid: string;
+      commitMessage: string;
+      additions: PutMetadataFile[];
+    }): Promise<string> {
+      const query = `mutation CreateArtifactCommit($input: CreateCommitOnBranchInput!) {
+        createCommitOnBranch(input: $input) {
+          commit {
+            oid
+          }
+        }
+      }`;
+      const data = await graphql(query, {
+        input: {
+          branch: {
+            repositoryNameWithOwner: `${scope}/${name}`,
+            branchName: params.branch,
+          },
+          expectedHeadOid: params.expectedHeadOid,
+          message: { headline: params.commitMessage },
+          fileChanges: {
+            additions: params.additions.map((file) => ({
+              path: file.repositoryPath,
+              contents: file.bytes.toString('base64'),
+            })),
+          },
+        },
+      }, 'createCommitOnBranch');
+      return requireSha(
+        object(object(data['createCommitOnBranch'])['commit'])['oid'],
+        'createCommitOnBranch commit',
+      );
+    }
+
     return {
-      request, requestWithMeta, verifyRepository, ref, pathBlob, commit, commitParents, tree, hasCommonAncestor, updateRefCas,
+      request,
+      requestWithMeta,
+      verifyRepository,
+      ref,
+      pathBlob,
+      commit,
+      tree,
+      compare,
+      listFileCommits,
+      hasCommonAncestor,
+      updateRefCas,
+      createCommitOnBranch,
     };
   }
 
@@ -580,7 +830,7 @@ export function createArtifactGitHubService({
     api: ApiClient,
     commitSha: string,
     expected: { ownerAlias: string; repositoryId: string },
-  ): Promise<{ blobSha: string; digest: string } | null> {
+  ): Promise<{ blobSha: string; digest: string; manifest: ArtifactManifest } | null> {
     const entry = await api.pathBlob(ARTIFACT_MANIFEST_PATH, commitSha);
     if (!entry || entry.kind !== 'file') return null;
     const data = object(await api.request(`/git/blobs/${entry.sha}`));
@@ -591,7 +841,151 @@ export function createArtifactGitHubService({
       provider: 'github',
       repositoryId: expected.repositoryId,
     });
-    return parsed ? { blobSha: entry.sha, digest: digest(bytes) } : null;
+    return parsed ? { blobSha: entry.sha, digest: digest(bytes), manifest: parsed } : null;
+  }
+
+  function syncManifestVersion(
+    connectionId: string,
+    record: ArtifactBranchRecord,
+    manifestVersion: number,
+  ): ArtifactBranchRecord {
+    if (record.state !== 'ready' || !record.lastFactoryCommitSha || record.manifestVersion === manifestVersion) {
+      return record;
+    }
+    return branches.advanceHead(connectionId, {
+      commitSha: record.lastFactoryCommitSha,
+      etag: record.etag,
+      manifestVersion,
+    }) ?? record;
+  }
+
+  async function readVerifiedBlobAt(
+    api: ApiClient,
+    commitSha: string,
+    repositoryPath: string,
+    blobShaHint: string | null,
+    maxBytes: number,
+  ): Promise<Buffer | null> {
+    let targetSha = blobShaHint;
+    if (!targetSha) {
+      const entry = await api.pathBlob(repositoryPath, commitSha);
+      if (!entry || entry.kind !== 'file') return null;
+      targetSha = entry.sha;
+    }
+    let data: Record<string, unknown>;
+    try {
+      data = object(await api.request(`/git/blobs/${targetSha}`));
+    } catch (error) {
+      if (error instanceof ResponseTooLargeError) return null;
+      if (error instanceof ProviderFailure && error.status === 404) return null;
+      throw error;
+    }
+    if (typeof data['size'] === 'number' && data['size'] > maxBytes) return null;
+    return decodeVerifiedBlob(data, targetSha, maxBytes);
+  }
+
+  type SafeFastForwardOutcome =
+    | { kind: 'fast_forwarded'; etag: string | null; changedPaths: string[]; manifestVersion: number }
+    | { kind: 'foreign'; etag: string | null }
+    | { kind: 'drifted'; etag: string | null };
+
+  async function trySafeNamespaceFastForward(
+    api: ApiClient,
+    connection: RepositoryAccess,
+    ownerAlias: string,
+    baseSha: string,
+    headSha: string,
+    etag: string | null,
+    defaultBranch: string | null,
+  ): Promise<SafeFastForwardOutcome> {
+    const verified = await readManifestAt(api, headSha, {
+      ownerAlias,
+      repositoryId: connection.repositoryId,
+    });
+    if (!verified) return { kind: 'foreign', etag };
+    const treeCheck = await verifySafeTreeAt(api, headSha);
+    if (!treeCheck.safe) return { kind: 'foreign', etag };
+    const orphanOk = await verifyOrphanAncestry(api, treeCheck.commit, defaultBranch);
+    if (!orphanOk) return { kind: 'foreign', etag };
+
+    const diff = await api.compare(baseSha, headSha);
+    if (
+      !diff
+      || diff.status !== 'ahead'
+      || diff.baseCommitSha !== baseSha
+      || diff.totalCommits < 1
+      || diff.totalCommits > MAX_COMPARE_COMMITS
+      || diff.files.length < 1
+      || diff.files.length > MAX_COMPARE_FILES
+    ) {
+      return { kind: 'drifted', etag };
+    }
+
+    const changedPaths: string[] = [];
+    for (const file of diff.files) {
+      const filename = file.filename;
+      if (!filename) return { kind: 'drifted', etag };
+
+      if (filename === ARTIFACT_MANIFEST_PATH) {
+        if (file.status !== 'modified' || verified.manifest.schemaVersion !== 2) {
+          return { kind: 'drifted', etag };
+        }
+        const baseManifest = await readManifestAt(api, baseSha, {
+          ownerAlias,
+          repositoryId: connection.repositoryId,
+        });
+        if (
+          !baseManifest
+          || baseManifest.manifest.schemaVersion !== 1
+          || baseManifest.manifest.createdAt !== verified.manifest.createdAt
+        ) {
+          return { kind: 'drifted', etag };
+        }
+        changedPaths.push(filename);
+        continue;
+      }
+
+      if (filename.startsWith('attachments/')) {
+        if (file.status !== 'added' || !SAFE_ATTACHMENT_PATH.test(filename)) {
+          return { kind: 'drifted', etag };
+        }
+        changedPaths.push(filename);
+        continue;
+      }
+
+      const classified = classifyMetadataPath(filename);
+      if (!classified || (file.status !== 'added' && file.status !== 'modified')) {
+        return { kind: 'drifted', etag };
+      }
+
+      const maxBytes = classified.namespace === 'work-items'
+        ? WORK_ITEM_METADATA_MAX_BYTES
+        : RUN_SNAPSHOT_MAX_BYTES;
+      const bytes = await readVerifiedBlobAt(api, headSha, filename, file.sha, maxBytes);
+      if (!bytes) return { kind: 'drifted', etag };
+
+      const rawText = bytes.toString('utf8');
+      const parsed = classified.namespace === 'work-items'
+        ? parseWorkItemBranchMetadata(rawText, {
+          provider: 'github',
+          repositoryId: connection.repositoryId,
+          workItemKey: classified.key,
+        })
+        : parseRunBranchSnapshot(rawText, {
+          provider: 'github',
+          repositoryId: connection.repositoryId,
+          runId: classified.key,
+        });
+      if (!parsed) return { kind: 'drifted', etag };
+      changedPaths.push(filename);
+    }
+
+    return {
+      kind: 'fast_forwarded',
+      etag,
+      changedPaths,
+      manifestVersion: verified.manifest.schemaVersion,
+    };
   }
 
   async function verifySafeTreeAt(
@@ -802,7 +1196,7 @@ export function createArtifactGitHubService({
     }
 
     if (remote !== null) {
-      let verified: { blobSha: string; digest: string } | null;
+      let verified: { blobSha: string; digest: string; manifest: ArtifactManifest } | null;
       let treeCheck: { safe: boolean; commit: { sha: string; treeSha: string; parents: string[] } } | null = null;
       let orphanOk = false;
       try {
@@ -850,12 +1244,16 @@ export function createArtifactGitHubService({
             });
           }
         }
-        const ready = branches.markReady(connection.id, {
-          rootCommitSha: record.rootCommitSha ?? remote.sha,
-          lastFactoryCommitSha: remote.sha,
-          observedHeadSha: remote.sha,
-          etag,
-        })!;
+        const ready = syncManifestVersion(
+          connection.id,
+          branches.markReady(connection.id, {
+            rootCommitSha: record.rootCommitSha ?? remote.sha,
+            lastFactoryCommitSha: remote.sha,
+            observedHeadSha: remote.sha,
+            etag,
+          })!,
+          verified.manifest.schemaVersion,
+        );
         return toStatus(ready);
       }
       const drifted = branches.markDrifted(connection.id, {
@@ -1020,12 +1418,16 @@ export function createArtifactGitHubService({
               : false;
             effects.fail(initEffect.id, evidence(null, branchName, 'provider_unavailable'));
             if (verified && treeCheck?.safe && orphanOk) {
-              const ready = branches.markReady(connection.id, {
-                rootCommitSha: record.rootCommitSha ?? raced.sha,
-                lastFactoryCommitSha: raced.sha,
-                observedHeadSha: raced.sha,
-                etag: normalizeEtag(raced.etag),
-              })!;
+              const ready = syncManifestVersion(
+                connection.id,
+                branches.markReady(connection.id, {
+                  rootCommitSha: record.rootCommitSha ?? raced.sha,
+                  lastFactoryCommitSha: raced.sha,
+                  observedHeadSha: raced.sha,
+                  etag: normalizeEtag(raced.etag),
+                })!,
+                verified.manifest.schemaVersion,
+              );
               return toStatus(ready);
             }
             const drifted = branches.markDrifted(connection.id, {
@@ -1050,22 +1452,25 @@ export function createArtifactGitHubService({
     }
   }
 
-  async function inspectBranchLocked(
+  async function inspectBranchWithDeltaLocked(
     requester: Requester,
     resolved: ResolvedAccess,
-  ): Promise<ArtifactBranchStatus> {
+  ): Promise<InspectBranchDeltaResult> {
     const { connection } = resolved;
     const boundResult = await ensureBoundRecord(requester, connection);
-    if (!boundResult.bound) return toStatus(boundResult.record);
+    if (!boundResult.bound) {
+      return { status: toStatus(boundResult.record), headChanged: false, fastForwarded: false, headSha: null };
+    }
     const record = boundResult.record;
 
     if (resolved.kind === 'unsupported') {
-      return toStatus(branches.markUnavailable(connection.id, 'PLATFORM_UNSUPPORTED')!);
+      const status = toStatus(branches.markUnavailable(connection.id, 'PLATFORM_UNSUPPORTED')!);
+      return { status, headChanged: false, fastForwarded: false, headSha: null };
     }
 
     const ownerAlias = record.ownerAlias!;
     const branchName = record.branchName!;
-    const api = client(connection, resolved.token, requester, connection.id, responseLimit(MANIFEST_MAX_BYTES));
+    const api = client(connection, resolved.token, requester, connection.id, responseLimit(RUN_SNAPSHOT_MAX_BYTES));
 
     let repo: { pushAllowed: boolean | undefined; defaultBranch: string | null };
     let refCheck: { sha: string; etag: string | null } | 'not_modified' | null;
@@ -1081,7 +1486,12 @@ export function createArtifactGitHubService({
         observedHeadSha: record.observedHeadSha ?? record.lastFactoryCommitSha!,
         etag: record.etag,
       })!;
-      return toStatus(verified);
+      return {
+        status: toStatus(verified),
+        headChanged: false,
+        fastForwarded: false,
+        headSha: verified.observedHeadSha ?? verified.lastFactoryCommitSha,
+      };
     }
 
     if (refCheck === null) {
@@ -1093,15 +1503,17 @@ export function createArtifactGitHubService({
           observedHeadSha: null,
           etag: null,
         })!;
-        return toStatus(drifted);
+        return { status: toStatus(drifted), headChanged: false, fastForwarded: false, headSha: null };
       }
       if (exhausted) {
-        return toStatus(branches.markNeedsRecovery(connection.id, 'PROVISIONING_UNCERTAIN')!);
+        const status = toStatus(branches.markNeedsRecovery(connection.id, 'PROVISIONING_UNCERTAIN')!);
+        return { status, headChanged: false, fastForwarded: false, headSha: null };
       }
       if (record.state === 'needs_recovery' || (record.state === 'drifted' && record.reasonCode === 'FOREIGN_BRANCH_CONTENT')) {
-        return toStatus(branches.markPending(connection.id) ?? record);
+        const status = toStatus(branches.markPending(connection.id) ?? record);
+        return { status, headChanged: false, fastForwarded: false, headSha: null };
       }
-      return toStatus(record);
+      return { status: toStatus(record), headChanged: false, fastForwarded: false, headSha: null };
     }
 
     const headSha = refCheck.sha;
@@ -1114,10 +1526,12 @@ export function createArtifactGitHubService({
       }
       const afterPutReconcile = branches.getForUser(connection.id, requester.id) ?? record;
       if (afterPutReconcile.lastFactoryCommitSha === headSha) {
+        const headMovedByReconcile = afterPutReconcile.lastFactoryCommitSha !== record.lastFactoryCommitSha;
         if (afterPutReconcile.state === 'ready') {
-          return toStatus(branches.recordVerification(connection.id, { observedHeadSha: headSha, etag })!);
+          const updated = branches.recordVerification(connection.id, { observedHeadSha: headSha, etag })!;
+          return { status: toStatus(updated), headChanged: headMovedByReconcile, fastForwarded: false, headSha };
         }
-        let verified: { blobSha: string; digest: string } | null;
+        let verified: { blobSha: string; digest: string; manifest: ArtifactManifest } | null;
         let treeSafe = false;
         try {
           verified = await readManifestAt(api, headSha, { ownerAlias, repositoryId: connection.repositoryId });
@@ -1127,21 +1541,58 @@ export function createArtifactGitHubService({
         }
         if (verified && treeSafe) {
           reconcileUnsettledInitsWithRemote(connection.id, branchName, headSha, verified);
-          return toStatus(branches.markReady(connection.id, {
-            lastFactoryCommitSha: headSha,
-            observedHeadSha: headSha,
-            etag,
-          })!);
+          const ready = syncManifestVersion(
+            connection.id,
+            branches.markReady(connection.id, {
+              lastFactoryCommitSha: headSha,
+              observedHeadSha: headSha,
+              etag,
+            })!,
+            verified.manifest.schemaVersion,
+          );
+          return { status: toStatus(ready), headChanged: true, fastForwarded: false, headSha };
         }
-        return toStatus(branches.markDrifted(connection.id, {
+        const drifted = branches.markDrifted(connection.id, {
           reasonCode: 'FOREIGN_BRANCH_CONTENT',
           observedHeadSha: headSha,
           etag,
-        })!);
+        })!;
+        return { status: toStatus(drifted), headChanged: false, fastForwarded: false, headSha };
+      }
+
+      if (afterPutReconcile.state === 'ready' && afterPutReconcile.lastFactoryCommitSha !== null) {
+        let outcome: SafeFastForwardOutcome;
+        try {
+          outcome = await trySafeNamespaceFastForward(
+            api,
+            connection,
+            ownerAlias,
+            afterPutReconcile.lastFactoryCommitSha,
+            headSha,
+            etag,
+            repo.defaultBranch,
+          );
+        } catch (error) {
+          throw providerFailure(error);
+        }
+        if (outcome.kind === 'fast_forwarded') {
+          const updated = branches.advanceHead(connection.id, {
+            commitSha: headSha,
+            etag: outcome.etag,
+            manifestVersion: outcome.manifestVersion,
+          })!;
+          return { status: toStatus(updated), headChanged: true, fastForwarded: true, headSha };
+        }
+        const drifted = branches.markDrifted(connection.id, {
+          reasonCode: outcome.kind === 'foreign' ? 'FOREIGN_BRANCH_CONTENT' : 'EXTERNAL_COMMITS_DETECTED',
+          observedHeadSha: headSha,
+          etag,
+        })!;
+        return { status: toStatus(drifted), headChanged: false, fastForwarded: false, headSha };
       }
     }
 
-    let verified: { blobSha: string; digest: string } | null;
+    let verified: { blobSha: string; digest: string; manifest: ArtifactManifest } | null;
     let treeCheck: { safe: boolean; commit: { sha: string; treeSha: string; parents: string[] } } | null = null;
     let orphanOk = false;
     try {
@@ -1159,25 +1610,32 @@ export function createArtifactGitHubService({
     if (record.lastFactoryCommitSha === null) {
       if (verified && treeCheck?.safe && orphanOk) {
         reconcileUnsettledInitsWithRemote(connection.id, branchName, headSha, verified);
-        return toStatus(branches.markReady(connection.id, {
-          rootCommitSha: record.rootCommitSha ?? headSha,
-          lastFactoryCommitSha: headSha,
-          observedHeadSha: headSha,
-          etag,
-        })!);
+        const ready = syncManifestVersion(
+          connection.id,
+          branches.markReady(connection.id, {
+            rootCommitSha: record.rootCommitSha ?? headSha,
+            lastFactoryCommitSha: headSha,
+            observedHeadSha: headSha,
+            etag,
+          })!,
+          verified.manifest.schemaVersion,
+        );
+        return { status: toStatus(ready), headChanged: true, fastForwarded: false, headSha };
       }
-      return toStatus(branches.markDrifted(connection.id, {
+      const drifted = branches.markDrifted(connection.id, {
         reasonCode: 'FOREIGN_BRANCH_CONTENT',
         observedHeadSha: headSha,
         etag,
-      })!);
+      })!;
+      return { status: toStatus(drifted), headChanged: false, fastForwarded: false, headSha };
     }
 
-    return toStatus(branches.markDrifted(connection.id, {
+    const drifted = branches.markDrifted(connection.id, {
       reasonCode: verified && treeCheck?.safe ? 'EXTERNAL_COMMITS_DETECTED' : 'FOREIGN_BRANCH_CONTENT',
       observedHeadSha: headSha,
       etag,
-    })!);
+    })!;
+    return { status: toStatus(drifted), headChanged: false, fastForwarded: false, headSha };
   }
 
   function advanceOrRecoverDriftedHead(
@@ -1305,6 +1763,39 @@ export function createArtifactGitHubService({
     }
   }
 
+  async function ensureReadyBranchForWrite(
+    requester: Requester,
+    connection: RepositoryAccess,
+    token: string,
+  ): Promise<ArtifactBranchRecord & { branchName: string; ownerAlias: string; lastFactoryCommitSha: string }> {
+    let branch = branches.getForUser(connection.id, requester.id);
+    if (!branch || branch.state === 'pending') {
+      await ensureBranchLocked(requester, { kind: 'github', connection, token });
+      branch = branches.getForUser(connection.id, requester.id);
+    } else if (branch.state === 'needs_recovery' && branch.lastFactoryCommitSha === null) {
+      await inspectBranchWithDeltaLocked(requester, { kind: 'github', connection, token });
+      branch = branches.getForUser(connection.id, requester.id);
+    }
+
+    if (!branch || branch.state === 'needs_recovery') {
+      throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    }
+    if (branch.state === 'drifted') {
+      throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+    }
+    if (branch.state === 'unavailable') {
+      throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    }
+    if (branch.state !== 'ready' || !branch.branchName || !branch.ownerAlias || !branch.lastFactoryCommitSha) {
+      throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    }
+    return branch as ArtifactBranchRecord & {
+      branchName: string;
+      ownerAlias: string;
+      lastFactoryCommitSha: string;
+    };
+  }
+
   async function reconcilePriorUnsettled(
     requester: Requester,
     connection: RepositoryAccess,
@@ -1333,8 +1824,13 @@ export function createArtifactGitHubService({
     },
 
     async inspectBranch(requester, connectionId) {
+      return (await withLockedAccess(requester, connectionId, (resolved) =>
+        inspectBranchWithDeltaLocked(requester, resolved))).status;
+    },
+
+    async inspectBranchWithDelta(requester, connectionId) {
       return withLockedAccess(requester, connectionId, (resolved) =>
-        inspectBranchLocked(requester, resolved));
+        inspectBranchWithDeltaLocked(requester, resolved));
     },
 
     async acknowledgeDrift(requester, connectionId) {
@@ -1370,7 +1866,7 @@ export function createArtifactGitHubService({
           throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
         }
 
-        let verified: { blobSha: string; digest: string } | null;
+        let verified: { blobSha: string; digest: string; manifest: ArtifactManifest } | null;
         let treeSafe = false;
         try {
           verified = await readManifestAt(api, remote.sha, {
@@ -1401,11 +1897,15 @@ export function createArtifactGitHubService({
           throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
         }
 
-        const ready = branches.markReady(connectionId, {
-          lastFactoryCommitSha: remote.sha,
-          observedHeadSha: remote.sha,
-          etag,
-        })!;
+        const ready = syncManifestVersion(
+          connectionId,
+          branches.markReady(connectionId, {
+            lastFactoryCommitSha: remote.sha,
+            observedHeadSha: remote.sha,
+            etag,
+          })!,
+          verified.manifest.schemaVersion,
+        );
         return toStatus(ready);
       });
     },
@@ -1433,28 +1933,7 @@ export function createArtifactGitHubService({
         );
         await reconcilePriorUnsettled(requester, connection, token, existingSelf?.id);
 
-        let branch = branches.getForUser(connectionId, requester.id);
-        if (!branch || branch.state === 'pending') {
-          await ensureBranchLocked(requester, { kind: 'github', connection, token });
-          branch = branches.getForUser(connectionId, requester.id);
-        } else if (branch.state === 'needs_recovery' && branch.lastFactoryCommitSha === null) {
-          await inspectBranchLocked(requester, { kind: 'github', connection, token });
-          branch = branches.getForUser(connectionId, requester.id);
-        }
-
-        if (!branch || branch.state === 'needs_recovery') {
-          throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
-        }
-        if (branch.state === 'drifted') {
-          throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
-        }
-        if (branch.state === 'unavailable') {
-          throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-        }
-        if (branch.state !== 'ready' || !branch.branchName || !branch.lastFactoryCommitSha) {
-          throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
-        }
-
+        const branch = await ensureReadyBranchForWrite(requester, connection, token);
         const branchName = branch.branchName;
         const baseCommitSha = branch.lastFactoryCommitSha;
 
@@ -1499,8 +1978,15 @@ export function createArtifactGitHubService({
         }
         if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
 
-        const api = client(connection, token, requester, connectionId, responseLimit(effect.sizeBytes));
+        const api = client(
+          connection,
+          token,
+          requester,
+          connectionId,
+          responseLimit(Math.max(effect.sizeBytes, RUN_SNAPSHOT_MAX_BYTES)),
+        );
         let repoNodeId: string | null = null;
+        let repoDefaultBranch: string | null = null;
         try {
           const repo = await api.verifyRepository();
           if (repo.pushAllowed === false) {
@@ -1508,6 +1994,7 @@ export function createArtifactGitHubService({
             throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, undefined, effect.id);
           }
           repoNodeId = repo.nodeId;
+          repoDefaultBranch = repo.defaultBranch;
           if (!repoNodeId) throw new Error('Missing GitHub repository node_id');
           if (input.namespace === 'attachments') {
             const existing = await api.pathBlob(effect.repositoryPath, baseCommitSha);
@@ -1522,32 +2009,72 @@ export function createArtifactGitHubService({
 
         let verifying = false;
         let patchDispatched = false;
+        let currentBaseSha = baseCommitSha;
         try {
-          const { blobSha, commitSha } = await createGitCommit(api, {
-            bytes: input.bytes,
-            expectedBlobSha,
-            repositoryPath: effect.repositoryPath,
-            message: input.commitMessage,
-            baseCommitSha,
-          });
+          for (let attempt = 1; ; attempt += 1) {
+            patchDispatched = false;
+            const { blobSha, commitSha } = await createGitCommit(api, {
+              bytes: input.bytes,
+              expectedBlobSha,
+              repositoryPath: effect.repositoryPath,
+              message: input.commitMessage,
+              baseCommitSha: currentBaseSha,
+            });
 
-          patchDispatched = true;
-          await api.updateRefCas(repoNodeId, branchName, baseCommitSha, commitSha);
-          verifying = true;
+            patchDispatched = true;
+            try {
+              await api.updateRefCas(repoNodeId, branchName, currentBaseSha, commitSha);
+            } catch (casError) {
+              if (
+                casError instanceof ProviderFailure
+                && casError.status === 422
+                && !casError.rulesetBlocked
+                && attempt < MAX_CAS_ATTEMPTS
+              ) {
+                const remote = await api.ref(branchName);
+                if (remote && remote !== 'not_modified' && remote.sha !== currentBaseSha) {
+                  const ff = await trySafeNamespaceFastForward(
+                    api,
+                    connection,
+                    branch.ownerAlias,
+                    currentBaseSha,
+                    remote.sha,
+                    normalizeEtag(remote.etag),
+                    repoDefaultBranch,
+                  );
+                  if (ff.kind === 'fast_forwarded') {
+                    branches.advanceHead(connectionId, {
+                      commitSha: remote.sha,
+                      etag: ff.etag,
+                      manifestVersion: ff.manifestVersion,
+                    });
+                    currentBaseSha = remote.sha;
+                    if (input.namespace === 'attachments') {
+                      const existing = await api.pathBlob(effect.repositoryPath, currentBaseSha);
+                      if (existing) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+                    }
+                    continue;
+                  }
+                }
+              }
+              throw casError;
+            }
+            verifying = true;
 
-          effect = effects.recordCandidate(effect.id, blobSha, commitSha)!;
+            effect = effects.recordCandidate(effect.id, blobSha, commitSha)!;
 
-          const refCheck = await api.ref(branchName);
-          const found = await observeEffect(effect, api, commitSha);
-          if (!found || found.blobSha !== blobSha) throw new Error('Artifact write could not be verified');
+            const refCheck = await api.ref(branchName);
+            const found = await observeEffect(effect, api, commitSha);
+            if (!found || found.blobSha !== blobSha) throw new Error('Artifact write could not be verified');
 
-          const confirmed = effects.confirm(effect.id, found)!;
-          const updatedBranch = branches.advanceFactoryHead(connectionId, {
-            commitSha,
-            etag: refCheck && refCheck !== 'not_modified' ? normalizeEtag(refCheck.etag) : null,
-          })!;
+            const confirmed = effects.confirm(effect.id, found)!;
+            const updatedBranch = branches.advanceFactoryHead(connectionId, {
+              commitSha,
+              etag: refCheck && refCheck !== 'not_modified' ? normalizeEtag(refCheck.etag) : null,
+            })!;
 
-          return { effect: confirmed, branch: updatedBranch, connection };
+            return { effect: confirmed, branch: updatedBranch, connection };
+          }
         } catch (error) {
           if (isEffectFailure(error)) {
             effects.uncertain(effect.id, evidence(null, branchName, 'provider_unavailable'));
@@ -1624,6 +2151,346 @@ export function createArtifactGitHubService({
           effects.uncertain(effect.id, evidence(null, branchName, 'provider_unavailable'));
           throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
         }
+      });
+    },
+
+    async putMetadataBatch(requester, connectionId, input) {
+      if (typeof input.commitMessage !== 'string' || !input.commitMessage.trim()) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
+      validateMetadataFiles(input.files);
+
+      return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
+        await reconcilePriorUnsettled(requester, connection, token);
+        let currentBranch: ArtifactBranchRecord = await ensureReadyBranchForWrite(requester, connection, token);
+
+        const api = client(connection, token, requester, connectionId, responseLimit(RUN_SNAPSHOT_MAX_BYTES));
+        let repoDefaultBranch: string | null = null;
+        try {
+          const repo = await api.verifyRepository();
+          if (repo.pushAllowed === false) {
+            branches.markUnavailable(connectionId, 'MISSING_WRITE_PERMISSION');
+            throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+          }
+          repoDefaultBranch = repo.defaultBranch;
+        } catch (error) {
+          if (error instanceof ApiFailure) throw error;
+          throw providerFailure(error);
+        }
+
+        let activeFiles = [...input.files];
+
+        for (let attempt = 1; ; attempt += 1) {
+          const branchName = currentBranch.branchName!;
+          const ownerAlias = currentBranch.ownerAlias!;
+          const expectedHeadOid = currentBranch.lastFactoryCommitSha!;
+
+          let additions: PutMetadataFile[] = activeFiles;
+          let upgradedManifestVersion: number | undefined;
+          if (input.upgradeManifestIfV1 && currentBranch.manifestVersion === 1) {
+            let existingManifest: { blobSha: string; digest: string; manifest: ArtifactManifest } | null;
+            try {
+              existingManifest = await readManifestAt(api, expectedHeadOid, {
+                ownerAlias,
+                repositoryId: connection.repositoryId,
+              });
+            } catch (error) {
+              throw providerFailure(error);
+            }
+            if (!existingManifest) {
+              branches.markDrifted(connectionId, {
+                reasonCode: 'FOREIGN_BRANCH_CONTENT',
+                observedHeadSha: expectedHeadOid,
+                etag: currentBranch.etag,
+              });
+              throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+            }
+            if (existingManifest.manifest.schemaVersion === 1) {
+              const upgraded = buildArtifactManifest({
+                ownerAlias,
+                provider: 'github',
+                repositoryId: connection.repositoryId,
+                createdAt: existingManifest.manifest.createdAt,
+              });
+              const manifestBytes = Buffer.from(`${JSON.stringify(upgraded, null, 2)}\n`, 'utf8');
+              additions = [{ repositoryPath: ARTIFACT_MANIFEST_PATH, bytes: manifestBytes }, ...activeFiles];
+            }
+            upgradedManifestVersion = ARTIFACT_MANIFEST_SCHEMA_VERSION;
+          }
+
+          try {
+            const commitSha = await api.createCommitOnBranch({
+              branch: branchName,
+              expectedHeadOid,
+              commitMessage: input.commitMessage,
+              additions,
+            });
+            let headEtag: string | null = null;
+            try {
+              const refCheck = await api.ref(branchName);
+              if (refCheck && refCheck !== 'not_modified' && refCheck.sha === commitSha) {
+                headEtag = normalizeEtag(refCheck.etag);
+              }
+            } catch {
+              // Keep best-effort null ETag; commit already succeeded on GitHub.
+            }
+            branches.advanceHead(connectionId, {
+              commitSha,
+              etag: headEtag,
+              ...(upgradedManifestVersion !== undefined ? { manifestVersion: upgradedManifestVersion } : {}),
+            });
+            return {
+              commitSha,
+              headEtag,
+              blobs: additions.map((file) => ({
+                repositoryPath: file.repositoryPath,
+                blobSha: gitBlob(file.bytes),
+              })),
+            };
+          } catch (error) {
+            if (error instanceof BeforeDispatchFailure) {
+              throw providerFailure(error);
+            }
+            if (error instanceof ProviderFailure && error.status === 403) {
+              const classified = await classifyWriteForbidden(api, error);
+              if (classified.kind === 'read_failed') throw providerFailure(classified.error);
+              branches.markUnavailable(connectionId, classified.reason);
+              throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+            }
+            if (error instanceof ProviderFailure && error.status === 404) {
+              branches.markDrifted(connectionId, {
+                reasonCode: 'BRANCH_DELETED',
+                observedHeadSha: null,
+                etag: null,
+              });
+              throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+            }
+            if (error instanceof ProviderFailure && error.status === 422) {
+              if (error.rulesetBlocked) {
+                branches.markUnavailable(connectionId, 'RULESET_BLOCKED');
+                throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+              }
+              let remote: { sha: string; etag: string | null } | 'not_modified' | null;
+              try {
+                remote = await api.ref(branchName);
+              } catch (refError) {
+                throw providerFailure(refError);
+              }
+              if (remote === null) {
+                branches.markDrifted(connectionId, {
+                  reasonCode: 'BRANCH_DELETED',
+                  observedHeadSha: null,
+                  etag: null,
+                });
+                throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+              }
+              if (remote !== 'not_modified' && remote.sha !== expectedHeadOid) {
+                const etag = normalizeEtag(remote.etag);
+                let ff: SafeFastForwardOutcome;
+                try {
+                  ff = await trySafeNamespaceFastForward(
+                    api,
+                    connection,
+                    ownerAlias,
+                    expectedHeadOid,
+                    remote.sha,
+                    etag,
+                    repoDefaultBranch,
+                  );
+                } catch (ffError) {
+                  throw providerFailure(ffError);
+                }
+                if (ff.kind !== 'fast_forwarded') {
+                  branches.markDrifted(connectionId, {
+                    reasonCode: ff.kind === 'foreign' ? 'FOREIGN_BRANCH_CONTENT' : 'EXTERNAL_COMMITS_DETECTED',
+                    observedHeadSha: remote.sha,
+                    etag,
+                  });
+                  throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+                }
+                const advanced = branches.advanceHead(connectionId, {
+                  commitSha: remote.sha,
+                  etag: ff.etag,
+                  manifestVersion: ff.manifestVersion,
+                })!;
+                const delta: FastForwardDelta = {
+                  previousHeadSha: expectedHeadOid,
+                  newHeadSha: remote.sha,
+                  etag: ff.etag,
+                  changedPaths: ff.changedPaths,
+                  manifestVersion: ff.manifestVersion,
+                };
+                currentBranch = advanced;
+                if (input.onFastForward) {
+                  const nextFiles = await input.onFastForward(delta);
+                  if (!nextFiles || nextFiles.length === 0) {
+                    return {
+                      commitSha: advanced.lastFactoryCommitSha!,
+                      headEtag: advanced.etag,
+                      blobs: [],
+                    };
+                  }
+                  validateMetadataFiles(nextFiles);
+                  activeFiles = [...nextFiles];
+                }
+                if (attempt < MAX_CAS_ATTEMPTS) continue;
+                throw new ApiFailure('ATTACHMENT_CONFLICT');
+              }
+              throw providerFailure(error);
+            }
+            throw providerFailure(error);
+          }
+        }
+      });
+    },
+
+    async listMetadataTree(requester, connectionId, commitSha) {
+      if (!sha(commitSha)) throw new ApiFailure('INVALID_REQUEST');
+      return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
+        const api = client(connection, token, requester, connectionId, responseLimit(RUN_SNAPSHOT_MAX_BYTES));
+        try {
+          await api.verifyRepository();
+          const recursiveTree = await api.tree(commitSha, { recursive: true });
+          const results: MetadataTreeEntry[] = [];
+          if (!recursiveTree.truncated) {
+            for (const entry of recursiveTree.entries) {
+              if (entry.type !== 'blob' || !entry.sha) continue;
+              if (!classifyMetadataPath(entry.path)) continue;
+              results.push({
+                repositoryPath: entry.path,
+                blobSha: entry.sha,
+                size: entry.size ?? 0,
+              });
+            }
+          } else {
+            const rootTree = await api.tree(commitSha);
+            for (const dir of ['work-items', 'runs'] as const) {
+              const subtreeEntry = rootTree.entries.find((e) => e.path === dir && e.type === 'tree' && e.sha);
+              if (!subtreeEntry?.sha) continue;
+              const subTree = await api.tree(subtreeEntry.sha);
+              for (const entry of subTree.entries) {
+                if (entry.type !== 'blob' || !entry.sha) continue;
+                const fullPath = `${dir}/${entry.path}`;
+                if (!classifyMetadataPath(fullPath)) continue;
+                results.push({
+                  repositoryPath: fullPath,
+                  blobSha: entry.sha,
+                  size: entry.size ?? 0,
+                });
+              }
+            }
+          }
+          results.sort((a, b) => a.repositoryPath.localeCompare(b.repositoryPath));
+          return results;
+        } catch (error) {
+          throw providerFailure(error);
+        }
+      });
+    },
+
+    async readBlobBySha(requester, connectionId, blobSha, maxBytes) {
+      if (!sha(blobSha) || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > ATTACHMENT_MAX_BYTES) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
+      return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
+        const limit = responseLimit(maxBytes);
+        const api = client(connection, token, requester, connectionId, limit);
+        try {
+          await api.verifyRepository();
+          let data: Record<string, unknown>;
+          try {
+            data = object(await api.request(`/git/blobs/${blobSha}`));
+          } catch (error) {
+            if (error instanceof ResponseTooLargeError) return null;
+            if (error instanceof ProviderFailure && error.status === 404) return null;
+            throw error;
+          }
+          if (typeof data['size'] === 'number' && data['size'] > maxBytes) return null;
+          return decodeVerifiedBlob(data, blobSha, maxBytes);
+        } catch (error) {
+          throw providerFailure(error);
+        }
+      });
+    },
+
+    async checkRefHead(requester, connectionId) {
+      return withLockedAccess(requester, connectionId, async (resolved) => {
+        if (resolved.kind !== 'github') return { status: 'unavailable' };
+        const record = branches.getForUser(connectionId, requester.id);
+        if (!record || record.state !== 'ready' || !record.branchName || !record.lastFactoryCommitSha) {
+          return { status: 'unavailable' };
+        }
+        const api = client(
+          resolved.connection,
+          resolved.token,
+          requester,
+          connectionId,
+          responseLimit(MANIFEST_MAX_BYTES),
+        );
+        try {
+          const refCheck = await api.ref(record.branchName, record.etag);
+          if (refCheck === 'not_modified') {
+            branches.recordVerification(connectionId, {
+              observedHeadSha: record.observedHeadSha ?? record.lastFactoryCommitSha,
+              etag: record.etag,
+            });
+            return { status: 'not_modified' };
+          }
+          if (refCheck === null) return { status: 'missing' };
+          const normEtag = normalizeEtag(refCheck.etag);
+          if (refCheck.sha === record.lastFactoryCommitSha) {
+            branches.recordVerification(connectionId, {
+              observedHeadSha: refCheck.sha,
+              etag: normEtag,
+            });
+            return { status: 'not_modified' };
+          }
+          return { status: 'moved', headSha: refCheck.sha, etag: normEtag };
+        } catch {
+          return { status: 'unavailable' };
+        }
+      });
+    },
+
+    async inspectFileCommitProvenance(requester, connectionId, repositoryPath, ownerGithubId) {
+      if (!ownerGithubId || typeof ownerGithubId !== 'string') {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
+      const isMetadata = classifyMetadataPath(repositoryPath) !== null;
+      const isAttachment = SAFE_ATTACHMENT_PATH.test(repositoryPath);
+      if (!isMetadata && !isAttachment) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
+      return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
+        const record = branches.getForUser(connectionId, requester.id);
+        if (!record?.branchName) {
+          return { verified: false, reason: 'not_found', commitSha: null, authorLogin: null };
+        }
+        const api = client(connection, token, requester, connectionId, responseLimit(MANIFEST_MAX_BYTES));
+        let commits: unknown[] | null;
+        try {
+          commits = await api.listFileCommits(record.branchName, repositoryPath);
+        } catch {
+          return { verified: false, reason: 'provider_error', commitSha: null, authorLogin: null };
+        }
+        if (!commits || commits.length === 0) {
+          return { verified: false, reason: 'not_found', commitSha: null, authorLogin: null };
+        }
+        const latest = object(commits[0]);
+        const commitSha = sha(latest['sha']) ? latest['sha'] : null;
+        const author = object(latest['author']);
+        const authorId = author['id'] !== undefined && author['id'] !== null ? String(author['id']) : null;
+        const authorLogin = typeof author['login'] === 'string' && author['login'].length > 0
+          ? author['login']
+          : null;
+        const verification = object(object(latest['commit'])['verification']);
+        if (verification['verified'] !== true) {
+          return { verified: false, reason: 'unsigned_commit', commitSha, authorLogin };
+        }
+        if (authorId !== ownerGithubId) {
+          return { verified: false, reason: 'different_author', commitSha, authorLogin };
+        }
+        return { verified: true, reason: 'verified_owner', commitSha, authorLogin };
       });
     },
 
