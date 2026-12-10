@@ -989,6 +989,228 @@ async fn worker_handles_reload_from_unpaired_to_paired_and_settings_update() {
     gw_task.await.unwrap();
 }
 
+#[derive(Clone, Default)]
+struct FailingDeleteKeyring {
+    inner: MemoryKeyring,
+}
+
+impl OsKeyringAdapter for FailingDeleteKeyring {
+    fn load(&self, account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        self.inner.load(account)
+    }
+
+    fn store(&self, account: &str, key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        self.inner.store(account, key)
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "simulated keyring delete failure".to_owned(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn worker_unpaired_preserves_cleanup_error_and_stops_reconnecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FailingDeleteKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    let accept_count = Arc::new(AtomicUsize::new(0));
+    let accept_count_gw = Arc::clone(&accept_count);
+    let (gw_stop_tx, mut gw_stop_rx) = watch::channel(false);
+
+    let gw_task = tokio::spawn(async move {
+        let allow = |id: &str| id == runner_public_id;
+        let mut held = Vec::new();
+        loop {
+            let conn = tokio::select! {
+                _ = gw_stop_rx.changed() => break,
+                res = gateway.accept(&allow) => match res {
+                    Ok(conn) => conn,
+                    Err(_) => break,
+                },
+            };
+            let seen = accept_count_gw.fetch_add(1, Ordering::SeqCst) + 1;
+            if seen == 1 {
+                let (mut send, recv) = conn.accept_stream().await.unwrap();
+                let mut reader = BufReader::new(recv);
+                let hello = read_frame(&mut reader).await.unwrap().unwrap();
+                let hello_id = match hello {
+                    JsonRpcMessage::Request { id, .. } => id,
+                    other => panic!("expected hello, got {other:?}"),
+                };
+                let welcome = JsonRpcMessage::response(
+                    hello_id,
+                    &WelcomeResult {
+                        protocol_version: PROTOCOL_VERSION,
+                        pairing_state: PairingState::Paired,
+                        heartbeat_interval_secs: 30,
+                    },
+                )
+                .unwrap();
+                write_frame(&mut send, &welcome).await.unwrap();
+                let unpaired =
+                    JsonRpcMessage::notification(METHOD_RUNNER_UNPAIRED, &json!({})).unwrap();
+                write_frame(&mut send, &unpaired).await.unwrap();
+                held.push((conn, send, reader));
+            }
+        }
+        drop(held);
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    // Wait for `runner.unpaired` to remove pairing.json and transition to Unpaired with error.
+    wait_until(Duration::from_secs(10), || {
+        let dir_path = dir.path().to_path_buf();
+        let status = Arc::clone(&status);
+        async move {
+            PairingRecord::load(&dir_path).unwrap().is_none()
+                && status.read().await.state == LinkState::Unpaired
+                && status.read().await.last_error.is_some()
+        }
+    })
+    .await;
+
+    // Wait briefly to confirm the worker stays parked instead of looping/clobbering or reconnecting.
+    sleep(Duration::from_millis(250)).await;
+    let snap = status.read().await.clone();
+    assert_eq!(snap.state, LinkState::Unpaired);
+    assert!(
+        snap.last_error
+            .as_deref()
+            .is_some_and(|err| err.contains("simulated keyring delete failure")),
+        "expected cleanup error to be preserved, got: {:?}",
+        snap.last_error
+    );
+    assert_eq!(
+        accept_count.load(Ordering::SeqCst),
+        1,
+        "worker must not reconnect after runner.unpaired"
+    );
+
+    // An explicit reload wakes the parked worker and re-evaluates disk state cleanly.
+    reload_tx.send(1).unwrap();
+    wait_until(Duration::from_secs(5), || {
+        let status = Arc::clone(&status);
+        async move {
+            let s = status.read().await;
+            s.state == LinkState::Unpaired && s.last_error.is_none()
+        }
+    })
+    .await;
+
+    let _ = gw_stop_tx.send(true);
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_welcome_preserves_pairing_save_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = MemoryKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) = seed_pairing(
+        dir.path(),
+        &key_store,
+        gateway_addr,
+        PairingState::NeedsCopilot,
+    );
+
+    let pairing_path = dir.path().join(PAIRING_FILE);
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway.accept(&|id| id == runner_public_id).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+        let hello = read_frame(&mut reader).await.unwrap().unwrap();
+        let hello_id = match hello {
+            JsonRpcMessage::Request { id, .. } => id,
+            other => panic!("expected hello, got {other:?}"),
+        };
+
+        // Replace `pairing.json` with a directory after `hello` so `pairing.save()` fails when
+        // applying `welcome.pairing_state`.
+        fs::remove_file(&pairing_path).unwrap();
+        fs::create_dir(&pairing_path).unwrap();
+
+        let welcome = JsonRpcMessage::response(
+            hello_id,
+            &WelcomeResult {
+                protocol_version: PROTOCOL_VERSION,
+                pairing_state: PairingState::Paired,
+                heartbeat_interval_secs: 30,
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &welcome).await.unwrap();
+
+        sleep(Duration::from_millis(300)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    wait_until(Duration::from_secs(10), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Connected }
+    })
+    .await;
+
+    let snap = status.read().await.clone();
+    assert_eq!(snap.state, LinkState::Connected);
+    assert_eq!(snap.pairing_state, Some(PairingState::Paired));
+    assert!(
+        snap.last_error
+            .as_deref()
+            .is_some_and(|err| err.contains("could not write")),
+        "expected welcome pairing.save error to be preserved, got: {:?}",
+        snap.last_error
+    );
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
 #[test]
 fn default_runner_name_is_non_empty_and_sanitized() {
     let name = default_runner_name();

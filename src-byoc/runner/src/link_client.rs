@@ -400,6 +400,10 @@ impl LinkWorker {
                     let mut snap = LinkSnapshot::unpaired();
                     snap.last_error = cleanup_error;
                     set_snapshot(&status, snap).await;
+                    tokio::select! {
+                        _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                        _ = wait_for_reload(&mut reload_rx) => continue,
+                    }
                 }
                 SessionOutcome::UpdateRequired(message) => {
                     backoff_attempt = 0;
@@ -845,20 +849,19 @@ async fn run_stream_protocol(
         ));
     }
 
-    if welcome.pairing_state != pairing.state {
+    let save_error = if welcome.pairing_state != pairing.state {
         pairing.state = welcome.pairing_state;
-        if let Err(err) = pairing.save(data_dir) {
-            let mut guard = status.write().await;
-            guard.last_error = Some(err.to_string());
-        }
-    }
+        pairing.save(data_dir).err().map(|err| err.to_string())
+    } else {
+        None
+    };
 
     {
         let mut guard = status.write().await;
         guard.state = LinkState::Connected;
         guard.path = conn.path().map(path_kind_str);
         guard.capacity = Some(initial_capacity);
-        guard.last_error = None;
+        guard.last_error = save_error;
         guard.pairing_state = Some(pairing.state);
     }
 
