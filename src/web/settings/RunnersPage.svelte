@@ -99,6 +99,7 @@
   let pairingBusy = $state(false);
   let pairingError = $state('');
   let activePairing = $state<ActivePairing | null>(null);
+  const hasActivePairing = $derived(activePairing !== null && !activePairing.expired);
   let nowMs = $state(Date.now());
   let copied = $state<'ticket' | 'command' | null>(null);
 
@@ -114,6 +115,7 @@
   let listTimer: ReturnType<typeof setInterval> | undefined;
   let pairingTimer: ReturnType<typeof setInterval> | undefined;
   let countdownTimer: ReturnType<typeof setInterval> | undefined;
+  let lastOnlineCount: number | null = null;
   const copilotTimers = new Map<string, ReturnType<typeof setInterval>>();
   const pairingPollsInFlight = new Set<string>();
   const copilotPollsInFlight = new Set<string>();
@@ -175,6 +177,11 @@
     }
     runners = data.runners;
     loadError = '';
+
+    const onlineCount = data.runners.filter((runner) => runner.online).length;
+    const onlineCountChanged = lastOnlineCount !== null && lastOnlineCount !== onlineCount;
+    lastOnlineCount = onlineCount;
+    if (onlineCountChanged) shell.refreshSummary?.();
 
     const nextFlows = { ...copilotFlows };
     for (const runner of data.runners) {
@@ -289,6 +296,7 @@
   }
 
   async function startPairing() {
+    if (pairingBusy || gateway?.state !== 'ready' || hasActivePairing) return;
     pairingBusy = true;
     pairingError = '';
     copied = null;
@@ -434,7 +442,7 @@
     <button
       class="primary"
       type="button"
-      disabled={gateway?.state !== 'ready' || pairingBusy}
+      disabled={gateway?.state !== 'ready' || pairingBusy || hasActivePairing}
       onclick={startPairing}
     >
       Add runner

@@ -132,11 +132,46 @@
   let menu = $state<HTMLButtonElement>();
   let main: HTMLElement;
   let shownKey: string | undefined;
+  const RUNNERS_POLL_MS = 30_000;
   const shellController = new AbortController();
   let stopAccessChecks: (() => void) | null = null;
+  let runnersTimer: ReturnType<typeof setInterval> | null = null;
   const creditLoads = requestVersion();
 
-  function loadShellSummary() {
+  function stopRunnersPoll() {
+    if (runnersTimer !== null) {
+      clearInterval(runnersTimer);
+      runnersTimer = null;
+    }
+  }
+
+  function startRunnersPoll() {
+    if (runnersTimer !== null || shellController.signal.aborted) return;
+    runnersTimer = setInterval(() => {
+      if (!document.hidden) loadRunnersCount();
+    }, RUNNERS_POLL_MS);
+  }
+
+  function loadRunnersCount() {
+    const { signal } = shellController;
+    fetch('/api/runners', { signal })
+      .then(async (response) => {
+        if (signal.aborted) return;
+        if (response.status === 401) {
+          runnersOnline = null;
+          stopRunnersPoll();
+          return;
+        }
+        if (!response.ok) return;
+        const body = await response.json() as { runners?: { online?: boolean }[] };
+        if (!signal.aborted && Array.isArray(body?.runners)) {
+          runnersOnline = body.runners.filter((runner) => runner.online === true).length;
+        }
+      })
+      .catch(() => {});
+  }
+
+  function loadRunsSummary() {
     const { signal } = shellController;
     fetch('/api/runs?range=7d', { signal })
       .then(async (response) => {
@@ -148,6 +183,11 @@
         }
       })
       .catch(() => {});
+  }
+
+  function loadShellSummary() {
+    if (connections && connections.length > 0) loadRunsSummary();
+    loadRunnersCount();
   }
 
   async function loadCredits(accounts: ApiDto<'copilotAccounts'>) {
@@ -209,6 +249,7 @@
             skillsCount = null;
             mcpCount = null;
             runnersOnline = null;
+            stopRunnersPoll();
             stopAccessChecks?.();
             stopAccessChecks = null;
           }
@@ -217,14 +258,7 @@
         const { items } = await response.json() as Partial<ApiDto<'connections'>>;
         if (!Array.isArray(items) || signal.aborted) return;
         connections = items;
-        fetch('/api/runners', { signal })
-          .then(async (res) => {
-            const body = res.ok ? await res.json() as { runners?: { online?: boolean }[] } : null;
-            if (!signal.aborted && Array.isArray(body?.runners)) {
-              runnersOnline = body.runners.filter((runner) => runner.online === true).length;
-            }
-          })
-          .catch(() => {});
+        startRunnersPoll();
         if (items.length > 0) {
           loadShellSummary();
           fetch('/api/skills', { signal })
@@ -239,6 +273,8 @@
               if (!signal.aborted && Array.isArray(body?.items)) mcpCount = body.items.length;
             })
             .catch(() => {});
+        } else {
+          loadRunnersCount();
         }
         if (!stopAccessChecks) {
           stopAccessChecks = startAccessChecks(async () => {
@@ -270,14 +306,15 @@
   });
 
   function applyConnections(next: readonly Connection[]) {
-    if (connections !== null && (
+    const changed = connections !== null && (
       next.length !== connections.length ||
       next.some((item) => connections?.find((prev) => prev.id === item.id)?.access !== item.access)
-    )) {
+    );
+    connections = next;
+    if (changed) {
       accessVersion += 1;
       loadShellSummary();
     }
-    connections = next;
   }
 
   async function checkAccess(connectionId: string): Promise<void> {
@@ -315,6 +352,7 @@
       skillsCount = null;
       mcpCount = null;
       runnersOnline = null;
+      stopRunnersPoll();
       stopAccessChecks?.();
       stopAccessChecks = null;
       navigation.go('/settings');
@@ -472,10 +510,11 @@
       .catch(() => {});
     loadSession();
     const summaryTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && connections && connections.length > 0) loadShellSummary();
+      if (document.visibilityState === 'visible' && connections && connections.length > 0) loadRunsSummary();
     }, 30_000);
     return () => {
       clearInterval(summaryTimer);
+      stopRunnersPoll();
       wide.removeEventListener('change', syncWide);
       stopAccessChecks?.();
       stopAccessChecks = null;

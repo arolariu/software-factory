@@ -72,6 +72,7 @@ let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 let showToast: ReturnType<typeof vi.fn<(message: string, activate?: () => void) => void>>;
 let refreshSession: ReturnType<typeof vi.fn<() => void>>;
+let refreshSummary: ReturnType<typeof vi.fn<() => void>>;
 let consoleErrors: unknown[];
 let unhandledRejections: unknown[];
 const onUnhandled = (event: PromiseRejectionEvent) => {
@@ -83,6 +84,7 @@ beforeEach(() => {
   document.body.append(target);
   showToast = vi.fn();
   refreshSession = vi.fn();
+  refreshSummary = vi.fn();
   consoleErrors = [];
   unhandledRejections = [];
   vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
@@ -106,7 +108,7 @@ afterEach(async () => {
 function mountPage() {
   app = mount(RunnersPage, {
     target,
-    context: shellContext({ showToast, refreshSession }),
+    context: shellContext({ showToast, refreshSession, refreshSummary }),
   });
 }
 
@@ -958,5 +960,107 @@ describe('RunnersPage', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(target.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('disables Add runner while an active pairing ticket is displayed and re-enables it on cancel, expiry, or completion', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const now = Date.now();
+    let createCalls = 0;
+    let pollMode: 'waiting' | 'expired' | 'paired' = 'waiting';
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-lock' });
+      if (url === '/api/runners') return Response.json(makePayload());
+      if (url === '/api/runners/pairings' && init?.method === 'POST') {
+        createCalls += 1;
+        return Response.json({
+          pairingId: createCalls === 1 ? PAIRING_1 : PAIRING_2,
+          ticket: `sf-pair-1.ticket-${createCalls}`,
+          expiresAt: now + 60_000,
+        }, { status: 201 });
+      }
+      if (url.startsWith('/api/runners/pairings/') && !init?.method) {
+        return Response.json({
+          pairingId: createCalls === 1 ? PAIRING_1 : PAIRING_2,
+          state: pollMode,
+          expiresAt: now + 60_000,
+          runnerId: pollMode === 'paired' ? RUNNER_1 : null,
+        });
+      }
+      if (url.startsWith('/api/runners/pairings/') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    const addButton = page.getByRole('button', { name: 'Add runner', exact: true });
+    await expect.element(addButton).toBeEnabled();
+
+    // Creating a pairing ticket disables Add runner until cancelled
+    await addButton.click();
+    await expect.element(page.getByText('sf-pair-1.ticket-1', { exact: true })).toBeVisible();
+    await expect.element(addButton).toBeDisabled();
+    expect(createCalls).toBe(1);
+
+    // Programmatically dispatching click on the button while activePairing is set stays a no-op
+    const rawButton = addButton.element() as HTMLButtonElement;
+    rawButton.disabled = false;
+    rawButton.click();
+    await Promise.resolve();
+    expect(createCalls).toBe(1);
+
+    // Cancelling the active pairing re-enables Add runner
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.element(page.getByText('sf-pair-1.ticket-1', { exact: true })).not.toBeInTheDocument();
+    await expect.element(addButton).toBeEnabled();
+
+    // Starting again disables Add runner; expiry re-enables it
+    pollMode = 'expired';
+    await addButton.click();
+    await expect.element(page.getByText('sf-pair-1.ticket-2', { exact: true })).toBeVisible();
+    await expect.element(addButton).toBeDisabled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect.element(page.getByText('Expired', { exact: true })).toBeVisible();
+    await expect.element(addButton).toBeEnabled();
+
+    // Starting after expiry disables Add runner; completion re-enables it
+    pollMode = 'paired';
+    await addButton.click();
+    await expect.element(page.getByText('sf-pair-1.ticket-3', { exact: true })).toBeVisible();
+    await expect.element(addButton).toBeDisabled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith('Runner paired.'));
+    await expect.element(addButton).toBeEnabled();
+  });
+
+  it('notifies shell.refreshSummary only when the 10s runner poll sees a changed online count', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let online = false;
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/runners') {
+        return Response.json(makePayload({
+          runners: [makeRunner({ id: RUNNER_1, online, linkPath: online ? 'direct' : null })],
+        }));
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+    await expect.element(page.getByText('Offline', { exact: true })).toBeVisible();
+    expect(refreshSummary).not.toHaveBeenCalled();
+
+    // Same online count on next 10s poll -> no redundant shell refresh
+    await vi.advanceTimersByTimeAsync(10_000);
+    await Promise.resolve();
+    expect(refreshSummary).not.toHaveBeenCalled();
+
+    // Runner comes online -> 10s poll notifies shell summary
+    online = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect.element(page.getByText('Online · direct', { exact: true })).toBeVisible();
+    expect(refreshSummary).toHaveBeenCalledTimes(1);
   });
 });
