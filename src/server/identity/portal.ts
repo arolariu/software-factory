@@ -40,6 +40,7 @@ import { createTaskUsage } from '../persistence/task-usage.js';
 import { readCloudTaskEvidence } from '../tasks/cloud-task-status.js';
 import { createTaskOutcomes } from '../persistence/task-outcomes.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
+import type { RunRecord } from '../runs/types.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import { validateIssueAttachments } from '../repositories/attachment-publication.js';
@@ -233,9 +234,43 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     readCopilotToken: identity.readCopilotToken,
     ...(draftWorkItemField && { draft: draftWorkItemField }),
   });
+  async function verifyOwnershipBeforeWrite(run: RunRecord, signal?: AbortSignal): Promise<'owned' | 'stepped_down'> {
+    signal?.throwIfAborted();
+    const requester: Requester = { id: run.requesterId };
+    const runScoped = <T>(work: () => Promise<T>): Promise<T> =>
+      signal ? untilAborted(signal, () => workerSignal.run(signal, work)) : work();
+    try {
+      const status = artifactGitHub.getBranchStatus(requester, run.connectionId);
+      if (!status || status.state !== 'ready') return 'owned';
+      const check = await runScoped(() => artifactGitHub.checkRefHead(requester, run.connectionId));
+      if (check.status === 'not_modified') return 'owned';
+      if (check.status === 'moved') {
+        await runScoped(() => metadataSync.refreshConnection(requester, run.connectionId));
+        if (teamRuns?.runSyncMode(run.id) === 'mirrored') {
+          metadataStore.cancelOutbox(run.connectionId, 'run', run.id);
+          return 'stepped_down';
+        }
+        return 'owned';
+      }
+      console.warn('Artifact branch ownership check failed open.', {
+        connectionId: run.connectionId,
+        runId: run.id,
+        status: check.status,
+      });
+      return 'owned';
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      console.warn('Artifact branch ownership check failed open.', {
+        connectionId: run.connectionId,
+        runId: run.id,
+        code: error instanceof ApiFailure ? error.code : 'UNAVAILABLE',
+      });
+      return 'owned';
+    }
+  }
   teamRuns = runs && createRuns({
     db, options: runs, fetcher: request, cursorKey, identity,
-    instance: factoryInstance, metadataSync, ...(catalog && { catalog }),
+    instance: factoryInstance, metadataSync, verifyOwnershipBeforeWrite, ...(catalog && { catalog }),
   });
   const launchRuntime = launch && 'approvedTarget' in launch ? createGitHubCloudAdmission(launch.approvedTarget, {
     resolveConnection: identity.repositoryContext,

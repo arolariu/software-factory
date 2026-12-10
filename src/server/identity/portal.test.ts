@@ -2798,3 +2798,391 @@ it('hydrates cross-device runs across portal views, skips invalid sibling blobs,
     await world.close();
   }
 }, 15_000);
+
+it('guards owned runs with pre-write conditional ETag checks, steps down automatically on takeover, cancels outbox, and fails open on branch outages', async () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, transport, auth, data, principal: requester } = world;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare('SELECT repo_id, identity_id FROM repo_connections WHERE id = ?')
+      .get(connection.id) as { repo_id: string; identity_id: string };
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const headSha = 'a'.repeat(40);
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    const commit3 = '3'.repeat(40);
+    const commit4 = '5'.repeat(40);
+    const treeSha = '4'.repeat(40);
+
+    const seedOwnedReadyRun = (issueNumber: number, pullNumber: number) => {
+      const runId = runStore.createRun({
+        requesterId: requester.id,
+        connectionId: connection.id,
+        repoId: ownedRow.repo_id,
+        identityId: ownedRow.identity_id,
+        connectionGeneration: 1,
+        copilotAccountId,
+        repoOwner: 'me',
+        repoName: 'disposable',
+        providerRepoId: '91',
+        defaultBranch: 'main',
+        requesterLogin: 'me',
+        requesterGithubId: '42',
+        workItemKey: String(issueNumber),
+        parentIssueNumber: issueNumber,
+        title: `Owned issue ${issueNumber}`,
+        issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+        workMode: 'github_managed',
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        ownerDeviceId: 'local-device',
+        ownerDeviceName: 'Local-PC',
+      });
+      runStore.setPull(runId, {
+        number: pullNumber,
+        url: `https://github.com/me/disposable/pull/${pullNumber}`,
+        headSha,
+        draft: false,
+      });
+      runStore.transition(runId, ['planning'], 'ready_for_review');
+      runStore.startConflictStage(runId, headSha);
+      runStore.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: headSha });
+      return runId;
+    };
+
+    const runStepDownMerge = seedOwnedReadyRun(101, 201);
+    const runStepDownRefresh = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId,
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '102',
+      parentIssueNumber: 102,
+      title: 'Owned planning run 102',
+      issueUrl: 'https://github.com/me/disposable/issues/102',
+      workMode: 'github_managed',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'local-device',
+      ownerDeviceName: 'Local-PC',
+    });
+    const runFailOpenMerge = seedOwnedReadyRun(103, 203);
+    const runNotModifiedMerge = seedOwnedReadyRun(104, 204);
+    const runMovedOtherMerge = seedOwnedReadyRun(105, 205);
+    const runDriftedBranchMerge = seedOwnedReadyRun(106, 206);
+
+    auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runStepDownMerge, 1, { urgent: true });
+    auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runStepDownRefresh, 1, { urgent: true });
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const makeTakeoverBlob = (runId: string, issueNumber: number, state: 'ready_for_review' | 'working', pullNumber: number | null) =>
+      Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-run',
+        runId,
+        provider: 'github',
+        repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+        ownership: {
+          deviceId: 'device-remote-mac',
+          deviceName: 'MacBook-Pro',
+          epoch: 2,
+          claimedAt: nowIso,
+          lastHeartbeatAt: nowIso,
+        },
+        snapshotVersion: 2,
+        updatedAt: nowIso,
+        createdAt: recentIso,
+        requester: { login: 'me', githubId: '42' },
+        workItem: {
+          key: String(issueNumber),
+          parentIssueNumber: issueNumber,
+          title: `Taken over ${issueNumber}`,
+          issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+        },
+        config: {
+          workMode: 'github_managed',
+          customInstructions: null,
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'auto', reasoningEffort: null },
+          reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        },
+        status: {
+          state,
+          resumeState: null,
+          attentionCode: null,
+          attentionNote: null,
+          pendingFeedback: null,
+          planCorrectionUsed: false,
+          pull: pullNumber === null
+            ? null
+            : { number: pullNumber, url: `https://github.com/me/disposable/pull/${pullNumber}`, headSha, draft: false },
+        },
+        revisions: [],
+        pieces: [],
+        sessions: [],
+        reviewRounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [{ pieceId: null, kind: 'note', label: 'Taken over by MacBook-Pro (epoch 2)', occurredAt: nowIso }],
+      }), 'utf8');
+
+    const mergeTakeoverBytes = makeTakeoverBlob(runStepDownMerge, 101, 'ready_for_review', 201);
+    const mergeTakeoverSha = gitBlobSha(mergeTakeoverBytes);
+    const refreshTakeoverBytes = makeTakeoverBlob(runStepDownRefresh, 102, 'working', null);
+    const refreshTakeoverSha = gitBlobSha(refreshTakeoverBytes);
+    const unrelatedRunBytes = makeTakeoverBlob('some-other-run', 999, 'working', null);
+    const unrelatedRunSha = gitBlobSha(unrelatedRunBytes);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, commit1, commit1, commit1, Date.now(), Date.now());
+
+    type RefMode = 'not_modified' | 'moved_merge' | 'moved_refresh' | 'moved_unrelated' | 'outage_503';
+    let refMode: RefMode = 'not_modified';
+    const refIfNoneMatch: Array<string | null> = [];
+    const pullCalls: string[] = [];
+    const mergeCalls: string[] = [];
+    const issueWriteCalls: string[] = [];
+
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [mergeTakeoverSha, mergeTakeoverBytes],
+      [refreshTakeoverSha, refreshTakeoverBytes],
+      [unrelatedRunSha, unrelatedRunBytes],
+    ]);
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        const header = new Headers(init?.headers).get('if-none-match');
+        refIfNoneMatch.push(header);
+        if (refMode === 'not_modified') {
+          return new Response(null, { status: 304, headers: { etag: '"etag-1"' } });
+        }
+        if (refMode === 'outage_503') {
+          return new Response('upstream unavailable', { status: 503 });
+        }
+        const sha = refMode === 'moved_merge' ? commit2 : refMode === 'moved_refresh' ? commit3 : commit4;
+        return Response.json({ object: { sha } }, { headers: { etag: `"etag-${sha.slice(0, 4)}"` } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${commit2}` && method === 'GET') {
+        return Response.json({ sha: commit2, tree: { sha: treeSha }, parents: [{ sha: commit1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${commit3}` && method === 'GET') {
+        return Response.json({ sha: commit3, tree: { sha: treeSha }, parents: [{ sha: commit2 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${commit4}` && method === 'GET') {
+        return Response.json({ sha: commit4, tree: { sha: treeSha }, parents: [{ sha: commit3 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${commit1}...${commit2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: commit1 }, commits: [{ sha: commit2, parents: [{ sha: commit1 }] }],
+          files: [{ filename: `runs/${runStepDownMerge}.json`, status: 'modified', sha: mergeTakeoverSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${commit2}...${commit3}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: commit2 }, commits: [{ sha: commit3, parents: [{ sha: commit2 }] }],
+          files: [{ filename: `runs/${runStepDownRefresh}.json`, status: 'modified', sha: refreshTakeoverSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${commit3}...${commit4}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: commit3 }, commits: [{ sha: commit4, parents: [{ sha: commit3 }] }],
+          files: [{ filename: 'runs/some-other-run.json', status: 'added', sha: unrelatedRunSha }],
+        });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({ sha: treeSha, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit2}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha, truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: `runs/${runStepDownMerge}.json`, type: 'blob', sha: mergeTakeoverSha, size: mergeTakeoverBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit3}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha, truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: `runs/${runStepDownRefresh}.json`, type: 'blob', sha: refreshTakeoverSha, size: refreshTakeoverBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit4}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha, truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: 'runs/some-other-run.json', type: 'blob', sha: unrelatedRunSha, size: unrelatedRunBytes.length },
+          ],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      const pullMatch = /^\/repos\/me\/disposable\/pulls\/(\d+)$/.exec(url.pathname);
+      if (pullMatch && method === 'GET') {
+        const num = Number(pullMatch[1]);
+        pullCalls.push(`${method} ${url.pathname}`);
+        return Response.json({
+          number: num, html_url: `https://github.com/me/disposable/pull/${num}`, title: `PR #${num}`,
+          body: 'Done', state: 'open', draft: false, merged: false, mergeable: true, mergeable_state: 'clean',
+          base: { ref: 'main', sha: 'b'.repeat(40) },
+          head: { ref: `branch-${num}`, sha: headSha, repo: { id: 91 } },
+        });
+      }
+      if (/^\/repos\/me\/disposable\/pulls\/\d+\/files$/.test(url.pathname) && method === 'GET') {
+        return Response.json([{ filename: 'src/server/a.ts' }]);
+      }
+      const mergeMatch = /^\/repos\/me\/disposable\/pulls\/(\d+)\/merge$/.exec(url.pathname);
+      if (mergeMatch && method === 'PUT') {
+        mergeCalls.push(`${method} ${url.pathname}`);
+        return Response.json({ merged: true, sha: '9'.repeat(40) });
+      }
+      if (url.pathname.includes('/issues/') && method !== 'GET') {
+        issueWriteCalls.push(`${method} ${url.pathname}`);
+        return Response.json({});
+      }
+      if (/^\/repos\/me\/disposable\/issues\/\d+$/.test(url.pathname) && method === 'GET') {
+        const num = Number(url.pathname.split('/').at(-1));
+        return Response.json({
+          number: num, id: 500 + num, html_url: `https://github.com/me/disposable/issues/${num}`,
+          state: 'open', title: `Owned issue ${num}`, body: '', labels: [], user: { login: 'me' },
+          assignees: [], created_at: recentIso,
+        });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. 304 Not Modified -> 0 quota check passes and merge completes normally.
+    refMode = 'not_modified';
+    const okMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runNotModifiedMerge}/merge`, headers,
+      payload: { requestId: 'req-304-merge', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(okMerge.statusCode).toBe(200);
+    expect(refIfNoneMatch).toContain('"etag-1"');
+    expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/204/merge']);
+
+    // 2. 200 OK (moved) on merge -> hydrates epoch 2, steps down run, cancels outbox, returns 409 RUN_MIRRORED with ZERO pull/merge calls.
+    pullCalls.length = 0;
+    mergeCalls.length = 0;
+    refMode = 'moved_merge';
+    const steppedMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runStepDownMerge}/merge`, headers,
+      payload: { requestId: 'req-moved-merge', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(steppedMerge.statusCode).toBe(409);
+    expect(steppedMerge.json().code).toBe('RUN_MIRRORED');
+    expect(pullCalls).toEqual([]);
+    expect(mergeCalls).toEqual([]);
+    expect(runStore.run(runStepDownMerge)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, runStepDownMerge)).toEqual([]);
+
+    // 3. 200 OK (moved) on refresh of an owned planning run -> steps down, cancels outbox, aborts tick with ZERO GitHub mutations.
+    issueWriteCalls.length = 0;
+    refMode = 'moved_refresh';
+    const steppedRefresh = await server.inject({
+      method: 'POST', url: `/api/runs/${runStepDownRefresh}/refresh`, headers,
+    });
+    expect(steppedRefresh.statusCode).toBe(200);
+    expect(steppedRefresh.json()).toMatchObject({
+      run: { runId: runStepDownRefresh, state: 'working' },
+      ownership: { syncMode: 'mirrored', deviceId: 'device-remote-mac', deviceName: 'MacBook-Pro', epoch: 2 },
+    });
+    expect(issueWriteCalls).toEqual([]);
+    expect(runStore.run(runStepDownRefresh)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, runStepDownRefresh)).toEqual([]);
+
+    // 4. 200 OK (moved) for an unrelated entity -> refreshes branch, run remains owned, merge completes normally.
+    mergeCalls.length = 0;
+    refMode = 'moved_unrelated';
+    const unrelatedMovedMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runMovedOtherMerge}/merge`, headers,
+      payload: { requestId: 'req-unrelated-moved', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(unrelatedMovedMerge.statusCode).toBe(200);
+    expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/205/merge']);
+
+    // 5. 503 outage on artifact branch ref check -> logs bounded warning (zero tokens) and fails open so merge still completes.
+    mergeCalls.length = 0;
+    warnSpy.mockClear();
+    refMode = 'outage_503';
+    const failOpenMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runFailOpenMerge}/merge`, headers,
+      payload: { requestId: 'req-503-merge', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(failOpenMerge.statusCode).toBe(200);
+    expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/203/merge']);
+    expect(warnSpy).toHaveBeenCalled();
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('ghu_');
+
+    // 6. Non-ready (drifted) artifact branch -> skips ref check completely (0 ref calls) and fails open so merge completes.
+    data.prepare("UPDATE artifact_branches SET state = 'drifted', reason_code = 'EXTERNAL_COMMITS_DETECTED' WHERE connection_id = ?")
+      .run(connection.id);
+    mergeCalls.length = 0;
+    const refCountBeforeDrifted = refIfNoneMatch.length;
+    const driftedMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runDriftedBranchMerge}/merge`, headers,
+      payload: { requestId: 'req-drifted-merge', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(driftedMerge.statusCode).toBe(200);
+    expect(refIfNoneMatch.length).toBe(refCountBeforeDrifted);
+    expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/206/merge']);
+  } finally {
+    warnSpy.mockRestore();
+    await world.close();
+  }
+}, 15_000);
+

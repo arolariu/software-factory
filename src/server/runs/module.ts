@@ -25,7 +25,7 @@ import { createRunReads } from './reads.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
 import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
-import { RunAccessLost, type AccessLostCode, type RunState } from './types.js';
+import { RunAccessLost, type AccessLostCode, type RunRecord, type RunState, type RunSyncMode } from './types.js';
 
 export interface RunsOptions { settings(): TeamRunSettings }
 export type RunMetadataSync = Pick<
@@ -50,6 +50,7 @@ export function createRuns(deps: {
   access?: RunAccessService;
   instance?: FactoryInstanceStore;
   metadataSync?: RunMetadataSync;
+  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
   now?: () => number;
 }) {
   const { db, options, cursorKey, identity, catalog, metadataSync, now = Date.now } = deps;
@@ -204,6 +205,7 @@ export function createRuns(deps: {
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
     onRunChanged: publishRunChange,
+    ...(deps.verifyOwnershipBeforeWrite && { verifyOwnershipBeforeWrite: deps.verifyOwnershipBeforeWrite }),
     onPieceIssueFiled(run, issue) {
       if (run.syncMode !== 'owned' || !metadataSync) return;
       const requester: Requester = { id: run.requesterId };
@@ -419,6 +421,7 @@ export function createRuns(deps: {
     enqueueStartupBackfill,
     markSnapshotSynced: (runId: string, blobSha: string) => store.markSnapshotSynced(runId, blobSha),
     hydrateRunSnapshot: hydrateRemoteRunSnapshot,
+    runSyncMode: (runId: string): RunSyncMode | null => store.run(runId)?.syncMode ?? null,
     listWorkItemRuns,
     // Names each issue's nonterminal run and keeps Start run from an issue that has one or is a piece of one. An issue says
     // `run: null` only where runs are offered on the connection, so the portal offers Start run only there.

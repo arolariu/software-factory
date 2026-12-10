@@ -83,6 +83,7 @@ export function createRunEngine(deps: {
   offered?: (run: RunRecord) => boolean; visualEvidenceEnabled?: () => boolean;
   onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean }) => void;
   onPieceIssueFiled?: (run: RunRecord, issue: FiledPieceIssue) => void;
+  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
   requestKey?: Uint8Array; now?: () => number; newId?: () => string;
   phases?: Partial<Record<PhaseName, Phase>>;
 }): {
@@ -598,14 +599,36 @@ export function createRunEngine(deps: {
     return true;
   }
 
+  async function ensureOwnedBeforeWrite(run: RunRecord, signal: AbortSignal | undefined): Promise<'owned' | 'stepped_down'> {
+    const current = store.run(run.id);
+    if (!current || current.syncMode === 'mirrored') return 'stepped_down';
+    if (!deps.verifyOwnershipBeforeWrite) return 'owned';
+    signal?.throwIfAborted();
+    try {
+      const result = await deps.verifyOwnershipBeforeWrite(current, signal);
+      if (result === 'stepped_down') return 'stepped_down';
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return 'owned';
+    }
+    const after = store.run(run.id);
+    return after && after.syncMode !== 'mirrored' ? 'owned' : 'stepped_down';
+  }
+
   async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
+    if (due.syncMode === 'mirrored') return;
     const before = deps.onRunChanged ? captureFingerprint(due.id) : null;
+    let steppedDown = false;
     try {
       if (expireConflict(due.id)) return;
       schedule(due.id, now() + cadence(due));
       try {
         const opened = await open(due, signal);
         if (!opened) return;
+        if ((await ensureOwnedBeforeWrite(store.run(due.id) ?? due, signal)) === 'stepped_down') {
+          steppedDown = true;
+          return;
+        }
         if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
         if (!offer(due.id)) return;
         if (expireConflict(due.id)) return;
@@ -621,7 +644,7 @@ export function createRunEngine(deps: {
         }
       }
     } finally {
-      notifyIfChanged(due.id, before);
+      if (!steppedDown) notifyIfChanged(due.id, before);
     }
   }
 
@@ -697,14 +720,23 @@ export function createRunEngine(deps: {
     if (replay) return { status: store.run(runId)?.state === 'completed' ? 'merged' : 'uncertain' };
 
     const run = store.run(runId);
-    if (!run || run.state !== 'ready_for_review' || run.pull === null) throw new ApiFailure('ACTION_UNAVAILABLE');
+    if (!run) throw new ApiFailure('ACTION_UNAVAILABLE');
+    if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
+    if (run.state !== 'ready_for_review' || run.pull === null) throw new ApiFailure('ACTION_UNAVAILABLE');
     const pendingMerge = effects.unsettled(runId).some(({ kind, state }) =>
       (kind === 'mark_ready' || kind === 'merge_pull') && (state === 'in_flight' || state === 'uncertain'));
     if (pendingMerge) throw new ApiFailure('ACTION_UNAVAILABLE');
 
     const before = deps.onRunChanged ? captureFingerprint(runId) : null;
+    let steppedDown = false;
     try {
-      const opened = await openForMerge(run, signal);
+      if ((await ensureOwnedBeforeWrite(run, signal)) === 'stepped_down') {
+        steppedDown = true;
+        throw new ApiFailure('RUN_MIRRORED');
+      }
+      const currentRun = store.run(runId) ?? run;
+      if (currentRun.state !== 'ready_for_review' || currentRun.pull === null) throw new ApiFailure('ACTION_UNAVAILABLE');
+      const opened = await openForMerge(currentRun, signal);
       if (!opened) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
       const ctx = { ...opened.ctx, run: store.run(runId) as RunRecord };
       const pull = await ctx.ports.github.pull(run.pull.number);
@@ -813,7 +845,7 @@ export function createRunEngine(deps: {
       }
       throw error;
     } finally {
-      notifyIfChanged(runId, before);
+      if (!steppedDown) notifyIfChanged(runId, before);
     }
   }
 
@@ -825,7 +857,7 @@ export function createRunEngine(deps: {
     async refreshRun(runId: string, signal?: AbortSignal) {
       await serialize(async () => {
         const run = store.run(runId);
-        if (!run || isTerminal(run.state)) return;
+        if (!run || isTerminal(run.state) || run.syncMode === 'mirrored') return;
         store.schedule(runId, now());
         await advanceOne(store.run(runId) as RunRecord, signal, true);
       });

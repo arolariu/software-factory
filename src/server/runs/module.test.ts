@@ -1206,4 +1206,71 @@ it('refreshes mirrored runs read-only via metadataSync, rejects mirrored merge, 
   })).rejects.toMatchObject({ code: 'RUN_MIRRORED' });
 });
 
+it('forwards verifyOwnershipBeforeWrite through createRuns and exposes runSyncMode', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  const store = createRunStore(db, () => clock.now);
+  const verifyOwnershipBeforeWrite = vi.fn(async () => 'stepped_down' as const);
+  const identity = {
+    repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+    readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+    readTokens: () => Promise.reject(new Error('unused')),
+    readCopilotToken: () => Promise.reject(new Error('unused')),
+    copilotLaunchAccount: () => undefined,
+    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+      defaultAccountId: 'copilot',
+    }),
+  };
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(3),
+    identity,
+    access: { open: async () => ports, forRequester: async () => ports },
+    catalog: async () => ({ models: [catalogModel('gpt-5', 'enabled', ['high'])] }),
+    verifyOwnershipBeforeWrite,
+    now: () => clock.now,
+  });
+
+  const started = await runs.port.start(alice, 'conn', startRun());
+  expect(runs.runSyncMode(started.runId)).toBe('owned');
+  expect(runs.runSyncMode('missing-run')).toBeNull();
+
+  ports.calls.length = 0;
+  await runs.runNext();
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledTimes(1);
+  expect(ports.calls).toEqual([]);
+
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'a.ts': 'ok' } });
+  const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  pull.draft = false;
+  store.setPull(started.runId, { number: pullNumber, url: pull.url, headSha: pull.headSha, draft: false });
+  store.transition(started.runId, ['planning'], 'ready_for_review');
+  store.startConflictStage(started.runId, pull.headSha);
+  store.updateConflictStage(started.runId, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  ports.calls.length = 0;
+
+  await expect(runs.port.merge!(alice, started.runId, {
+    requestId: 'merge-via-module', method: 'squash', expectedHeadSha: pull.headSha,
+  })).rejects.toMatchObject({ code: 'RUN_MIRRORED' });
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledTimes(2);
+  expect(ports.calls).toEqual([]);
+  expect(pull.merged).toBe(false);
+});
+
+
 
