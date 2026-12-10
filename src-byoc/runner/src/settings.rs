@@ -7,11 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::engine::MountPathStyle;
+use crate::{atomic, engine::MountPathStyle};
 
 const FILE_NAME: &str = "settings.json";
 const DEFAULT_CPUS_PER_SESSION: f64 = 2.0;
@@ -21,6 +21,8 @@ const DEFAULT_MEMORY_GIB_PER_SESSION: u32 = 3;
 pub enum SettingsError {
     #[error("could not read {}: {source}", .path.display())]
     Read { path: PathBuf, source: io::Error },
+    #[error("could not write {}: {source}", .path.display())]
+    Write { path: PathBuf, source: io::Error },
     #[error("{} is invalid: {}", .path.display(), detail(.field.as_deref(), .problem))]
     Invalid {
         path: PathBuf,
@@ -39,7 +41,7 @@ fn detail(field: Option<&str>, problem: &str) -> String {
 }
 
 /// Every setting is optional.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
     /// Sessions at once, from 1 to 256, instead of the capacity worked out from the resources.
@@ -53,10 +55,40 @@ pub struct Settings {
     pub mount_paths: Option<MountPathStyle>,
 }
 
+/// A partial update to [`Settings`].
+///
+/// Each field is three-state: `None` leaves the setting unchanged, `Some(None)` clears the
+/// override back to the default, and `Some(Some(value))` sets a new override.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingsPatch {
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub capacity: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub cpus_per_session: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub memory_gib_per_session: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub mount_paths: Option<Option<MountPathStyle>>,
+}
+
+fn deserialize_patch_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 impl Settings {
+    /// Where `settings.json` lives inside the data directory.
+    pub fn path(data: &Path) -> PathBuf {
+        data.join(FILE_NAME)
+    }
+
     /// Reads `settings.json` in the data directory. A missing file gives the defaults.
     pub fn load(data: &Path) -> Result<Settings, SettingsError> {
-        let path = data.join(FILE_NAME);
+        let path = Self::path(data);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -71,6 +103,60 @@ impl Settings {
         })
     }
 
+    /// Applies `patch` to a copy of these settings and validates the result without touching disk.
+    pub fn apply_patch(&self, patch: SettingsPatch) -> Result<Settings, SettingsError> {
+        let mut next = self.clone();
+        if let Some(capacity) = patch.capacity {
+            next.capacity = capacity;
+        }
+        if let Some(cpus_per_session) = patch.cpus_per_session {
+            next.cpus_per_session = cpus_per_session;
+        }
+        if let Some(memory_gib_per_session) = patch.memory_gib_per_session {
+            next.memory_gib_per_session = memory_gib_per_session;
+        }
+        if let Some(mount_paths) = patch.mount_paths {
+            next.mount_paths = mount_paths;
+        }
+        next.validate()
+            .map_err(|(field, problem)| SettingsError::Invalid {
+                path: PathBuf::from(FILE_NAME),
+                field,
+                problem,
+            })?;
+        Ok(next)
+    }
+
+    /// Validates and atomically writes `settings.json` in the data directory.
+    pub fn save(&self, data: &Path) -> Result<(), SettingsError> {
+        let path = Self::path(data);
+        self.validate()
+            .map_err(|(field, problem)| SettingsError::Invalid {
+                path: path.clone(),
+                field,
+                problem,
+            })?;
+        let mut bytes =
+            serde_json::to_vec_pretty(self).map_err(|error| SettingsError::Invalid {
+                path: path.clone(),
+                field: None,
+                problem: error.to_string(),
+            })?;
+        bytes.push(b'\n');
+        atomic::write_atomic(&path, &bytes).map_err(|source| SettingsError::Write { path, source })
+    }
+
+    /// Removes `settings.json` from the data directory so future loads use defaults. Succeeds
+    /// when the file is already absent.
+    pub fn reset(data: &Path) -> Result<(), SettingsError> {
+        let path = Self::path(data);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(SettingsError::Write { path, source }),
+        }
+    }
+
     /// CPUs for each session: 2 by default.
     pub fn cpus(&self) -> f64 {
         self.cpus_per_session.unwrap_or(DEFAULT_CPUS_PER_SESSION)
@@ -80,6 +166,13 @@ impl Settings {
     pub fn memory_gib(&self) -> u32 {
         self.memory_gib_per_session
             .unwrap_or(DEFAULT_MEMORY_GIB_PER_SESSION)
+    }
+
+    fn validate(&self) -> Result<(), Problem> {
+        within("capacity", self.capacity, 1..=256)?;
+        within("cpusPerSession", self.cpus_per_session, 0.5..=64.0)?;
+        within("memoryGibPerSession", self.memory_gib_per_session, 1..=256)?;
+        Ok(())
     }
 }
 
@@ -96,13 +189,7 @@ fn parse(text: &str) -> Result<Settings, Problem> {
     }
     let settings: Settings =
         serde_json::from_value(Value::Object(fields)).map_err(|error| (None, error.to_string()))?;
-    within("capacity", settings.capacity, 1..=256)?;
-    within("cpusPerSession", settings.cpus_per_session, 0.5..=64.0)?;
-    within(
-        "memoryGibPerSession",
-        settings.memory_gib_per_session,
-        1..=256,
-    )?;
+    settings.validate()?;
     Ok(settings)
 }
 

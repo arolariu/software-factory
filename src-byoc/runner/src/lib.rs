@@ -1,6 +1,7 @@
 //! The runner's building blocks: it runs Software Factory sessions in session containers on the
 //! requester's computer.
 
+pub mod atomic;
 pub mod canonical;
 pub mod capacity;
 pub mod doctor;

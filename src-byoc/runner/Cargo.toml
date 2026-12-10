@@ -17,18 +17,25 @@ path = "src/main.rs"
 async-trait.workspace = true
 base64.workspace = true
 bollard.workspace = true
+bytes.workspace = true
 clap.workspace = true
 copilot-sdk.workspace = true
 directories.workspace = true
+factory-link.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 gix.workspace = true
 hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_json_canonicalizer.workspace = true
 sha2.workspace = true
+subtle.workspace = true
 sysinfo.workspace = true
 tar.workspace = true
 thiserror.workspace = true
@@ -38,6 +45,12 @@ zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+keyring = { workspace = true, features = ["v1", "windows-native-keyring-store"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { workspace = true, features = ["v1", "zbus-secret-service-keyring-store"] }
 
 [dev-dependencies]
 tempfile.workspace = true
