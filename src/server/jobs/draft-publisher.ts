@@ -328,8 +328,11 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
       const isConfirmedReplay = started.state === 'confirmed';
 
       if (started.state === 'confirmed') {
-        if (draft.status === 'published' && draft.publishedNumber === started.issueNumber) {
-          return toJobDto(job, target);
+        if (draft.status !== 'pending') {
+          if (started.matchedBy === 'request') {
+            return toJobDto(job, target);
+          }
+          throw new ApiFailure('JOB_DRAFT_ALREADY_RESOLVED');
         }
         publishedNumber = started.issueNumber;
         publishedUrl = started.issueUrl;

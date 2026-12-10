@@ -411,5 +411,29 @@ describe('jobs-schema', () => {
       ],
     });
     expect(() => serializeJobRunYaml(nestedDraftSecretDoc)).toThrow(/secret/i);
+
+    // validateJobArtifactFile must also reject secrets in job, version, and run YAML (including line-wrapped secrets).
+    const rawJobWithSecret = Buffer.from(stringify(wrappedQuotedTokenDoc, { lineWidth: 120 }), 'utf8');
+    expect(validateJobArtifactFile('jobs/nightly-ci-triage/job.yaml', rawJobWithSecret)).toEqual({
+      valid: false,
+      reason: 'Job YAML contains a forbidden secret pattern.',
+    });
+
+    const rawVersionWithSecret = Buffer.from(
+      stringify(makeVersionDoc({ instructions: `Use ${fakePemHeader} here` }), { lineWidth: 120 }),
+      'utf8',
+    );
+    expect(validateJobArtifactFile('jobs/nightly-ci-triage/versions/v1.yaml', rawVersionWithSecret)).toEqual({
+      valid: false,
+      reason: 'Job YAML contains a forbidden secret pattern.',
+    });
+
+    const rawRunWithSecret = Buffer.from(stringify(nestedDraftSecretDoc, { lineWidth: 120 }), 'utf8');
+    expect(
+      validateJobArtifactFile('jobs/nightly-ci-triage/runs/sched-20261210T0730Z.yaml', rawRunWithSecret),
+    ).toEqual({
+      valid: false,
+      reason: 'Job YAML contains a forbidden secret pattern.',
+    });
   });
 });

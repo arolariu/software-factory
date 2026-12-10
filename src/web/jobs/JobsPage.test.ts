@@ -221,7 +221,11 @@ interface MockServerState {
   repositories: JobRepositoryStatusDto[];
   driftByConn?: Record<string, ArtifactBranchDriftResponse>;
   nextError?: { pathMatch: string; method?: string; status: number; code: string; title: string } | undefined;
-  onSync?: () => JobsSyncResponse;
+  onSync?: (body: Record<string, unknown> | null) => JobsSyncResponse;
+  onBranchAction?: (
+    connId: string,
+    action: 'initialize' | 'recheck' | 'acknowledge-drift',
+  ) => NonNullable<JobRepositoryStatusDto['artifactBranch']>;
   onRun?: (connId: string, jobId: string) => JobExecutionDto;
 }
 
@@ -266,7 +270,7 @@ function installMockApi(state: MockServerState) {
     }
 
     if (url === '/api/jobs/sync' && method === 'POST') {
-      if (state.onSync) return Response.json(state.onSync());
+      if (state.onSync) return Response.json(state.onSync(body));
       const res: JobsSyncResponse = { items: state.jobs, repositories: state.repositories, syncedCount: state.repositories.length };
       return Response.json(res);
     }
@@ -430,9 +434,12 @@ function installMockApi(state: MockServerState) {
     const branchActionMatch = /^\/api\/connections\/([^/]+)\/artifacts\/branch\/(initialize|recheck|acknowledge-drift)$/.exec(url);
     if (branchActionMatch && method === 'POST') {
       const connId = decodeURIComponent(branchActionMatch[1]!);
-      const readyBranch = makeRepo({ connectionId: connId }).artifactBranch!;
-      state.repositories = state.repositories.map((r) => (r.connectionId === connId ? { ...r, artifactBranch: readyBranch } : r));
-      return Response.json(readyBranch);
+      const action = branchActionMatch[2] as 'initialize' | 'recheck' | 'acknowledge-drift';
+      const nextBranch = state.onBranchAction
+        ? state.onBranchAction(connId, action)
+        : makeRepo({ connectionId: connId }).artifactBranch!;
+      state.repositories = state.repositories.map((r) => (r.connectionId === connId ? { ...r, artifactBranch: nextBranch } : r));
+      return Response.json(nextBranch);
     }
 
     return new Response(null, { status: 404 });
@@ -476,8 +483,10 @@ it('loads persisted jobs from GET /api/jobs without localStorage, supports Sync,
   const state: MockServerState = {
     jobs: [],
     repositories: [uninitializedRepo],
-    onSync: () => {
-      state.jobs = [syncedJob];
+    onSync: (body) => {
+      if (!body?.['connectionId']) {
+        state.jobs = [syncedJob];
+      }
       return { items: state.jobs, repositories: state.repositories, syncedCount: 1 };
     },
   };
@@ -1107,4 +1116,126 @@ it('preserves unsaved edits in the untouched pane when saving contract or instru
   await expect.element(page.getByLabelText('Target branch')).toHaveValue('canary');
   await expect.element(page.getByText('Unsaved contract changes')).toBeVisible();
   await expect.element(noteInput).toHaveValue('');
+});
+
+it('projects synced jobs immediately after Initialize and Recheck when ready, and falls back to GET /api/jobs otherwise', async () => {
+  const uninitRepo = makeRepo({
+    connectionId: 'conn-init-2',
+    repositoryId: 'repo-init-2',
+    name: 'org/init-repo',
+    artifactBranch: null,
+  });
+  const recoveryRepo = makeRepo({
+    connectionId: 'conn-rec-2',
+    repositoryId: 'repo-rec-2',
+    name: 'org/rec-repo',
+    artifactBranch: {
+      connectionId: 'conn-rec-2',
+      branchName: null,
+      ownerAlias: null,
+      state: 'needs_recovery',
+      reasonCode: 'OWNER_ALIAS_UNAVAILABLE',
+      rootCommitSha: null,
+      lastFactoryCommitSha: null,
+      observedHeadSha: null,
+      lastVerifiedAt: null,
+    },
+  });
+
+  const initSyncedJob: JobDto = {
+    ...makeSeededJobs()[1]!,
+    id: 'adopted-from-init',
+    connectionId: 'conn-init-2',
+    repositoryId: 'repo-init-2',
+    targetRepo: 'org/init-repo',
+    name: 'adopted-from-init',
+    status: 'active',
+  };
+  const recheckSyncedJob: JobDto = {
+    ...makeSeededJobs()[1]!,
+    id: 'adopted-from-recheck',
+    connectionId: 'conn-rec-2',
+    repositoryId: 'repo-rec-2',
+    targetRepo: 'org/rec-repo',
+    name: 'adopted-from-recheck',
+    status: 'active',
+  };
+
+  let initReady = false;
+  let recheckReady = false;
+  const state: MockServerState = {
+    jobs: [],
+    repositories: [uninitRepo, recoveryRepo],
+    onBranchAction: (connId, action) => {
+      if (action === 'initialize') {
+        if (!initReady) {
+          return {
+            connectionId: connId,
+            branchName: 'software-factory-artifacts-owner',
+            ownerAlias: 'owner',
+            state: 'unavailable',
+            reasonCode: 'EMPTY_REPOSITORY',
+            rootCommitSha: null,
+            lastFactoryCommitSha: null,
+            observedHeadSha: null,
+            lastVerifiedAt: null,
+          };
+        }
+        return makeRepo({ connectionId: connId }).artifactBranch!;
+      }
+      if (action === 'recheck') {
+        if (!recheckReady) {
+          return recoveryRepo.artifactBranch!;
+        }
+        return makeRepo({ connectionId: connId }).artifactBranch!;
+      }
+      return makeRepo({ connectionId: connId }).artifactBranch!;
+    },
+    onSync: (body) => {
+      if (body?.['connectionId'] === 'conn-init-2') {
+        state.jobs = [...state.jobs, initSyncedJob];
+      } else if (body?.['connectionId'] === 'conn-rec-2') {
+        state.jobs = [...state.jobs, recheckSyncedJob];
+      }
+      return { items: state.jobs, repositories: state.repositories, syncedCount: 1 };
+    },
+  };
+  const { calls } = installMockApi(state);
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText('org/init-repo')).toBeVisible();
+  await expect.element(page.getByText('org/rec-repo')).toBeVisible();
+
+  // Recheck returning non-ready falls back to GET /api/jobs without calling POST /api/jobs/sync
+  const getBeforeRecheck = calls.filter((c) => c.method === 'GET' && c.url === '/api/jobs').length;
+  await page.getByRole('button', { name: 'Recheck' }).first().click();
+  await expect.element(page.getByText('Rechecked artifact branch for org/rec-repo.')).toBeVisible();
+  expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/jobs/sync')).toHaveLength(0);
+  expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/jobs').length).toBe(getBeforeRecheck + 1);
+
+  // Now Recheck returns ready -> calls POST /api/jobs/sync with { connectionId: 'conn-rec-2' } and immediately projects job
+  recheckReady = true;
+  await page.getByRole('button', { name: 'Recheck' }).first().click();
+  await expect.element(page.getByRole('heading', { name: 'adopted-from-recheck', level: 2 })).toBeVisible();
+  expect(calls.some((c) => c.method === 'POST' && c.url === '/api/jobs/sync' && c.body?.['connectionId'] === 'conn-rec-2')).toBe(true);
+
+  // Initialize returning non-ready falls back to GET /api/jobs without calling POST /api/jobs/sync
+  const syncCountBeforeInit = calls.filter((c) => c.method === 'POST' && c.url === '/api/jobs/sync').length;
+  const getBeforeInit = calls.filter((c) => c.method === 'GET' && c.url === '/api/jobs').length;
+  await page.getByRole('button', { name: 'Initialize artifact branch' }).first().click();
+  await expect.element(page.getByText('Initialized artifact branch for org/init-repo.')).toBeVisible();
+  expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/jobs/sync')).toHaveLength(syncCountBeforeInit);
+  expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/jobs').length).toBe(getBeforeInit + 1);
+
+  // Reset org/init-repo back to uninitialized and Initialize returning ready -> syncs & projects immediately
+  state.repositories = state.repositories.map((r) => (r.connectionId === 'conn-init-2' ? { ...r, artifactBranch: null } : r));
+  await unmount(app);
+  app = undefined;
+
+  initReady = true;
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText('org/init-repo')).toBeVisible();
+  await page.getByRole('button', { name: 'Initialize artifact branch' }).first().click();
+  await expect.element(page.getByRole('button', { name: /adopted-from-init/ })).toBeVisible();
+  expect(calls.some((c) => c.method === 'POST' && c.url === '/api/jobs/sync' && c.body?.['connectionId'] === 'conn-init-2')).toBe(true);
 });

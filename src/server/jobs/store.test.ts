@@ -410,7 +410,7 @@ describe('createJobStore', () => {
     expect(started.state).toBe('perform');
     if (started.state !== 'perform') throw new Error('expected perform');
 
-    // Replay same requestId with same fingerprint -> pending
+    // Replay same requestId with same fingerprint -> pending (matchedBy: 'request')
     expect(store.beginDraftPublish({
       userId: 'u1',
       connectionId: 'c1',
@@ -419,7 +419,7 @@ describe('createJobStore', () => {
       draftId: 'draft-1',
       requestId: 'req-1',
       fingerprint: fp1,
-    })).toEqual({ state: 'pending', id: started.id });
+    })).toEqual({ state: 'pending', id: started.id, matchedBy: 'request' });
 
     // Reuse same requestId with mismatched fingerprint -> REQUEST_ID_REUSED
     expect(() => store.beginDraftPublish({
@@ -445,15 +445,26 @@ describe('createJobStore', () => {
       expect((error as ApiFailure).code).toBe('REQUEST_ID_REUSED');
     }
 
-    // Different requestId for same draft while in_flight -> JOB_DRAFT_ALREADY_RESOLVED
+    // Different requestId for same draft and same user while in_flight -> pending (matchedBy: 'target')
+    expect(store.beginDraftPublish({
+      userId: 'u1',
+      connectionId: 'c1',
+      jobId: 'daily-digest',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+      requestId: 'req-other',
+      fingerprint: fp1,
+    })).toEqual({ state: 'pending', id: started.id, matchedBy: 'target' });
+
+    // Different user for same draft -> JOB_DRAFT_ALREADY_RESOLVED
     try {
       store.beginDraftPublish({
-        userId: 'u1',
+        userId: 'u2',
         connectionId: 'c1',
         jobId: 'daily-digest',
         runKey: 'sched-20261210T0730Z',
         draftId: 'draft-1',
-        requestId: 'req-other',
+        requestId: 'req-other-user',
         fingerprint: fp1,
       });
       expect.unreachable();
@@ -478,23 +489,26 @@ describe('createJobStore', () => {
       issueNumber: 77,
       issueUrl: 'https://github.com/org/repo-one/issues/77',
       confirmedAt: confirmedAt1,
+      matchedBy: 'request',
     });
 
-    // Different requestId after confirmed -> JOB_DRAFT_ALREADY_RESOLVED
-    try {
-      store.beginDraftPublish({
-        userId: 'u1',
-        connectionId: 'c1',
-        jobId: 'daily-digest',
-        runKey: 'sched-20261210T0730Z',
-        draftId: 'draft-1',
-        requestId: 'req-dup-after-confirm',
-        fingerprint: fp1,
-      });
-      expect.unreachable();
-    } catch (error) {
-      expect((error as ApiFailure).code).toBe('JOB_DRAFT_ALREADY_RESOLVED');
-    }
+    // Different requestId for same user after confirmed -> confirmed (matchedBy: 'target') so caller can recover uncommitted branch write
+    expect(store.beginDraftPublish({
+      userId: 'u1',
+      connectionId: 'c1',
+      jobId: 'daily-digest',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+      requestId: 'req-dup-after-confirm',
+      fingerprint: fp1,
+    })).toEqual({
+      state: 'confirmed',
+      id: started.id,
+      issueNumber: 77,
+      issueUrl: 'https://github.com/org/repo-one/issues/77',
+      confirmedAt: confirmedAt1,
+      matchedBy: 'target',
+    });
 
     // Deterministic failure replays on same requestId, allows clean retry on new requestId
     const failedStart = store.beginDraftPublish({
@@ -516,7 +530,7 @@ describe('createJobStore', () => {
       draftId: 'draft-2',
       requestId: 'req-2',
       fingerprint: fp2,
-    })).toEqual({ state: 'failed', id: failedStart.id, code: 'PROVIDER_ERROR' });
+    })).toEqual({ state: 'failed', id: failedStart.id, code: 'PROVIDER_ERROR', matchedBy: 'request' });
 
     const retryStart = store.beginDraftPublish({
       userId: 'u1',
@@ -540,7 +554,16 @@ describe('createJobStore', () => {
       draftId: 'draft-2',
       requestId: 'req-2-retry',
       fingerprint: fp2,
-    })).toEqual({ state: 'uncertain', id: retryStart.id, code: 'PROVIDER_ERROR' });
+    })).toEqual({ state: 'uncertain', id: retryStart.id, code: 'PROVIDER_ERROR', matchedBy: 'request' });
+    expect(store.beginDraftPublish({
+      userId: 'u1',
+      connectionId: 'c1',
+      jobId: 'daily-digest',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-2',
+      requestId: 'req-2-fresh-while-uncertain',
+      fingerprint: fp2,
+    })).toEqual({ state: 'uncertain', id: retryStart.id, code: 'PROVIDER_ERROR', matchedBy: 'target' });
     const confirmedAt2 = store.confirmDraftPublish(retryStart.id, 78, 'https://github.com/org/repo-one/issues/78');
     expect(confirmedAt2).toBe(clock);
     expect(store.beginDraftPublish({
@@ -557,6 +580,7 @@ describe('createJobStore', () => {
       issueNumber: 78,
       issueUrl: 'https://github.com/org/repo-one/issues/78',
       confirmedAt: confirmedAt2,
+      matchedBy: 'request',
     });
 
     // Crash recovery moves in_flight draft publish -> uncertain
@@ -585,7 +609,7 @@ describe('createJobStore', () => {
       draftId: 'draft-3',
       requestId: 'req-3',
       fingerprint: fp3,
-    })).toEqual({ state: 'uncertain', id: inFlightDraft.id, code: 'PROVIDER_ERROR' });
+    })).toEqual({ state: 'uncertain', id: inFlightDraft.id, code: 'PROVIDER_ERROR', matchedBy: 'request' });
   });
 
   it('enforces one GitHub launch per (connection_id, job_id, run_key) and recovers interrupted launches', () => {

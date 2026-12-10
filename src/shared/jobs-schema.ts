@@ -350,29 +350,31 @@ export function validateJobArtifactFile(path: string, bytes: Buffer): { valid: t
     return { valid: false, reason: `Unrecognized or invalid job artifact path: "${path}".` };
   }
   try {
+    let doc: JobYamlDocument | JobVersionYamlDocument | JobRunYamlDocument;
     if (classified.kind === 'job') {
-      const doc = parseJobYaml(bytes);
+      doc = parseJobYaml(bytes);
       if (doc.id !== classified.jobId) {
         return { valid: false, reason: `job.yaml id "${doc.id}" does not match path jobId "${classified.jobId}".` };
       }
-      return { valid: true };
-    }
-    if (classified.kind === 'version') {
-      const doc = parseJobVersionYaml(bytes);
+    } else if (classified.kind === 'version') {
+      doc = parseJobVersionYaml(bytes);
       if (doc.jobId !== classified.jobId || doc.version !== classified.version) {
         return {
           valid: false,
           reason: `Version YAML (${doc.jobId} v${doc.version}) does not match path (${classified.jobId} v${classified.version}).`,
         };
       }
-      return { valid: true };
+    } else {
+      doc = parseJobRunYaml(bytes);
+      if (doc.jobId !== classified.jobId || doc.runKey !== classified.runKey) {
+        return {
+          valid: false,
+          reason: `Run YAML jobId/runKey (${doc.jobId}/${doc.runKey}) does not match path (${classified.jobId}/${classified.runKey}).`,
+        };
+      }
     }
-    const doc = parseJobRunYaml(bytes);
-    if (doc.jobId !== classified.jobId || doc.runKey !== classified.runKey) {
-      return {
-        valid: false,
-        reason: `Run YAML jobId/runKey (${doc.jobId}/${doc.runKey}) does not match path (${classified.jobId}/${classified.runKey}).`,
-      };
+    if (containsForbiddenSecretInValue(doc)) {
+      return { valid: false, reason: 'Job YAML contains a forbidden secret pattern.' };
     }
     return { valid: true };
   } catch (error) {

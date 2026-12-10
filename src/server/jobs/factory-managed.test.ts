@@ -628,6 +628,60 @@ describe('createFactoryManagedJobExecutor', () => {
       await expect(executor.execute(makeJobInput(), controller.signal)).rejects.toThrow();
     });
 
+    it('rejects mismatched repository IDs with NOT_FOUND and filters control-character or secret repository labels', async () => {
+      const mismatchedFetcher: typeof fetch = vi.fn(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (new URL(url).pathname === '/repos/org/repo-one') {
+          return jsonResponse({ id: 999999, full_name: 'org/repo-one', default_branch: 'main' });
+        }
+        throw new Error(`Unexpected ${url}`);
+      });
+      const unusedSdk = makeFakeSdk([]);
+      const mismatchExec = createFactoryManagedJobExecutor({
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection({ repositoryId: '101' }), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        createRuntime: unusedSdk.createRuntime,
+        fetcher: mismatchedFetcher,
+        now: () => fixedNow,
+      });
+      await expect(mismatchExec.execute(makeJobInput())).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      const secretLabel = ['ghp', '1234567890abcdef1234567890abcdef1234'].join('_');
+      const controlLabel = 'bad\u0007label';
+      const newlineLabel = 'line\nbreak';
+      const { fetcher: labelFetcher } = makeStandardFetcher({
+        labels: ['bug', controlLabel, newlineLabel, secretLabel],
+      });
+      const labelSdk = makeFakeSdk([
+        {
+          content: JSON.stringify({
+            summary: 'Checked labels',
+            reportMarkdown: 'Done',
+            drafts: [
+              {
+                title: 'Sanitized labels draft',
+                summary: 'Summary',
+                body: 'Body',
+                labels: ['bug', controlLabel, newlineLabel, secretLabel],
+              },
+            ],
+          }),
+        },
+      ]);
+      const labelExec = createFactoryManagedJobExecutor({
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        createRuntime: labelSdk.createRuntime,
+        fetcher: labelFetcher,
+        now: () => fixedNow,
+      });
+      const result = await labelExec.execute(makeJobInput());
+      expect(result.drafts).toHaveLength(1);
+      expect(result.drafts[0]!.labels).toEqual(['bug']);
+      expect(labelSdk.prompts[0]).not.toContain(secretLabel);
+      expect(labelSdk.prompts[0]).not.toContain(controlLabel);
+    });
+
     it('handles plain code fences, empty/invalid replies, rpc.usage.getMetrics measured/rejected/missing cases, readDocumentation errors, and timeouts', async () => {
       const { fetcher } = makeStandardFetcher();
 
@@ -635,7 +689,7 @@ describe('createFactoryManagedJobExecutor', () => {
       const sparseFetcher: typeof fetch = vi.fn(async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         const pathname = new URL(url).pathname;
-        if (pathname === '/repos/org/repo-one') return jsonResponse({ full_name: 'org/repo-one', default_branch: 'main' });
+        if (pathname === '/repos/org/repo-one') return jsonResponse({ id: 101, full_name: 'org/repo-one', default_branch: 'main' });
         if (pathname === '/repos/org/repo-one/branches/main') return jsonResponse({ commit: { sha: 'a'.repeat(40) } });
         if (pathname === '/repos/org/repo-one/pulls') {
           return jsonResponse([{ number: 1, title: 'Sparse PR', user: null, labels: ['raw-label', { name: '' }] }]);

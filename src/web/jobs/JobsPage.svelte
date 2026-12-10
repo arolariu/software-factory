@@ -591,16 +591,26 @@
 
   function handleInitializeBranch(repo: JobRepositoryStatus) {
     return runAction(`Could not initialize artifact branch for ${repo.name}.`, async () => {
-      await initializeBranch(repo.connectionId);
-      await refreshJobs();
+      const branch = await initializeBranch(repo.connectionId);
+      if (branch.state === 'ready') {
+        const result = await syncJobs(repo.connectionId);
+        applySnapshot(result.items, result.repositories);
+      } else {
+        await refreshJobs();
+      }
       statusNotice = `Initialized artifact branch for ${repo.name}.`;
     });
   }
 
   function handleRecheckBranch(repo: JobRepositoryStatus) {
     return runAction(`Could not recheck artifact branch for ${repo.name}.`, async () => {
-      await recheckBranch(repo.connectionId);
-      await refreshJobs();
+      const branch = await recheckBranch(repo.connectionId);
+      if (branch.state === 'ready') {
+        const result = await syncJobs(repo.connectionId);
+        applySnapshot(result.items, result.repositories);
+      } else {
+        await refreshJobs();
+      }
       statusNotice = `Rechecked artifact branch for ${repo.name}.`;
     });
   }

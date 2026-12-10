@@ -4,6 +4,7 @@ import {
   JOB_DRAFT_BODY_MAX_BYTES,
   JOB_MAX_DRAFTS_PER_RUN,
   JOB_REPORT_MAX_BYTES,
+  containsForbiddenSecret,
   redactForbiddenSecrets,
   type JobContractDocument,
   type JobRunDraft,
@@ -122,6 +123,7 @@ const jsonFenceOpen = /^[ \t]*```json[ \t]*$/gim;
 const plainFenceOpen = /^[ \t]*```[ \t]*$/gm;
 const closingFence = /^[ \t]*`{3,}[ \t]*$/m;
 const controlChars = /[\u0000-\u001f\u007f]+/g;
+const hasControlChar = /[\u0000-\u001f\u007f]/;
 
 const RawJobDraftSchema = Type.Object(
   {
@@ -400,10 +402,14 @@ export function createFactoryManagedJobExecutor(
     const rest = createGitHubRest({ token, fetcher: abortableFetcher, origin, now });
 
     const { data: repoMeta } = await rest.request<{
+      id?: number | string;
       full_name: string;
       default_branch: string;
       description?: string | null;
     }>('GET', base);
+    if (!repoMeta || String(repoMeta.id) !== connection.repositoryId) {
+      throw new ApiFailure('NOT_FOUND');
+    }
 
     let headSha: string | null = null;
     try {
@@ -490,7 +496,12 @@ export function createFactoryManagedJobExecutor(
       });
       availableLabels = rawLabels
         .map((item) => (typeof item.name === 'string' ? item.name.trim() : ''))
-        .filter((name) => name.length > 0 && name.length <= 50)
+        .filter((label) => (
+          label.length > 0
+          && label.length <= 50
+          && !hasControlChar.test(label)
+          && !containsForbiddenSecret(label)
+        ))
         .slice(0, 100);
     } catch {
       availableLabels = [];

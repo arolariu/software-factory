@@ -68,6 +68,15 @@ const MAX_IDEMPOTENCY_ENTRIES = 512;
 const YAML_MIME_TYPE = 'application/x-yaml';
 const RESTART_ERROR_DETAIL = 'Factory server restarted while job was running.';
 const LEASE_EXPIRED_ERROR_DETAIL = 'Execution lease expired before completion.';
+const DEFINITE_GITHUB_LAUNCH_REFUSALS = new Set<ApiFailure['code']>([
+  'CAPABILITY_UNAVAILABLE',
+  'ACCESS_DENIED',
+  'NOT_FOUND',
+  'INVALID_REQUEST',
+  'AUTH_REQUIRED',
+  'COPILOT_REAUTH_REQUIRED',
+  'GRANT_REAUTH_REQUIRED',
+]);
 
 const runFilePath = (jobId: string, runKey: string) => `jobs/${jobId}/runs/${runKey}.yaml`;
 const runExecutionKey = (connectionId: string, jobId: string, runKey: string) =>
@@ -525,6 +534,56 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     return null;
   }
 
+  async function launchAndRecordGitHubRun(params: {
+    requester: Requester;
+    connectionId: string;
+    job: HydratedJobRecord;
+    run: HydratedJobRun;
+    instructions: string;
+  }): Promise<void> {
+    const { requester, connectionId, job, run, instructions } = params;
+    let launched: { issueNumber: number; issueUrl: string };
+    try {
+      launched = await githubManaged.launch({
+        requester,
+        connectionId,
+        job,
+        runKey: run.runKey,
+        instructions,
+        startedAt: run.startedAt,
+      });
+    } catch (error) {
+      if (error instanceof ApiFailure && DEFINITE_GITHUB_LAUNCH_REFUSALS.has(error.code)) {
+        await failRunningRun({
+          requester,
+          connectionId,
+          jobId: job.jobId,
+          runKey: run.runKey,
+          baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
+          commitMessage: `Fail GitHub launch for job ${job.jobId} run ${run.runKey}`,
+          summary: 'Failed to launch GitHub Copilot job.',
+          errorDetail: safeErrorDetail(error, 'Failed to launch GitHub Copilot job.'),
+        }).catch(ignoreError);
+      } else {
+        console.warn('GitHub-managed job launch result was uncertain; will reconcile on next tick.');
+      }
+      return;
+    }
+
+    try {
+      await recordGitHubLaunchRef(
+        requester,
+        connectionId,
+        job.jobId,
+        run.runKey,
+        launched,
+        `Record GitHub issue #${launched.issueNumber} for job ${job.jobId} run ${run.runKey}`,
+      );
+    } catch {
+      console.warn('Failed to record GitHub-managed job tracking issue; will retry on next tick.');
+    }
+  }
+
   function dispatchClaimedRun(
     requester: Requester,
     connectionId: string,
@@ -595,37 +654,15 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       return;
     }
 
-    trackBackground(key, async () => {
-      try {
-        const launched = await githubManaged.launch({
-          requester,
-          connectionId,
-          job,
-          runKey: run.runKey,
-          instructions,
-          startedAt: run.startedAt,
-        });
-        await recordGitHubLaunchRef(
-          requester,
-          connectionId,
-          job.jobId,
-          run.runKey,
-          launched,
-          `Record GitHub issue #${launched.issueNumber} for job ${job.jobId} run ${run.runKey}`,
-        );
-      } catch (error) {
-        await failRunningRun({
-          requester,
-          connectionId,
-          jobId: job.jobId,
-          runKey: run.runKey,
-          baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
-          commitMessage: `Fail GitHub launch for job ${job.jobId} run ${run.runKey}`,
-          summary: 'Failed to launch GitHub Copilot job.',
-          errorDetail: safeErrorDetail(error, 'Failed to launch GitHub Copilot job.'),
-        });
-      }
-    });
+    trackBackground(key, () =>
+      launchAndRecordGitHubRun({
+        requester,
+        connectionId,
+        job,
+        run,
+        instructions,
+      }),
+    );
   }
 
   async function expireRun(requester: Requester, run: HydratedJobRun): Promise<void> {
@@ -713,6 +750,17 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           }
         } else if (expired) {
           await expireRun(requester, run).catch(ignoreError);
+        } else {
+          const job = store.getJob(requester.id, run.connectionId, run.jobId);
+          const versionDoc = job?.versions.find((item) => item.version === run.version);
+          if (!job || !versionDoc) continue;
+          await launchAndRecordGitHubRun({
+            requester,
+            connectionId: run.connectionId,
+            job,
+            run,
+            instructions: versionDoc.instructions,
+          });
         }
         continue;
       }
@@ -743,10 +791,14 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       const currentMs = now();
       if (hasActiveNonExpiredRun(job, currentMs)) continue;
 
+      const createdAtMs = Date.parse(job.createdAt);
+      const windowStartMs = Number.isFinite(createdAtMs)
+        ? Math.max(currentMs - catchUpWindowMs, createdAtMs)
+        : currentMs - catchUpWindowMs;
       const dueSlots = dueSlotsInWindow(
         job.contract.cron,
         job.contract.timezone,
-        currentMs - catchUpWindowMs,
+        windowStartMs,
         currentMs,
       );
       if (dueSlots.length === 0) continue;

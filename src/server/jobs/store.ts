@@ -130,7 +130,9 @@ export type StartedJobEffect =
   | { state: 'uncertain'; id: string; code: ApiFailure['code'] | null }
   | { state: 'pending'; id: string };
 
-export type StartedDraftPublish = StartedJobEffect;
+export type StartedDraftPublish =
+  | { state: 'perform'; id: string }
+  | (Exclude<StartedJobEffect, { state: 'perform' }> & { matchedBy: 'request' | 'target' });
 export type StartedGitHubLaunch = StartedJobEffect;
 
 export interface RecoverInterruptedJobsResult {
@@ -759,13 +761,16 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
       if (byRequest.request_hash !== input.fingerprint) {
         throw new ApiFailure('REQUEST_ID_REUSED');
       }
-      return mapEffectRow(byRequest);
+      return { ...mapEffectRow(byRequest), matchedBy: 'request' };
     }
 
     const byTarget = findDraftByTarget.get(input.connectionId, input.jobId, input.runKey, input.draftId);
     if (byTarget) {
-      if (byTarget.state !== 'failed' || byTarget.user_id !== input.userId) {
+      if (byTarget.user_id !== input.userId) {
         throw new ApiFailure('JOB_DRAFT_ALREADY_RESOLVED');
+      }
+      if (byTarget.state !== 'failed') {
+        return { ...mapEffectRow(byTarget), matchedBy: 'target' };
       }
       const nextId = randomUUID();
       resetFailedDraftEffect.run(nextId, input.requestId, input.fingerprint, now(), byTarget.id);

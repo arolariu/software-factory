@@ -403,6 +403,88 @@ describe('createJobDraftPublisher', () => {
     });
   });
 
+  it('recovers uncommitted confirmed draft publish when retried from portal with a fresh requestId without creating a duplicate issue', async () => {
+    const { publisher, createIssue, artifacts } = setup([makeDraft('draft-1')]);
+
+    // First attempt confirms createIssue (#301) but commitArtifacts fails transiently.
+    artifacts.commitArtifacts.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    await expect(
+      publisher.publishDraft(
+        requester,
+        'c1',
+        'nightly-ci',
+        'sched-20261210T0730Z',
+        'draft-1',
+        'req-portal-first',
+      ),
+    ).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(createIssue).toHaveBeenCalledTimes(1);
+
+    // Retry from portal sends a brand-new requestId -> must finish committing runs/<runKey>.yaml without calling createIssue again.
+    const recovered = await publisher.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-1',
+      'req-portal-fresh-retry',
+    );
+    expect(createIssue).toHaveBeenCalledTimes(1);
+    expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(2);
+    expect(recovered.executions[0]!.outcome).toBe('succeeded');
+    expect(recovered.executions[0]!.drafts[0]).toMatchObject({
+      status: 'published',
+      publishedNumber: 301,
+      publishedUrl: 'https://github.com/org/repo-one/issues/301',
+    });
+
+    // Once draft is committed as published, another fresh requestId rejects with JOB_DRAFT_ALREADY_RESOLVED.
+    await expect(
+      publisher.publishDraft(
+        requester,
+        'c1',
+        'nightly-ci',
+        'sched-20261210T0730Z',
+        'draft-1',
+        'req-portal-after-resolved',
+      ),
+    ).rejects.toMatchObject({ code: 'JOB_DRAFT_ALREADY_RESOLVED' });
+    expect(createIssue).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves ISSUE_UPDATE_PENDING and ISSUE_UPDATE_UNCERTAIN on fresh same-user requestIds instead of JOB_DRAFT_ALREADY_RESOLVED', async () => {
+    const { publisher, store, createIssue } = setup([makeDraft('draft-1'), makeDraft('draft-2')]);
+    const fp1 = jobDraftPublishFingerprint({
+      connectionId: 'c1',
+      jobId: 'nightly-ci',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+    });
+    store.beginDraftPublish({
+      userId: requester.id,
+      connectionId: 'c1',
+      jobId: 'nightly-ci',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+      requestId: 'req-inflight-1',
+      fingerprint: fp1,
+    });
+
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-fresh-pending'),
+    ).rejects.toMatchObject({ code: 'ISSUE_UPDATE_PENDING' });
+
+    createIssue.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-2', 'req-uncertain-1'),
+    ).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-2', 'req-fresh-uncertain'),
+    ).rejects.toMatchObject({ code: 'ISSUE_UPDATE_UNCERTAIN' });
+    expect(createIssue).toHaveBeenCalledTimes(1);
+  });
+
   it('recovers from benign CAS stale-head conflict by syncing and retrying commit once without re-creating GitHub issue', async () => {
     const { publisher, store, runDoc, artifacts, sync, createIssue, setBranch } = setup([
       makeDraft('draft-1'),

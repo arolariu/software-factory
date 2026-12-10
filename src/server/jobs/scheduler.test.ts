@@ -433,6 +433,36 @@ describe('createJobScheduler', () => {
       await scheduler.close();
     });
 
+    it('clamps the 10-minute catch-up window to job.createdAt so newly created jobs do not retroactively fire past slots', async () => {
+      let currentMs = Date.parse('2026-12-10T07:35:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('new-morning-job', {
+        createdAt: '2026-12-10T07:32:00.000Z',
+        updatedAt: '2026-12-10T07:32:00.000Z',
+        contract: { ...baseContract, cron: '30 7 * * 1-5' },
+      });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      const { scheduler, factoryManaged } = createHarness({
+        branch,
+        now: () => currentMs,
+      });
+
+      // 07:30 UTC is within 10 minutes of 07:35 UTC, but precedes job.createdAt (07:32 UTC) -> must NOT fire.
+      await scheduler.tick(requester);
+      expect(factoryManaged.execute).not.toHaveBeenCalled();
+      expect(branch.readRun('new-morning-job', 'sched-20261210T0730Z')).toBeNull();
+
+      // Next weekday slot (2026-12-11T07:30Z) is after createdAt -> fires normally.
+      currentMs = Date.parse('2026-12-11T07:31:00.000Z');
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(branch.readRun('new-morning-job', 'sched-20261211T0730Z')?.outcome).toBe('needs_decision');
+      });
+      expect(factoryManaged.execute).toHaveBeenCalledTimes(1);
+      await scheduler.close();
+    });
+
     it('prevents overlapping ticks', async () => {
       const syncGate = deferred<void>();
       const branch = new InMemoryArtifactBranch();
@@ -1147,7 +1177,7 @@ describe('createJobScheduler', () => {
       const githubManaged: GitHubManagedJobExecutor = {
         checkAvailability: vi.fn(async () => {}),
         launch: vi.fn(async () => {
-          throw new Error('GitHub launch exploded');
+          throw new ApiFailure('ACCESS_DENIED');
         }),
         poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
       };
@@ -1190,14 +1220,136 @@ describe('createJobScheduler', () => {
       await expect(scheduler.runNow(requester, 'c1', 'valid-job', { requestId: 'r-7' }))
         .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
 
-      // Restore ready state and verify github_managed runNow launch failure transitions run to failed.
+      // Restore ready state and verify github_managed definitive refusal transitions run to failed.
       branch.state = 'ready';
       branch.reasonCode = null;
       const ghRun = await scheduler.runNow(requester, 'c1', 'gh-fail-job', { requestId: 'r-8' });
       await vi.waitFor(() => {
         expect(branch.readRun('gh-fail-job', ghRun.runKey)?.outcome).toBe('failed');
       });
-      expect(branch.readRun('gh-fail-job', ghRun.runKey)?.errorDetail).toBe('GitHub launch exploded');
+      expect(branch.readRun('gh-fail-job', ghRun.runKey)?.errorDetail).toBe('ACCESS_DENIED');
+      await scheduler.close();
+    });
+
+    it('keeps github_managed run running when recordGitHubLaunchRef fails transiently and records externalRef on next tick without duplicate issue creation', async () => {
+      let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('gh-record-retry', { contract: githubContract });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      let createdIssueCount = 0;
+      let confirmedIssue: { issueNumber: number; issueUrl: string } | null = null;
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => {
+          if (!confirmedIssue) {
+            createdIssueCount += 1;
+            confirmedIssue = { issueNumber: 201, issueUrl: 'https://github.com/org/repo-one/issues/201' };
+          }
+          return confirmedIssue;
+        }),
+        poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
+      };
+
+      const { scheduler, artifacts } = createHarness({
+        branch,
+        now: () => currentMs,
+        githubManaged,
+      });
+
+      const origCommit = artifacts.commitArtifacts;
+      let failedLaunchCommitOnce = false;
+      vi.spyOn(artifacts, 'commitArtifacts').mockImplementation(async (req, connId, input) => {
+        if (input.requestId.startsWith('launch:') && !failedLaunchCommitOnce) {
+          failedLaunchCommitOnce = true;
+          throw new ApiFailure('PROVIDER_ERROR');
+        }
+        return origCommit(req, connId, input);
+      });
+
+      // Tick 1: claims run, launches tracking issue #201, then fails transiently when committing externalRef.
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(warnSpy).toHaveBeenCalledWith(
+          'Failed to record GitHub-managed job tracking issue; will retry on next tick.',
+        );
+      });
+
+      const afterFirstTick = branch.readRun('gh-record-retry', 'sched-20261210T0730Z');
+      expect(afterFirstTick?.outcome).toBe('running');
+      expect(afterFirstTick?.externalRef).toBeNull();
+      expect(createdIssueCount).toBe(1);
+
+      // Tick 2 (30s later): retries launch (replaying confirmed #201) and persists externalRef cleanly.
+      currentMs = Date.parse('2026-12-10T07:31:30.000Z');
+      await scheduler.tick(requester);
+
+      const afterSecondTick = branch.readRun('gh-record-retry', 'sched-20261210T0730Z');
+      expect(afterSecondTick?.outcome).toBe('running');
+      expect(afterSecondTick?.externalRef).toEqual({
+        issueNumber: 201,
+        issueUrl: 'https://github.com/org/repo-one/issues/201',
+        taskId: null,
+        taskUrl: null,
+        pullNumber: null,
+        pullUrl: null,
+      });
+      expect(createdIssueCount).toBe(1);
+      warnSpy.mockRestore();
+      await scheduler.close();
+    });
+
+    it('keeps github_managed run running on uncertain launch error and reconciles on next tick instead of failing immediately', async () => {
+      let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('gh-uncertain-launch', { contract: githubContract });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      let launchAttempt = 0;
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => {
+          launchAttempt += 1;
+          if (launchAttempt === 1) {
+            throw new ApiFailure('PROVIDER_ERROR');
+          }
+          return { issueNumber: 305, issueUrl: 'https://github.com/org/repo-one/issues/305' };
+        }),
+        poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
+      };
+
+      const { scheduler } = createHarness({
+        branch,
+        now: () => currentMs,
+        githubManaged,
+      });
+
+      // Tick 1: launch throws transient PROVIDER_ERROR -> must stay running (not failed).
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(warnSpy).toHaveBeenCalledWith(
+          'GitHub-managed job launch result was uncertain; will reconcile on next tick.',
+        );
+      });
+      expect(branch.readRun('gh-uncertain-launch', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'running',
+        externalRef: null,
+      });
+
+      // Tick 2: reconciles via launch and records externalRef #305.
+      currentMs = Date.parse('2026-12-10T07:31:30.000Z');
+      await scheduler.tick(requester);
+      expect(branch.readRun('gh-uncertain-launch', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'running',
+        externalRef: {
+          issueNumber: 305,
+          issueUrl: 'https://github.com/org/repo-one/issues/305',
+        },
+      });
+      expect(launchAttempt).toBe(2);
+      warnSpy.mockRestore();
       await scheduler.close();
     });
 
