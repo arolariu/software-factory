@@ -212,7 +212,16 @@ impl ServiceManager for MacOsServiceManager {
         let (_, plist_path, _) = self.resolve_paths()?;
         let target = self.service_target();
 
-        let _ = self.run_launchctl(&["bootout", &target]);
+        let output = self.run_launchctl(&["bootout", &target])?;
+        if !output.success() {
+            let status = self.status()?;
+            if status.running {
+                return Err(ServiceError::CommandFailed {
+                    program: "launchctl".to_owned(),
+                    message: command_error_message(&output),
+                });
+            }
+        }
         match fs::remove_file(&plist_path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

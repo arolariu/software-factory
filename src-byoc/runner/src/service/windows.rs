@@ -321,7 +321,32 @@ impl ServiceManager for WindowsServiceManager {
     }
 
     fn uninstall(&self) -> Result<ServiceStatus, ServiceError> {
-        let _ = self.run_schtasks(&["/End", "/TN", TASK_NAME]);
+        let end = self.run_schtasks(&["/End", "/TN", TASK_NAME])?;
+        if end.success() {
+            self.wait_for_task_stopped();
+        }
+        let current = self.status()?;
+        if current.running {
+            let message = if end.success() {
+                "scheduled task did not stop before uninstall".to_owned()
+            } else {
+                command_error_message(&end)
+            };
+            return Err(ServiceError::CommandFailed {
+                program: "schtasks".to_owned(),
+                message,
+            });
+        }
+        if !current.installed {
+            return Ok(ServiceStatus {
+                supported: true,
+                installed: false,
+                running: false,
+                binary_path: None,
+                detail: "uninstalled".to_owned(),
+                warnings: Vec::new(),
+            });
+        }
         let delete = self.run_schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])?;
         if !delete.success() && !looks_like_missing_task(&delete) {
             return Err(ServiceError::CommandFailed {

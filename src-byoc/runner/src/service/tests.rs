@@ -589,15 +589,32 @@ fn macos_install_writes_plist_and_invokes_launchctl_lifecycle() {
         .join("Logs")
         .join("factory-runner");
 
-    let runner = FakeCommandRunner::new(|program, args| {
+    let loaded = Arc::new(AtomicBool::new(false));
+    let loaded_clone = loaded.clone();
+    let runner = FakeCommandRunner::new(move |program, args| {
         assert_eq!(program, "launchctl");
         match args {
-            ["bootout", "gui/501/dev.arolariu.softwarefactory.runner"] => err_out(3, "not loaded"),
-            ["bootstrap", "gui/501", _] => ok_out(""),
+            ["bootout", "gui/501/dev.arolariu.softwarefactory.runner"] => {
+                if loaded_clone.swap(false, Ordering::SeqCst) {
+                    ok_out("")
+                } else {
+                    err_out(3, "not loaded")
+                }
+            }
+            ["bootstrap", "gui/501", _] => {
+                loaded_clone.store(true, Ordering::SeqCst);
+                ok_out("")
+            }
             ["kickstart", "gui/501/dev.arolariu.softwarefactory.runner"] => ok_out(""),
-            ["print", "gui/501/dev.arolariu.softwarefactory.runner"] => ok_out(
-                "gui/501/dev.arolariu.softwarefactory.runner = {\n\tstate = running\n\tpid = 4242\n}\n",
-            ),
+            ["print", "gui/501/dev.arolariu.softwarefactory.runner"] => {
+                if loaded_clone.load(Ordering::SeqCst) {
+                    ok_out(
+                        "gui/501/dev.arolariu.softwarefactory.runner = {\n\tstate = running\n\tpid = 4242\n}\n",
+                    )
+                } else {
+                    err_out(113, "Could not find service")
+                }
+            }
             _ => panic!("unexpected launchctl args: {args:?}"),
         }
     });
@@ -1113,4 +1130,88 @@ fn windows_restart_and_stop_poll_until_task_stops_after_end() {
     assert!(stopped.installed);
     assert!(!stopped.running);
     assert_eq!(stop_polls.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn uninstall_refuses_to_delete_definition_while_service_remains_running_across_oses() {
+    // 1. macOS: failed bootout while job still running must fail and keep the plist intact.
+    let temp_mac = tempdir().expect("tempdir");
+    let plist_path = temp_mac
+        .path()
+        .join("dev.arolariu.softwarefactory.runner.plist");
+    fs::write(&plist_path, "<plist/>").expect("write plist");
+    let mac_runner = FakeCommandRunner::new(|program, args| {
+        assert_eq!(program, "launchctl");
+        match args {
+            ["bootout", _] => err_out(1, "Boot-out failed: Operation not permitted"),
+            ["print", _] => ok_out("state = running\n\tpid = 4242\n"),
+            _ => panic!("unexpected launchctl args: {args:?}"),
+        }
+    });
+    let mac_mgr = macos::MacOsServiceManager::with_config(
+        mac_runner,
+        temp_mac.path().join("bin/factory-runner"),
+        plist_path.clone(),
+        temp_mac.path().join("logs"),
+        temp_mac.path().join("factory-runner"),
+        501,
+    );
+    assert!(ServiceController::new(mac_mgr).uninstall().is_err());
+    assert!(
+        plist_path.is_file(),
+        "macOS plist must remain if service is still running"
+    );
+
+    // 2. Linux: failed disable --now while unit still active must fail and keep the unit file.
+    let temp_lin = tempdir().expect("tempdir");
+    let unit_path = temp_lin.path().join("factory-runner.service");
+    fs::write(&unit_path, "[Unit]\n").expect("write unit");
+    let lin_runner = FakeCommandRunner::new(|program, args| {
+        assert_eq!(program, "systemctl");
+        match args {
+            ["--user", "show-environment"] => ok_out("PATH=/usr/bin\n"),
+            ["--user", "disable", "--now", linux::UNIT_NAME] => err_out(1, "Access denied"),
+            ["--user", "is-active", linux::UNIT_NAME] => ok_out("active\n"),
+            _ => panic!("unexpected systemctl args: {args:?}"),
+        }
+    });
+    let lin_mgr = linux::LinuxServiceManager::with_config(
+        lin_runner,
+        temp_lin.path().join("bin/factory-runner"),
+        unit_path.clone(),
+        temp_lin.path().join("factory-runner"),
+        "alice".to_owned(),
+    );
+    assert!(ServiceController::new(lin_mgr).uninstall().is_err());
+    assert!(
+        unit_path.is_file(),
+        "Linux unit file must remain if service is still active"
+    );
+
+    // 3. Windows: failed /End while task still Running must fail without calling /Delete.
+    let temp_win = tempdir().expect("tempdir");
+    let win_runner = FakeCommandRunner::new(|program, args| {
+        assert_eq!(program, "schtasks");
+        match args {
+            ["/End", "/TN", "SoftwareFactoryRunner"] => err_out(1, "Access is denied"),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner",
+                "/FO",
+                "CSV",
+                "/NH",
+            ] => ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n"),
+            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out("<Task/>"),
+            ["/Delete", ..] => panic!("/Delete must not be called while task is still running"),
+            _ => panic!("unexpected schtasks args: {args:?}"),
+        }
+    });
+    let win_mgr = windows::WindowsServiceManager::with_config(
+        win_runner,
+        temp_win.path().join("bin"),
+        temp_win.path().join("factory-runner.exe"),
+        r"CORP\alice".to_owned(),
+    );
+    assert!(ServiceController::new(win_mgr).uninstall().is_err());
 }

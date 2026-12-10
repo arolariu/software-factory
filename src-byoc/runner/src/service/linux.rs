@@ -252,7 +252,16 @@ impl ServiceManager for LinuxServiceManager {
         self.ensure_systemd_user_available()?;
         let (_, unit_path) = self.resolve_paths()?;
 
-        let _ = self.run_systemctl(&["--user", "disable", "--now", UNIT_NAME]);
+        let output = self.run_systemctl(&["--user", "disable", "--now", UNIT_NAME])?;
+        if !output.success() {
+            let status = self.status()?;
+            if status.running {
+                return Err(ServiceError::CommandFailed {
+                    program: "systemctl".to_owned(),
+                    message: command_error_message(&output),
+                });
+            }
+        }
         match fs::remove_file(&unit_path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
