@@ -70,7 +70,13 @@ describe('publication attachment binding', () => {
     })).not.toThrow();
     expect(() => validateIssueAttachments({
       ...input,
-      body: 'See [guide](https://example.com/raw/releases/attachments/guide.pdf) and [spec](https://docs.example.org/blob/v1/attachments/spec.md?raw=true).',
+      body: 'See [guide](https://example.com/raw/releases/attachments/guide.pdf), [spec](https://docs.example.org/blob/v1/attachments/spec.md?raw=true), [gh-docs](https://github.com/acme/docs/raw/main/docs/attachments/guide.pdf), and [repo-docs](https://github.com/octo/repo/raw/main/docs/attachments/guide.pdf).',
+      batchId: undefined,
+      receiptIds: undefined,
+    })).not.toThrow();
+    expect(() => validateIssueAttachments({
+      ...input,
+      body: '<a href="https://example.com" title="attachments/example.png">Docs</a> and <img alt="attachments/example.png" src="https://example.com/ok.png">',
       batchId: undefined,
       receiptIds: undefined,
     })).not.toThrow();
@@ -192,6 +198,26 @@ describe('publication attachment binding', () => {
     }],
     ['spoofed GHE /raw/<sha>/attachments/ URL without receipt', {
       body: input.body.replace('github.com', 'acme.ghe.com'),
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['explicit default port :443 bypass on GitHub raw attachment URL', {
+      body: `![x](https://github.com:443/octo/repo/raw/${sha}/attachments/${artifactUuid}.png)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['explicit default port :443 bypass on raw.githubusercontent.com URL', {
+      body: `![x](https://raw.githubusercontent.com:443/octo/repo/${sha}/attachments/${artifactUuid}.png)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['extra slash https:///github.com bypass on raw attachment URL', {
+      body: `![x](https:///github.com/octo/repo/raw/${sha}/attachments/${artifactUuid}.png)`,
+      batchId: undefined,
+      receiptIds: undefined,
+    }],
+    ['extra slash https:///github.com in plain text', {
+      body: `See https:///github.com/octo/repo/raw/${sha}/attachments/${artifactUuid}.png`,
       batchId: undefined,
       receiptIds: undefined,
     }],
