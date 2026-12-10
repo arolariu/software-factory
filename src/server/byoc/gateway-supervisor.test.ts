@@ -1150,14 +1150,25 @@ describe('createGatewaySupervisor (mocked spawn)', () => {
 
 describe('createGatewaySupervisor (real factory-gateway binary)', () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+  const rawEnvBin = process.env['FACTORY_GATEWAY_BIN'];
+  const explicitEnvBin = rawEnvBin?.trim() || undefined;
+  const envBinOption = rawEnvBin !== undefined ? { envBin: rawEnvBin } : {};
   const resolvedBin = resolveGatewayBinary({
     artifactDir: path.join(repoRoot, '__no_artifacts__'),
     repoRoot,
+    ...envBinOption,
   });
 
-  it.skipIf(!resolvedBin)(
+  it.skipIf(!resolvedBin && !explicitEnvBin)(
     'spawns the real factory-gateway binary, reaches ready, updates policy, and stops cleanly',
     async () => {
+      if (explicitEnvBin) {
+        expect(
+          resolvedBin,
+          `FACTORY_GATEWAY_BIN (${explicitEnvBin}) must resolve to an existing gateway binary`,
+        ).toBe(explicitEnvBin);
+      }
+
       const secretHex = randomBytes(32).toString('hex');
       let resolveReady!: (info: {
         boundPort: number;
@@ -1174,6 +1185,7 @@ describe('createGatewaySupervisor (real factory-gateway binary)', () => {
       const supervisor = createGatewaySupervisor({
         artifactDir: path.join(repoRoot, '__no_artifacts__'),
         repoRoot,
+        ...envBinOption,
         container: false,
         loadLaunchConfig: () => ({
           secretHex,
