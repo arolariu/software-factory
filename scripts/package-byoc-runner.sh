@@ -148,7 +148,7 @@ Headless server & CLI quick start
 All operations work from the CLI with zero GUI dependencies:
 
   factory-runner doctor --build
-  factory-runner pair <pairing-ticket> [--name <runner-name>]
+  printf '%s\n' "\$PAIRING_TICKET" | factory-runner pair --ticket-stdin [--name <runner-name>]
   factory-runner config show
   factory-runner config set --capacity <N|auto>
   factory-runner status

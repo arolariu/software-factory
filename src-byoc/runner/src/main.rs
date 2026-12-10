@@ -57,7 +57,12 @@ async fn dispatch(command: Command) -> ExitCode {
     match command {
         Command::Doctor { build, json } => run_doctor(build, json).await,
         Command::Config { action } => run_config(action).await,
-        Command::Pair { ticket, name, json } => run_pair(ticket, name, json).await,
+        Command::Pair {
+            ticket,
+            ticket_stdin,
+            name,
+            json,
+        } => run_pair(ticket, ticket_stdin, name, json).await,
         Command::Unpair { json } => run_unpair(json).await,
         Command::Status { json } => run_status(json).await,
         Command::Run => run_daemon_cmd().await,
@@ -175,8 +180,19 @@ async fn run_config(action: ConfigAction) -> ExitCode {
     }
 }
 
-async fn run_pair(ticket: String, name: Option<String>, json: bool) -> ExitCode {
-    let ticket = Zeroizing::new(ticket);
+async fn run_pair(
+    ticket: Option<String>,
+    ticket_stdin: bool,
+    name: Option<String>,
+    json: bool,
+) -> ExitCode {
+    let ticket = match resolve_pair_ticket(ticket, ticket_stdin) {
+        Ok(ticket) => ticket,
+        Err((code, msg)) => {
+            eprintln!("error: {msg}");
+            return code;
+        }
+    };
     let data_dir = match paths::data_dir() {
         Ok(dir) => dir,
         Err(err) => {
@@ -228,6 +244,49 @@ async fn run_pair(ticket: String, name: Option<String>, json: bool) -> ExitCode 
             }
             eprintln!("error: {message}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn resolve_pair_ticket(
+    ticket: Option<String>,
+    ticket_stdin: bool,
+) -> Result<Zeroizing<String>, (ExitCode, String)> {
+    use std::io::{BufRead, Write};
+
+    match (ticket, ticket_stdin) {
+        (Some(arg), true) if arg != "-" => Err((
+            ExitCode::from(2),
+            "cannot combine a positional pairing ticket with --ticket-stdin".to_owned(),
+        )),
+        (Some(arg), false) if arg != "-" => Ok(Zeroizing::new(arg)),
+        _ => {
+            let stdin = io::stdin();
+            if stdin.is_terminal() {
+                let mut stderr = io::stderr();
+                let _ = write!(
+                    stderr,
+                    "Pairing ticket (tip: pipe with --ticket-stdin to avoid terminal echo): "
+                );
+                let _ = stderr.flush();
+                let mut line = Zeroizing::new(String::new());
+                stdin
+                    .lock()
+                    .read_line(&mut line)
+                    .map_err(|err| (ExitCode::FAILURE, format!("could not read stdin: {err}")))?;
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    return Err((
+                        ExitCode::from(2),
+                        "no pairing ticket provided on stdin".to_owned(),
+                    ));
+                }
+                Ok(Zeroizing::new(trimmed.to_owned()))
+            } else {
+                let mut handle = stdin.lock();
+                factory_runner::cli::read_ticket_from_reader(&mut handle)
+                    .map_err(|msg| (ExitCode::from(2), msg))
+            }
         }
     }
 }

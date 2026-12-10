@@ -106,11 +106,31 @@ fn parses_all_subcommands_and_flags() {
     assert_eq!(
         parsed.command,
         Some(Command::Pair {
-            ticket: "sf-pair-1.ticket".to_owned(),
+            ticket: Some("sf-pair-1.ticket".to_owned()),
+            ticket_stdin: false,
             name: Some("box".to_owned()),
             json: false,
         })
     );
+
+    let parsed = Cli::try_parse_from(["factory-runner", "pair", "--ticket-stdin", "--name", "box"])
+        .expect("pair --ticket-stdin");
+    assert_eq!(
+        parsed.command,
+        Some(Command::Pair {
+            ticket: None,
+            ticket_stdin: true,
+            name: Some("box".to_owned()),
+            json: false,
+        })
+    );
+
+    let mut cursor = std::io::Cursor::new(b"  sf-pair-1.secret-payload\r\n");
+    let read = super::read_ticket_from_reader(&mut cursor).unwrap();
+    assert_eq!(read.as_str(), "sf-pair-1.secret-payload");
+
+    let mut oversized = std::io::Cursor::new(vec![b'a'; crate::ticket::MAX_TICKET_BYTES + 128]);
+    assert!(super::read_ticket_from_reader(&mut oversized).is_err());
 
     let parsed =
         Cli::try_parse_from(["factory-runner", "unpair", "--json"]).expect("unpair --json");

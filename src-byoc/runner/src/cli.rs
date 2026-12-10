@@ -52,9 +52,17 @@ pub enum Command {
         action: ConfigAction,
     },
     /// Pairs this runner with a Software Factory gateway using a single-use pairing ticket.
+    ///
+    /// Prefer `--ticket-stdin` (or piping via stdin) so the single-use ticket secret does not
+    /// appear in process listings or shell history.
     Pair {
-        /// Single-use pairing ticket (`sf-pair-1.<payload>`).
-        ticket: String,
+        /// Single-use pairing ticket (`sf-pair-1.<payload>`), or `-` to read from stdin.
+        /// Prefer `--ticket-stdin` (or omit this argument and pipe via stdin) to keep the secret
+        /// out of process listings and shell history.
+        ticket: Option<String>,
+        /// Read the pairing ticket from stdin (recommended over passing it on the command line).
+        #[arg(long)]
+        ticket_stdin: bool,
         /// Friendly name shown in Software Factory (defaults to this host's sanitized hostname).
         #[arg(long)]
         name: Option<String>,
@@ -660,6 +668,39 @@ pub fn render_service_status(status: &ServiceStatus) -> String {
         let _ = writeln!(out, "Warning:   {warning}");
     }
     out
+}
+
+/// Reads a pairing ticket from `reader` (such as stdin) with a bounded size limit so callers can
+/// avoid exposing the single-use ticket secret in process argv or shell history.
+pub fn read_ticket_from_reader<R: std::io::Read>(
+    reader: &mut R,
+) -> Result<zeroize::Zeroizing<String>, String> {
+    use std::io::Read as _;
+
+    let cap = crate::ticket::MAX_TICKET_BYTES + 64;
+    let mut raw = zeroize::Zeroizing::new(Vec::new());
+    reader
+        .take((cap + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|err| format!("could not read pairing ticket from stdin: {err}"))?;
+    if raw.len() > cap {
+        return Err(format!(
+            "pairing ticket exceeds maximum length of {} bytes",
+            crate::ticket::MAX_TICKET_BYTES
+        ));
+    }
+    let text = zeroize::Zeroizing::new(
+        String::from_utf8(std::mem::take(&mut *raw))
+            .map_err(|_| "pairing ticket on stdin is not valid UTF-8".to_owned())?,
+    );
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "no pairing ticket provided; pipe it via --ticket-stdin or pass it as an argument"
+                .to_owned(),
+        );
+    }
+    Ok(zeroize::Zeroizing::new(trimmed.to_owned()))
 }
 
 #[cfg(test)]
