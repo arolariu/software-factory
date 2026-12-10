@@ -1,0 +1,43 @@
+ALTER TABLE runs ADD COLUMN sync_mode TEXT NOT NULL DEFAULT 'owned'
+  CHECK (sync_mode IN ('owned', 'mirrored'));
+ALTER TABLE runs ADD COLUMN owner_device_id TEXT
+  CHECK (owner_device_id IS NULL OR length(owner_device_id) BETWEEN 1 AND 128);
+ALTER TABLE runs ADD COLUMN owner_device_name TEXT
+  CHECK (owner_device_name IS NULL OR length(owner_device_name) BETWEEN 1 AND 64);
+ALTER TABLE runs ADD COLUMN ownership_epoch INTEGER NOT NULL DEFAULT 1
+  CHECK (ownership_epoch >= 1);
+ALTER TABLE runs ADD COLUMN snapshot_version INTEGER NOT NULL DEFAULT 1
+  CHECK (snapshot_version >= 1);
+ALTER TABLE runs ADD COLUMN remote_blob_sha TEXT
+  CHECK (remote_blob_sha IS NULL OR (length(remote_blob_sha) BETWEEN 40 AND 64 AND remote_blob_sha NOT GLOB '*[^0-9a-f]*'));
+
+UPDATE runs
+SET owner_device_id = (SELECT instance_id FROM factory_instance WHERE singleton = 1),
+    owner_device_name = (SELECT device_label FROM factory_instance WHERE singleton = 1)
+WHERE sync_mode = 'owned' AND owner_device_id IS NULL;
+
+DROP INDEX IF EXISTS one_active_run_per_issue;
+CREATE UNIQUE INDEX one_active_run_per_issue ON runs(repo_id, work_item_key)
+  WHERE sync_mode = 'owned' AND state NOT IN ('stopping', 'completed', 'rejected', 'stopped', 'failed');
+
+DROP INDEX IF EXISTS runs_due;
+CREATE INDEX runs_due ON runs(next_poll_at)
+  WHERE sync_mode = 'owned' AND state NOT IN ('completed', 'rejected', 'stopped', 'failed');
+
+CREATE TABLE run_requests_next (
+  requester_id TEXT NOT NULL REFERENCES users(id),
+  request_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('start', 'plan_decision', 'action', 'stop', 'takeover')),
+  fingerprint TEXT NOT NULL,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  operation_id TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (requester_id, request_id)
+) STRICT;
+
+INSERT INTO run_requests_next (requester_id, request_id, kind, fingerprint, run_id, operation_id, created_at)
+SELECT requester_id, request_id, kind, fingerprint, run_id, operation_id, created_at
+FROM run_requests;
+
+DROP TABLE run_requests;
+ALTER TABLE run_requests_next RENAME TO run_requests;

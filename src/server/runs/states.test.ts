@@ -19,7 +19,8 @@ const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   merger: { model: 'gpt-5', reasoningEffort: null }, state: 'working', resumeState: null,
   conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
-  updatedAt: 0, ...patch,
+  updatedAt: 0, syncMode: 'owned', ownerDeviceId: null, ownerDeviceName: null, ownershipEpoch: 1, snapshotVersion: 1,
+  remoteBlobSha: null, ...patch,
 });
 const revision = (number: number): RevisionRecord => ({
   runId: 'run-1', revision: number, plan: { summary: 'Plan', pieces: [] }, headSha: null, outsideFiles: null, decision: null,

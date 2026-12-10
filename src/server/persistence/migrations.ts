@@ -40,6 +40,7 @@ const migrations: readonly Migration[] = [
   { version: 29, sql: readMigration('./20261209170100-repositories-artifact-branch-store.sql') },
   { version: 30, sql: readMigration('./20261210120000-management-factory-instance.sql') },
   { version: 31, sql: readMigration('./20261210120100-repositories-branch-metadata-sync.sql') },
+  { version: 32, sql: readMigration('./20261210120200-runs-cross-device-ownership.sql') },
 ];
 
 const requiredTables = [

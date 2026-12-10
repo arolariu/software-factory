@@ -5,7 +5,8 @@ import { afterEach, expect, it } from 'vitest';
 import type { Plan, Verdict, WorkMode } from '../runs/types.js';
 import { captureCost, costObservationMarker } from '../runs/costs.js';
 import { migrate } from './migrations.js';
-import { createRunStore, type NewRun, type NewSession } from './run-store.js';
+import { createRunEffects } from './run-effects.js';
+import { createRunStore, type HydratedRunBundle, type NewRun, type NewSession } from './run-store.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) if (db.open) db.close(); });
@@ -279,6 +280,7 @@ it('creates a run and replays its receipt', () => {
     ...newRun(), customInstructions: null, id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
     conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
     pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
+    syncMode: 'owned', ownerDeviceId: null, ownerDeviceName: null, ownershipEpoch: 1, snapshotVersion: 1, remoteBlobSha: null,
   });
   expect(store.receipt('alice', 'start-1', 'start', 'fingerprint')).toEqual(receipt);
   expect(store.receipt('alice', 'start-2', 'start', 'fingerprint')).toBeUndefined();
@@ -919,4 +921,412 @@ it('lists only needs_attention runs held on PLAN_INCOMPATIBLE', () => {
   store.transition(stopped, ['needs_attention'], 'stopped');
 
   expect(store.incompatiblePlanRuns().map(({ id }) => id)).toEqual([held]);
+});
+
+const remoteSha = (ch: string) => ch.repeat(40);
+
+function makeHydratedBundle(runId: string, patch: {
+  workItemKey?: string;
+  parentIssueNumber?: number;
+  workMode?: WorkMode;
+  state?: 'planning' | 'working' | 'resolving_conflicts' | 'completed';
+  ownerDeviceId?: string;
+  ownerDeviceName?: string;
+  ownershipEpoch?: number;
+  snapshotVersion?: number;
+  remoteBlobSha?: string;
+  customInstructions?: string | null;
+  pendingFeedback?: string | null;
+  includeChildren?: boolean;
+} = {}): HydratedRunBundle {
+  const workItemKey = patch.workItemKey ?? '42';
+  const parentIssueNumber = patch.parentIssueNumber ?? Number(workItemKey);
+  const workMode = patch.workMode ?? 'github_managed';
+  const includeChildren = patch.includeChildren ?? true;
+  const plannerSessionId = `${runId}-s-plan`;
+  const reviewerSessionId = `${runId}-s-rev`;
+  return {
+    run: {
+      id: runId,
+      requesterId: 'alice',
+      connectionId: 'conn',
+      repoId: 'repo',
+      identityId: 'identity',
+      connectionGeneration: 1,
+      copilotAccountId: '',
+      repoOwner: 'org',
+      repoName: 'repo',
+      providerRepoId: '7',
+      defaultBranch: 'main',
+      requesterLogin: 'alice',
+      requesterGithubId: '14',
+      workItemKey,
+      parentIssueNumber,
+      title: 'Mirrored run',
+      issueUrl: `https://github.com/org/repo/issues/${parentIssueNumber}`,
+      workMode,
+      customInstructions: patch.customInstructions ?? 'Keep edits minimal.',
+      planner: { model: 'claude-opus-4', reasoningEffort: 'high' },
+      implementer: { model: 'gpt-5', reasoningEffort: null },
+      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: patch.state ?? 'working',
+      resumeState: null,
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: patch.pendingFeedback ?? 'Tighten the error message.',
+      planCorrectionUsed: false,
+      pull: { number: 88, url: 'https://github.com/org/repo/pull/88', headSha: 'deadbeef', draft: true },
+      nextPollAt: 100,
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      ownerDeviceId: patch.ownerDeviceId ?? 'dev-remote',
+      ownerDeviceName: patch.ownerDeviceName ?? 'Work-Laptop',
+      ownershipEpoch: patch.ownershipEpoch ?? 1,
+      snapshotVersion: patch.snapshotVersion ?? 2,
+      remoteBlobSha: patch.remoteBlobSha ?? remoteSha('b'),
+    },
+    revisions: includeChildren ? [{
+      runId, revision: 1, plan, headSha: 'deadbeef', outsideFiles: 0,
+      decision: 'approve', feedback: null, decidedAt: 1_500, createdAt: 1_200,
+    }] : [],
+    pieces: includeChildren ? [{
+      runId, pieceId: 'p1', ordinal: 1, title: 'Piece 1', scope: 'Scope 1',
+      acceptanceChecks: ['tests pass'], dependsOn: [], state: 'in_review', blocker: null,
+      issueNumber: 101, issueId: 'I_101', issueUrl: 'https://github.com/org/repo/issues/101',
+      prNumber: 102, prUrl: 'https://github.com/org/repo/pull/102', headSha: 'head-p1', headRef: 'feat/p1',
+      roundsUsed: 1, openFindings: 1, checks: 'passed', checksPassed: 3, checksTotal: 3,
+      checksWaitStartedAt: 1_600, assignedAt: 1_400, attempts: 1, retryGuidance: 'Watch edge cases.',
+      closedPrs: [{ number: 99, url: 'https://github.com/org/repo/pull/99' }],
+      updatedAt: 1_900,
+    }] : [],
+    sessions: includeChildren ? [
+      {
+        id: plannerSessionId, runId, pieceId: null, role: 'planner', workMode, model: 'claude-opus-4',
+        modelSource: 'configured', reasoningEffort: 'high', sessionId: `${runId}-task-plan`,
+        sessionUrl: 'https://github.com/org/repo/tasks/1', headSha: 'deadbeef', pendingTurnId: null,
+        providerState: 'completed', observedAt: 1_300, readMarker: null, turnEndedAt: 1_300, active: false,
+        usageSource: 'tasks_api', usage: { aiCredits: 1.5, premiumRequests: 1 }, createdAt: 1_100, updatedAt: 1_300,
+      },
+      {
+        id: reviewerSessionId, runId, pieceId: 'p1', role: 'reviewer', workMode, model: 'claude-sonnet-4',
+        modelSource: 'provider', reasoningEffort: null, sessionId: `${runId}-task-rev`,
+        sessionUrl: 'https://github.com/org/repo/tasks/2', headSha: 'head-p1', pendingTurnId: 'turn-rev',
+        providerState: 'in_progress', observedAt: 1_800, readMarker: null, turnEndedAt: null, active: true,
+        usageSource: 'tasks_api', usage: { aiCredits: 0.5, premiumRequests: 1 }, createdAt: 1_700, updatedAt: 1_800,
+      },
+    ] : [],
+    reviewRounds: includeChildren ? [{
+      runId, pieceId: 'p1', attempt: 1, headSha: 'head-p1', reviewerSession: reviewerSessionId,
+      state: 'posted', counted: true,
+      verdict: { verdict: 'changes_requested', findings: [{ severity: 'medium', path: 'a.ts', summary: 'Fix', suggestion: 'Do X' }] },
+      commentId: 'IC_1', followUpRef: null, apiReviewStatus: 'completed', apiReviewHeadSha: 'head-p1',
+      apiReviewProviderRef: 'RR_1', apiReviewRequestedAt: 1_750, apiReviewCompletedAt: 1_800,
+      apiReviewReason: null, apiReviewFindingCount: 1, createdAt: 1_700, updatedAt: 1_800,
+    }] : [],
+    costCheckpoints: includeChildren ? [{
+      runId, stage: 'planning', runSessionId: plannerSessionId, source: 'tasks_api', sourceId: `${runId}-task-plan`,
+      usage: { aiCredits: 1.5, premiumRequests: 1 }, sourceCoverage: { aiCredits: 1.5, premiumRequests: 1 },
+      observationMarker: 10, createdAt: 1_300, updatedAt: 1_300,
+    }] : [],
+    conflictStage: includeChildren ? {
+      runId, outcome: 'running', attempts: 1, maxAttempts: 3, expectedBaseSha: 'base-1', expectedHeadSha: 'deadbeef',
+      testMergeBaseSha: null, testMergeSha: null, startedAt: 1_800, deadlineAt: 1_900, problemCode: null,
+      manualRecheck: false, updatedAt: 1_850,
+    } : null,
+    conflictAttempts: includeChildren ? [{
+      runId, attempt: 1, trigger: 'automatic', guidance: null, mergerModel: 'gpt-5', observedModel: 'gpt-5',
+      expectedBaseSha: 'base-1', expectedHeadSha: 'deadbeef', state: 'running', outcome: null,
+      problemCode: null, problemNote: null, createdAt: 1_800, updatedAt: 1_850,
+    }] : [],
+    effects: includeChildren ? [
+      {
+        id: `${runId}-eff-1`, pieceId: 'p1', kind: 'create_issue', subject: 'piece:p1',
+        state: 'confirmed', providerRef: 'I_101', problemCode: null, attempts: 1, reservedAt: 1_300, updatedAt: 1_350,
+      },
+      {
+        id: `${runId}-eff-2`, pieceId: 'p1', kind: 'post_comment', subject: 'review:p1:1',
+        state: 'in_flight', providerRef: null, problemCode: null, attempts: 1, reservedAt: 1_800, updatedAt: 1_850,
+      },
+    ] : [],
+    activity: includeChildren ? [
+      { pieceId: null, kind: 'state', label: 'Working', occurredAt: 1_400 },
+      { pieceId: 'p1', kind: 'note', label: 'Review started', occurredAt: 1_750 },
+    ] : [],
+  };
+}
+
+it('records optional owner device metadata on createRun, bumps snapshotVersion, tracks sync and backfill, and supports takeover requests', () => {
+  const { store, clock } = fixture();
+  const ownedA = store.createRun(newRun(42, { ownerDeviceId: 'dev-a', ownerDeviceName: 'Alex-Desktop' }));
+  clock.now = 2_000;
+  const ownedB = store.createRun(newRun(43));
+  expect(store.run(ownedA)).toMatchObject({
+    syncMode: 'owned', ownerDeviceId: 'dev-a', ownerDeviceName: 'Alex-Desktop',
+    ownershipEpoch: 1, snapshotVersion: 1, remoteBlobSha: null,
+  });
+
+  expect(store.bumpSnapshotVersion(ownedA)).toBe(2);
+  expect(store.bumpSnapshotVersion(ownedA)).toBe(3);
+  expect(store.bumpSnapshotVersion('missing-run')).toBe(0);
+  expect(store.run(ownedA)?.snapshotVersion).toBe(3);
+
+  expect(store.listRunsPendingBackfill()).toEqual([
+    { id: ownedA, requesterId: 'alice', connectionId: 'conn', snapshotVersion: 3 },
+    { id: ownedB, requesterId: 'alice', connectionId: 'conn', snapshotVersion: 1 },
+  ]);
+
+  store.markSnapshotSynced(ownedA, remoteSha('a'));
+  expect(store.run(ownedA)?.remoteBlobSha).toBe(remoteSha('a'));
+  expect(store.listRunsPendingBackfill()).toEqual([
+    { id: ownedB, requesterId: 'alice', connectionId: 'conn', snapshotVersion: 1 },
+  ]);
+
+  // Mirrored runs are excluded from backfill and bumpSnapshotVersion
+  expect(store.hydrateMirroredRun(makeHydratedBundle('mirrored-backfill', { workItemKey: '44' }))).toBe('inserted');
+  expect(store.bumpSnapshotVersion('mirrored-backfill')).toBe(0);
+  expect(store.listRunsPendingBackfill().map((r) => r.id)).toEqual([ownedB]);
+
+  // takeover request kind round-trips via receipt & operation
+  const receipt = store.recordRequest('alice', 'req-takeover-1', 'takeover', 'fp-takeover', 'mirrored-backfill');
+  expect(store.receipt('alice', 'req-takeover-1', 'takeover', 'fp-takeover')).toEqual(receipt);
+  expect(store.operation(receipt.operationId)).toEqual({ requesterId: 'alice', kind: 'takeover', runId: 'mirrored-backfill' });
+});
+
+it('nextDue skips sync_mode=mirrored runs even when due or with an expired conflict stage', () => {
+  const { store } = fixture();
+  expect(store.hydrateMirroredRun(makeHydratedBundle('mirrored-due', { workItemKey: '42' }))).toBe('inserted');
+  // Mirrored run has nextPollAt=100 and a running conflictStage with deadlineAt=1_900, yet must NEVER be polled
+  expect(store.nextDue(10_000)).toBeUndefined();
+
+  // Adding an owned run makes only the owned run due
+  const owned = store.createRun(newRun(43));
+  store.schedule(owned, 500);
+  expect(store.nextDue(10_000)?.id).toBe(owned);
+});
+
+it('hydrateMirroredRun atomically upserts all 10 tables, ignores stale snapshots, and steps down owned runs on higher epoch', () => {
+  const { db, store, clock } = fixture();
+  const effects = createRunEffects(db, () => clock.now);
+
+  // 1. Insert full mirrored run across all 10 tables
+  const bundleV2 = makeHydratedBundle('run-remote-1', { workItemKey: '42', ownershipEpoch: 1, snapshotVersion: 2 });
+  expect(store.hydrateMirroredRun(bundleV2)).toBe('inserted');
+
+  expect(store.run('run-remote-1')).toMatchObject({
+    syncMode: 'mirrored',
+    ownerDeviceId: 'dev-remote',
+    ownerDeviceName: 'Work-Laptop',
+    ownershipEpoch: 1,
+    snapshotVersion: 2,
+    remoteBlobSha: remoteSha('b'),
+    copilotAccountId: '',
+  });
+  expect(store.revisions('run-remote-1')).toHaveLength(1);
+  expect(store.pieces('run-remote-1')).toHaveLength(1);
+  expect(store.closedPrs('run-remote-1')).toEqual(new Map([['p1', [{ number: 99, url: 'https://github.com/org/repo/pull/99' }]]]));
+  expect(store.sessions('run-remote-1')).toHaveLength(2);
+  expect(store.rounds('run-remote-1', 'p1')).toHaveLength(1);
+  expect(store.costCheckpoints('run-remote-1')).toHaveLength(1);
+  expect(store.conflictStage('run-remote-1')).toMatchObject({ outcome: 'running', attempts: 1 });
+  expect(store.conflictAttempts('run-remote-1')).toHaveLength(1);
+  // in_flight effect was mapped to uncertain on hydration; confirmed stayed confirmed
+  expect(effects.find('run-remote-1', 'create_issue', 'piece:p1')).toMatchObject({ state: 'confirmed', providerRef: 'I_101' });
+  expect(effects.find('run-remote-1', 'post_comment', 'review:p1:1')).toMatchObject({ state: 'uncertain', providerRef: null });
+  expect(store.activity('run-remote-1', 10).map((a) => a.label)).toEqual(['Review started', 'Working']);
+
+  // 2. Older or equal (epoch, snapshotVersion) is ignored
+  expect(store.hydrateMirroredRun(makeHydratedBundle('run-remote-1', { ownershipEpoch: 1, snapshotVersion: 2 }))).toBe('ignored');
+  expect(store.hydrateMirroredRun(makeHydratedBundle('run-remote-1', { ownershipEpoch: 1, snapshotVersion: 1 }))).toBe('ignored');
+
+  // 3. Strictly newer snapshotVersion updates atomically (also exercising nullable pull/usage/verdict/coverage/closedPrs)
+  const bundleV3 = makeHydratedBundle('run-remote-1', {
+    ownershipEpoch: 1, snapshotVersion: 3, state: 'completed', remoteBlobSha: remoteSha('c'), includeChildren: true,
+  });
+  bundleV3.run.pull = null;
+  delete bundleV3.pieces[0]!.closedPrs;
+  delete bundleV3.sessions[0]!.modelSource;
+  bundleV3.sessions[0]!.usageSource = null;
+  bundleV3.sessions[0]!.usage = null;
+  bundleV3.reviewRounds[0]!.verdict = null;
+  bundleV3.costCheckpoints[0]!.sourceCoverage = null;
+  bundleV3.conflictStage = null;
+  expect(store.hydrateMirroredRun(bundleV3)).toBe('updated');
+  expect(store.run('run-remote-1')).toMatchObject({ state: 'completed', pull: null, snapshotVersion: 3, remoteBlobSha: remoteSha('c') });
+  expect(store.closedPrs('run-remote-1')).toEqual(new Map());
+  expect(store.sessions('run-remote-1')[0]?.usage).toBeNull();
+  expect(store.rounds('run-remote-1', 'p1')[0]?.verdict).toBeNull();
+  expect(store.costCheckpoints('run-remote-1')[0]?.sourceCoverage).toBeNull();
+  expect(store.conflictStage('run-remote-1')).toBeUndefined();
+
+  // 4. Local owned run ignores same-epoch/same-device snapshot, but steps down on higher epoch while keeping run_requests
+  const ownedId = store.createRun(newRun(50, { ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop' }));
+  const startReceipt = store.recordRequest('alice', 'start-owned', 'start', 'fp-owned', ownedId);
+  expect(store.hydrateMirroredRun(makeHydratedBundle(ownedId, {
+    workItemKey: '50', ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 1, snapshotVersion: 5,
+  }))).toBe('ignored');
+  expect(store.run(ownedId)?.syncMode).toBe('owned');
+
+  clock.now = 9_000;
+  expect(store.hydrateMirroredRun(makeHydratedBundle(ownedId, {
+    workItemKey: '50', ownerDeviceId: 'dev-remote', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 2, snapshotVersion: 3,
+    remoteBlobSha: remoteSha('d'),
+  }))).toBe('stepped_down');
+
+  expect(store.run(ownedId)).toMatchObject({
+    syncMode: 'mirrored',
+    ownerDeviceId: 'dev-remote',
+    ownerDeviceName: 'Work-Laptop',
+    ownershipEpoch: 2,
+    snapshotVersion: 3,
+    remoteBlobSha: remoteSha('d'),
+  });
+  expect(store.activity(ownedId, 5)[0]).toMatchObject({
+    kind: 'note', label: 'Run taken over by Work-Laptop', occurredAt: 9_000,
+  });
+  // Existing idempotency receipt survived step-down (no DELETE CASCADE on runs)
+  expect(store.receipt('alice', 'start-owned', 'start', 'fp-owned')).toEqual(startReceipt);
+
+  // 5. stepDownToMirrored returns undefined when not stepped down, and updated RunRecord when stepped down
+  const owned2 = store.createRun(newRun(51, { ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop' }));
+  expect(store.stepDownToMirrored('missing-run', makeHydratedBundle('missing-run'))).toBeUndefined();
+  expect(store.stepDownToMirrored(owned2, makeHydratedBundle('different-id'))).toBeUndefined();
+  expect(store.stepDownToMirrored(owned2, makeHydratedBundle(owned2, {
+    workItemKey: '51', ownerDeviceId: 'dev-remote', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1, snapshotVersion: 2,
+  }))).toBeUndefined();
+  const stepped = store.stepDownToMirrored(owned2, makeHydratedBundle(owned2, {
+    workItemKey: '51', ownerDeviceId: 'dev-remote', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 2, snapshotVersion: 2,
+  }));
+  expect(stepped).toMatchObject({ id: owned2, syncMode: 'mirrored', ownershipEpoch: 2, ownerDeviceName: 'Work-Laptop' });
+  // Idempotent on already-mirrored run: updates when strictly newer (higher epoch even with lower snapshotVersion), keeps when equal
+  const bumpedMirrored = store.stepDownToMirrored(owned2, makeHydratedBundle(owned2, {
+    workItemKey: '51', ownerDeviceId: 'dev-third', ownerDeviceName: 'Third-Box', ownershipEpoch: 3, snapshotVersion: 1, includeChildren: false,
+  }));
+  expect(bumpedMirrored).toMatchObject({ id: owned2, syncMode: 'mirrored', ownershipEpoch: 3, snapshotVersion: 1, ownerDeviceName: 'Third-Box' });
+  expect(store.stepDownToMirrored(owned2, makeHydratedBundle(owned2, {
+    workItemKey: '51', ownerDeviceId: 'dev-third', ownerDeviceName: 'Third-Box', ownershipEpoch: 3, snapshotVersion: 1, includeChildren: false,
+  }))).toMatchObject({ id: owned2, ownershipEpoch: 3, snapshotVersion: 1 });
+});
+
+it('claimTakeover flips ownership, converts in_flight effects, and handles stop, clearGuidance, and factoryManagedTransfer', () => {
+  const { db, store, clock } = fixture();
+  const effects = createRunEffects(db, () => clock.now);
+
+  // 1. Resume takeover with clearGuidance + in_flight effect conversion
+  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-1', {
+    workItemKey: '60', ownershipEpoch: 1, snapshotVersion: 2,
+    customInstructions: 'Untrusted note', pendingFeedback: 'Untrusted feedback',
+  }))).toBe('inserted');
+  // Manually insert an in_flight effect to verify claimTakeover converts it to uncertain
+  db.prepare(`
+    INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,problem_code,connection_generation,attempts,reserved_at,updated_at)
+    VALUES ('inflight-1','takeover-1','p1','assign_copilot','assign:p1','in_flight',NULL,NULL,1,1,1000,1000)
+  `).run();
+
+  clock.now = 5_000;
+  const taken = store.claimTakeover('takeover-1', {
+    ownerDeviceId: 'dev-local',
+    ownerDeviceName: 'Alex-Desktop',
+    ownershipEpoch: 2,
+    snapshotVersion: 3,
+    copilotAccountId: 'copilot-local',
+    connectionGeneration: 4,
+    remoteBlobSha: remoteSha('e'),
+    intent: 'resume',
+    clearGuidance: true,
+  });
+
+  expect(taken).toMatchObject({
+    id: 'takeover-1',
+    syncMode: 'owned',
+    ownerDeviceId: 'dev-local',
+    ownerDeviceName: 'Alex-Desktop',
+    ownershipEpoch: 2,
+    snapshotVersion: 3,
+    copilotAccountId: 'copilot-local',
+    connectionGeneration: 4,
+    remoteBlobSha: remoteSha('e'),
+    state: 'working',
+    customInstructions: null,
+    pendingFeedback: null,
+    nextPollAt: 5_000,
+    updatedAt: 5_000,
+  });
+  expect(store.pieces('takeover-1')[0]?.retryGuidance).toBeNull();
+  expect(effects.find('takeover-1', 'assign_copilot', 'assign:p1')?.state).toBe('uncertain');
+  expect(store.activity('takeover-1', 5)[0]).toMatchObject({
+    kind: 'note', label: 'Taken over by Alex-Desktop (epoch 2)', occurredAt: 5_000,
+  });
+
+  // 2. Colliding mirrored run on same issue: resume fails with RUN_ALREADY_ACTIVE, but intent='stop' succeeds!
+  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-collide', {
+    workItemKey: '60', ownershipEpoch: 1, snapshotVersion: 1, includeChildren: false,
+  }))).toBe('inserted');
+  expect(store.collidingActiveRun('repo', '60', 'takeover-1')?.id).toBe('takeover-collide');
+  expect(store.collidingActiveRun('repo', '60', 'takeover-collide')?.id).toBe('takeover-1');
+  expect(store.collidingActiveRun('repo', '999', 'takeover-1')).toBeUndefined();
+
+  expect(() => store.claimTakeover('takeover-collide', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 2,
+    copilotAccountId: 'copilot-local', connectionGeneration: 4, remoteBlobSha: remoteSha('f'), intent: 'resume',
+  })).toThrow('RUN_ALREADY_ACTIVE');
+
+  clock.now = 6_000;
+  const stoppedRemote = store.claimTakeover('takeover-collide', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 2,
+    copilotAccountId: 'copilot-local', connectionGeneration: 4, remoteBlobSha: remoteSha('f'), intent: 'stop',
+  });
+  expect(stoppedRemote).toMatchObject({
+    id: 'takeover-collide', syncMode: 'owned', state: 'stopping', resumeState: null, ownershipEpoch: 2, nextPollAt: 6_000,
+  });
+
+  // 3. factoryManagedTransfer deactivates active factory_managed sessions and blocks with LOCAL_SESSION_TRANSFERRED
+  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-fm', {
+    workItemKey: '61', workMode: 'factory_managed', state: 'working', ownershipEpoch: 1, snapshotVersion: 2,
+  }))).toBe('inserted');
+  expect(store.sessions('takeover-fm').some((s) => s.active)).toBe(true);
+
+  clock.now = 7_000;
+  const transferred = store.claimTakeover('takeover-fm', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 3,
+    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('1'),
+    intent: 'resume', factoryManagedTransfer: true,
+  });
+  expect(transferred).toMatchObject({
+    id: 'takeover-fm',
+    syncMode: 'owned',
+    state: 'needs_attention',
+    attentionCode: 'LOCAL_SESSION_TRANSFERRED',
+    resumeState: 'working',
+    ownershipEpoch: 2,
+  });
+  expect(store.sessions('takeover-fm').every((s) => !s.active)).toBe(true);
+
+  // 4. factoryManagedTransfer preserves prior resumeState when run was already blocked (needs_auth)
+  const blockedBundle = makeHydratedBundle('takeover-fm-blocked', {
+    workItemKey: '62', workMode: 'factory_managed', ownershipEpoch: 1, snapshotVersion: 2, includeChildren: false,
+  });
+  blockedBundle.run.state = 'needs_auth';
+  blockedBundle.run.resumeState = 'filing';
+  blockedBundle.run.attentionCode = 'REAUTH_REQUIRED';
+  expect(store.hydrateMirroredRun(blockedBundle)).toBe('inserted');
+  const transferredBlocked = store.claimTakeover('takeover-fm-blocked', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 3,
+    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('3'),
+    intent: 'resume', factoryManagedTransfer: true,
+  });
+  expect(transferredBlocked).toMatchObject({
+    id: 'takeover-fm-blocked', state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', resumeState: 'filing',
+  });
+
+  // 5. Missing run throws NOT_FOUND; non-UNIQUE DB constraint errors are rethrown
+  expect(() => store.claimTakeover('missing-run', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 2, snapshotVersion: 2,
+    copilotAccountId: 'copilot-local', connectionGeneration: 1, remoteBlobSha: remoteSha('2'), intent: 'resume',
+  })).toThrow('NOT_FOUND');
+  expect(() => store.claimTakeover('takeover-fm-blocked', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 0, snapshotVersion: 3,
+    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('3'), intent: 'resume',
+  })).toThrow('CHECK');
 });
