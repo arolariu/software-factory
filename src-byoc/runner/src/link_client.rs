@@ -6,7 +6,7 @@
 //! `pairing.json`.
 
 use std::{
-    collections::HashSet,
+    collections::BTreeMap,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
@@ -49,6 +49,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const ENDPOINT_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const REFUSAL_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+const MAX_PENDING_HEARTBEATS: usize = 3;
+const MIN_HEARTBEAT_ACK_TIMEOUT_SECS: u64 = 2;
+const MAX_HEARTBEAT_ACK_TIMEOUT_SECS: u64 = 15;
 const DEFAULT_RUNNER_NAME: &str = "factory-runner";
 const MAX_RUNNER_NAME_LEN: usize = 64;
 const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -880,16 +883,36 @@ async fn run_stream_protocol(
         guard.pairing_state = Some(pairing.state);
     }
 
-    let heartbeat_interval = Duration::from_secs(welcome.heartbeat_interval_secs.max(1));
+    let heartbeat_secs = welcome.heartbeat_interval_secs.max(1);
+    let heartbeat_interval = Duration::from_secs(heartbeat_secs);
+    let heartbeat_ack_timeout = Duration::from_secs(heartbeat_secs.clamp(
+        MIN_HEARTBEAT_ACK_TIMEOUT_SECS,
+        MAX_HEARTBEAT_ACK_TIMEOUT_SECS,
+    ));
     let mut heartbeat_ticker = interval_at(Instant::now() + heartbeat_interval, heartbeat_interval);
     heartbeat_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     let mut next_request_id: u64 = 2;
-    let mut pending_heartbeats: HashSet<u64> = HashSet::new();
+    let mut pending_heartbeats: BTreeMap<u64, Instant> = BTreeMap::new();
 
     loop {
+        let earliest_deadline = pending_heartbeats
+            .values()
+            .copied()
+            .min()
+            .map(|sent| sent + heartbeat_ack_timeout);
+
         tokio::select! {
             _ = wait_for_shutdown(shutdown_rx) => return SessionOutcome::Shutdown,
+            _ = sleep_until_deadline(earliest_deadline), if earliest_deadline.is_some() => {
+                return SessionOutcome::Disconnected {
+                    was_connected: true,
+                    error: format!(
+                        "gateway did not acknowledge heartbeat within {} seconds",
+                        heartbeat_ack_timeout.as_secs()
+                    ),
+                };
+            }
             _ = wait_for_reload(reload_rx) => {
                 // Re-read pairing.json and key store: reconnect/idle if identity or pairing
                 // changed, otherwise push updated settings/capacity immediately over this link.
@@ -917,6 +940,12 @@ async fn run_stream_protocol(
                     guard.path = path.clone();
                     guard.pairing_state = Some(pairing.state);
                 }
+                if pending_heartbeats.len() >= MAX_PENDING_HEARTBEATS {
+                    return SessionOutcome::Disconnected {
+                        was_connected: true,
+                        error: "gateway stopped acknowledging heartbeats".to_owned(),
+                    };
+                }
                 let req_id = next_request_id;
                 next_request_id = next_request_id.wrapping_add(1).max(2);
                 if let Err(err) = send_heartbeat(send, req_id, updated_capacity, path).await {
@@ -929,9 +958,15 @@ async fn run_stream_protocol(
                     )
                     .await;
                 }
-                pending_heartbeats.insert(req_id);
+                pending_heartbeats.insert(req_id, Instant::now());
             }
             _ = heartbeat_ticker.tick() => {
+                if pending_heartbeats.len() >= MAX_PENDING_HEARTBEATS {
+                    return SessionOutcome::Disconnected {
+                        was_connected: true,
+                        error: "gateway stopped acknowledging heartbeats".to_owned(),
+                    };
+                }
                 let cap = compute_effective_capacity(data_dir);
                 let path = conn.path().map(path_kind_str);
                 let req_id = next_request_id;
@@ -946,7 +981,7 @@ async fn run_stream_protocol(
                     )
                     .await;
                 }
-                pending_heartbeats.insert(req_id);
+                pending_heartbeats.insert(req_id, Instant::now());
                 let mut guard = status.write().await;
                 guard.capacity = Some(cap);
                 guard.path = path;
@@ -955,7 +990,7 @@ async fn run_stream_protocol(
                 Some(FrameEvent::Message(msg)) => match msg {
                     JsonRpcMessage::Response { id, result } => {
                         if let JsonRpcId::Number(num) = id
-                            && pending_heartbeats.remove(&num)
+                            && pending_heartbeats.remove(&num).is_some()
                         {
                             let hb_res = if result.is_null() {
                                 Ok(HeartbeatResult::default())
@@ -1039,6 +1074,13 @@ async fn run_stream_protocol(
                 }
             }
         }
+    }
+}
+
+async fn sleep_until_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 

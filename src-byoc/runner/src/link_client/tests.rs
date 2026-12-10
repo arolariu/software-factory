@@ -1212,6 +1212,76 @@ async fn worker_welcome_preserves_pairing_save_error() {
 }
 
 #[tokio::test]
+async fn worker_reconnects_when_gateway_stops_acknowledging_heartbeats() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+    let worker_store = test_key_store(dir.path());
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    // Sync the worker's in-memory keyring with the seeded key.
+    let (seeded_key, _) = key_store.load().unwrap().unwrap();
+    worker_store.store(&seeded_key).unwrap();
+
+    let (reconnected_tx, reconnected_rx) = tokio::sync::oneshot::channel();
+    let gw_task = tokio::spawn(async move {
+        let allow = |id: &str| id == runner_public_id;
+        // First connection: complete hello/welcome, then swallow heartbeats without replying.
+        let conn1 = gateway.accept(&allow).await.unwrap();
+        let (mut send1, recv1) = conn1.accept_stream().await.unwrap();
+        let mut reader1 = BufReader::new(recv1);
+        let hello1 = read_frame(&mut reader1).await.unwrap().unwrap();
+        if let JsonRpcMessage::Request { id, .. } = hello1 {
+            let welcome = JsonRpcMessage::response(
+                id,
+                &WelcomeResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    pairing_state: PairingState::Paired,
+                    heartbeat_interval_secs: 1,
+                },
+            )
+            .unwrap();
+            write_frame(&mut send1, &welcome).await.unwrap();
+        }
+        // Hold first connection open while ignoring heartbeats until the runner reconnects.
+        let conn2 = timeout(Duration::from_secs(10), gateway.accept(&allow))
+            .await
+            .expect("worker must reconnect after unacknowledged heartbeat timeout")
+            .unwrap();
+        let _ = reconnected_tx.send(());
+        drop(conn1);
+        drop(conn2);
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    timeout(Duration::from_secs(10), reconnected_rx)
+        .await
+        .expect("worker reconnected after missed heartbeat deadline")
+        .unwrap();
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
 async fn concurrent_pair_attempts_serialize_via_pairing_lock() {
     let dir = tempfile::tempdir().unwrap();
     let gw1 = bind_loopback_gateway(generate_secret(), None).await;
