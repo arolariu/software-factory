@@ -2088,3 +2088,91 @@ it('serves artifact branch lifecycle routes (get, initialize, recheck, acknowled
     await world.close();
   }
 }, 15_000);
+
+it('exposes jobs port and getArtifactBranchDrift on portal and runs startup recovery, 30s tick, and clean shutdown', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { auth, connection, principal, data, transport } = world;
+    const jobs = auth.portal.modules.jobs;
+    expect(jobs).toBeDefined();
+    expect(auth.portal.modules.repositories.getArtifactBranchDrift).toBeDefined();
+
+    // Lists connected repository before artifact branch is initialized.
+    const listed = await jobs!.list(principal);
+    expect(listed.items).toEqual([]);
+    expect(listed.repositories).toHaveLength(1);
+    expect(listed.repositories[0]).toMatchObject({
+      connectionId: connection.id,
+      provider: 'github',
+      artifactBranch: null,
+    });
+
+    // getArtifactBranchDrift throws NOT_FOUND when no artifact branch row exists yet.
+    await expect(
+      auth.portal.modules.repositories.getArtifactBranchDrift!(principal, connection.id),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    const headSha = '1'.repeat(40);
+    // Seed a ready artifact branch row + cached job to verify drift diff, runNow adapters, recovery, and 30s tick.
+    data.prepare(
+      `INSERT INTO artifact_branches (
+        connection_id, user_id, host, owner_alias, branch_name,
+        state, root_commit_sha, last_factory_commit_sha, observed_head_sha, last_verified_at,
+        created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'alice', 'software-factory-artifacts-alice',
+        'ready', ?, ?, ?, 1, 1, 1)`,
+    ).run(connection.id, principal.id, headSha, headSha, headSha);
+
+    const drift = await auth.portal.modules.repositories.getArtifactBranchDrift!(principal, connection.id);
+    expect(drift).toEqual({
+      baseSha: headSha,
+      headSha,
+      files: [],
+      valid: true,
+    });
+
+    // Seed branch sync + a factory_managed job so runNow exercises resolveRepository and resolveCopilotToken.
+    data.prepare(
+      `INSERT INTO job_branch_sync (connection_id, user_id, synced_head_sha, last_synced_at, sync_error_code)
+       VALUES (?, ?, ?, 1, NULL)`,
+    ).run(connection.id, principal.id, headSha);
+    data.prepare(
+      `INSERT INTO job_records (
+        connection_id, user_id, job_id, blob_sha, name, description, status, current_version,
+        cron, timezone, target_branch, model, reasoning_effort, runtime,
+        skills_json, mcp_servers_json, output_policy, created_at, updated_at, deleted_at
+      ) VALUES (?, ?, 'portal-job', ?, 'Portal Job', 'Test job', 'paused', 1,
+        '0 9 * * *', 'UTC', 'main', 'claude-sonnet-4.5', 'medium', 'factory_managed',
+        '[]', '[]', 'draft_issues', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', NULL)`,
+    ).run(connection.id, principal.id, 'a'.repeat(40));
+
+    transport.mockImplementation(async (href) => {
+      const url = new URL(String(href));
+      if (url.pathname === '/repos/me/disposable') {
+        return Response.json({ id: 91, name: 'disposable', owner: { id: 42, login: 'me' }, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice')) {
+        return Response.json({ object: { sha: headSha } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // Exercises resolveRepository + resolveCopilotToken through runNow (missing v1 fails closed with JOB_INVALID_YAML).
+    await expect(
+      jobs!.runNow(principal, connection.id, 'portal-job', { requestId: 'req-portal-1' }),
+    ).rejects.toMatchObject({ code: 'JOB_INVALID_YAML' });
+
+    // Verify start() schedules non-blocking recovery + 30s tick interval and drains cleanly on close().
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      auth.start();
+      await new Promise((resolve) => setImmediate(resolve));
+      vi.advanceTimersByTime(30_000);
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    await world.close();
+  }
+});

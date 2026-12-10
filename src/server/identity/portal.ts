@@ -36,6 +36,7 @@ import { createTaskUsage } from '../persistence/task-usage.js';
 import { readCloudTaskEvidence } from '../tasks/cloud-task-status.js';
 import { createTaskOutcomes } from '../persistence/task-outcomes.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
+import { createJobsModule } from '../jobs/module.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import { validateIssueAttachments } from '../repositories/attachment-publication.js';
@@ -58,6 +59,7 @@ type LaunchOptions = LaunchRuntime | { approvedTarget: TrialTarget; probe?: type
 type IssueRow = ApiDto<'issue'>['issue'];
 
 const workerIntervalMs = 500;
+const jobsTickIntervalMs = 30_000;
 
 export function openIdentityPortal(db: SQLite.Database, dataDir: string, files: IdentityFiles, fetcher = fetch, launch?: LaunchOptions) {
   let setup: ReturnType<typeof parseIdentityConfig>;
@@ -208,16 +210,22 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }) : launch;
   const launcher = launchRuntime && createSupervisedLaunch(db, launchRuntime, identity.readGrant);
   let timer: ReturnType<typeof setInterval> | undefined;
+  let jobsTimer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> | undefined;
   let launching: Promise<void> | undefined;
   let advancing: Promise<void> | undefined;
   let hydrating: Promise<void> | undefined;
+  let jobsRecovering: Promise<void> | undefined;
+  let jobsTicking: Promise<void> | undefined;
   let hydrationTimer: ReturnType<typeof setImmediate> | undefined;
+  let jobsRecoveryTimer: ReturnType<typeof setImmediate> | undefined;
   const pendingArtifactInits = new Set<Promise<void>>();
   const worker = new AbortController();
   const stop = () => {
     clearInterval(timer);
+    clearInterval(jobsTimer);
     if (hydrationTimer) clearImmediate(hydrationTimer);
+    if (jobsRecoveryTimer) clearImmediate(jobsRecoveryTimer);
     worker.abort();
   };
   function initializeArtifactBranch(requester: Requester, connectionId: string): void {
@@ -649,6 +657,69 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       title, body, labels, assignees, ...(Object.keys(choices).length > 0 && { choices }),
     }, signal);
   }
+  function resolveOwnerRequester(): Requester | null {
+    if (!db.open) return null;
+    const row = db.prepare<[], { id: string }>('SELECT id FROM users ORDER BY rowid ASC LIMIT 1').get();
+    return row ? { id: row.id } : null;
+  }
+
+  const jobsModule = createJobsModule({
+    db,
+    artifacts: artifactGitHub,
+    listConnections(requester) {
+      return identity.connections(requester).items.flatMap((item) =>
+        item.provider === 'github' || item.provider === 'azure_devops'
+          ? [{
+            id: item.id,
+            repoId: item.repoId,
+            name: item.name,
+            provider: item.provider,
+            host: item.host,
+          }]
+          : [],
+      );
+    },
+    async resolveRepository(requester, connectionId, signal) {
+      const connection = identity.repositoryContext(connectionId, requester);
+      if (!connection) return null;
+      const access = identity.readGrant(connectionId, requester);
+      if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+      if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+      const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
+      return { connection, token: accessToken };
+    },
+    async resolveCopilotToken(requester, signal) {
+      const accounts = identity.copilotAccounts(requester);
+      const accountId = accounts.defaultAccountId
+        ?? accounts.items.find((item) => item.state === 'connected' && item.host === 'github.com')?.id
+        ?? null;
+      if (!accountId) return null;
+      try {
+        return await untilAborted(signal, () => identity.readCopilotToken(accountId, requester));
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return null;
+      }
+    },
+    async readDocumentation(input, token, signal) {
+      const index = await untilAborted(signal, () => documentation.index({
+        connectionId: input.connectionId,
+        repositoryId: input.repositoryId,
+        host: input.host,
+      }, token, signal));
+      return index.entries;
+    },
+    async createIssue(requester, connectionId, input) {
+      const created = await createIssue(requester, connectionId, {
+        title: input.title,
+        body: input.body,
+        ...(input.labels.length > 0 && { labels: input.labels }),
+      });
+      return { number: Number(created.issue.key), url: created.issue.url };
+    },
+    fetcher: request,
+  });
+
   const portal = {
     publicOrigin: setup.origin,
     modules: {
@@ -675,6 +746,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         abandonAttachmentBatch: artifactAttachments.abandonBatch,
         previewAttachment: artifactAttachments.preview,
         getArtifactBranch,
+        getArtifactBranchDrift: artifactGitHub.getDriftDiff,
         ensureArtifactBranch,
         recheckArtifactBranch,
         acknowledgeArtifactBranchDrift: artifactGitHub.acknowledgeDrift,
@@ -714,6 +786,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         },
       },
       ...(teamRuns && { runs: teamRuns.port }),
+      jobs: jobsModule.port,
     },
   } satisfies PortalOptions;
   return {
@@ -728,6 +801,15 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       repositories.recoverInterrupted();
       launcher?.recoverInterrupted();
       teamRuns?.recoverInterrupted();
+      jobsRecoveryTimer = setImmediate(() => {
+        jobsRecoveryTimer = undefined;
+        if (worker.signal.aborted) return;
+        const owner = resolveOwnerRequester();
+        if (!owner) return;
+        jobsRecovering = workerSignal.run(worker.signal, () => jobsModule.recoverInterrupted(owner))
+          .catch(() => { console.error('Jobs startup recovery failed.'); })
+          .finally(() => { jobsRecovering = undefined; });
+      }).unref();
       if (teamRuns) {
         hydrationTimer = setImmediate(() => {
           hydrationTimer = undefined;
@@ -753,11 +835,28 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           .then(() => undefined, () => { console.error('Repository Sync worker failed.'); })
           .finally(() => { running = undefined; });
       }, workerIntervalMs).unref();
+      jobsTimer = setInterval(() => {
+        if (jobsTicking || worker.signal.aborted) return;
+        const owner = resolveOwnerRequester();
+        if (!owner) return;
+        jobsTicking = workerSignal.run(worker.signal, () => jobsModule.tick(owner))
+          .catch(() => { console.error('Jobs scheduler tick failed.'); })
+          .finally(() => { jobsTicking = undefined; });
+      }, jobsTickIntervalMs).unref();
     },
     stop,
     async close() {
       stop();
-      await Promise.all([running, launching, advancing, hydrating, ...pendingArtifactInits]);
+      await Promise.all([
+        jobsModule.close(),
+        running,
+        launching,
+        advancing,
+        hydrating,
+        jobsRecovering,
+        jobsTicking,
+        ...pendingArtifactInits,
+      ]);
       cursorKey.fill(0);
       vault.close();
     },

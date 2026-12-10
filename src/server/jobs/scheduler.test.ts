@@ -1,0 +1,1737 @@
+import { createHash } from 'node:crypto';
+import SQLite from 'better-sqlite3';
+import Value from 'typebox/value';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
+import { JobExecutionDto } from '../../shared/api/job-schemas.js';
+import {
+  parseJobRunYaml,
+  serializeJobRunYaml,
+  serializeJobVersionYaml,
+  serializeJobYaml,
+  type JobContractDocument,
+  type JobRunYamlDocument,
+  type JobVersionYamlDocument,
+  type JobYamlDocument,
+} from '../../shared/jobs-schema.js';
+import { ApiFailure } from '../http/problems.js';
+import { migrate } from '../persistence/migrations.js';
+import {
+  ArtifactStaleHeadError,
+  type ArtifactGitHubService,
+  type CommitArtifactsInput,
+} from '../repositories/artifact-github.js';
+import type { FactoryManagedJobExecutor, FactoryManagedJobResult } from './factory-managed.js';
+import type { GitHubManagedJobExecutor } from './github-managed.js';
+import { createJobScheduler } from './scheduler.js';
+import { createJobStore } from './store.js';
+import { createJobSyncService, type JobConnectionInfo } from './sync.js';
+
+const sha = (ch: string) => ch.repeat(40);
+const gitBlobSha = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+const requester = { id: 'u1' };
+
+const baseContract: JobContractDocument = {
+  cron: '30 7 * * *',
+  timezone: 'UTC',
+  targetBranch: 'main',
+  model: 'claude-sonnet-4.5',
+  reasoningEffort: 'medium',
+  runtime: 'factory_managed',
+  skills: [],
+  mcpServers: [],
+  outputPolicy: 'draft_issues',
+};
+
+const githubContract: JobContractDocument = {
+  ...baseContract,
+  runtime: 'github_managed',
+  outputPolicy: 'draft_pr',
+};
+
+const byocContract: JobContractDocument = {
+  ...baseContract,
+  runtime: 'byoc',
+  skills: ['triage'],
+  mcpServers: ['github-ci'],
+};
+
+const defaultConnections: JobConnectionInfo[] = [
+  { id: 'c1', repoId: 'r1', name: 'org/repo-one', provider: 'github', host: 'github.com' },
+  { id: 'c2', repoId: 'r2', name: 'org/ado-repo', provider: 'azure_devops', host: 'dev.azure.com' },
+];
+
+function makeDb() {
+  const db = new SQLite(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('u1');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i2','u1','azure_devops','dev.azure.com','77');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('r1','github','github.com','1','101','https://github.com/org/repo-one');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('r2','azure_devops','dev.azure.com','org','202','https://dev.azure.com/org/proj/_git/ado-repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c2','r2','u1','i2',1);
+  `);
+  return db;
+}
+
+class InMemoryArtifactBranch {
+  headSha = sha('1');
+  state: Extract<ArtifactBranchStatus, { branchName: string }>['state'] = 'ready';
+  reasonCode: Extract<ArtifactBranchStatus, { branchName: string }>['reasonCode'] = null;
+  files = new Map<string, Buffer>();
+  commitCounter = 1;
+  commitHistory: Array<{ commitSha: string; primaryPath: string; requestId: string; message: string }> = [];
+  failNextCommitWithStaleHead: (() => void) | null = null;
+
+  seedJob(job: JobYamlDocument, version: JobVersionYamlDocument, runs: JobRunYamlDocument[] = []) {
+    this.files.set(`jobs/${job.id}/job.yaml`, serializeJobYaml(job));
+    this.files.set(`jobs/${job.id}/versions/v${version.version}.yaml`, serializeJobVersionYaml(version));
+    for (const run of runs) {
+      this.files.set(`jobs/${job.id}/runs/${run.runKey}.yaml`, serializeJobRunYaml(run));
+    }
+    this.advanceHead();
+  }
+
+  seedFile(path: string, bytes: Buffer) {
+    this.files.set(path, bytes);
+    this.advanceHead();
+  }
+
+  private advanceHead(): string {
+    this.commitCounter += 1;
+    this.headSha = this.commitCounter.toString(16).padStart(40, '0');
+    return this.headSha;
+  }
+
+  readRun(jobId: string, runKey: string): JobRunYamlDocument | null {
+    const bytes = this.files.get(`jobs/${jobId}/runs/${runKey}.yaml`);
+    return bytes ? parseJobRunYaml(bytes) : null;
+  }
+
+  branchStatus(connectionId: string): ArtifactBranchStatus {
+    return {
+      connectionId,
+      branchName: 'software-factory-artifacts-alice',
+      ownerAlias: 'alice',
+      state: this.state,
+      reasonCode: this.reasonCode,
+      rootCommitSha: sha('0'),
+      lastFactoryCommitSha: this.state === 'ready' ? this.headSha : sha('0'),
+      observedHeadSha: this.headSha,
+      lastVerifiedAt: '2026-12-10T07:30:00.000Z',
+    };
+  }
+
+  asService(): Pick<
+    ArtifactGitHubService,
+    'commitArtifacts' | 'getBranchStatus' | 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha'
+  > {
+    return {
+      getBranchStatus: (_requester, connectionId) => this.branchStatus(connectionId),
+      syncBranch: async (_requester, connectionId) => this.branchStatus(connectionId),
+      listNamespaceTree: async (_requester, _connectionId, namespace) => {
+        const prefix = `${namespace}/`;
+        const entries = [...this.files.entries()]
+          .filter(([path]) => path.startsWith(prefix))
+          .map(([path, bytes]) => ({ path, sha: gitBlobSha(bytes), size: bytes.byteLength }));
+        return { commitSha: this.headSha, entries };
+      },
+      readBlobBySha: async (_requester, _connectionId, blobSha) => {
+        for (const bytes of this.files.values()) {
+          if (gitBlobSha(bytes) === blobSha) return bytes;
+        }
+        throw new ApiFailure('NOT_FOUND');
+      },
+      commitArtifacts: async (_requester, connectionId, input: CommitArtifactsInput) => {
+        if (this.failNextCommitWithStaleHead) {
+          const hook = this.failNextCommitWithStaleHead;
+          this.failNextCommitWithStaleHead = null;
+          hook();
+          throw new ArtifactStaleHeadError(connectionId, input.expectedBaseSha ?? sha('0'), this.headSha);
+        }
+        if (this.state === 'drifted') {
+          throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+        }
+        if (this.state !== 'ready') {
+          throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        }
+        if (input.expectedBaseSha && input.expectedBaseSha !== this.headSha) {
+          throw new ArtifactStaleHeadError(connectionId, input.expectedBaseSha, this.headSha);
+        }
+        const fileShas: Record<string, string> = {};
+        for (const file of input.files) {
+          this.files.set(file.repositoryPath, file.bytes);
+          fileShas[file.repositoryPath] = gitBlobSha(file.bytes);
+        }
+        const commitSha = this.advanceHead();
+        this.commitHistory.push({
+          commitSha,
+          primaryPath: input.primaryPath,
+          requestId: input.requestId,
+          message: input.commitMessage,
+        });
+        return {
+          effect: {} as never,
+          branch: {
+            connectionId,
+            state: this.state,
+            lastFactoryCommitSha: commitSha,
+            observedHeadSha: commitSha,
+          } as never,
+          connection: {} as never,
+          commitSha,
+          fileShas,
+        };
+      },
+    };
+  }
+}
+
+function makeJobDoc(
+  id: string,
+  overrides: Partial<JobYamlDocument> = {},
+): JobYamlDocument {
+  return {
+    schemaVersion: 1,
+    kind: 'software-factory-job',
+    id,
+    name: id,
+    description: `Job ${id}`,
+    status: 'active',
+    currentVersion: 1,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    deletedAt: null,
+    contract: baseContract,
+    ...overrides,
+  };
+}
+
+function makeVersionDoc(job: JobYamlDocument, version = 1): JobVersionYamlDocument {
+  return {
+    schemaVersion: 1,
+    kind: 'software-factory-job-version',
+    jobId: job.id,
+    version,
+    savedAt: job.createdAt,
+    note: 'Initial version',
+    contractSnapshot: job.contract,
+    instructions: `Run instructions for ${job.id}`,
+  };
+}
+
+function makeFactoryResult(overrides: Partial<FactoryManagedJobResult> = {}): FactoryManagedJobResult {
+  return {
+    outcome: 'needs_decision',
+    summary: 'Found 1 actionable issue.',
+    credits: 1.25,
+    inputSnapshot: {
+      targetBranch: 'main',
+      instructionsDigest: 'a'.repeat(64),
+      contextSummary: '2 open PRs, 3 open issues',
+      contextDigest: 'b'.repeat(64),
+    },
+    output: {
+      reportMarkdown: '## Summary\nEverything analyzed.',
+      truncated: false,
+    },
+    drafts: [
+      {
+        id: 'draft-1',
+        kind: 'issue',
+        title: 'Fix flaky test',
+        summary: 'Intermittent timeout',
+        body: '## Details\nTimeout on CI.',
+        labels: ['bug'],
+        status: 'pending',
+        publishedAt: null,
+        publishedUrl: null,
+        publishedNumber: null,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeDefaultExecutors() {
+  const factoryManaged: FactoryManagedJobExecutor = {
+    checkAvailability: vi.fn(async (_req, _conn, job) => {
+      if (job.contract.outputPolicy === 'draft_pr') {
+        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      }
+    }),
+    execute: vi.fn(async () => makeFactoryResult()),
+  };
+  const githubManaged: GitHubManagedJobExecutor = {
+    checkAvailability: vi.fn(async (_req, _conn, job) => {
+      if (job.contract.outputPolicy !== 'draft_pr') {
+        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      }
+    }),
+    launch: vi.fn(async () => ({
+      issueNumber: 42,
+      issueUrl: 'https://github.com/org/repo-one/issues/42',
+    })),
+    poll: vi.fn(async ({ externalRef }) => ({
+      done: false as const,
+      externalRef,
+    })),
+  };
+  return { factoryManaged, githubManaged };
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const openDbs: SQLite.Database[] = [];
+afterEach(() => {
+  while (openDbs.length > 0) {
+    openDbs.pop()!.close();
+  }
+});
+
+function createHarness(options: {
+  branch?: InMemoryArtifactBranch;
+  now?: () => number;
+  factoryManaged?: FactoryManagedJobExecutor;
+  githubManaged?: GitHubManagedJobExecutor;
+  randomHex?: () => string;
+  maxConcurrentLocalRuns?: number;
+} = {}) {
+  const db = makeDb();
+  openDbs.push(db);
+  const now = options.now ?? (() => Date.parse('2026-12-10T07:32:00.000Z'));
+  const branch = options.branch ?? new InMemoryArtifactBranch();
+  const artifacts = branch.asService();
+  const store = createJobStore(db, now);
+  const sync = createJobSyncService({
+    artifacts,
+    store,
+    listConnections: () => defaultConnections,
+    now,
+  });
+  const defaults = makeDefaultExecutors();
+  const factoryManaged = options.factoryManaged ?? defaults.factoryManaged;
+  const githubManaged = options.githubManaged ?? defaults.githubManaged;
+
+  const scheduler = createJobScheduler({
+    store,
+    artifacts,
+    sync,
+    factoryManaged,
+    githubManaged,
+    listConnections: () => defaultConnections,
+    now,
+    ...(options.randomHex ? { randomHex: options.randomHex } : {}),
+    ...(options.maxConcurrentLocalRuns !== undefined ? { maxConcurrentLocalRuns: options.maxConcurrentLocalRuns } : {}),
+  });
+
+  return { db, branch, artifacts, store, sync, scheduler, factoryManaged, githubManaged };
+}
+
+describe('createJobScheduler', () => {
+  describe('cron due-slot claiming & 10-minute catch-up window', () => {
+    it('claims the most recent due slot within 10 minutes, sets 45m lease, and executes asynchronously', async () => {
+      let currentMs = Date.parse('2026-12-10T07:32:00.000Z');
+      const gate = deferred<FactoryManagedJobResult>();
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        execute: vi.fn(() => gate.promise),
+      };
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('nightly-triage', { contract: { ...baseContract, cron: '*/5 * * * *' } });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      const { scheduler, store } = createHarness({
+        branch,
+        now: () => currentMs,
+        factoryManaged,
+      });
+
+      await scheduler.tick(requester);
+
+      // Should claim ONLY the most recent slot (07:30, NOT 07:25).
+      const claimed = branch.readRun('nightly-triage', 'sched-20261210T0730Z');
+      expect(claimed).not.toBeNull();
+      expect(branch.readRun('nightly-triage', 'sched-20261210T0725Z')).toBeNull();
+      expect(claimed).toMatchObject({
+        jobId: 'nightly-triage',
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        claimedByInstanceId: store.instanceId(),
+        startedAt: '2026-12-10T07:32:00.000Z',
+        leaseExpiresAt: '2026-12-10T08:17:00.000Z',
+        outcome: 'running',
+      });
+      expect(factoryManaged.execute).toHaveBeenCalledTimes(1);
+
+      // Advance time and resolve execution.
+      currentMs = Date.parse('2026-12-10T07:33:15.000Z');
+      gate.resolve(makeFactoryResult());
+      await vi.waitFor(() => {
+        expect(branch.readRun('nightly-triage', 'sched-20261210T0730Z')?.outcome).toBe('needs_decision');
+      });
+      await scheduler.close();
+
+      const finalized = branch.readRun('nightly-triage', 'sched-20261210T0730Z');
+      expect(finalized).toMatchObject({
+        outcome: 'needs_decision',
+        finishedAt: '2026-12-10T07:33:15.000Z',
+        durationSec: 75,
+        credits: 1.25,
+        summary: 'Found 1 actionable issue.',
+      });
+      expect(finalized?.drafts).toHaveLength(1);
+    });
+
+    it('never backfills slots older than 10 minutes and does not backfill earlier slots after latest ran', async () => {
+      let currentMs = Date.parse('2026-12-10T07:45:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('morning-only', { contract: { ...baseContract, cron: '30 7 * * *' } });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      const { scheduler, factoryManaged } = createHarness({
+        branch,
+        now: () => currentMs,
+      });
+
+      await scheduler.tick(requester);
+      expect(factoryManaged.execute).not.toHaveBeenCalled();
+      expect(branch.commitHistory).toHaveLength(0);
+
+      // Next day at 07:30:05 claims once, and a second tick at 07:31:00 does NOT re-claim.
+      currentMs = Date.parse('2026-12-11T07:30:05.000Z');
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(branch.readRun('morning-only', 'sched-20261211T0730Z')?.outcome).toBe('needs_decision');
+      });
+
+      currentMs = Date.parse('2026-12-11T07:31:00.000Z');
+      await scheduler.tick(requester);
+      expect(factoryManaged.execute).toHaveBeenCalledTimes(1);
+      await scheduler.close();
+    });
+
+    it('prevents overlapping ticks', async () => {
+      const syncGate = deferred<void>();
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('tick-guard');
+      branch.seedJob(job, makeVersionDoc(job));
+
+      const { db, store, factoryManaged, githubManaged } = createHarness({ branch });
+      const artifacts = branch.asService();
+      const baseSync = createJobSyncService({
+        artifacts,
+        store,
+        listConnections: () => defaultConnections,
+      });
+      const syncAllSpy = vi.fn(async (req) => {
+        await syncGate.promise;
+        return baseSync.syncAll(req);
+      });
+      const scheduler = createJobScheduler({
+        store,
+        artifacts,
+        sync: { syncConnection: baseSync.syncConnection, syncAll: syncAllSpy },
+        factoryManaged,
+        githubManaged,
+        listConnections: () => defaultConnections,
+        now: () => Date.parse('2026-12-10T07:31:00.000Z'),
+      });
+      void db;
+
+      const first = scheduler.tick(requester);
+      const second = scheduler.tick(requester);
+      await second;
+      expect(syncAllSpy).toHaveBeenCalledTimes(1);
+
+      syncGate.resolve();
+      await first;
+      await scheduler.close();
+    });
+  });
+
+  describe('multi-instance Git-CAS slot claim races', () => {
+    it('allows only one instance to execute when two instances race on the same slot', async () => {
+      const nowMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('shared-triage');
+      branch.seedJob(job, makeVersionDoc(job));
+
+      const execA = vi.fn(async () => makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
+      const execB = vi.fn(async () => makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
+
+      const instA = createHarness({
+        branch,
+        now: () => nowMs,
+        factoryManaged: { checkAvailability: vi.fn(async () => {}), execute: execA },
+      });
+      const instB = createHarness({
+        branch,
+        now: () => nowMs,
+        factoryManaged: { checkAvailability: vi.fn(async () => {}), execute: execB },
+      });
+
+      expect(instA.store.instanceId()).not.toBe(instB.store.instanceId());
+
+      // Both sync the same initial head SHA before claiming.
+      await instA.sync.syncAll(requester);
+      await instB.sync.syncAll(requester);
+
+      // Instance A claims first; Instance B's cached syncedHeadSha is now stale!
+      await instA.scheduler.tick(requester);
+      await instB.scheduler.tick(requester);
+
+      await instA.scheduler.close();
+      await instB.scheduler.close();
+
+      expect(execA).toHaveBeenCalledTimes(1);
+      expect(execB).not.toHaveBeenCalled();
+      const savedRun = branch.readRun('shared-triage', 'sched-20261210T0730Z');
+      expect(savedRun?.claimedByInstanceId).toBe(instA.store.instanceId());
+      expect(savedRun?.outcome).toBe('succeeded');
+    });
+
+    it('retries once on benign non-conflicting stale head during claim and finalization', async () => {
+      const nowMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('cas-retry-job');
+      const otherJob = makeJobDoc('other-job', { status: 'paused' });
+      branch.seedJob(job, makeVersionDoc(job));
+      branch.seedJob(otherJob, makeVersionDoc(otherJob));
+
+      const { scheduler, factoryManaged } = createHarness({
+        branch,
+        now: () => nowMs,
+      });
+
+      // Inject a benign competing commit (unrelated file) on the claim commit attempt.
+      branch.failNextCommitWithStaleHead = () => {
+        branch.seedFile('attachments/other.txt', Buffer.from('hello'));
+      };
+
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(branch.readRun('cas-retry-job', 'sched-20261210T0730Z')?.outcome).toBe('needs_decision');
+      });
+      expect(factoryManaged.execute).toHaveBeenCalledTimes(1);
+
+      await scheduler.close();
+    });
+  });
+
+  describe('concurrency & runtime boundaries', () => {
+    it('skips byoc jobs silently on cron ticks and rejects runNow with 409 CAPABILITY_UNAVAILABLE', async () => {
+      const branch = new InMemoryArtifactBranch();
+      const byocJob = makeJobDoc('byoc-job', { contract: byocContract });
+      branch.seedJob(byocJob, makeVersionDoc(byocJob));
+
+      const { scheduler, factoryManaged, githubManaged } = createHarness({
+        branch,
+        now: () => Date.parse('2026-12-10T07:31:00.000Z'),
+      });
+
+      await scheduler.tick(requester);
+      expect(factoryManaged.execute).not.toHaveBeenCalled();
+      expect(githubManaged.launch).not.toHaveBeenCalled();
+      expect(branch.commitHistory).toHaveLength(0);
+
+      await expect(
+        scheduler.runNow(requester, 'c1', 'byoc-job', { requestId: 'req-byoc-1' }),
+      ).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+      expect(factoryManaged.execute).not.toHaveBeenCalled();
+      expect(githubManaged.launch).not.toHaveBeenCalled();
+      await scheduler.close();
+    });
+
+    it('rejects runNow with 409 JOB_RUN_ALREADY_ACTIVE when a non-expired running run exists', async () => {
+      const nowMs = Date.parse('2026-12-10T07:35:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('active-job');
+      const runningRun: JobRunYamlDocument = {
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId: 'active-job',
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: 'inst-other01',
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:05.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime: 'factory_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_issues',
+        credits: null,
+        outcome: 'running',
+        summary: 'Running.',
+        errorDetail: null,
+        externalRef: null,
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      };
+      branch.seedJob(job, makeVersionDoc(job), [runningRun]);
+
+      const { scheduler } = createHarness({ branch, now: () => nowMs });
+      await expect(
+        scheduler.runNow(requester, 'c1', 'active-job', { requestId: 'req-active-1' }),
+      ).rejects.toMatchObject({ code: 'JOB_RUN_ALREADY_ACTIVE' });
+      await scheduler.close();
+    });
+
+    it('executes manual runNow asynchronously, validates JobExecutionDto, enforces idempotency, and records execution failures', async () => {
+      let currentMs = Date.parse('2026-12-10T09:00:05.000Z');
+      const gate = deferred<FactoryManagedJobResult>();
+      const execute = vi.fn(() => gate.promise);
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('manual-job');
+      const job2 = makeJobDoc('manual-job-2');
+      branch.seedJob(job, makeVersionDoc(job));
+      branch.seedJob(job2, makeVersionDoc(job2));
+
+      let hexCounter = 0;
+      const { scheduler } = createHarness({
+        branch,
+        now: () => currentMs,
+        randomHex: () => `abc00${++hexCounter}`,
+        factoryManaged: { checkAvailability: vi.fn(async () => {}), execute },
+      });
+
+      const execution = await scheduler.runNow(requester, 'c1', 'manual-job', { requestId: 'req-man-1' });
+      expect(Value.Check(JobExecutionDto, execution)).toBe(true);
+      expect(execution).toMatchObject({
+        runKey: 'manual-20261210T090005Z-abc001',
+        number: 1,
+        trigger: 'manual',
+        scheduledSlot: null,
+        outcome: 'running',
+      });
+
+      // Replaying the same requestId for the same job returns the same execution without double-claiming.
+      const replayed = await scheduler.runNow(requester, 'c1', 'manual-job', { requestId: 'req-man-1' });
+      expect(replayed.runKey).toBe(execution.runKey);
+
+      // Reusing the same requestId for a different job fails with REQUEST_ID_REUSED.
+      await expect(
+        scheduler.runNow(requester, 'c1', 'manual-job-2', { requestId: 'req-man-1' }),
+      ).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+
+      // Simulate an execution failure containing a secret-like token; it must be redacted before commit.
+      currentMs = Date.parse('2026-12-10T09:00:25.000Z');
+      gate.reject(new Error('Upstream failed with token ghp_secret1234567890'));
+      await vi.waitFor(() => {
+        expect(branch.readRun('manual-job', execution.runKey)?.outcome).toBe('failed');
+      });
+
+      const failedRun = branch.readRun('manual-job', execution.runKey);
+      expect(failedRun?.errorDetail).not.toContain('ghp_secret1234567890');
+      expect(failedRun?.errorDetail).toContain('[REDACTED]');
+      expect(failedRun?.durationSec).toBe(20);
+      await scheduler.close();
+    });
+
+    it('caps local factory_managed runs at 2 concurrent per instance and defers others to next tick', async () => {
+      const nowMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      for (const id of ['job-1', 'job-2', 'job-3']) {
+        const doc = makeJobDoc(id);
+        branch.seedJob(doc, makeVersionDoc(doc));
+      }
+
+      const gates = new Map<string, ReturnType<typeof deferred<FactoryManagedJobResult>>>();
+      const startedJobs: string[] = [];
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        execute: vi.fn((input) => {
+          startedJobs.push(input.job.jobId);
+          const g = deferred<FactoryManagedJobResult>();
+          gates.set(input.job.jobId, g);
+          return g.promise;
+        }),
+      };
+
+      const { scheduler } = createHarness({
+        branch,
+        now: () => nowMs,
+        factoryManaged,
+        maxConcurrentLocalRuns: 2,
+      });
+
+      await scheduler.tick(requester);
+      expect(startedJobs).toEqual(['job-1', 'job-2']);
+      expect(branch.readRun('job-3', 'sched-20261210T0730Z')).toBeNull();
+
+      // Finish job-1 so a local slot opens up.
+      gates.get('job-1')!.resolve(makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
+      await vi.waitFor(() => {
+        expect(branch.readRun('job-1', 'sched-20261210T0730Z')?.outcome).toBe('succeeded');
+      });
+
+      // Next tick picks up job-3!
+      await scheduler.tick(requester);
+      expect(startedJobs).toEqual(['job-1', 'job-2', 'job-3']);
+
+      gates.get('job-2')!.resolve(makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
+      gates.get('job-3')!.resolve(makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
+      await scheduler.close();
+    });
+
+    it('launches github_managed runs, persists externalRef, and polls to terminal outcome across ticks', async () => {
+      let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('gh-pr-job', { contract: githubContract });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      let pollCount = 0;
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({
+          issueNumber: 88,
+          issueUrl: 'https://github.com/org/repo-one/issues/88',
+        })),
+        poll: vi.fn(async ({ externalRef }) => {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return {
+              done: false as const,
+              externalRef: {
+                ...externalRef,
+                taskId: 'task-900',
+                taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
+              },
+            };
+          }
+          return {
+            done: true as const,
+            outcome: 'succeeded' as const,
+            summary: 'Copilot opened draft PR #99.',
+            credits: 3.5,
+            errorDetail: null,
+            externalRef: {
+              ...externalRef,
+              taskId: 'task-900',
+              taskUrl: 'https://github.com/org/repo-one/tasks/task-900',
+              pullNumber: 99,
+              pullUrl: 'https://github.com/org/repo-one/pull/99',
+            },
+          };
+        }),
+      };
+
+      const { scheduler } = createHarness({
+        branch,
+        now: () => currentMs,
+        githubManaged,
+      });
+
+      // Tick 1: claims and launches tracking issue.
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(branch.readRun('gh-pr-job', 'sched-20261210T0730Z')?.externalRef?.issueNumber).toBe(88);
+      });
+
+      // Tick 2: discovers taskId (still running).
+      currentMs = Date.parse('2026-12-10T07:32:00.000Z');
+      await scheduler.tick(requester);
+      expect(branch.readRun('gh-pr-job', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'running',
+        externalRef: { issueNumber: 88, taskId: 'task-900', pullNumber: null },
+      });
+
+      // Tick 3: task finishes with PR #99 and credits.
+      currentMs = Date.parse('2026-12-10T07:35:00.000Z');
+      await scheduler.tick(requester);
+      expect(branch.readRun('gh-pr-job', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'succeeded',
+        credits: 3.5,
+        durationSec: 240,
+        externalRef: {
+          issueNumber: 88,
+          taskId: 'task-900',
+          pullNumber: 99,
+          pullUrl: 'https://github.com/org/repo-one/pull/99',
+        },
+      });
+      await scheduler.close();
+    });
+  });
+
+  describe('startup crash recovery & 45-minute lease expiry', () => {
+    it('marks crashed factory_managed runs claimed by thisInstanceId as failed while keeping github_managed runs tracking', async () => {
+      const currentMs = Date.parse('2026-12-10T07:40:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const fmJob = makeJobDoc('crashed-local');
+      const ghJob = makeJobDoc('surviving-gh', { contract: githubContract });
+      const ghPreLaunchJob = makeJobDoc('prelaunch-gh', { contract: githubContract });
+      const otherInstJob = makeJobDoc('other-instance-local');
+
+      const { db, store, scheduler, githubManaged } = createHarness({
+        branch,
+        now: () => currentMs,
+      });
+      const thisId = store.instanceId();
+
+      const makeRunning = (
+        jobId: string,
+        runtime: 'factory_managed' | 'github_managed',
+        claimedByInstanceId: string,
+        externalRef: JobRunYamlDocument['externalRef'] = null,
+      ): JobRunYamlDocument => ({
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId,
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId,
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:10.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime,
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: runtime === 'github_managed' ? 'draft_pr' : 'draft_issues',
+        credits: null,
+        outcome: 'running',
+        summary: 'Run started.',
+        errorDetail: null,
+        externalRef,
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      });
+
+      const fmRun = makeRunning('crashed-local', 'factory_managed', thisId);
+      const ghRun = makeRunning('surviving-gh', 'github_managed', thisId, {
+        issueNumber: 55,
+        issueUrl: 'https://github.com/org/repo-one/issues/55',
+        taskId: null,
+        taskUrl: null,
+        pullNumber: null,
+        pullUrl: null,
+      });
+      const ghPreLaunchRun = makeRunning('prelaunch-gh', 'github_managed', thisId, null);
+      const otherRun = makeRunning('other-instance-local', 'factory_managed', 'inst-remote99');
+
+      branch.seedJob(fmJob, makeVersionDoc(fmJob), [fmRun]);
+      branch.seedJob(ghJob, makeVersionDoc(ghJob), [ghRun]);
+      branch.seedJob(ghPreLaunchJob, makeVersionDoc(ghPreLaunchJob), [ghPreLaunchRun]);
+      branch.seedJob(otherInstJob, makeVersionDoc(otherInstJob), [otherRun]);
+
+      // Seed an in-flight launch effect to verify store.recoverInterrupted() transitions it to uncertain.
+      store.beginGitHubLaunch({
+        userId: requester.id,
+        connectionId: 'c1',
+        jobId: 'prelaunch-gh',
+        runKey: 'sched-20261210T0730Z',
+      });
+      // Populate local SQLite cache as it would have been before the server restarted.
+      for (const [doc, run] of [
+        [fmJob, fmRun],
+        [ghJob, ghRun],
+        [ghPreLaunchJob, ghPreLaunchRun],
+        [otherInstJob, otherRun],
+      ] as const) {
+        store.upsertJobRecord('c1', requester.id, sha('a'), doc);
+        store.upsertJobVersion('c1', sha('b'), makeVersionDoc(doc));
+        store.upsertJobRun('c1', sha('c'), run);
+      }
+
+      await scheduler.recoverInterrupted(requester);
+
+      expect(branch.readRun('crashed-local', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'failed',
+        errorDetail: 'Factory server restarted while job was running.',
+        finishedAt: '2026-12-10T07:40:00.000Z',
+        durationSec: 590,
+      });
+      // GitHub-managed run with issueNumber stays running for polling.
+      expect(branch.readRun('surviving-gh', 'sched-20261210T0730Z')?.outcome).toBe('running');
+      // GitHub-managed run without externalRef reconciled via launch & recorded externalRef.
+      expect(githubManaged.launch).toHaveBeenCalledTimes(1);
+      expect(branch.readRun('prelaunch-gh', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'running',
+        externalRef: { issueNumber: 42, issueUrl: 'https://github.com/org/repo-one/issues/42' },
+      });
+      // Another instance's run is untouched before lease expiry.
+      expect(branch.readRun('other-instance-local', 'sched-20261210T0730Z')?.outcome).toBe('running');
+
+      const effectState = db
+        .prepare<[], { state: string }>(
+          `SELECT state FROM job_github_launch_effects WHERE job_id = 'prelaunch-gh'`,
+        )
+        .get();
+      expect(effectState?.state).toBe('uncertain');
+      await scheduler.close();
+    });
+
+    it('reconciles expired github_managed runs via GitHub poll and expires abandoned runs after 45 minutes', async () => {
+      const currentMs = Date.parse('2026-12-10T08:20:00.000Z'); // past 08:15 leaseExpiresAt
+      const branch = new InMemoryArtifactBranch();
+      const abandonedJob = makeJobDoc('abandoned-local', { status: 'paused' });
+      const expiredGhJob = makeJobDoc('expired-gh', { status: 'paused', contract: githubContract });
+      const stalledGhJob = makeJobDoc('stalled-gh', { status: 'paused', contract: githubContract });
+
+      const makeExpired = (
+        jobId: string,
+        runtime: 'factory_managed' | 'github_managed',
+        externalRef: JobRunYamlDocument['externalRef'],
+      ): JobRunYamlDocument => ({
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId,
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: 'inst-dead0001',
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:00.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime,
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: runtime === 'github_managed' ? 'draft_pr' : 'draft_issues',
+        credits: null,
+        outcome: 'running',
+        summary: 'Running.',
+        errorDetail: null,
+        externalRef,
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      });
+
+      branch.seedJob(abandonedJob, makeVersionDoc(abandonedJob), [
+        makeExpired('abandoned-local', 'factory_managed', null),
+      ]);
+      branch.seedJob(expiredGhJob, makeVersionDoc(expiredGhJob), [
+        makeExpired('expired-gh', 'github_managed', {
+          issueNumber: 77,
+          issueUrl: 'https://github.com/org/repo-one/issues/77',
+          taskId: 'task-77',
+          taskUrl: 'https://github.com/org/repo-one/tasks/task-77',
+          pullNumber: null,
+          pullUrl: null,
+        }),
+      ]);
+      branch.seedJob(stalledGhJob, makeVersionDoc(stalledGhJob), [
+        makeExpired('stalled-gh', 'github_managed', null),
+      ]);
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
+        poll: vi.fn(async ({ externalRef }) => ({
+          done: true as const,
+          outcome: 'succeeded' as const,
+          summary: 'Reconciled terminal GitHub run.',
+          credits: 2.0,
+          errorDetail: null,
+          externalRef: {
+            ...externalRef,
+            pullNumber: 120,
+            pullUrl: 'https://github.com/org/repo-one/pull/120',
+          },
+        })),
+      };
+
+      const { scheduler } = createHarness({
+        branch,
+        now: () => currentMs,
+        githubManaged,
+      });
+
+      await scheduler.tick(requester);
+
+      expect(branch.readRun('abandoned-local', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'failed',
+        errorDetail: 'Execution lease expired before completion.',
+        finishedAt: '2026-12-10T08:20:00.000Z',
+        durationSec: 3000,
+      });
+      expect(branch.readRun('expired-gh', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'succeeded',
+        credits: 2.0,
+        externalRef: { issueNumber: 77, pullNumber: 120 },
+      });
+      expect(branch.readRun('stalled-gh', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'failed',
+        errorDetail: 'Execution lease expired before completion.',
+      });
+      await scheduler.close();
+    });
+  });
+
+  describe('graceful close', () => {
+    it('aborts in-flight local runs and drains cleanly on close()', async () => {
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('abortable-job');
+      branch.seedJob(job, makeVersionDoc(job));
+
+      let abortedSignal: AbortSignal | undefined;
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        execute: vi.fn((_input, signal) => new Promise<FactoryManagedJobResult>((_resolve, reject) => {
+          abortedSignal = signal;
+          signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        })),
+      };
+
+      const { scheduler } = createHarness({
+        branch,
+        now: () => Date.parse('2026-12-10T07:31:00.000Z'),
+        factoryManaged,
+      });
+
+      await scheduler.tick(requester);
+      expect(abortedSignal).toBeDefined();
+      expect(abortedSignal?.aborted).toBe(false);
+
+      await scheduler.close();
+      expect(abortedSignal?.aborted).toBe(true);
+      // Still running on the branch so next startup's recoverInterrupted marks it cleanly.
+      expect(branch.readRun('abortable-job', 'sched-20261210T0730Z')?.outcome).toBe('running');
+    });
+
+    it('queues manual factory_managed runs above concurrency cap, runs them as slots free, and aborts queued waiters on close()', async () => {
+      const nowMs = Date.parse('2026-12-10T09:00:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      for (const id of ['m-1', 'm-2', 'm-3', 'm-4']) {
+        const doc = makeJobDoc(id, { status: 'paused' });
+        branch.seedJob(doc, makeVersionDoc(doc));
+      }
+
+      const gates = new Map<string, ReturnType<typeof deferred<FactoryManagedJobResult>>>();
+      const started: string[] = [];
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        execute: vi.fn((input, signal) => {
+          started.push(input.job.jobId);
+          const g = deferred<FactoryManagedJobResult>();
+          gates.set(input.job.jobId, g);
+          signal?.addEventListener('abort', () => g.reject(new DOMException('Aborted', 'AbortError')), { once: true });
+          return g.promise;
+        }),
+      };
+
+      const { scheduler } = createHarness({
+        branch,
+        now: () => nowMs,
+        factoryManaged,
+        maxConcurrentLocalRuns: 2,
+      });
+
+      const r1 = await scheduler.runNow(requester, 'c1', 'm-1', { requestId: 'req-q-1' });
+      const r2 = await scheduler.runNow(requester, 'c1', 'm-2', { requestId: 'req-q-2' });
+      const r3 = await scheduler.runNow(requester, 'c1', 'm-3', { requestId: 'req-q-3' });
+      const r4 = await scheduler.runNow(requester, 'c1', 'm-4', { requestId: 'req-q-4' });
+      expect([r1.outcome, r2.outcome, r3.outcome, r4.outcome]).toEqual(['running', 'running', 'running', 'running']);
+
+      await vi.waitFor(() => {
+        expect(started).toEqual(['m-1', 'm-2']);
+      });
+
+      // Resolve m-1 so queued waiter m-3 starts immediately.
+      gates.get('m-1')!.resolve(makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
+      await vi.waitFor(() => {
+        expect(started).toEqual(['m-1', 'm-2', 'm-3']);
+      });
+      expect(started).not.toContain('m-4');
+
+      // Closing aborts active runs (m-2, m-3) AND queued waiter (m-4) cleanly without hanging.
+      await scheduler.close();
+      expect(started).not.toContain('m-4');
+    });
+  });
+
+  describe('edge cases, validation, and CAS retry resilience', () => {
+    it('validates connection, branch state, job existence, and runtime capability on runNow', async () => {
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('valid-job');
+      const ghJob = makeJobDoc('gh-fail-job', { contract: githubContract });
+      const badPolicyJob = makeJobDoc('bad-policy', {
+        contract: { ...baseContract, outputPolicy: 'draft_pr' },
+      });
+      branch.seedJob(job, makeVersionDoc(job));
+      branch.seedJob(ghJob, makeVersionDoc(ghJob));
+      branch.seedJob(badPolicyJob, makeVersionDoc(badPolicyJob));
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => {
+          throw new Error('GitHub launch exploded');
+        }),
+        poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
+      };
+
+      const { db, store, sync, factoryManaged } = createHarness({ branch, githubManaged });
+      const artifacts = branch.asService();
+      const scheduler = createJobScheduler({
+        store,
+        artifacts,
+        sync,
+        factoryManaged,
+        githubManaged,
+        listConnections: () => defaultConnections,
+        getConnection: (_req, id) => defaultConnections.find((item) => item.id === id),
+        now: () => Date.parse('2026-12-10T09:00:00.000Z'),
+      });
+      void db;
+
+      await expect(scheduler.runNow(requester, 'missing', 'valid-job', { requestId: 'r-1' }))
+        .rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(scheduler.runNow(requester, 'c2', 'valid-job', { requestId: 'r-2' }))
+        .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+      await expect(scheduler.runNow(requester, 'c1', 'missing-job', { requestId: 'r-3' }))
+        .rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(scheduler.runNow(requester, 'c1', 'bad-policy', { requestId: 'r-4' }))
+        .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+
+      branch.state = 'drifted';
+      branch.reasonCode = 'EXTERNAL_COMMITS_DETECTED';
+      await expect(scheduler.runNow(requester, 'c1', 'valid-job', { requestId: 'r-5' }))
+        .rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+
+      branch.state = 'needs_recovery';
+      branch.reasonCode = 'OWNER_ALIAS_UNAVAILABLE';
+      await expect(scheduler.runNow(requester, 'c1', 'valid-job', { requestId: 'r-6' }))
+        .rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
+
+      branch.state = 'unavailable';
+      branch.reasonCode = 'EMPTY_REPOSITORY';
+      await expect(scheduler.runNow(requester, 'c1', 'valid-job', { requestId: 'r-7' }))
+        .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+
+      // Restore ready state and verify github_managed runNow launch failure transitions run to failed.
+      branch.state = 'ready';
+      branch.reasonCode = null;
+      const ghRun = await scheduler.runNow(requester, 'c1', 'gh-fail-job', { requestId: 'r-8' });
+      await vi.waitFor(() => {
+        expect(branch.readRun('gh-fail-job', ghRun.runKey)?.outcome).toBe('failed');
+      });
+      expect(branch.readRun('gh-fail-job', ghRun.runKey)?.errorDetail).toBe('GitHub launch exploded');
+      await scheduler.close();
+    });
+
+    it('handles CAS retry during finalization, skips incompatible jobs on tick, and expires stalled GitHub polls', async () => {
+      const nowMs = Date.parse('2026-12-10T08:25:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const fmDraftPr = makeJobDoc('fm-draft-pr', {
+        contract: { ...baseContract, cron: '*/5 * * * *', outputPolicy: 'draft_pr' },
+      });
+      const ghReportOnly = makeJobDoc('gh-report-only', {
+        contract: { ...githubContract, cron: '*/5 * * * *', outputPolicy: 'report_only' },
+      });
+      const unavailableJob = makeJobDoc('unavail-job', {
+        contract: { ...baseContract, cron: '*/5 * * * *', model: 'unavailable-model' },
+      });
+      const finalizeCasJob = makeJobDoc('fin-cas-job', {
+        contract: { ...baseContract, cron: '*/5 * * * *' },
+      });
+      const stalledPollJob = makeJobDoc('stalled-poll-gh', {
+        status: 'paused',
+        contract: githubContract,
+      });
+      const transientPollJob = makeJobDoc('transient-poll-gh', {
+        status: 'paused',
+        contract: githubContract,
+      });
+
+      const makeGhRun = (jobId: string, leaseExpiresAt: string): JobRunYamlDocument => ({
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId,
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: 'inst-other1',
+        leaseExpiresAt,
+        startedAt: '2026-12-10T07:30:00.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime: 'github_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_pr',
+        credits: null,
+        outcome: 'running',
+        summary: 'Running.',
+        errorDetail: null,
+        externalRef: {
+          issueNumber: 11,
+          issueUrl: 'https://github.com/org/repo-one/issues/11',
+          taskId: null,
+          taskUrl: null,
+          pullNumber: null,
+          pullUrl: null,
+        },
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      });
+
+      branch.seedJob(fmDraftPr, makeVersionDoc(fmDraftPr));
+      branch.seedJob(ghReportOnly, makeVersionDoc(ghReportOnly));
+      branch.seedJob(unavailableJob, makeVersionDoc(unavailableJob));
+      branch.seedJob(finalizeCasJob, makeVersionDoc(finalizeCasJob));
+      branch.seedJob(stalledPollJob, makeVersionDoc(stalledPollJob), [
+        makeGhRun('stalled-poll-gh', '2026-12-10T08:15:00.000Z'),
+      ]);
+      branch.seedJob(transientPollJob, makeVersionDoc(transientPollJob), [
+        makeGhRun('transient-poll-gh', '2026-12-10T08:15:00.000Z'),
+      ]);
+
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async (_req, _conn, job) => {
+          if (job.contract.outputPolicy === 'draft_pr' || job.contract.model === 'unavailable-model') {
+            throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+          }
+        }),
+        execute: vi.fn(async (input) => {
+          if (input.job.jobId === 'fin-cas-job') {
+            // Advance branch head right before finalization commit so commitRunTransition exercises CAS retry.
+            branch.failNextCommitWithStaleHead = () => {
+              branch.seedFile('attachments/concurrent.txt', Buffer.from('ok'));
+            };
+          }
+          return makeFactoryResult({ outcome: 'succeeded', drafts: [] });
+        }),
+      };
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
+        poll: vi.fn(async ({ job, externalRef }) => {
+          if (job.jobId === 'transient-poll-gh') {
+            throw new Error('GitHub 503');
+          }
+          return { done: false as const, externalRef };
+        }),
+      };
+
+      const { scheduler } = createHarness({
+        branch,
+        now: () => nowMs,
+        factoryManaged,
+        githubManaged,
+      });
+
+      // Verify fast no-op recoverInterrupted when no running runs belong to this instance.
+      await scheduler.recoverInterrupted(requester);
+
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(branch.readRun('fin-cas-job', 'sched-20261210T0825Z')?.outcome).toBe('succeeded');
+      });
+
+      // Incompatible jobs were never claimed.
+      expect(branch.readRun('fm-draft-pr', 'sched-20261210T0825Z')).toBeNull();
+      expect(branch.readRun('gh-report-only', 'sched-20261210T0825Z')).toBeNull();
+      expect(branch.readRun('unavail-job', 'sched-20261210T0825Z')).toBeNull();
+
+      // Expired GitHub run with no linked task was marked expired; transient poll error remained running.
+      expect(branch.readRun('stalled-poll-gh', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'failed',
+        errorDetail: 'Execution lease expired before completion.',
+      });
+      expect(branch.readRun('transient-poll-gh', 'sched-20261210T0730Z')?.outcome).toBe('running');
+
+      await scheduler.close();
+    });
+
+    it('retries manual runNow claim once on benign stale head and rejects with JOB_CHANGED on repeated conflict', async () => {
+      const nowMs = Date.parse('2026-12-10T09:00:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('cas-manual', { status: 'paused' });
+      const job2 = makeJobDoc('cas-manual-2', { status: 'paused' });
+      branch.seedJob(job, makeVersionDoc(job));
+      branch.seedJob(job2, makeVersionDoc(job2));
+
+      const { scheduler, artifacts } = createHarness({ branch, now: () => nowMs });
+
+      // Single benign stale head during manual claim retries and succeeds.
+      branch.failNextCommitWithStaleHead = () => {
+        branch.seedFile('attachments/benign.txt', Buffer.from('ok'));
+      };
+      const exec = await scheduler.runNow(requester, 'c1', 'cas-manual', { requestId: 'req-cas-m1' });
+      expect(exec.outcome).toBe('running');
+      await vi.waitFor(() => {
+        expect(branch.readRun('cas-manual', exec.runKey)?.outcome).toBe('needs_decision');
+      });
+
+      // Repeated stale head on both attempts fails with JOB_CHANGED.
+      const originalCommit = artifacts.commitArtifacts;
+      artifacts.commitArtifacts = async (_req, connId, input) => {
+        throw new ArtifactStaleHeadError(connId, input.expectedBaseSha ?? sha('0'), branch.headSha);
+      };
+      await expect(
+        scheduler.runNow(requester, 'c1', 'cas-manual-2', { requestId: 'req-cas-m2' }),
+      ).rejects.toMatchObject({ code: 'JOB_CHANGED' });
+      artifacts.commitArtifacts = originalCommit;
+
+      await scheduler.close();
+    });
+
+    it('increments runNumber after prior runs, skips in-process/foreign runs and drifted branches, and rejects missing version docs', async () => {
+      const nowMs = Date.parse('2026-12-10T07:35:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const gate = deferred<FactoryManagedJobResult>();
+      const priorRun: JobRunYamlDocument = {
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId: 'increment-job',
+        runKey: 'sched-20261209T0730Z',
+        runNumber: 4,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-09T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: 'inst-other01',
+        leaseExpiresAt: '2026-12-09T08:15:00.000Z',
+        startedAt: '2026-12-09T07:30:00.000Z',
+        finishedAt: '2026-12-09T07:31:00.000Z',
+        durationSec: 60,
+        runtime: 'factory_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_issues',
+        credits: 1,
+        outcome: 'succeeded',
+        summary: 'Done',
+        errorDetail: null,
+        externalRef: null,
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      };
+      const foreignGhRun: JobRunYamlDocument = {
+        ...priorRun,
+        jobId: 'foreign-gh',
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        runtime: 'github_managed',
+        outputPolicy: 'draft_pr',
+        outcome: 'running',
+        startedAt: '2026-12-10T07:30:00.000Z',
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        externalRef: {
+          issueNumber: 9,
+          issueUrl: 'https://github.com/org/repo-one/issues/9',
+          taskId: null,
+          taskUrl: null,
+          pullNumber: null,
+          pullUrl: null,
+        },
+      };
+      const orphanedRun: JobRunYamlDocument = {
+        ...foreignGhRun,
+        jobId: 'deleted-job',
+        claimedByInstanceId: 'inst-local-match',
+      };
+
+      const incJob = makeJobDoc('increment-job', { contract: { ...baseContract, cron: '*/5 * * * *' } });
+      const foreignGhJob = makeJobDoc('foreign-gh', { status: 'paused', contract: githubContract });
+      const missingVerJob = makeJobDoc('missing-ver', {
+        currentVersion: 2,
+        contract: { ...baseContract, cron: '*/5 * * * *' },
+      });
+
+      branch.seedJob(incJob, makeVersionDoc(incJob), [priorRun]);
+      branch.seedJob(foreignGhJob, makeVersionDoc(foreignGhJob), [foreignGhRun]);
+      branch.seedJob(missingVerJob, makeVersionDoc(missingVerJob, 1));
+
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        execute: vi.fn(() => gate.promise),
+      };
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
+        poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
+      };
+
+      const { scheduler, store } = createHarness({
+        branch,
+        now: () => nowMs,
+        factoryManaged,
+        githubManaged,
+      });
+
+      // Seed an orphaned running run whose job was deleted.
+      store.upsertJobRun('c1', sha('f'), { ...orphanedRun, claimedByInstanceId: store.instanceId() });
+
+      // Tick 1 claims increment-job as runNumber 5, skips missing-ver, skips foreign non-expired GH run.
+      await scheduler.tick(requester);
+      expect(branch.readRun('increment-job', 'sched-20261210T0735Z')?.runNumber).toBe(5);
+      expect(branch.readRun('missing-ver', 'sched-20261210T0735Z')).toBeNull();
+      expect(githubManaged.poll).not.toHaveBeenCalled();
+
+      // Tick 2 while increment-job is still executing in-process skips it cleanly.
+      await scheduler.tick(requester);
+      expect(factoryManaged.execute).toHaveBeenCalledTimes(1);
+
+      // runNow on missing-ver fails with JOB_INVALID_YAML.
+      await expect(
+        scheduler.runNow(requester, 'c1', 'missing-ver', { requestId: 'req-missing-ver' }),
+      ).rejects.toMatchObject({ code: 'JOB_INVALID_YAML' });
+
+      // When branch is drifted, tick skips polling and claiming cleanly.
+      branch.state = 'drifted';
+      branch.reasonCode = 'EXTERNAL_COMMITS_DETECTED';
+      await scheduler.tick(requester);
+
+      // Restore ready, finish increment-job cleanly.
+      branch.state = 'ready';
+      branch.reasonCode = null;
+      gate.resolve(makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
+      await vi.waitFor(() => {
+        expect(branch.readRun('increment-job', 'sched-20261210T0735Z')?.outcome).toBe('succeeded');
+      });
+      await scheduler.close();
+    });
+
+    it('yields cleanly when another instance finalizes or drifts the branch during CAS retry, and handles recovery launch errors', async () => {
+      const nowMs = Date.parse('2026-12-10T07:35:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const alreadyDoneJob = makeJobDoc('already-done', { contract: { ...baseContract, cron: '*/5 * * * *' } });
+      const driftRetryJob = makeJobDoc('drift-retry', { contract: { ...baseContract, cron: '*/5 * * * *' } });
+      const ghRecFailJob = makeJobDoc('gh-rec-fail', { status: 'paused', contract: githubContract });
+
+      branch.seedJob(alreadyDoneJob, makeVersionDoc(alreadyDoneJob));
+      branch.seedJob(driftRetryJob, makeVersionDoc(driftRetryJob));
+      branch.seedJob(ghRecFailJob, makeVersionDoc(ghRecFailJob));
+
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        execute: vi.fn(async (input) => {
+          if (input.job.jobId === 'already-done') {
+            // Another instance already finalized the run before our finish commit lands.
+            branch.failNextCommitWithStaleHead = () => {
+              const existing = branch.readRun('already-done', input.runKey)!;
+              branch.seedFile(
+                `jobs/already-done/runs/${input.runKey}.yaml`,
+                serializeJobRunYaml({
+                  ...existing,
+                  outcome: 'succeeded',
+                  finishedAt: '2026-12-10T07:35:05.000Z',
+                  durationSec: 5,
+                  summary: 'Finalized by peer.',
+                }),
+              );
+            };
+          } else if (input.job.jobId === 'drift-retry') {
+            // Branch drifts before finish commit lands.
+            branch.failNextCommitWithStaleHead = () => {
+              branch.state = 'drifted';
+              branch.reasonCode = 'EXTERNAL_COMMITS_DETECTED';
+            };
+          }
+          return makeFactoryResult({ outcome: 'succeeded', drafts: [] });
+        }),
+      };
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => {
+          throw new Error('Temporary GitHub outage');
+        }),
+        poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
+      };
+
+      const { scheduler, store, artifacts } = createHarness({
+        branch,
+        now: () => nowMs,
+        factoryManaged,
+        githubManaged,
+      });
+
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(branch.readRun('already-done', 'sched-20261210T0735Z')?.summary).toBe('Finalized by peer.');
+      });
+      // drift-retry yielded cleanly without crashing when branch drifted on CAS retry.
+      expect(branch.readRun('drift-retry', 'sched-20261210T0735Z')?.outcome).toBe('running');
+
+      // Test recoverInterrupted when branch is ready and githubManaged.launch fails (leaves running).
+      branch.state = 'ready';
+      branch.reasonCode = null;
+      const recRun: JobRunYamlDocument = {
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId: 'gh-rec-fail',
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: store.instanceId(),
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:00.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime: 'github_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_pr',
+        credits: null,
+        outcome: 'running',
+        summary: 'Run started.',
+        errorDetail: null,
+        externalRef: null,
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      };
+      branch.seedFile('jobs/gh-rec-fail/runs/sched-20261210T0730Z.yaml', serializeJobRunYaml(recRun));
+      store.upsertJobRun('c1', sha('9'), recRun);
+
+      await scheduler.recoverInterrupted(requester);
+      expect(githubManaged.launch).toHaveBeenCalledTimes(1);
+      expect(branch.readRun('gh-rec-fail', 'sched-20261210T0730Z')?.outcome).toBe('running');
+
+      // Test non-stale commit error on background transition is handled cleanly (no unhandled rejection).
+      const origCommit = artifacts.commitArtifacts;
+      artifacts.commitArtifacts = async () => {
+        throw new ApiFailure('PROVIDER_ERROR');
+      };
+      await scheduler.recoverInterrupted(requester);
+      artifacts.commitArtifacts = origCommit;
+
+      await scheduler.close();
+      // Calling tick after close is a clean no-op.
+      await scheduler.tick(requester);
+    });
+
+    it('handles repeated stale head on cron claim/finalization, non-Error throws, and non-ready/missing-version recovery', async () => {
+      const nowMs = Date.parse('2026-12-10T07:35:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('stale-cron', { contract: { ...baseContract, cron: '*/5 * * * *' } });
+      const ghJob = makeJobDoc('gh-already-ref', { status: 'paused', contract: githubContract });
+      const ghMissingVer = makeJobDoc('gh-missing-ver', { status: 'paused', contract: githubContract });
+      branch.seedJob(job, makeVersionDoc(job));
+      branch.seedJob(ghJob, makeVersionDoc(ghJob));
+      branch.seedJob(ghMissingVer, makeVersionDoc(ghMissingVer, 1));
+
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        execute: vi.fn(async () => {
+          throw 'non-error string failure';
+        }),
+      };
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({
+          issueNumber: 60,
+          issueUrl: 'https://github.com/org/repo-one/issues/60',
+        })),
+        poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
+      };
+
+      const { scheduler, store, artifacts } = createHarness({
+        branch,
+        now: () => nowMs,
+        factoryManaged,
+        githubManaged,
+      });
+
+      // 1. Repeated stale head during cron claim yields cleanly.
+      const origCommit = artifacts.commitArtifacts;
+      artifacts.commitArtifacts = async (_req, connId, input) => {
+        throw new ArtifactStaleHeadError(connId, input.expectedBaseSha ?? sha('0'), branch.headSha);
+      };
+      await scheduler.tick(requester);
+      expect(branch.readRun('stale-cron', 'sched-20261210T0735Z')).toBeNull();
+
+      // 2. Branch drifts during cron claim CAS retry -> yields cleanly.
+      artifacts.commitArtifacts = async (_req, connId, input) => {
+        branch.state = 'drifted';
+        branch.reasonCode = 'EXTERNAL_COMMITS_DETECTED';
+        throw new ArtifactStaleHeadError(connId, input.expectedBaseSha ?? sha('0'), branch.headSha);
+      };
+      await scheduler.tick(requester);
+      expect(branch.readRun('stale-cron', 'sched-20261210T0735Z')).toBeNull();
+
+      // 3. Restore ready + original commit; non-Error throw commits fallback errorDetail, and repeated stale head on finish yields cleanly.
+      branch.state = 'ready';
+      branch.reasonCode = null;
+      artifacts.commitArtifacts = origCommit;
+      const exec = await scheduler.runNow(requester, 'c1', 'stale-cron', { requestId: 'req-nonerr-1' });
+      await vi.waitFor(() => {
+        expect(branch.readRun('stale-cron', exec.runKey)?.outcome).toBe('failed');
+      });
+      expect(branch.readRun('stale-cron', exec.runKey)?.errorDetail).toBe('Job execution failed.');
+
+      // 4. recoverInterrupted skips non-ready branch and missing version, and no-ops when issueNumber already matches after CAS retry.
+      const makeRecRun = (jobId: string, version: number): JobRunYamlDocument => ({
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId,
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version,
+        claimedByInstanceId: store.instanceId(),
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:00.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime: 'github_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_pr',
+        credits: null,
+        outcome: 'running',
+        summary: 'Run started.',
+        errorDetail: null,
+        externalRef: null,
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      });
+      const recAlreadyRef = makeRecRun('gh-already-ref', 1);
+      const recMissingVer = makeRecRun('gh-missing-ver', 99);
+      branch.seedFile('jobs/gh-already-ref/runs/sched-20261210T0730Z.yaml', serializeJobRunYaml(recAlreadyRef));
+      branch.seedFile('jobs/gh-missing-ver/runs/sched-20261210T0730Z.yaml', serializeJobRunYaml(recMissingVer));
+      store.upsertJobRun('c1', sha('8'), recAlreadyRef);
+      store.upsertJobRun('c1', sha('7'), recMissingVer);
+
+      // On first commit of launch externalRef, peer already wrote issueNumber: 60 -> CAS retry returns null cleanly.
+      branch.failNextCommitWithStaleHead = () => {
+        branch.seedFile(
+          'jobs/gh-already-ref/runs/sched-20261210T0730Z.yaml',
+          serializeJobRunYaml({
+            ...recAlreadyRef,
+            externalRef: {
+              issueNumber: 60,
+              issueUrl: 'https://github.com/org/repo-one/issues/60',
+              taskId: null,
+              taskUrl: null,
+              pullNumber: null,
+              pullUrl: null,
+            },
+          }),
+        );
+      };
+      await scheduler.recoverInterrupted(requester);
+      expect(branch.readRun('gh-already-ref', 'sched-20261210T0730Z')?.externalRef?.issueNumber).toBe(60);
+
+      // Non-ready branch during recoverInterrupted skips cleanly.
+      branch.state = 'drifted';
+      branch.reasonCode = 'EXTERNAL_COMMITS_DETECTED';
+      await scheduler.recoverInterrupted(requester);
+
+      // Repeated stale head during transition returns null cleanly.
+      branch.state = 'ready';
+      branch.reasonCode = null;
+      const expiredRun: JobRunYamlDocument = {
+        ...recAlreadyRef,
+        jobId: 'stale-cron',
+        runKey: 'sched-20261210T0600Z',
+        runtime: 'factory_managed',
+        outputPolicy: 'draft_issues',
+        leaseExpiresAt: '2026-12-10T06:45:00.000Z',
+        startedAt: '2026-12-10T06:00:00.000Z',
+      };
+      branch.seedFile('jobs/stale-cron/runs/sched-20261210T0600Z.yaml', serializeJobRunYaml(expiredRun));
+      artifacts.commitArtifacts = async (_req, connId, input) => {
+        throw new ArtifactStaleHeadError(connId, input.expectedBaseSha ?? sha('0'), branch.headSha);
+      };
+      await scheduler.tick(requester);
+
+      // Non-stale commit error during recoverInterrupted & runNow propagates/handles cleanly.
+      store.upsertJobRun('c1', sha('6'), expiredRun);
+      artifacts.commitArtifacts = async () => {
+        throw new ApiFailure('PROVIDER_ERROR');
+      };
+      await scheduler.recoverInterrupted(requester);
+
+      // Failed runNow clears cached promise so a retry with the same requestId can proceed once error clears.
+      const retryJob = makeJobDoc('retry-job', { status: 'paused', contract: githubContract });
+      branch.seedJob(retryJob, makeVersionDoc(retryJob));
+      await expect(
+        scheduler.runNow(requester, 'c1', 'retry-job', { requestId: 'req-retry-after-fail' }),
+      ).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+      artifacts.commitArtifacts = origCommit;
+
+      // Competing active run created before CAS retry on manual runNow throws JOB_RUN_ALREADY_ACTIVE.
+      branch.failNextCommitWithStaleHead = () => {
+        branch.seedFile(
+          'jobs/retry-job/runs/manual-20261210T073400Z-ffffff.yaml',
+          serializeJobRunYaml({
+            ...recAlreadyRef,
+            jobId: 'retry-job',
+            runKey: 'manual-20261210T073400Z-ffffff',
+            trigger: 'manual',
+            scheduledSlot: null,
+          }),
+        );
+      };
+      await expect(
+        scheduler.runNow(requester, 'c1', 'retry-job', { requestId: 'req-retry-after-fail' }),
+      ).rejects.toMatchObject({ code: 'JOB_RUN_ALREADY_ACTIVE' });
+
+      // Competing job deletion before CAS retry on manual runNow throws NOT_FOUND.
+      const doomedJob = makeJobDoc('doomed-job', { status: 'paused' });
+      branch.seedJob(doomedJob, makeVersionDoc(doomedJob));
+      branch.failNextCommitWithStaleHead = () => {
+        branch.seedFile(
+          'jobs/doomed-job/job.yaml',
+          serializeJobYaml({ ...doomedJob, status: 'deleted', deletedAt: '2026-12-10T07:35:00.000Z' }),
+        );
+      };
+      await expect(
+        scheduler.runNow(requester, 'c1', 'doomed-job', { requestId: 'req-doomed-1' }),
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      // Orphaned running github_managed run whose job is deleted is skipped cleanly during poll.
+      branch.seedFile(
+        'jobs/doomed-job/runs/sched-20261210T0730Z.yaml',
+        serializeJobRunYaml({
+          ...recAlreadyRef,
+          jobId: 'doomed-job',
+          externalRef: {
+            issueNumber: 61,
+            issueUrl: 'https://github.com/org/repo-one/issues/61',
+            taskId: null,
+            taskUrl: null,
+            pullNumber: null,
+            pullUrl: null,
+          },
+        }),
+      );
+      await scheduler.tick(requester);
+
+      await scheduler.close();
+    });
+  });
+});
