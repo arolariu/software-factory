@@ -1,0 +1,406 @@
+//! Windows per-user background service managed via Task Scheduler (`schtasks`).
+
+use std::{
+    env,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use directories::BaseDirs;
+
+use crate::atomic;
+
+use super::{
+    CommandOutput, CommandRunner, InstallResult, ServiceError, ServiceManager, ServiceStatus,
+    SystemCommandRunner, TempFileGuard, command_error_message, stage_binary, unique_temp_path,
+    validate_service_path, xml_escape, xml_unescape,
+};
+
+/// Scheduled Task name registered under the current user's Task Scheduler folder.
+pub const TASK_NAME: &str = "SoftwareFactoryRunner";
+const RUNNER_BIN: &str = "factory-runner.exe";
+const SILENT_LAUNCHER_BIN: &str = "factory-runnerw.exe";
+
+/// Renders a Windows Task Scheduler 1.2 XML definition for `SoftwareFactoryRunner`.
+///
+/// Triggers on user logon and session unlock, runs hidden with no execution time limit, permits
+/// running on battery, restarts on failure, and invokes `launcher_path` with `run`.
+pub fn render_task_xml(launcher_path: &Path, user_id: &str) -> String {
+    let escaped_command = format_command(launcher_path);
+    let trimmed_user = user_id.trim();
+    let user_element = if trimmed_user.is_empty() {
+        String::new()
+    } else {
+        format!("\n      <UserId>{}</UserId>", xml_escape(trimmed_user))
+    };
+
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Software Factory BYOC Runner</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>{user_element}
+    </LogonTrigger>
+    <SessionStateChangeTrigger>
+      <Enabled>true</Enabled>{user_element}
+      <StateChange>SessionUnlock</StateChange>
+    </SessionStateChangeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">{user_element}
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>true</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>3</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escaped_command}</Command>
+      <Arguments>run</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+
+fn format_command(launcher_path: &Path) -> String {
+    let raw = launcher_path.to_string_lossy();
+    let quoted = if raw.chars().any(char::is_whitespace) {
+        format!("\"{raw}\"")
+    } else {
+        raw.into_owned()
+    };
+    xml_escape(&quoted)
+}
+
+/// Per-user Windows Scheduled Task service manager.
+pub struct WindowsServiceManager {
+    runner: Arc<dyn CommandRunner>,
+    bin_dir: Option<PathBuf>,
+    current_exe: Option<PathBuf>,
+    user_id: Option<String>,
+}
+
+impl WindowsServiceManager {
+    pub fn system() -> Self {
+        Self {
+            runner: Arc::new(SystemCommandRunner),
+            bin_dir: None,
+            current_exe: None,
+            user_id: None,
+        }
+    }
+
+    pub fn with_config(
+        runner: Arc<dyn CommandRunner>,
+        bin_dir: PathBuf,
+        current_exe: PathBuf,
+        user_id: String,
+    ) -> Self {
+        Self {
+            runner,
+            bin_dir: Some(bin_dir),
+            current_exe: Some(current_exe),
+            user_id: Some(user_id),
+        }
+    }
+
+    fn resolve_bin_dir(&self) -> Result<PathBuf, ServiceError> {
+        if let Some(dir) = &self.bin_dir {
+            return Ok(dir.clone());
+        }
+        let base_dirs = BaseDirs::new().ok_or(ServiceError::MissingDirectory("LOCALAPPDATA"))?;
+        Ok(base_dirs
+            .data_local_dir()
+            .join("factory-runner")
+            .join("bin"))
+    }
+
+    fn resolve_current_exe(&self) -> Result<PathBuf, ServiceError> {
+        if let Some(path) = &self.current_exe {
+            return Ok(path.clone());
+        }
+        env::current_exe().map_err(ServiceError::CurrentExe)
+    }
+
+    fn resolve_user_id(&self) -> String {
+        if let Some(user_id) = &self.user_id {
+            return user_id.clone();
+        }
+        let user = env::var("USERNAME").unwrap_or_default();
+        let domain = env::var("USERDOMAIN").unwrap_or_default();
+        match (domain.trim().is_empty(), user.trim().is_empty()) {
+            (false, false) => format!("{domain}\\{user}"),
+            (true, false) => user,
+            _ => String::new(),
+        }
+    }
+
+    fn run_schtasks(&self, args: &[&str]) -> Result<CommandOutput, ServiceError> {
+        self.runner
+            .run("schtasks", args)
+            .map_err(|source| ServiceError::CommandIo {
+                program: "schtasks".to_owned(),
+                source,
+            })
+    }
+
+    fn require_schtasks(&self, args: &[&str]) -> Result<CommandOutput, ServiceError> {
+        let output = self.run_schtasks(args)?;
+        if output.success() {
+            Ok(output)
+        } else {
+            Err(ServiceError::CommandFailed {
+                program: "schtasks".to_owned(),
+                message: command_error_message(&output),
+            })
+        }
+    }
+
+    fn query_installed_binary(&self) -> Option<PathBuf> {
+        let output = self
+            .run_schtasks(&["/Query", "/TN", TASK_NAME, "/XML"])
+            .ok()?;
+        if !output.success() {
+            return None;
+        }
+        extract_xml_command(&output.stdout)
+    }
+}
+
+impl ServiceManager for WindowsServiceManager {
+    fn install(&self, in_place: bool) -> Result<InstallResult, ServiceError> {
+        let current_exe = self.resolve_current_exe()?;
+        let bin_dir = self.resolve_bin_dir()?;
+
+        // Best-effort stop any running task first so upgrading an existing binary at the stable
+        // path can atomically replace the executable without hitting a Windows file lock.
+        let _ = self.run_schtasks(&["/End", "/TN", TASK_NAME]);
+
+        let sibling_runnerw = current_exe
+            .parent()
+            .map(|parent| parent.join(SILENT_LAUNCHER_BIN))
+            .filter(|path| path.is_file());
+
+        let launcher_path = if in_place {
+            sibling_runnerw.unwrap_or(current_exe)
+        } else {
+            let dest_runner = bin_dir.join(RUNNER_BIN);
+            stage_binary(&current_exe, &dest_runner)?;
+            let dest_runnerw = bin_dir.join(SILENT_LAUNCHER_BIN);
+            if let Some(src_runnerw) = sibling_runnerw {
+                stage_binary(&src_runnerw, &dest_runnerw)?;
+            }
+            if dest_runnerw.is_file() {
+                dest_runnerw
+            } else {
+                dest_runner
+            }
+        };
+
+        validate_service_path(&launcher_path)?;
+        let user_id = self.resolve_user_id();
+        let xml = render_task_xml(&launcher_path, &user_id);
+
+        let xml_dir = bin_dir.parent().unwrap_or(&bin_dir);
+        let xml_path = unique_temp_path(xml_dir, OsStr::new("SoftwareFactoryRunner.xml")).map_err(
+            |source| ServiceError::WriteDefinition {
+                path: xml_dir.join("SoftwareFactoryRunner.xml"),
+                source,
+            },
+        )?;
+        atomic::write_atomic(&xml_path, xml.as_bytes()).map_err(|source| {
+            ServiceError::WriteDefinition {
+                path: xml_path.clone(),
+                source,
+            }
+        })?;
+        let _cleanup = TempFileGuard::new(&xml_path);
+
+        let xml_path_str = validate_service_path(&xml_path)?;
+        self.require_schtasks(&["/Create", "/TN", TASK_NAME, "/XML", xml_path_str, "/F"])?;
+        self.require_schtasks(&["/Run", "/TN", TASK_NAME])?;
+
+        let mut status = self.status()?;
+        if status.binary_path.is_none() {
+            status.binary_path = Some(launcher_path);
+        }
+        Ok(InstallResult {
+            warnings: status.warnings.clone(),
+            status,
+        })
+    }
+
+    fn uninstall(&self) -> Result<ServiceStatus, ServiceError> {
+        let _ = self.run_schtasks(&["/End", "/TN", TASK_NAME]);
+        let delete = self.run_schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])?;
+        if !delete.success() && !looks_like_missing_task(&delete) {
+            return Err(ServiceError::CommandFailed {
+                program: "schtasks".to_owned(),
+                message: command_error_message(&delete),
+            });
+        }
+        Ok(ServiceStatus {
+            supported: true,
+            installed: false,
+            running: false,
+            binary_path: None,
+            detail: "uninstalled".to_owned(),
+            warnings: Vec::new(),
+        })
+    }
+
+    fn start(&self) -> Result<ServiceStatus, ServiceError> {
+        self.require_schtasks(&["/Run", "/TN", TASK_NAME])?;
+        self.status()
+    }
+
+    fn stop(&self) -> Result<ServiceStatus, ServiceError> {
+        let output = self.run_schtasks(&["/End", "/TN", TASK_NAME])?;
+        if !output.success() {
+            let status = self.status()?;
+            if status.installed && !status.running {
+                return Ok(status);
+            }
+            return Err(ServiceError::CommandFailed {
+                program: "schtasks".to_owned(),
+                message: command_error_message(&output),
+            });
+        }
+        self.status()
+    }
+
+    fn restart(&self) -> Result<ServiceStatus, ServiceError> {
+        let _ = self.run_schtasks(&["/End", "/TN", TASK_NAME]);
+        self.require_schtasks(&["/Run", "/TN", TASK_NAME])?;
+        self.status()
+    }
+
+    fn status(&self) -> Result<ServiceStatus, ServiceError> {
+        let output = match self.runner.run(
+            "schtasks",
+            &["/Query", "/TN", TASK_NAME, "/FO", "CSV", "/NH"],
+        ) {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ServiceStatus {
+                    supported: false,
+                    installed: false,
+                    running: false,
+                    binary_path: None,
+                    detail: "schtasks is unavailable; run `factory-runner run` directly".to_owned(),
+                    warnings: Vec::new(),
+                });
+            }
+            Err(source) => {
+                return Err(ServiceError::CommandIo {
+                    program: "schtasks".to_owned(),
+                    source,
+                });
+            }
+        };
+
+        if !output.success() {
+            return Ok(ServiceStatus {
+                supported: true,
+                installed: false,
+                running: false,
+                binary_path: None,
+                detail: "not installed".to_owned(),
+                warnings: Vec::new(),
+            });
+        }
+
+        let state = parse_csv_status(&output.stdout).unwrap_or_else(|| "installed".to_owned());
+        let running = state.eq_ignore_ascii_case("running");
+        let binary_path = self.query_installed_binary();
+
+        Ok(ServiceStatus {
+            supported: true,
+            installed: true,
+            running,
+            binary_path,
+            detail: state,
+            warnings: Vec::new(),
+        })
+    }
+}
+
+fn looks_like_missing_task(output: &CommandOutput) -> bool {
+    let combined = format!("{} {}", output.stderr, output.stdout).to_ascii_lowercase();
+    combined.contains("cannot find the file")
+        || combined.contains("does not exist")
+        || combined.contains("not found")
+}
+
+fn parse_csv_status(stdout: &str) -> Option<String> {
+    let line = stdout.lines().find(|line| !line.trim().is_empty())?.trim();
+    let fields = parse_csv_line(line);
+    fields
+        .get(2)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_quotes = false;
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if in_quotes => {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            }
+            '"' if current.is_empty() => {
+                in_quotes = true;
+            }
+            ',' if !in_quotes => {
+                fields.push(std::mem::take(&mut current));
+            }
+            other => current.push(other),
+        }
+    }
+    fields.push(current);
+    fields
+}
+
+fn extract_xml_command(xml: &str) -> Option<PathBuf> {
+    let start = xml.find("<Command>")? + "<Command>".len();
+    let end = xml[start..].find("</Command>")? + start;
+    let raw = xml_unescape(xml[start..end].trim());
+    let unquoted = raw
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(&raw);
+    (!unquoted.is_empty()).then(|| PathBuf::from(unquoted))
+}

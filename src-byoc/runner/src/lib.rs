@@ -18,6 +18,7 @@ pub mod pairing;
 pub mod paths;
 pub mod policy;
 pub mod protocol;
+pub mod service;
 pub mod session;
 pub mod settings;
 pub mod ticket;
