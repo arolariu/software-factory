@@ -14,6 +14,7 @@ import type {
 } from '../persistence/run-store.js';
 import type { RepositoryAccess } from '../repositories/provider.js';
 import { neutralizeGitHubText } from './instructions.js';
+import { verifiedSessionUrl } from './session-url.js';
 import type {
   ActivityKind,
   AgentTaskState,
@@ -101,6 +102,28 @@ function sanitizeNullableNonEmpty(raw: string | null | undefined, maxLength: num
   return cleaned.trim().length === 0 ? null : cleaned;
 }
 
+function canonicalIssueUrl(connection: HydratorConnection, key: string | number): string {
+  const { target } = connection;
+  const enc = encodeURIComponent;
+  if (connection.provider === 'azure_devops') {
+    return `https://${target.host}/${enc(target.scope)}/${enc(target.project ?? '')}/_workitems/edit/${key}`;
+  }
+  return `https://${target.host}/${enc(target.scope)}/${enc(target.name)}/issues/${key}`;
+}
+
+function canonicalPullUrl(connection: HydratorConnection, number: number): string {
+  const { target } = connection;
+  const enc = encodeURIComponent;
+  if (connection.provider === 'azure_devops') {
+    const parts = [target.scope, target.project, '_git', target.name]
+      .filter((part): part is string => part !== null)
+      .map(enc)
+      .join('/');
+    return `https://${target.host}/${parts}/pullrequest/${number}`;
+  }
+  return `https://${target.host}/${enc(target.scope)}/${enc(target.name)}/pull/${number}`;
+}
+
 function parseTimestamp(iso: string): number | null {
   const value = Date.parse(iso);
   return Number.isFinite(value) ? value : null;
@@ -134,7 +157,9 @@ function sanitizePlan(plan: RunBranchSnapshot['revisions'][number]['plan']): Pla
       id: piece.id,
       title: sanitizeText(piece.title, 256),
       scope: sanitizeText(piece.scope, 4_000),
-      ...(piece.targetPaths !== undefined && { targetPaths: [...piece.targetPaths] }),
+      ...(piece.targetPaths !== undefined && {
+        targetPaths: piece.targetPaths.slice(0, 200).map((entry) => sanitizeText(entry, 1_024)),
+      }),
       acceptanceChecks: piece.acceptanceChecks.slice(0, 50).map((item) => sanitizeText(item, 2_000)),
       ...(piece.verification !== undefined && {
         verification: piece.verification.slice(0, 50).map((item) => sanitizeText(item, 2_000)),
@@ -185,6 +210,9 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
   if (!SHA_PATTERN.test(blobSha)) return null;
   if (connection.provider !== snapshot.provider) return null;
   if (connection.repositoryId !== snapshot.repository.repositoryId) return null;
+  const repoOwner = connection.target.scope;
+  const repoName = connection.target.name;
+  if (!connection.target.host || !repoOwner || !repoName) return null;
   if (!Number.isSafeInteger(connection.generation) || connection.generation <= 0) return null;
 
   const createdAt = parseTimestamp(snapshot.createdAt);
@@ -267,9 +295,13 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
       blocker: piece.blocker as PieceBlocker | null,
       issueNumber: piece.issueNumber,
       issueId: piece.issueId,
-      issueUrl: piece.issueUrl,
+      issueUrl: piece.issueNumber !== null && piece.issueUrl !== null
+        ? canonicalIssueUrl(connection, piece.issueNumber)
+        : null,
       prNumber: piece.prNumber,
-      prUrl: piece.prUrl,
+      prUrl: piece.prNumber !== null && piece.prUrl !== null
+        ? canonicalPullUrl(connection, piece.prNumber)
+        : null,
       headSha: piece.headSha,
       headRef: piece.headRef,
       roundsUsed: piece.roundsUsed,
@@ -281,7 +313,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
       assignedAt,
       attempts: piece.attempts,
       retryGuidance: sanitizeNullableNonEmpty(piece.retryGuidance, 4_000),
-      closedPrs: piece.closedPrs.map(({ number, url }) => ({ number, url })),
+      closedPrs: piece.closedPrs.map(({ number }) => ({ number, url: canonicalPullUrl(connection, number) })),
       updatedAt: pieceUpdatedAt,
     });
   }
@@ -331,7 +363,10 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
       }),
       reasoningEffort: sanitizeNullableNonEmpty(session.reasoningEffort, 32),
       sessionId: session.sessionId,
-      sessionUrl: session.sessionUrl,
+      sessionUrl: verifiedSessionUrl(
+        { repoOwner, repoName },
+        { sessionId: session.sessionId, sessionUrl: session.sessionUrl },
+      ),
       headSha: session.headSha,
       pendingTurnId: session.pendingTurnId,
       providerState: session.providerState as AgentTaskState | null,
@@ -518,16 +553,16 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
       identityId,
       connectionGeneration: connection.generation,
       copilotAccountId: '',
-      repoOwner: snapshot.repository.owner,
-      repoName: snapshot.repository.name,
-      providerRepoId: snapshot.repository.repositoryId,
+      repoOwner,
+      repoName,
+      providerRepoId: connection.repositoryId,
       defaultBranch: snapshot.repository.defaultBranch,
       requesterLogin: snapshot.requester.login,
       requesterGithubId: snapshot.requester.githubId,
       workItemKey: snapshot.workItem.key,
       parentIssueNumber: snapshot.workItem.parentIssueNumber,
       title: sanitizeText(snapshot.workItem.title, 1_024),
-      issueUrl: snapshot.workItem.issueUrl,
+      issueUrl: canonicalIssueUrl(connection, snapshot.workItem.key),
       workMode: snapshot.config.workMode as WorkMode,
       customInstructions: sanitizeNullableNonEmpty(snapshot.config.customInstructions, 4_000),
       planner: {
@@ -561,7 +596,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
         ? null
         : {
           number: snapshot.status.pull.number,
-          url: snapshot.status.pull.url,
+          url: canonicalPullUrl(connection, snapshot.status.pull.number),
           headSha: snapshot.status.pull.headSha,
           ...(snapshot.status.pull.draft !== undefined && { draft: snapshot.status.pull.draft }),
         },

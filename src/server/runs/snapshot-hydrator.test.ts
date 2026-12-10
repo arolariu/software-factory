@@ -635,3 +635,100 @@ it('steps down a locally owned run when a newer remote ownershipEpoch arrives an
   });
   expect(store.activity(localId, 5)[0]?.label).toBe('Run taken over by MacBook-Pro');
 });
+
+it('binds repoOwner/repoName from verified connection, canonicalizes or verifies URLs, and sanitizes plan targetPaths', () => {
+  const { store } = fixture();
+  const base = makeSnapshot();
+  const spoofed: RunBranchSnapshot = {
+    ...base,
+    runId: 'run-spoofed-1',
+    repository: {
+      repositoryId: '777',
+      owner: 'spoofed-org',
+      name: 'spoofed-repo',
+      defaultBranch: 'main',
+    },
+    workItem: {
+      ...base.workItem,
+      issueUrl: 'https://evil.example/phish/issues/42',
+    },
+    status: {
+      ...base.status,
+      pull: {
+        ...base.status.pull!,
+        url: 'https://evil.example/phish/pull/84',
+      },
+    },
+    revisions: [
+      {
+        ...base.revisions[0]!,
+        plan: {
+          ...base.revisions[0]!.plan,
+          pieces: [
+            {
+              ...base.revisions[0]!.plan.pieces[0]!,
+              targetPaths: ['src/@copilot/plan<!--x-->.ts\0', 'docs/clean.md'],
+            },
+          ],
+        },
+      },
+    ],
+    pieces: [
+      {
+        ...base.pieces[0]!,
+        issueUrl: 'https://github.com/spoofed-org/spoofed-repo/issues/57',
+        prUrl: 'https://evil.example/phish/pull/84',
+        closedPrs: [{ number: 80, url: 'https://evil.example/phish/pull/80' }],
+      },
+    ],
+    sessions: [
+      {
+        ...base.sessions[0]!,
+        sessionUrl: 'https://github.com/spoofed-org/spoofed-repo/copilot/tasks/task-planner-1',
+      },
+      {
+        ...base.sessions[1]!,
+        sessionUrl: 'https://github.com/copilot/tasks/task-rev-1',
+      },
+    ],
+  };
+
+  const rawText = JSON.stringify(spoofed);
+  expect(hydrateRunBlob({
+    rawText,
+    blobSha: shaOf(rawText),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('inserted');
+
+  expect(store.run('run-spoofed-1')).toMatchObject({
+    repoOwner: 'org',
+    repoName: 'repo',
+    issueUrl: 'https://github.com/org/repo/issues/42',
+    pull: {
+      number: 84,
+      url: 'https://github.com/org/repo/pull/84',
+    },
+  });
+
+  expect(store.pieces('run-spoofed-1')[0]).toMatchObject({
+    issueUrl: 'https://github.com/org/repo/issues/57',
+    prUrl: 'https://github.com/org/repo/pull/84',
+  });
+  expect(store.closedPrs('run-spoofed-1').get('p1')).toEqual([
+    { number: 80, url: 'https://github.com/org/repo/pull/80' },
+  ]);
+
+  const sessions = store.sessions('run-spoofed-1');
+  expect(sessions.find((s) => s.id === 'sess-planner')?.sessionUrl).toBeNull();
+  expect(sessions.find((s) => s.id === 'sess-reviewer')?.sessionUrl).toBe(
+    'https://github.com/copilot/tasks/task-rev-1',
+  );
+
+  expect(store.revisions('run-spoofed-1')[0]?.plan.pieces[0]?.targetPaths).toEqual([
+    'src/@\u200bcopilot/plan&lt;!--x-->.ts',
+    'docs/clean.md',
+  ]);
+});
