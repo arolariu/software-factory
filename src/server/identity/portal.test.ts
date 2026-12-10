@@ -2204,3 +2204,173 @@ it('records createdInFactory provenance when creating an issue via POST /api/con
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it('does not block acknowledgeArtifactBranchDrift on remote hydration and tracks background hydration under workerSignal', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, transport, principal, data, auth } = world;
+    data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    const treeSha = '3'.repeat(40);
+    const manifestBytes = Buffer.from(`${JSON.stringify(buildArtifactManifest({
+      ownerAlias: 'alice', provider: 'github', repositoryId: '91', createdAt: '2026-12-09T00:00:00.000Z',
+    }), null, 2)}\n`, 'utf8');
+    const manifestBlobSha = createHash('sha1').update(`blob ${manifestBytes.length}\0`).update(manifestBytes).digest('hex');
+    const workItemBytes = Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-work-item',
+      provider: 'github',
+      repositoryId: '91',
+      workItemKey: '77',
+      issueUrl: 'https://github.com/me/disposable/issues/77',
+      title: 'Hydrated in background',
+      createdInFactory: true,
+      origin: 'composer',
+      createdAt: '2026-12-10T10:00:00.000Z',
+      updatedAt: '2026-12-10T10:00:00.000Z',
+      createdBy: { ownerAlias: 'alice', deviceId: 'dev-remote', deviceName: 'Remote' },
+      attachments: [],
+      runs: [],
+    }), 'utf8');
+    const workItemBlobSha = createHash('sha1').update(`blob ${workItemBytes.length}\0`).update(workItemBytes).digest('hex');
+
+    data.prepare(`INSERT INTO artifact_branches
+      (connection_id, user_id, host, owner_alias, branch_name, manifest_version, state, reason_code,
+       root_commit_sha, last_factory_commit_sha, observed_head_sha, created_at, updated_at)
+      VALUES (?, ?, 'github.com', 'alice', 'software-factory-artifacts-alice', 2, 'drifted', 'EXTERNAL_COMMITS_DETECTED',
+       ?, ?, ?, 1000, 1000)`)
+      .run(connection.id, principal.id, commit1, commit1, commit2);
+
+    let releaseTreeFetch!: () => void;
+    const treeBlocked = new Promise<void>((resolve) => { releaseTreeFetch = resolve; });
+    let treeSignal: AbortSignal | null | undefined;
+    let treeStarted!: () => void;
+    const treeFetchStarted = new Promise<void>((resolve) => { treeStarted = resolve; });
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
+        return Response.json({ object: { sha: commit2 } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${commit2}` && method === 'GET') {
+        return Response.json({ sha: commit2, tree: { sha: treeSha }, parents: [{ sha: commit1 }] });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit2}` && url.searchParams.get('recursive') === '1' && method === 'GET') {
+        treeSignal = init?.signal;
+        treeStarted();
+        await treeBlocked;
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: 'work-items/77.json', type: 'blob', sha: workItemBlobSha, size: workItemBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/blobs/${manifestBlobSha}` && method === 'GET') {
+        return Response.json({
+          sha: manifestBlobSha, size: manifestBytes.length, encoding: 'base64', content: manifestBytes.toString('base64'),
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/blobs/${workItemBlobSha}` && method === 'GET') {
+        return Response.json({
+          sha: workItemBlobSha, size: workItemBytes.length, encoding: 'base64', content: workItemBytes.toString('base64'),
+        });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // acknowledge-drift resolves immediately while remote tree hydration is still blocked.
+    const acked = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/acknowledge-drift`, headers,
+    });
+    expect(acked.statusCode).toBe(200);
+    expect(acked.json()).toMatchObject({
+      state: 'ready',
+      lastFactoryCommitSha: commit2,
+      observedHeadSha: commit2,
+    });
+
+    await treeFetchStarted;
+    expect(treeSignal).toBeInstanceOf(AbortSignal);
+    expect(treeSignal?.aborted).toBe(false);
+
+    // Unblock hydration and confirm background hydration completes.
+    releaseTreeFetch();
+    await vi.waitFor(() => {
+      const row = data.prepare('SELECT title, created_in_factory FROM work_item_metadata WHERE connection_id = ? AND work_item_key = ?')
+        .get(connection.id, '77') as { title: string; created_in_factory: number } | undefined;
+      expect(row).toEqual({ title: 'Hydrated in background', created_in_factory: 1 });
+    }, { timeout: 3000 });
+
+    // Stopping/closing aborts workerSignal cleanly.
+    auth.stop();
+    expect(treeSignal?.aborted).toBe(true);
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('still returns 201 from createIssue when recordCreatedWorkItem throws, without logging secrets or issue text', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const { server, headers, connection, transport, auth } = world;
+    transport.mockImplementation(async (href, init) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && String(href).endsWith('/repos/me/disposable')) return Response.json({ id: 91 });
+      if (method === 'POST' && String(href).endsWith('/repos/me/disposable/issues')) {
+        return Response.json({
+          number: 101,
+          title: 'Sensitive Issue Title',
+          body: 'Sensitive Issue Body',
+          html_url: 'https://github.com/me/disposable/issues/101',
+          created_at: '2026-12-10T10:00:00.000Z',
+          updated_at: '2026-12-10T10:00:00.000Z',
+          user: { id: 42, login: 'me' },
+          assignees: [],
+        }, { status: 201 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    vi.spyOn(auth.metadataSync, 'recordCreatedWorkItem').mockImplementationOnce(() => {
+      throw new Error('database busy');
+    });
+
+    const created = await server.inject({
+      method: 'POST',
+      url: `/api/connections/${connection.id}/issues`,
+      headers,
+      payload: { title: 'Sensitive Issue Title', body: 'Sensitive Issue Body' },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().issue).toMatchObject({ key: '101', title: 'Sensitive Issue Title', createdInFactory: true });
+    expect(errorSpy).toHaveBeenCalledWith('Work-item provenance capture failed.', {
+      connectionId: connection.id,
+      workItemKey: '101',
+    });
+    const serializedLogs = JSON.stringify(errorSpy.mock.calls);
+    expect(serializedLogs).not.toContain('Sensitive Issue');
+    expect(serializedLogs).not.toContain('ghu_');
+  } finally {
+    errorSpy.mockRestore();
+    await world.close();
+  }
+});

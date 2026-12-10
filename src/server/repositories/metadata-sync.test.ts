@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_MANIFEST_PATH } from '../../shared/artifacts.js';
 import { parseWorkItemBranchMetadata, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
+import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore } from '../management/instance.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
@@ -606,8 +607,16 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
   expect(hydratedRuns).toHaveLength(1);
   expect(hydratedRuns[0]?.runId).toBe('run-42');
   expect(metadata.listSyncedBlobs('conn-1').has('runs/run-42.json')).toBe(true);
-  // work-items/10.json completed; runs/run-42.json remained queued until step-down/next flush.
+  // work-items/10.json completed; runs/run-42.json was dropped by fast-forward and deferred with backoff (not immediately due).
   expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+  const deferredRow = db.prepare<[string, string], { attempts: number; last_error_code: string | null; next_attempt_at: number }>(
+    "SELECT attempts, last_error_code, next_attempt_at FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_key = ?",
+  ).get('conn-1', 'run-42');
+  expect(deferredRow).toMatchObject({
+    last_error_code: 'FAST_FORWARD_CONFLICT',
+  });
+  expect(deferredRow!.next_attempt_at).toBeGreaterThan(clock);
 
   // Periodic start/stop lifecycle with active -> idle cadence transition.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
@@ -625,4 +634,228 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
   expect(checkRefHead).toHaveBeenCalledTimes(2);
   await sync.stop();
   await sync.stop(); // idempotent
+});
+
+it('still hydrates remote blobs from fastForwardedHeadSha when putMetadataBatch throws after fast-forwarding', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
+
+  const remoteWorkItemBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    kind: 'software-factory-work-item',
+    provider: 'github',
+    repositoryId: '123456',
+    workItemKey: '88',
+    issueUrl: 'https://github.com/octo/widgets/issues/88',
+    title: 'Hydrated after failed CAS retry',
+    createdInFactory: true,
+    origin: 'composer',
+    createdAt: '2026-12-10T10:00:00.000Z',
+    updatedAt: '2026-12-10T10:00:00.000Z',
+    createdBy: { ownerAlias: 'octo', deviceId: 'dev-2', deviceName: 'Laptop' },
+    attachments: [],
+    runs: [],
+  } satisfies WorkItemBranchMetadata), 'utf8');
+  const remoteWorkItemSha = gitBlob(remoteWorkItemBytes);
+  const ffHead = sha('d');
+
+  const listMetadataTree = vi.fn(async () => [
+    { repositoryPath: 'work-items/88.json', blobSha: remoteWorkItemSha, size: remoteWorkItemBytes.length },
+  ]);
+  const readBlobBySha = vi.fn(async () => remoteWorkItemBytes);
+  const putMetadataBatch = vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+    branches.advanceHead('conn-1', { commitSha: ffHead, manifestVersion: 2 });
+    await input.onFastForward?.({
+      previousHeadSha: sha('a'),
+      newHeadSha: ffHead,
+      etag: '"etag-d"',
+      changedPaths: ['work-items/88.json'],
+      manifestVersion: 2,
+    });
+    throw new ApiFailure('ATTACHMENT_CONFLICT');
+  });
+
+  const artifacts = makeArtifactsMock({ putMetadataBatch, listMetadataTree, readBlobBySha });
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '10',
+    issueUrl: 'https://github.com/octo/widgets/issues/10',
+    title: 'Local item',
+    origin: 'composer',
+    createdAt: clock,
+  });
+
+  await sync.flushDueOutbox();
+
+  expect(listMetadataTree).toHaveBeenCalledWith(requester, 'conn-1', ffHead);
+  expect(metadata.getWorkItem('conn-1', '88')).toMatchObject({
+    createdInFactory: true,
+    title: 'Hydrated after failed CAS retry',
+    remoteBlobSha: remoteWorkItemSha,
+  });
+  expect(metadata.listSyncedBlobs('conn-1').get('work-items/88.json')).toMatchObject({
+    commitSha: ffHead,
+    blobSha: remoteWorkItemSha,
+  });
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+});
+
+it('preserves concurrent local work-item updates when flushDueOutbox finishes', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
+
+  const artifacts = makeArtifactsMock({
+    putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+      // Simulate concurrent local updates while putMetadataBatch is in flight:
+      // 1) Item 42 gets a newer updatedAt with updated title, draftMeta, and attachments.
+      clock += 500;
+      metadata.upsertWorkItem({
+        connectionId: 'conn-1',
+        workItemKey: '42',
+        userId: 'user-1',
+        repoId: 'repo-1',
+        createdInFactory: true,
+        origin: 'draft',
+        issueUrl: 'https://github.com/octo/widgets/issues/42',
+        title: 'Concurrently updated title',
+        createdByDeviceId: 'dev-1',
+        createdByDeviceName: 'Renamed-Desktop',
+        draftMeta: { enhancedWithCopilot: true, visualEvidenceIncluded: true },
+        attachments: [{
+          repositoryPath: 'attachments/550e8400-e29b-41d4-a716-446655440000.png',
+          commitSha: sha('c'),
+          mimeType: 'image/png',
+          displayName: 'fresh.png',
+        }],
+        createdAt: clock - 500,
+        updatedAt: clock,
+      });
+      // 2) Item 43 changes title within the same updatedAt millisecond.
+      const item43 = metadata.getWorkItem('conn-1', '43')!;
+      metadata.upsertWorkItem({
+        ...item43,
+        title: 'Same-ms updated title',
+      });
+      return {
+        commitSha: sha('b'),
+        headEtag: '"etag-2"',
+        blobs: input.files.map((file) => ({
+          repositoryPath: file.repositoryPath,
+          blobSha: gitBlob(file.bytes),
+        })),
+      };
+    }),
+  });
+
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '42',
+    issueUrl: 'https://github.com/octo/widgets/issues/42',
+    title: 'Initial title',
+    origin: 'composer',
+    createdAt: clock,
+    draftMeta: { enhancedWithCopilot: false, visualEvidenceIncluded: false },
+  });
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '43',
+    issueUrl: 'https://github.com/octo/widgets/issues/43',
+    title: 'Initial 43 title',
+    origin: 'composer',
+    createdAt: clock,
+  });
+
+  await sync.flushDueOutbox();
+
+  // Item 42 keeps all newer fields and does NOT record the stale blob SHA.
+  expect(metadata.getWorkItem('conn-1', '42')).toMatchObject({
+    title: 'Concurrently updated title',
+    origin: 'draft',
+    createdByDeviceName: 'Renamed-Desktop',
+    draftMeta: { enhancedWithCopilot: true, visualEvidenceIncluded: true },
+    attachments: [{
+      repositoryPath: 'attachments/550e8400-e29b-41d4-a716-446655440000.png',
+      commitSha: sha('c'),
+      mimeType: 'image/png',
+      displayName: 'fresh.png',
+    }],
+    remoteBlobSha: null,
+  });
+  // Item 43 keeps its same-ms title update while recording remoteBlobSha cleanly.
+  expect(metadata.getWorkItem('conn-1', '43')).toMatchObject({
+    title: 'Same-ms updated title',
+  });
+  expect(metadata.getWorkItem('conn-1', '43')?.remoteBlobSha).toMatch(/^[0-9a-f]{40}$/);
+});
+
+it('pollBranches calls refreshConnection when checkRefHead reports missing so deleted branches transition to drifted', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
+
+  const checkRefHead = vi.fn(async () => ({ status: 'missing' as const }));
+  const inspectBranchWithDelta = vi.fn(async () => {
+    branches.markDrifted('conn-1', { reasonCode: 'BRANCH_DELETED', observedHeadSha: null, etag: null });
+    return {
+      status: {
+        connectionId: 'conn-1',
+        branchName: 'software-factory-artifacts-octo',
+        ownerAlias: 'octo',
+        state: 'drifted' as const,
+        reasonCode: 'BRANCH_DELETED' as const,
+        rootCommitSha: sha('a'),
+        lastFactoryCommitSha: sha('a'),
+        observedHeadSha: null,
+        lastVerifiedAt: new Date(clock).toISOString(),
+      },
+      headChanged: false,
+      fastForwarded: false,
+      headSha: null,
+    };
+  });
+  const listMetadataTree = vi.fn();
+
+  const artifacts = makeArtifactsMock({ checkRefHead, inspectBranchWithDelta, listMetadataTree });
+  const sync = createMetadataSyncService({
+    db,
+    metadata,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+
+  await sync.pollBranches();
+  expect(checkRefHead).toHaveBeenCalledTimes(1);
+  expect(inspectBranchWithDelta).toHaveBeenCalledTimes(1);
+  expect(listMetadataTree).not.toHaveBeenCalled();
+  expect(branches.get('conn-1')).toMatchObject({ state: 'drifted', reasonCode: 'BRANCH_DELETED' });
+
+  // Subsequent poll no longer queries the drifted branch.
+  await sync.pollBranches();
+  expect(checkRefHead).toHaveBeenCalledTimes(1);
 });

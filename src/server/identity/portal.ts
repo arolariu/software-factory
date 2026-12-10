@@ -261,6 +261,19 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     pendingArtifactInits.add(task);
     void task.finally(() => { pendingArtifactInits.delete(task); });
   }
+  function scheduleMetadataHydration(requester: Requester, connectionId: string, headSha: string): void {
+    if (worker.signal.aborted) return;
+    const task = Promise.resolve()
+      .then(() => workerSignal.run(worker.signal, async () => {
+        if (worker.signal.aborted) return;
+        await metadataSync.hydrateConnection(requester, connectionId, headSha);
+      }))
+      .catch(() => {
+        // Best-effort background hydration; periodic poller and subsequent syncs will retry.
+      });
+    pendingArtifactInits.add(task);
+    void task.finally(() => { pendingArtifactInits.delete(task); });
+  }
   function getArtifactBranch(requester: Requester, connectionId: string) {
     if (!identity.repositoryContext(connectionId, requester)) throw new ApiFailure('NOT_FOUND');
     return withPendingMetadataCount(connectionId, artifactGitHub.getBranchStatus(requester, connectionId));
@@ -268,21 +281,21 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   async function ensureArtifactBranch(requester: Requester, connectionId: string) {
     const status = await artifactGitHub.ensureBranch(requester, connectionId, { allowReinitAfterDelete: true });
     if (status.state === 'ready' && status.observedHeadSha) {
-      await metadataSync.hydrateConnection(requester, connectionId, status.observedHeadSha).catch(() => {});
+      scheduleMetadataHydration(requester, connectionId, status.observedHeadSha);
     }
     return withPendingMetadataCount(connectionId, status)!;
   }
   async function recheckArtifactBranch(requester: Requester, connectionId: string) {
     const delta = await artifactGitHub.inspectBranchWithDelta(requester, connectionId);
     if (delta.headChanged && delta.status.state === 'ready' && delta.headSha) {
-      await metadataSync.hydrateConnection(requester, connectionId, delta.headSha).catch(() => {});
+      scheduleMetadataHydration(requester, connectionId, delta.headSha);
     }
     return withPendingMetadataCount(connectionId, delta.status)!;
   }
   async function acknowledgeArtifactBranchDrift(requester: Requester, connectionId: string) {
     const status = await artifactGitHub.acknowledgeDrift(requester, connectionId);
     if (status.state === 'ready' && status.observedHeadSha) {
-      await metadataSync.hydrateConnection(requester, connectionId, status.observedHeadSha).catch(() => {});
+      scheduleMetadataHydration(requester, connectionId, status.observedHeadSha);
     }
     return withPendingMetadataCount(connectionId, status)!;
   }
@@ -489,14 +502,18 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
             }));
         }
         const createdAtMs = Number.isFinite(Date.parse(raw.created_at)) ? Date.parse(raw.created_at) : Date.now();
-        metadataSync.recordCreatedWorkItem(requester, capturedConnection, {
-          workItemKey: key,
-          issueUrl,
-          title: raw.title,
-          origin: 'composer',
-          createdAt: createdAtMs,
-          ...(confirmedAttachments.length > 0 && { attachments: confirmedAttachments }),
-        });
+        try {
+          metadataSync.recordCreatedWorkItem(requester, capturedConnection, {
+            workItemKey: key,
+            issueUrl,
+            title: raw.title,
+            origin: 'composer',
+            createdAt: createdAtMs,
+            ...(confirmedAttachments.length > 0 && { attachments: confirmedAttachments }),
+          });
+        } catch {
+          console.error('Work-item provenance capture failed.', { connectionId, workItemKey: key });
+        }
         const issue: IssueRow = withRuns(requester, connectionId)({
           key,
           title: raw.title,

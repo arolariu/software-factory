@@ -501,7 +501,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
 
       const batchFiles: PutMetadataFile[] = [];
       const batchItems: MetadataOutboxItem[] = [];
-      const workItemRecords = new Map<string, WorkItemMetadataRecord>();
+      const workItemUpdatedAt = new Map<string, number>();
       let batchBytes = 0;
 
       for (const item of group.items) {
@@ -535,7 +535,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           }
           batchFiles.push({ repositoryPath: item.repositoryPath, bytes });
           batchItems.push(item);
-          workItemRecords.set(item.repositoryPath, record);
+          workItemUpdatedAt.set(item.repositoryPath, record.updatedAt);
           batchBytes += bytes.length;
           continue;
         }
@@ -590,6 +590,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       if (batchFiles.length === 0) continue;
 
       let fastForwardedHeadSha: string | null = null;
+      let hydrationHeadSha: string | null = null;
       let activeFiles = [...batchFiles];
 
       const commitMessage = batchFiles.length === 1
@@ -604,11 +605,16 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           async onFastForward(delta: FastForwardDelta) {
             // Defer remote hydration until putMetadataBatch releases its per-connection lock.
             fastForwardedHeadSha = delta.newHeadSha;
+            hydrationHeadSha = delta.newHeadSha;
             const touched = new Set(delta.changedPaths);
             activeFiles = activeFiles.filter((file) => !touched.has(file.repositoryPath));
             return activeFiles.length > 0 ? activeFiles : null;
           },
         });
+
+        if (fastForwardedHeadSha !== null) {
+          hydrationHeadSha = result.commitSha;
+        }
 
         const metadataBlobs = result.blobs.filter((blob) => blob.repositoryPath !== ARTIFACT_MANIFEST_PATH);
         if (metadataBlobs.length > 0) {
@@ -617,28 +623,34 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
 
         const committedPaths = new Map(metadataBlobs.map((blob) => [blob.repositoryPath, blob.blobSha]));
         const published: Array<{ entityKind: MetadataOutboxItem['entityKind']; entityKey: string; targetVersion: number }> = [];
+        const dropped: MetadataOutboxItem[] = [];
         for (const item of batchItems) {
           const blobSha = committedPaths.get(item.repositoryPath);
-          if (!blobSha) continue;
+          if (!blobSha) {
+            dropped.push(item);
+            continue;
+          }
           published.push({
             entityKind: item.entityKind,
             entityKey: item.entityKey,
             targetVersion: item.targetVersion,
           });
-          const workItem = workItemRecords.get(item.repositoryPath);
-          if (workItem) {
-            metadata.upsertWorkItem({
-              ...workItem,
-              remoteBlobSha: blobSha,
-            });
+          const flushedUpdatedAt = workItemUpdatedAt.get(item.repositoryPath);
+          if (flushedUpdatedAt !== undefined) {
+            metadata.updateWorkItemRemoteBlobSha(group.connectionId, item.entityKey, blobSha, flushedUpdatedAt);
           }
         }
         if (published.length > 0) {
           metadata.completeOutbox(group.connectionId, published);
         }
-
-        if (fastForwardedHeadSha !== null && !signal?.aborted) {
-          await hydrateConnection(requester, group.connectionId, result.commitSha).catch(() => {});
+        if (dropped.length > 0) {
+          const maxDroppedAttempts = dropped.reduce((max, item) => Math.max(max, item.attempts), 0);
+          metadata.deferOutbox(
+            group.connectionId,
+            dropped.map((item) => ({ entityKind: item.entityKind, entityKey: item.entityKey })),
+            'FAST_FORWARD_CONFLICT',
+            now() + backoffMs(maxDroppedAttempts),
+          );
         }
       } catch (error) {
         const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
@@ -648,6 +660,10 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           code,
           now() + backoffMs(maxAttempts),
         );
+      } finally {
+        if (hydrationHeadSha !== null && !signal?.aborted) {
+          await hydrateConnection(requester, group.connectionId, hydrationHeadSha).catch(() => {});
+        }
       }
     }
   }
@@ -662,7 +678,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       if (!connection || connection.provider !== 'github') continue;
       try {
         const check = await artifacts.checkRefHead(requester, row.connection_id);
-        if (check.status === 'moved' && !signal?.aborted) {
+        if ((check.status === 'moved' || check.status === 'missing') && !signal?.aborted) {
           await refreshConnection(requester, row.connection_id);
         }
       } catch {

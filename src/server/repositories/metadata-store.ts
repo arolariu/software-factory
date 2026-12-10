@@ -77,6 +77,12 @@ export type DueOutboxGroup = {
 
 export interface MetadataStore {
   upsertWorkItem(input: UpsertWorkItemMetadataInput): WorkItemMetadataRecord;
+  updateWorkItemRemoteBlobSha(
+    connectionId: string,
+    workItemKey: string,
+    remoteBlobSha: string,
+    maxUpdatedAt: number,
+  ): boolean;
   getWorkItem(connectionId: string, workItemKey: string): WorkItemMetadataRecord | undefined;
   listWorkItemKeysCreatedInFactory(connectionId: string): Set<string>;
   listSyncedBlobs(connectionId: string): Map<string, SyncedBlobRecord>;
@@ -256,6 +262,14 @@ export function createMetadataStore(db: SQLite.Database, now: () => number = Dat
     'SELECT * FROM work_item_metadata WHERE connection_id = ? AND work_item_key = ?',
   );
 
+  const updateWorkItemRemoteBlobShaStmt = db.prepare<[string, string, string, number]>(
+    `UPDATE work_item_metadata
+    SET remote_blob_sha = ?
+    WHERE connection_id = ?
+      AND work_item_key = ?
+      AND updated_at <= ?`,
+  );
+
   const listFactoryKeysStmt = db.prepare<[string], { work_item_key: string }>(
     'SELECT work_item_key FROM work_item_metadata WHERE connection_id = ? AND created_in_factory = 1',
   );
@@ -407,6 +421,12 @@ export function createMetadataStore(db: SQLite.Database, now: () => number = Dat
         input.remoteBlobSha !== undefined ? 1 : 0,
       )!;
       return toWorkItemRecord(row);
+    },
+
+    updateWorkItemRemoteBlobSha(connectionId, workItemKey, remoteBlobSha, maxUpdatedAt) {
+      workItemMetadataPath(workItemKey);
+      assertSha(remoteBlobSha, 'remoteBlobSha');
+      return updateWorkItemRemoteBlobShaStmt.run(remoteBlobSha, connectionId, workItemKey, maxUpdatedAt).changes > 0;
     },
 
     getWorkItem(connectionId, workItemKey) {
