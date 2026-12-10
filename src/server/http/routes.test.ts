@@ -1417,3 +1417,23 @@ it('serves artifact branch read/initialize/recheck/acknowledge-drift routes and 
       .toMatchObject({ status: 409, code: 'CAPABILITY_UNAVAILABLE' });
   }
 });
+
+it('keeps automatic sync recovery read-only without provisioning artifact branches', async () => {
+  const f = fixtures();
+  const app = await server(f);
+  const autoRes = await app.inject({
+    method: 'POST', url: '/api/connections/c/sync', headers, payload: { trigger: 'automatic' },
+  });
+  expect(autoRes.statusCode).toBe(202);
+  expect(f.operations.sync).toHaveBeenLastCalledWith(requester, 'c', { provisionArtifactBranch: false });
+
+  const manualRes = await app.inject({
+    method: 'POST', url: '/api/connections/c/sync', headers, payload: {},
+  });
+  expect(manualRes.statusCode).toBe(202);
+  expect(f.operations.sync).toHaveBeenLastCalledWith(requester, 'c');
+
+  expect((await app.inject({
+    method: 'POST', url: '/api/connections/c/sync', headers, payload: { trigger: 'bogus' },
+  })).statusCode).toBe(400);
+});

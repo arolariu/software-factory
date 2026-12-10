@@ -66,7 +66,7 @@ export interface PortalModules {
   operations: {
     read: Read<'operation', [string]>;
     authorizeEffect(requester: Requester, effect: GatedEffect): Result<void>;
-    sync: Read<'operationAccepted', [string]>;
+    sync: Read<'operationAccepted', [string, { provisionArtifactBranch?: boolean }?]>;
     input: Read<'operationAccepted', [string, ApiDto<'taskInput'>]>;
     archive: Read<'operationAccepted', [string]>;
     remove: Read<'operationAccepted', [string]>;

@@ -267,6 +267,7 @@ const artifactBranchStatus = Type.Union([
 
 export const ApiSchemas = {
   empty: object({}),
+  syncRequest: object({ trigger: Type.Optional(names('manual', 'automatic')) }),
   problem: object({
     type: Type.Literal('about:blank'), title: nonempty, status: Type.Integer({ minimum: 400, maximum: 599 }),
     code: reasonCode, requestId: nonempty,

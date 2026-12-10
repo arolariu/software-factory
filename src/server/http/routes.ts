@@ -131,7 +131,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
         ...(parts.params && { params: s[parts.params] }),
         ...(parts.body && { body: s[parts.body] }),
       },
-      ...(parts.body === 'empty' && {
+      ...((parts.body === 'empty' || parts.body === 'syncRequest') && {
         preValidation: (request, _reply, done) => {
           if (request.body === undefined) Object.assign(request, { body: {} });
           done();
@@ -298,9 +298,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     await ports.identity.setDefaultCopilotAccount(principal, request.body.accountId);
     return reply.code(204).send();
   });
-  route('POST', '/api/connections/:id/sync', { params: 'byId', body: 'empty' }, async (request, reply) => {
+  route('POST', '/api/connections/:id/sync', { params: 'byId', body: 'syncRequest' }, async (request, reply) => {
     const { principal, ports } = await command(request);
-    return accepted(reply, 'operations', await ports.operations.sync(principal, request.params.id));
+    const result = request.body.trigger === 'automatic'
+      ? await ports.operations.sync(principal, request.params.id, { provisionArtifactBranch: false })
+      : await ports.operations.sync(principal, request.params.id);
+    return accepted(reply, 'operations', result);
   });
   route('POST', '/api/access-checks', { body: 'accessCheck' }, async (request, reply) => {
     const { principal, ports } = await command(request);

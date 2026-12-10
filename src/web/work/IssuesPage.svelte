@@ -881,7 +881,7 @@
       ...syncingConnections, ...eligibleTargets.map((connection) => connection.id),
     ])];
     try {
-      const result = await syncConnections(eligibleTargets, loader.signal, true);
+      const result = await syncConnections(eligibleTargets, loader.signal, true, { trigger: 'automatic' });
       const relevantTargets = eligibleTargets.filter((connection) =>
         episode === recoveryEpisode || scopeParts.checked.some((current) => current.id === connection.id));
       if (relevantTargets.length === 0) return;
