@@ -218,14 +218,24 @@ pub async fn pair_with_gateway(
 /// Unpairs this runner locally after making a best-effort attempt (bounded to 5 seconds) to send
 /// `runner.unpair` to the gateway if currently paired.
 ///
-/// Always removes `pairing.json` and deletes the stored runner key even if the gateway is offline.
+/// Treats unreadable or corrupt `pairing.json` and key loads as best-effort so local cleanup
+/// (`PairingRecord::remove` and `key_store.delete`) always runs, while genuinely locked OS
+/// keyrings still surface an error from `key_store.delete()`.
 pub async fn unpair_runner(
     data_dir: &Path,
     key_store: &KeyStore,
 ) -> Result<UnpairOutcome, LinkClientError> {
-    let pairing = PairingRecord::load(data_dir)?;
-    let stored_key = key_store.load()?;
-    let was_paired = pairing.is_some() || stored_key.is_some();
+    let (pairing, had_pairing) = match PairingRecord::load(data_dir) {
+        Ok(Some(record)) => (Some(record), true),
+        Ok(None) => (None, false),
+        Err(_) => (None, true),
+    };
+    let (stored_key, had_key) = match key_store.load() {
+        Ok(Some(key)) => (Some(key), true),
+        Ok(None) => (None, false),
+        Err(_) => (None, true),
+    };
+    let was_paired = had_pairing || had_key;
 
     let notified_factory = match (&pairing, &stored_key) {
         (Some(record), Some((secret_key, _))) => notify_gateway_unpair(record, secret_key).await,

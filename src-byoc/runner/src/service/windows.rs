@@ -356,11 +356,16 @@ impl ServiceManager for WindowsServiceManager {
                 message: command_error_message(&output),
             });
         }
+        self.wait_for_task_stopped();
         self.status()
     }
 
     fn restart(&self) -> Result<ServiceStatus, ServiceError> {
-        let _ = self.run_schtasks(&["/End", "/TN", TASK_NAME]);
+        if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", TASK_NAME])
+            && end_output.success()
+        {
+            self.wait_for_task_stopped();
+        }
         self.require_schtasks(&["/Run", "/TN", TASK_NAME])?;
         self.status()
     }

@@ -39,7 +39,7 @@ use zeroize::Zeroizing;
 use crate::{
     atomic,
     keystore::KeyStore,
-    link_client::{LinkSnapshot, unpair_runner},
+    link_client::{LinkSnapshot, UnpairOutcome, unpair_runner},
 };
 
 /// Filename for the private loopback control descriptor inside `<data>`.
@@ -166,6 +166,22 @@ impl ControlFile {
     }
 }
 
+/// Result of requesting an unpair from a running local daemon via [`ControlClient::notify_unpair`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlUnpairOutcome {
+    /// The running daemon executed unpair and returned its outcome.
+    Handled(UnpairOutcome),
+    /// The running daemon authenticated the request but failed while unpairing.
+    DaemonError(String),
+    /// No live daemon was reachable (or `control.json` was missing, stale, or unauthenticated).
+    NotRunning,
+}
+
+#[derive(Deserialize)]
+struct ControlErrorBody {
+    error: Option<String>,
+}
+
 /// Short-timeout client for querying and signaling a local `factory-runner run` daemon.
 pub struct ControlClient;
 
@@ -208,18 +224,40 @@ impl ControlClient {
     /// notification (`UNPAIR_TIMEOUT` + `ENDPOINT_CLOSE_TIMEOUT`) can finish when the gateway is
     /// offline, while keeping the 1 s connect timeout so stale `control.json` files fail fast.
     ///
-    /// Returns `true` only when a live daemon authenticated and completed the request.
-    pub async fn notify_unpair(data_dir: &Path) -> bool {
-        matches!(
-            send_request(
-                data_dir,
-                Method::POST,
-                "/control/unpair",
-                CLIENT_UNPAIR_REQUEST_TIMEOUT,
-            )
-            .await,
-            Some((status, _)) if status.is_success()
+    /// Returns [`ControlUnpairOutcome::Handled`] with the daemon's [`UnpairOutcome`] on success,
+    /// [`ControlUnpairOutcome::DaemonError`] when an authenticated daemon fails the unpair, and
+    /// [`ControlUnpairOutcome::NotRunning`] when no matching daemon is reachable.
+    pub async fn notify_unpair(data_dir: &Path) -> ControlUnpairOutcome {
+        let Some((status, body)) = send_request(
+            data_dir,
+            Method::POST,
+            "/control/unpair",
+            CLIENT_UNPAIR_REQUEST_TIMEOUT,
         )
+        .await
+        else {
+            return ControlUnpairOutcome::NotRunning;
+        };
+
+        if status.is_success() {
+            return match serde_json::from_slice::<UnpairOutcome>(&body) {
+                Ok(outcome) => ControlUnpairOutcome::Handled(outcome),
+                Err(_) => ControlUnpairOutcome::DaemonError(
+                    "daemon returned an invalid unpair response".to_owned(),
+                ),
+            };
+        }
+
+        if status.is_server_error() {
+            let message = serde_json::from_slice::<ControlErrorBody>(&body)
+                .ok()
+                .and_then(|payload| payload.error)
+                .filter(|msg| !msg.trim().is_empty())
+                .unwrap_or_else(|| format!("daemon unpair failed with HTTP {}", status.as_u16()));
+            return ControlUnpairOutcome::DaemonError(message);
+        }
+
+        ControlUnpairOutcome::NotRunning
     }
 }
 
@@ -460,7 +498,10 @@ async fn handle_unpair(state: Arc<ControlState>) -> Response<Full<Bytes>> {
     match unpair_task.await {
         Ok(Ok(outcome)) => match serde_json::to_vec(&outcome) {
             Ok(body) => json_response(StatusCode::OK, Bytes::from(body)),
-            Err(_) => json_response(StatusCode::OK, Bytes::from_static(br#"{"ok":true}"#)),
+            Err(_) => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not serialize unpair outcome",
+            ),
         },
         Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         Err(_) => json_error(

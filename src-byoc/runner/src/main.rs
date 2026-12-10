@@ -258,12 +258,18 @@ async fn run_unpair(json: bool) -> ExitCode {
             if json {
                 let text = serde_json::to_string_pretty(&outcome).expect("unpair JSON");
                 println!("{text}");
-            } else if outcome.daemon_handled {
-                println!("Unpaired runner via running daemon.");
-            } else if outcome.was_paired == Some(false) {
+            } else if !outcome.was_paired {
                 println!("Runner was already unpaired.");
-            } else if outcome.notified_factory == Some(true) {
-                println!("Unpaired runner and notified Software Factory.");
+            } else if outcome.notified_factory {
+                if outcome.daemon_handled {
+                    println!("Unpaired runner via running daemon and notified Software Factory.");
+                } else {
+                    println!("Unpaired runner and notified Software Factory.");
+                }
+            } else if outcome.daemon_handled {
+                println!(
+                    "Unpaired runner locally via running daemon. Could not reach Software Factory; remove this runner in Settings > Runners if it still appears."
+                );
             } else {
                 println!(
                     "Unpaired runner locally. Could not reach Software Factory; remove this runner in Settings > Runners if it still appears."
@@ -435,10 +441,14 @@ async fn run_ui(port: u16, no_open: bool) -> ExitCode {
         eprintln!("Press Ctrl+C to stop.");
     }
 
-    let result = tokio::select! {
-        res = running.wait() => res,
-        () = wait_for_shutdown_signal() => Ok(()),
-    };
+    let shutdown_handle = running.shutdown_handle();
+    let signal_task = tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        shutdown_handle.shutdown();
+    });
+
+    let result = running.wait().await;
+    signal_task.abort();
 
     match result {
         Ok(()) => ExitCode::SUCCESS,

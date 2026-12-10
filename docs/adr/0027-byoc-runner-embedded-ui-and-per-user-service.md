@@ -30,7 +30,7 @@ The BYOC runner (`factory-runner`) ships as one self-contained, zero-GUI Rust bi
    - Require the `sf_runner_ui` cookie on `/` and `/api/*`, and additionally require a matching loopback `Origin` header and constant-time `X-CSRF-Token` header on every mutating route (`POST`, `PUT`, `DELETE`).
    - Send `Content-Security-Policy` (`default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on every response.
    - Never expose the runner private key, local control token, or pairing ticket secret in API responses, disk config, or logs.
-4. **Authenticated local control channel.** While `factory-runner run` holds `<data>/runner.lock`, it MUST expose a loopback-only HTTP control server whose address and 256-bit bearer token are written to `<data>/control.json` (`0600` with `O_NOFOLLOW` on Unix; user-only ACL on Windows) and removed on clean exit. CLI subcommands and `factory-runner ui` use this channel to query live runner link state and trigger immediate reloads or unpair transitions.
+4. **Authenticated local control channel.** While `factory-runner run` holds `<data>/runner.lock`, it MUST expose a loopback-only HTTP control server whose address and 256-bit bearer token are written to `<data>/control.json` (`0600` with `O_NOFOLLOW` on Unix; on Windows, relies on the inherited user-profile ACL under `%LOCALAPPDATA%`, and operators setting `FACTORY_RUNNER_HOME` on Windows MUST point it at a user-private directory) and removed on clean exit. CLI subcommands and `factory-runner ui` use this channel to query live runner link state and trigger immediate reloads or unpair transitions.
 5. **Per-user OS background service.** `factory-runner service` (`install`, `uninstall`, `start`, `stop`, `restart`, `status`) MUST operate at per-user scope without administrator or root elevation:
    - **Windows x64:** per-user Scheduled Task (`SoftwareFactoryRunner`) triggered on Logon and SessionUnlock, invoking `factory-runnerw.exe run`.
    - **macOS arm64:** per-user `LaunchAgent` (`~/Library/LaunchAgents/dev.arolariu.softwarefactory.runner.plist`) managed with `launchctl`.
@@ -48,7 +48,7 @@ The BYOC runner (`factory-runner`) ships as one self-contained, zero-GUI Rust bi
 ## Consequences
 
 - **Good:** Both desktop owners and headless Linux operators install the exact same audited binary; CLI and UI cannot drift; CI validates formatting, Clippy, tests, packaging, loopback UI security, and zero Linux GUI dependencies on all three platforms.
-- **Cost:** Desktop owners open the UI in their default browser rather than a dedicated window with a native OS tray icon; Windows and macOS users see OS unsigned-binary prompts until code signing is added.
+- **Cost:** Desktop owners open the UI in their default browser rather than a dedicated window with a native OS tray icon; Windows and macOS owners see OS unsigned-binary prompts until code signing is added.
 - **Follow-ups:**
   - Accept this ADR alongside [ADR 0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md).
   - Follow-on factory slice implements `factory-gateway`, pairing routes, and `Settings > Runners` portal UI in `src/server/` and `src/web/`.

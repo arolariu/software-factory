@@ -1007,3 +1007,110 @@ fn windows_status_distinguishes_missing_task_from_unexpected_query_failure() {
         other => panic!("expected ServiceError::CommandFailed, got: {other:?}"),
     }
 }
+
+#[test]
+fn windows_restart_and_stop_poll_until_task_stops_after_end() {
+    let temp = tempdir().expect("tempdir");
+    let bin_dir = temp.path().join("bin");
+    let exe = bin_dir.join("factory-runner.exe");
+    let xml_for_query = windows::render_task_xml(&exe, r"CORP\alice");
+
+    // 1. restart() must wait for task status to leave "Running" before invoking /Run.
+    let restart_polls = Arc::new(AtomicUsize::new(0));
+    let restart_polls_clone = restart_polls.clone();
+    let xml_restart = xml_for_query.clone();
+    let restart_runner = FakeCommandRunner::new(move |program, args| {
+        assert_eq!(program, "schtasks");
+        match args {
+            ["/End", "/TN", "SoftwareFactoryRunner"] => ok_out(""),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner",
+                "/FO",
+                "CSV",
+                "/NH",
+            ] => {
+                let n = restart_polls_clone.fetch_add(1, Ordering::SeqCst);
+                if n < 2 {
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
+                } else if n == 2 {
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
+                } else {
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
+                }
+            }
+            ["/Run", "/TN", "SoftwareFactoryRunner"] => {
+                assert_eq!(
+                    restart_polls_clone.load(Ordering::SeqCst),
+                    3,
+                    "/Run must not be invoked until task stopped"
+                );
+                ok_out("SUCCESS\n")
+            }
+            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out(&xml_restart),
+            _ => panic!("unexpected schtasks args: {args:?}"),
+        }
+    });
+
+    let restart_mgr = windows::WindowsServiceManager::with_config(
+        restart_runner.clone(),
+        bin_dir.clone(),
+        exe.clone(),
+        r"CORP\alice".to_owned(),
+    )
+    .with_retry_timing(5, Duration::ZERO, 3, Duration::ZERO);
+    let restarted = ServiceController::new(restart_mgr)
+        .restart()
+        .expect("restart should succeed");
+    assert!(restarted.installed);
+    assert!(restarted.running);
+
+    let calls = restart_runner.calls();
+    assert_eq!(calls[0].1.first().map(String::as_str), Some("/End"));
+    assert_eq!(calls[1].1.first().map(String::as_str), Some("/Query"));
+    assert_eq!(calls[2].1.first().map(String::as_str), Some("/Query"));
+    assert_eq!(calls[3].1.first().map(String::as_str), Some("/Query"));
+    assert_eq!(calls[4].1.first().map(String::as_str), Some("/Run"));
+
+    // 2. stop() must poll until stopped so final status does not transiently report running: true.
+    let stop_polls = Arc::new(AtomicUsize::new(0));
+    let stop_polls_clone = stop_polls.clone();
+    let stop_runner = FakeCommandRunner::new(move |program, args| {
+        assert_eq!(program, "schtasks");
+        match args {
+            ["/End", "/TN", "SoftwareFactoryRunner"] => ok_out(""),
+            [
+                "/Query",
+                "/TN",
+                "SoftwareFactoryRunner",
+                "/FO",
+                "CSV",
+                "/NH",
+            ] => {
+                let n = stop_polls_clone.fetch_add(1, Ordering::SeqCst);
+                if n < 2 {
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Running\"\n")
+                } else {
+                    ok_out("\"\\SoftwareFactoryRunner\",\"N/A\",\"Ready\"\n")
+                }
+            }
+            ["/Query", "/TN", "SoftwareFactoryRunner", "/XML"] => ok_out(&xml_for_query),
+            _ => panic!("unexpected schtasks args: {args:?}"),
+        }
+    });
+
+    let stop_mgr = windows::WindowsServiceManager::with_config(
+        stop_runner,
+        bin_dir,
+        exe,
+        r"CORP\alice".to_owned(),
+    )
+    .with_retry_timing(5, Duration::ZERO, 3, Duration::ZERO);
+    let stopped = ServiceController::new(stop_mgr)
+        .stop()
+        .expect("stop should succeed");
+    assert!(stopped.installed);
+    assert!(!stopped.running);
+    assert_eq!(stop_polls.load(Ordering::SeqCst), 4);
+}

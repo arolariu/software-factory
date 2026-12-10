@@ -42,7 +42,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    control::ControlClient,
+    control::{ControlClient, ControlUnpairOutcome},
     doctor,
     keystore::{KeyBackendKind, KeyStore},
     link_client::{
@@ -117,6 +117,19 @@ pub enum UiError {
     TaskJoin,
 }
 
+/// Cloneable handle that triggers graceful shutdown of a [`RunningUi`] server.
+#[derive(Clone, Debug)]
+pub struct UiShutdownHandle {
+    shutdown_tx: watch::Sender<bool>,
+}
+
+impl UiShutdownHandle {
+    /// Signals the UI server to stop accepting new connections and drain active connections.
+    pub fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+}
+
 /// Handle to a running embedded loopback UI server.
 ///
 /// [`fmt::Debug`] redacts the one-time launch token in `auth_url`.
@@ -140,12 +153,20 @@ impl fmt::Debug for RunningUi {
 }
 
 impl RunningUi {
+    /// Returns a cloneable handle that triggers graceful shutdown while [`Self::wait`] is awaited.
+    pub fn shutdown_handle(&self) -> UiShutdownHandle {
+        UiShutdownHandle {
+            shutdown_tx: self.shutdown_tx.clone(),
+        }
+    }
+
     /// Signals the UI server to stop accepting new connections and exit cleanly.
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
     }
 
-    /// Waits for the UI server to shut down (via [`Self::shutdown`] or `POST /api/shutdown`).
+    /// Waits for the UI server to shut down (via [`Self::shutdown`], [`UiShutdownHandle::shutdown`],
+    /// or `POST /api/shutdown`).
     pub async fn wait(mut self) -> Result<(), UiError> {
         if let Some(task) = self.task.take() {
             task.await.map_err(|_| UiError::TaskJoin)?;
@@ -336,7 +357,20 @@ fn validate_browser_url(url: &str) -> io::Result<()> {
                 && !ch.is_whitespace()
                 && !matches!(
                     ch,
-                    '&' | '|' | ';' | '<' | '>' | '^' | '"' | '\'' | '`' | '$' | '%' | '\\'
+                    '&' | '|'
+                        | ';'
+                        | '<'
+                        | '>'
+                        | '^'
+                        | '"'
+                        | '\''
+                        | '`'
+                        | '$'
+                        | '%'
+                        | '\\'
+                        | '!'
+                        | '('
+                        | ')'
                 )
         });
     if !valid_scheme || !safe_chars {
@@ -779,21 +813,27 @@ async fn handle_api_unpair(req: Request<Incoming>, state: Arc<UiState>) -> Respo
     let _guard = state.pairing_lock.lock().await;
 
     // If a live daemon is running, delegate unpair to it and do NOT also run local unpair_runner.
-    if ControlClient::notify_unpair(&state.data_dir).await {
-        return json_ok(&serde_json::json!({
+    match ControlClient::notify_unpair(&state.data_dir).await {
+        ControlUnpairOutcome::Handled(outcome) => json_ok(&serde_json::json!({
             "ok": true,
             "daemonHandled": true,
-        }));
-    }
-
-    match unpair_runner(&state.data_dir, &state.key_store).await {
-        Ok(outcome) => json_ok(&serde_json::json!({
-            "ok": true,
-            "daemonHandled": false,
             "notifiedFactory": outcome.notified_factory,
             "wasPaired": outcome.was_paired,
         })),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        ControlUnpairOutcome::DaemonError(err) => {
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, &err)
+        }
+        ControlUnpairOutcome::NotRunning => {
+            match unpair_runner(&state.data_dir, &state.key_store).await {
+                Ok(outcome) => json_ok(&serde_json::json!({
+                    "ok": true,
+                    "daemonHandled": false,
+                    "notifiedFactory": outcome.notified_factory,
+                    "wasPaired": outcome.was_paired,
+                })),
+                Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+            }
+        }
     }
 }
 

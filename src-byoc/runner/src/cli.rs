@@ -11,9 +11,10 @@ use std::{
 use clap::{Parser, Subcommand};
 use factory_link::public_id_from_secret;
 use serde::Serialize;
+use thiserror::Error;
 
 use crate::{
-    control::ControlClient,
+    control::{ControlClient, ControlUnpairOutcome},
     engine::MountPathStyle,
     keystore::{KeyBackendKind, KeyStore},
     link_client::{LinkClientError, LinkSnapshot, LinkState, unpair_runner},
@@ -588,16 +589,23 @@ fn format_link_state(state: LinkState) -> &'static str {
     }
 }
 
+/// Errors returned while executing `factory-runner unpair`.
+#[derive(Debug, Error)]
+pub enum CliUnpairError {
+    #[error("running daemon failed to unpair: {0}")]
+    Daemon(String),
+    #[error(transparent)]
+    Local(#[from] LinkClientError),
+}
+
 /// Outcome of CLI unpair coordination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliUnpairOutcome {
     pub ok: bool,
     pub daemon_handled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub was_paired: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notified_factory: Option<bool>,
+    pub was_paired: bool,
+    pub notified_factory: bool,
 }
 
 /// Executes unpair by delegating to a live daemon via [`ControlClient::notify_unpair`] first, and
@@ -605,23 +613,25 @@ pub struct CliUnpairOutcome {
 pub async fn execute_unpair(
     data_dir: &Path,
     key_store: &KeyStore,
-) -> Result<CliUnpairOutcome, LinkClientError> {
-    if ControlClient::notify_unpair(data_dir).await {
-        return Ok(CliUnpairOutcome {
+) -> Result<CliUnpairOutcome, CliUnpairError> {
+    match ControlClient::notify_unpair(data_dir).await {
+        ControlUnpairOutcome::Handled(outcome) => Ok(CliUnpairOutcome {
             ok: true,
             daemon_handled: true,
-            was_paired: None,
-            notified_factory: None,
-        });
+            was_paired: outcome.was_paired,
+            notified_factory: outcome.notified_factory,
+        }),
+        ControlUnpairOutcome::DaemonError(message) => Err(CliUnpairError::Daemon(message)),
+        ControlUnpairOutcome::NotRunning => {
+            let outcome = unpair_runner(data_dir, key_store).await?;
+            Ok(CliUnpairOutcome {
+                ok: true,
+                daemon_handled: false,
+                was_paired: outcome.was_paired,
+                notified_factory: outcome.notified_factory,
+            })
+        }
     }
-
-    let outcome = unpair_runner(data_dir, key_store).await?;
-    Ok(CliUnpairOutcome {
-        ok: true,
-        daemon_handled: false,
-        was_paired: Some(outcome.was_paired),
-        notified_factory: Some(outcome.notified_factory),
-    })
 }
 
 /// Renders a human-readable summary of a [`ServiceStatus`].

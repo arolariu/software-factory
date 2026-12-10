@@ -15,10 +15,10 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-use super::{CONTROL_FILE, ControlClient, ControlFile, ControlServer};
+use super::{CONTROL_FILE, ControlClient, ControlFile, ControlServer, ControlUnpairOutcome};
 use crate::{
     keystore::{KeyStore, KeyringProbeError, OsKeyringAdapter, RunnerSecretKey},
-    link_client::{LinkSnapshot, LinkState},
+    link_client::{LinkSnapshot, LinkState, UnpairOutcome},
     pairing::{PAIRING_VERSION, PairingRecord, PairingState},
     protocol::{JsonRpcMessage, METHOD_RUNNER_UNPAIR, read_frame, write_frame},
 };
@@ -208,7 +208,10 @@ async fn stale_control_json_returns_none_without_hanging() {
     // Missing control.json returns immediately.
     assert!(ControlClient::query_status(dir.path()).await.is_none());
     assert!(!ControlClient::notify_reload(dir.path()).await);
-    assert!(!ControlClient::notify_unpair(dir.path()).await);
+    assert_eq!(
+        ControlClient::notify_unpair(dir.path()).await,
+        ControlUnpairOutcome::NotRunning
+    );
 
     // Reserve an ephemeral loopback port and drop it immediately so the port is closed.
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -246,7 +249,7 @@ async fn stale_control_json_returns_none_without_hanging() {
     let started = Instant::now();
     let unpaired = ControlClient::notify_unpair(dir.path()).await;
     let elapsed = started.elapsed();
-    assert!(!unpaired);
+    assert_eq!(unpaired, ControlUnpairOutcome::NotRunning);
     assert!(
         elapsed < Duration::from_secs(2),
         "stale control.json notify_unpair took {elapsed:?}, expected < 2s"
@@ -344,6 +347,8 @@ async fn unpair_endpoint_notifies_gateway_wipes_local_state_and_triggers_reload(
         };
         let reply = JsonRpcMessage::response(id, &serde_json::json!({ "ok": true })).unwrap();
         write_frame(&mut send, &reply).await.unwrap();
+        let _ = send.finish();
+        let _ = timeout(Duration::from_secs(2), read_frame(&mut reader)).await;
         let _ = timeout(Duration::from_secs(2), gateway_endpoint.close()).await;
     });
 
@@ -359,7 +364,13 @@ async fn unpair_endpoint_notifies_gateway_wipes_local_state_and_triggers_reload(
     .unwrap();
     server.control_file().save(dir.path()).unwrap();
 
-    assert!(ControlClient::notify_unpair(dir.path()).await);
+    assert_eq!(
+        ControlClient::notify_unpair(dir.path()).await,
+        ControlUnpairOutcome::Handled(UnpairOutcome {
+            notified_factory: true,
+            was_paired: true,
+        })
+    );
     timeout(Duration::from_secs(5), gateway_task)
         .await
         .unwrap()
@@ -370,7 +381,13 @@ async fn unpair_endpoint_notifies_gateway_wipes_local_state_and_triggers_reload(
     assert_eq!(*reload_rx.borrow(), 1);
 
     // Calling notify_unpair again when already unpaired still succeeds and triggers reload.
-    assert!(ControlClient::notify_unpair(dir.path()).await);
+    assert_eq!(
+        ControlClient::notify_unpair(dir.path()).await,
+        ControlUnpairOutcome::Handled(UnpairOutcome {
+            notified_factory: false,
+            was_paired: false,
+        })
+    );
     assert_eq!(*reload_rx.borrow(), 2);
 
     server.shutdown().await;
@@ -419,9 +436,13 @@ async fn notify_unpair_succeeds_against_unreachable_gateway_and_fails_fast_on_st
     .unwrap();
     server.control_file().save(dir.path()).unwrap();
 
-    assert!(
+    assert_eq!(
         ControlClient::notify_unpair(dir.path()).await,
-        "notify_unpair must wait long enough for offline gateway unpair to finish"
+        ControlUnpairOutcome::Handled(UnpairOutcome {
+            notified_factory: false,
+            was_paired: true,
+        }),
+        "notify_unpair must wait long enough for offline gateway unpair to finish and propagate outcome"
     );
     assert_eq!(PairingRecord::load(dir.path()).unwrap(), None);
     assert!(key_store.load().unwrap().is_none());
@@ -434,11 +455,54 @@ async fn notify_unpair_succeeds_against_unreachable_gateway_and_fails_fast_on_st
     let started = Instant::now();
     let unpaired = ControlClient::notify_unpair(dir.path()).await;
     let elapsed = started.elapsed();
-    assert!(!unpaired);
+    assert_eq!(unpaired, ControlUnpairOutcome::NotRunning);
     assert!(
         elapsed < Duration::from_secs(2),
         "stale control.json notify_unpair took {elapsed:?}, expected < 2s"
     );
+}
+
+struct FailingDeleteKeyring;
+
+impl OsKeyringAdapter for FailingDeleteKeyring {
+    fn load(&self, _account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        Ok(None)
+    }
+
+    fn store(&self, _account: &str, _key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        Ok(())
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "os keyring is locked".to_owned(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn notify_unpair_returns_daemon_error_on_server_500() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(FailingDeleteKeyring));
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (reload_tx, _reload_rx) = watch::channel(0u64);
+
+    let server = ControlServer::start(dir.path().to_path_buf(), key_store, status, reload_tx)
+        .await
+        .unwrap();
+    server.control_file().save(dir.path()).unwrap();
+
+    match ControlClient::notify_unpair(dir.path()).await {
+        ControlUnpairOutcome::DaemonError(msg) => {
+            assert!(
+                msg.contains("os keyring is locked"),
+                "expected daemon error detail, got: {msg}"
+            );
+        }
+        other => panic!("expected DaemonError, got: {other:?}"),
+    }
+
+    server.shutdown().await;
 }
 
 #[tokio::test]

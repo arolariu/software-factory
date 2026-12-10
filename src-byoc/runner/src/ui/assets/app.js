@@ -8,6 +8,7 @@ const state = {
   doctorError: null,
   pairBusy: false,
   pairError: null,
+  pairNotice: null,
   pairConfirmUnpair: false,
   serviceBusy: false,
   serviceError: null,
@@ -150,7 +151,9 @@ function renderConnection(snap) {
     const renderKey = JSON.stringify([
       state.pairBusy,
       state.pairError,
+      state.pairNotice,
       snap.pairingError || null,
+      snap.keyStoreError || null,
       snap.defaultRunnerName || null,
     ]);
     if (
@@ -161,6 +164,12 @@ function renderConnection(snap) {
     }
     state.unpairedRenderKey = renderKey;
     els.connectionBody.replaceChildren();
+
+    if (state.pairNotice) {
+      els.connectionBody.appendChild(
+        el("div", "question-banner", state.pairNotice)
+      );
+    }
 
     const intro = el(
       "p",
@@ -219,6 +228,9 @@ function renderConnection(snap) {
 
     if (snap.pairingError) {
       els.connectionBody.appendChild(el("div", "error-banner", snap.pairingError));
+    }
+    if (snap.keyStoreError) {
+      els.connectionBody.appendChild(el("div", "error-banner", snap.keyStoreError));
     }
     if (state.pairError) {
       els.connectionBody.appendChild(el("div", "error-banner", state.pairError));
@@ -602,6 +614,7 @@ async function onPairSubmit(event) {
   const name = state.nameDraft.trim();
   state.pairBusy = true;
   state.pairError = null;
+  state.pairNotice = null;
   renderConnection(state.snapshot);
 
   try {
@@ -629,13 +642,18 @@ async function onUnpairConfirm() {
   }
   state.pairBusy = true;
   state.pairError = null;
+  state.pairNotice = null;
   renderConnection(state.snapshot);
   try {
-    await apiFetch("/api/unpair", {
+    const result = await apiFetch("/api/unpair", {
       method: "POST",
       body: JSON.stringify({}),
     });
     state.pairConfirmUnpair = false;
+    if (result && result.wasPaired && !result.notifiedFactory) {
+      state.pairNotice =
+        "Unpaired locally. Software Factory could not be reached — remove this runner in Settings › Runners if it still appears.";
+    }
     await refreshState();
   } catch (err) {
     state.pairError = err.message || "Unpair failed.";

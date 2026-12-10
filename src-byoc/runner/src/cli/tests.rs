@@ -10,9 +10,9 @@ use tempfile::TempDir;
 use tokio::sync::{RwLock, watch};
 
 use super::{
-    AutoOr, Cli, Command, ConfigAction, MountPathArg, ServiceAction, build_settings_patch,
-    build_status_output, execute_unpair, has_desktop_env_from_vars, launcher_args,
-    resolve_sibling_runner, should_auto_open_ui,
+    AutoOr, Cli, CliUnpairError, Command, ConfigAction, MountPathArg, ServiceAction,
+    build_settings_patch, build_status_output, execute_unpair, has_desktop_env_from_vars,
+    launcher_args, resolve_sibling_runner, should_auto_open_ui,
 };
 use crate::{
     control::ControlServer,
@@ -423,9 +423,69 @@ async fn unpair_delegates_to_running_daemon_first() {
         .expect("unpair via daemon");
 
     assert!(outcome.daemon_handled);
+    assert!(outcome.was_paired);
+    assert!(!outcome.notified_factory);
     assert_eq!(*reload_rx.borrow_and_update(), 1);
     assert!(PairingRecord::load(data_dir).expect("load").is_none());
     assert!(key_store.load().expect("load key").is_none());
+
+    server.shutdown().await;
+}
+
+struct FailingDeleteKeyring;
+
+impl OsKeyringAdapter for FailingDeleteKeyring {
+    fn load(&self, _account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        Ok(None)
+    }
+
+    fn store(&self, _account: &str, _key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        Ok(())
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "daemon keyring locked".to_owned(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn unpair_propagates_daemon_error_without_falling_back_locally() {
+    let dir = TempDir::new().expect("temp dir");
+    let data_dir = dir.path();
+    let local_key_store = file_only_keystore(data_dir);
+    let secret_key = generate_secret();
+    local_key_store.store(&secret_key).expect("store local key");
+
+    let daemon_key_store =
+        KeyStore::with_adapter(data_dir, true, false, Box::new(FailingDeleteKeyring));
+    let status_lock = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (reload_tx, _reload_rx) = watch::channel(0u64);
+    let server = ControlServer::start(
+        data_dir.to_path_buf(),
+        daemon_key_store,
+        status_lock,
+        reload_tx,
+    )
+    .await
+    .expect("start control server");
+    server
+        .control_file()
+        .save(data_dir)
+        .expect("save control file");
+
+    let err = execute_unpair(data_dir, &local_key_store)
+        .await
+        .expect_err("daemon 500 must return an error instead of falling back locally");
+    assert!(
+        matches!(err, CliUnpairError::Daemon(ref msg) if msg.contains("daemon keyring locked")),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        local_key_store.load().expect("local key check").is_some(),
+        "local unpair_runner must not have been invoked after DaemonError"
+    );
 
     server.shutdown().await;
 }
@@ -445,7 +505,8 @@ async fn unpair_runs_locally_when_daemon_is_absent() {
         .expect("local unpair");
 
     assert!(!outcome.daemon_handled);
-    assert_eq!(outcome.was_paired, Some(true));
+    assert!(outcome.was_paired);
+    assert!(!outcome.notified_factory);
     assert!(PairingRecord::load(data_dir).expect("load").is_none());
     assert!(key_store.load().expect("load key").is_none());
 }

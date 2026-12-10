@@ -880,8 +880,9 @@ async fn post_unpair_delegates_to_daemon_when_running_and_falls_back_when_stoppe
     let origin = format!("http://{}", ui.addr);
 
     // Start a live ControlServer with its own MemoryKeyring so we can prove UI does NOT call
-    // its local `unpair_runner` when `ControlClient::notify_unpair` returns true.
+    // its local `unpair_runner` when `ControlClient::notify_unpair` handles unpair.
     let (daemon_key_store, daemon_keyring) = test_key_store(dir.path());
+    daemon_key_store.store(&generate_secret()).unwrap();
     let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
     let (reload_tx, _reload_rx) = watch::channel(0u64);
     let control = ControlServer::start(
@@ -903,7 +904,11 @@ async fn post_unpair_delegates_to_daemon_when_running_and_falls_back_when_stoppe
     )
     .await;
     assert_eq!(resp.status, 200);
-    assert_eq!(resp.json()["daemonHandled"], true);
+    let body = resp.json();
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["daemonHandled"], true);
+    assert_eq!(body["wasPaired"], true);
+    assert_eq!(body["notifiedFactory"], false);
     assert_eq!(
         daemon_keyring.delete_calls.load(Ordering::SeqCst),
         1,
@@ -928,7 +933,11 @@ async fn post_unpair_delegates_to_daemon_when_running_and_falls_back_when_stoppe
     )
     .await;
     assert_eq!(resp2.status, 200);
-    assert_eq!(resp2.json()["daemonHandled"], false);
+    let body2 = resp2.json();
+    assert_eq!(body2["ok"], true);
+    assert_eq!(body2["daemonHandled"], false);
+    assert_eq!(body2["wasPaired"], false);
+    assert_eq!(body2["notifiedFactory"], false);
     assert_eq!(
         ui_keyring.delete_calls.load(Ordering::SeqCst),
         1,
@@ -937,6 +946,90 @@ async fn post_unpair_delegates_to_daemon_when_running_and_falls_back_when_stoppe
 
     ui.shutdown();
     ui.wait().await.unwrap();
+}
+
+struct FailingDeleteKeyring;
+
+impl OsKeyringAdapter for FailingDeleteKeyring {
+    fn load(&self, _account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        Ok(None)
+    }
+
+    fn store(&self, _account: &str, _key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        Ok(())
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "daemon keyring locked".to_owned(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn post_unpair_returns_500_without_local_fallback_on_daemon_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ui, _ui_key_store, ui_keyring, _) = start_test_ui(dir.path()).await;
+    let (cookie, csrf) = authenticate(&ui).await;
+    let origin = format!("http://{}", ui.addr);
+
+    let daemon_key_store =
+        KeyStore::with_adapter(dir.path(), true, false, Box::new(FailingDeleteKeyring));
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (reload_tx, _reload_rx) = watch::channel(0u64);
+    let control = ControlServer::start(
+        dir.path().to_path_buf(),
+        daemon_key_store,
+        status,
+        reload_tx,
+    )
+    .await
+    .unwrap();
+    control.control_file().save(dir.path()).unwrap();
+
+    let resp = send_raw(
+        ui.addr,
+        &format!(
+            "POST /api/unpair HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ui.addr
+        ),
+    )
+    .await;
+    assert_eq!(resp.status, 500);
+    assert!(
+        resp.json()["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("daemon keyring locked")),
+        "expected daemon error detail in 500 response: {}",
+        resp.body
+    );
+    assert_eq!(
+        ui_keyring.delete_calls.load(Ordering::SeqCst),
+        0,
+        "UI must not run local unpair_runner when daemon returned an error"
+    );
+
+    control.shutdown().await;
+    ui.shutdown();
+    ui.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_handle_stops_ui_while_wait_is_awaited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ui, _, _, _) = start_test_ui(dir.path()).await;
+    let handle = ui.shutdown_handle();
+
+    let trigger = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        handle.shutdown();
+    });
+
+    timeout(Duration::from_secs(3), ui.wait())
+        .await
+        .expect("shutdown_handle should stop UI promptly")
+        .expect("UI server should exit cleanly");
+    trigger.await.unwrap();
 }
 
 #[tokio::test]
@@ -971,6 +1064,9 @@ fn open_in_browser_rejects_unsafe_urls() {
         "http://127.0.0.1:8080/auth?token=abc&calc.exe",
         "http://127.0.0.1:8080/auth?token=abc|whoami",
         "http://127.0.0.1:8080/auth?token=abc\ncalc",
+        "http://127.0.0.1:8080/auth?token=abc!PATH!",
+        "http://127.0.0.1:8080/auth?token=(abc)",
+        "http://127.0.0.1:8080/auth?token=abc)",
     ] {
         let err = super::open_in_browser(bad).expect_err("unsafe URL must be rejected");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);

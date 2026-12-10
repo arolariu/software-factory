@@ -108,7 +108,10 @@ pub struct JsonRpcErrorObject {
 }
 
 /// A JSON-RPC 2.0 message multiplexed on the bidirectional runner-link stream.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// [`fmt::Debug`] redacts `params` when `method == METHOD_PAIR_CLAIM` so pairing ticket secrets
+/// never appear in logs or panic/error traces.
+#[derive(Clone, PartialEq)]
 pub enum JsonRpcMessage {
     Request {
         id: JsonRpcId,
@@ -127,6 +130,43 @@ pub enum JsonRpcMessage {
         id: Option<JsonRpcId>,
         error: JsonRpcErrorObject,
     },
+}
+
+impl fmt::Debug for JsonRpcMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Request { id, method, params } => {
+                let mut s = f.debug_struct("Request");
+                s.field("id", id).field("method", method);
+                if method == METHOD_PAIR_CLAIM {
+                    s.field("params", &"<redacted>");
+                } else {
+                    s.field("params", params);
+                }
+                s.finish()
+            }
+            Self::Notification { method, params } => {
+                let mut s = f.debug_struct("Notification");
+                s.field("method", method);
+                if method == METHOD_PAIR_CLAIM {
+                    s.field("params", &"<redacted>");
+                } else {
+                    s.field("params", params);
+                }
+                s.finish()
+            }
+            Self::Response { id, result } => f
+                .debug_struct("Response")
+                .field("id", id)
+                .field("result", result)
+                .finish(),
+            Self::Error { id, error } => f
+                .debug_struct("Error")
+                .field("id", id)
+                .field("error", error)
+                .finish(),
+        }
+    }
 }
 
 impl JsonRpcMessage {

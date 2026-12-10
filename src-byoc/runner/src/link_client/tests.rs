@@ -1255,3 +1255,83 @@ fn test_key_store_clone_from(existing: &KeyStore, dir: &Path) -> KeyStore {
     }
     KeyStore::with_adapter(dir, true, false, Box::new(adapter))
 }
+
+struct UnavailableKeyring;
+
+impl OsKeyringAdapter for UnavailableKeyring {
+    fn load(&self, _account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        Err(KeyringProbeError::Unavailable("disabled".to_owned()))
+    }
+
+    fn store(&self, _account: &str, _key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::Unavailable("disabled".to_owned()))
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::Unavailable("disabled".to_owned()))
+    }
+}
+
+struct LockedKeyring;
+
+impl OsKeyringAdapter for LockedKeyring {
+    fn load(&self, _account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "keyring locked".to_owned(),
+        ))
+    }
+
+    fn store(&self, _account: &str, _key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "keyring locked".to_owned(),
+        ))
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "keyring locked".to_owned(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn unpair_cleans_up_corrupt_pairing_and_runner_key_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = KeyStore::with_adapter(dir.path(), false, true, Box::new(UnavailableKeyring));
+
+    let pairing_path = dir.path().join(PAIRING_FILE);
+    let key_path = dir.path().join("runner.key");
+    fs::write(&pairing_path, b"{not-valid-json").unwrap();
+    fs::write(&key_path, b"corrupt-short-key").unwrap();
+
+    assert!(PairingRecord::load(dir.path()).is_err());
+    assert!(key_store.load().is_err());
+
+    let outcome = unpair_runner(dir.path(), &key_store)
+        .await
+        .expect("unpair must recover from corrupt local files");
+    assert_eq!(
+        outcome,
+        UnpairOutcome {
+            notified_factory: false,
+            was_paired: true,
+        }
+    );
+    assert!(
+        !pairing_path.exists(),
+        "corrupt pairing.json should be removed"
+    );
+    assert!(!key_path.exists(), "corrupt runner.key should be removed");
+    assert_eq!(PairingRecord::load(dir.path()).unwrap(), None);
+    assert_eq!(key_store.load().unwrap(), None);
+
+    // Locked OS keyrings must still surface an error from key_store.delete() while still
+    // cleaning up pairing.json.
+    fs::write(&pairing_path, b"{also-corrupt").unwrap();
+    let locked_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(LockedKeyring));
+    let err = unpair_runner(dir.path(), &locked_store)
+        .await
+        .expect_err("locked OS keyring must error on delete");
+    assert!(matches!(err, LinkClientError::KeyStore(_)));
+    assert!(!pairing_path.exists());
+}

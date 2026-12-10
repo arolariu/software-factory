@@ -19,9 +19,9 @@ use zeroize::Zeroizing;
 
 use super::{DaemonError, LOCK_FILE, acquire_daemon_lock, run_daemon};
 use crate::{
-    control::{CONTROL_FILE, ControlClient, ControlFile},
+    control::{CONTROL_FILE, ControlClient, ControlFile, ControlUnpairOutcome},
     keystore::{KeyStore, KeyringProbeError, OsKeyringAdapter, RunnerSecretKey},
-    link_client::{LinkSnapshot, LinkState},
+    link_client::{LinkSnapshot, LinkState, UnpairOutcome},
     pairing::{PAIRING_VERSION, PairingRecord, PairingState},
     protocol::{
         JsonRpcMessage, METHOD_HELLO, METHOD_RUNNER_UNPAIR, PROTOCOL_VERSION, WelcomeResult,
@@ -260,6 +260,8 @@ async fn daemon_control_unpair_disconnects_worker_and_transitions_to_unpaired() 
                 } else if method == METHOD_RUNNER_UNPAIR {
                     let reply = JsonRpcMessage::response(id, &json!({ "ok": true })).unwrap();
                     let _ = write_frame(&mut send, &reply).await;
+                    let _ = send.finish();
+                    let _ = timeout(Duration::from_secs(2), read_frame(&mut reader)).await;
                     saw_unpair = true;
                     break;
                 }
@@ -280,7 +282,13 @@ async fn daemon_control_unpair_disconnects_worker_and_transitions_to_unpaired() 
     })
     .await;
 
-    assert!(ControlClient::notify_unpair(&data_dir).await);
+    assert_eq!(
+        ControlClient::notify_unpair(&data_dir).await,
+        ControlUnpairOutcome::Handled(UnpairOutcome {
+            notified_factory: true,
+            was_paired: true,
+        })
+    );
 
     wait_until(Duration::from_secs(5), || async {
         matches!(

@@ -95,7 +95,7 @@ All runner state lives under the existing data directory resolved by `paths::dat
 | `settings.json` | Optional resource/mount overrides (`capacity`, `cpusPerSession`, `memoryGibPerSession`, `mountPaths`). | Atomic write (`settings.json.tmp` in the same dir → `sync_all` → rename). Never holds secrets. |
 | `pairing.json` | Non-secret pairing metadata: `version`, `instanceName`, `runnerName`, `gateway: LinkAddr`, `pairedAt`, `state` (`"needs_copilot"` \| `"paired"`). | Atomic write. Never stores the pairing ticket secret or runner private key. |
 | `runner.lock` | Exclusive advisory OS file lock held by `factory-runner run`. | Prevents two `run` daemons from sharing one data dir. |
-| `control.json` | Written by `factory-runner run` on startup: `{ "pid": u32, "addr": "127.0.0.1:<port>", "token": "<64-hex>" }`. | Mode `0600` on Unix (created with `O_NOFOLLOW` / private permissions; user-only ACL on Windows). Removed on clean shutdown; stale files detected when connecting fails. |
+| `control.json` | Written by `factory-runner run` on startup: `{ "pid": u32, "addr": "127.0.0.1:<port>", "token": "<64-hex>" }`. | Mode `0600` on Unix (created with `O_NOFOLLOW` / private permissions); on Windows, relies on the inherited user-profile ACL under `%LOCALAPPDATA%` (operators setting `FACTORY_RUNNER_HOME` on Windows must point it at a user-private directory). Removed on clean shutdown; stale files detected when connecting fails. |
 | Runner Ed25519 key | 32-byte iroh secret key (`factory_link::generate_secret()`). | Stored in the OS key store; never serialized into logs, `pairing.json`, or UI responses. |
 
 #### Runner key store policy

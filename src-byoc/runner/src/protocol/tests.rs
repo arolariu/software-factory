@@ -209,6 +209,21 @@ fn typed_payloads_round_trip_and_redact_pair_claim_secret() {
     assert!(debug.contains("<redacted>"));
 
     let claim_msg = JsonRpcMessage::request(1u64, METHOD_PAIR_CLAIM, &claim).unwrap();
+    let msg_debug = format!("{claim_msg:?}");
+    assert!(
+        !msg_debug.contains(CANARY),
+        "JsonRpcMessage Debug leaked pair.claim secret: {msg_debug}"
+    );
+    assert!(msg_debug.contains("<redacted>"));
+
+    let claim_notif = JsonRpcMessage::notification(METHOD_PAIR_CLAIM, &claim).unwrap();
+    let notif_debug = format!("{claim_notif:?}");
+    assert!(
+        !notif_debug.contains(CANARY),
+        "JsonRpcMessage Notification Debug leaked pair.claim secret: {notif_debug}"
+    );
+    assert!(notif_debug.contains("<redacted>"));
+
     let claim_json = serde_json::to_value(&claim_msg).unwrap();
     assert_eq!(claim_json["params"]["runnerName"], "box-1");
     assert_eq!(claim_json["params"]["protocolVersions"], json!([1]));
