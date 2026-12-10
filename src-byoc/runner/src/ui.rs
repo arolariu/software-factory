@@ -36,7 +36,7 @@ use thiserror::Error;
 use tokio::{
     net::TcpListener,
     sync::{Mutex, watch},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::timeout,
 };
 use zeroize::Zeroizing;
@@ -58,6 +58,7 @@ const TOKEN_BYTES: usize = 32;
 const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
 const SERVER_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const SERVER_BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const CSP_HEADER: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -240,9 +241,12 @@ pub async fn start_ui(
     });
 
     let task = tokio::spawn(async move {
+        let mut connections = JoinSet::new();
         loop {
             let stream = tokio::select! {
+                biased;
                 _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                Some(_) = connections.join_next(), if !connections.is_empty() => continue,
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _peer)) => stream,
                     Err(_) => continue,
@@ -250,7 +254,7 @@ pub async fn start_ui(
             };
 
             let conn_state = Arc::clone(&state);
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 let service = service_fn(move |req: Request<Incoming>| {
                     let req_state = Arc::clone(&conn_state);
                     async move { Ok::<_, Infallible>(handle_request(req, req_state).await) }
@@ -262,6 +266,17 @@ pub async fn start_ui(
                     .serve_connection(TokioIo::new(stream), service)
                     .await;
             });
+        }
+
+        drop(listener);
+
+        if !connections.is_empty() {
+            let _ = timeout(SHUTDOWN_DRAIN_TIMEOUT, async {
+                while connections.join_next().await.is_some() {}
+            })
+            .await;
+            connections.abort_all();
+            while connections.join_next().await.is_some() {}
         }
     });
 

@@ -5,8 +5,9 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{
@@ -220,13 +221,14 @@ fn auth_path_from_url(auth_url: &str) -> &str {
 }
 
 async fn authenticate(ui: &RunningUi) -> (String, String) {
-    let auth_path = auth_path_from_url(&ui.auth_url);
+    authenticate_at(ui.addr, &ui.auth_url).await
+}
+
+async fn authenticate_at(addr: SocketAddr, auth_url: &str) -> (String, String) {
+    let auth_path = auth_path_from_url(auth_url);
     let resp = send_raw(
-        ui.addr,
-        &format!(
-            "GET {auth_path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-            ui.addr
-        ),
+        addr,
+        &format!("GET {auth_path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
     )
     .await;
     assert_eq!(resp.status, 303);
@@ -240,10 +242,9 @@ async fn authenticate(ui: &RunningUi) -> (String, String) {
         .to_owned();
 
     let state_resp = send_raw(
-        ui.addr,
+        addr,
         &format!(
-            "GET /api/state HTTP/1.1\r\nHost: {}\r\nCookie: {cookie_pair}\r\nConnection: close\r\n\r\n",
-            ui.addr
+            "GET /api/state HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie_pair}\r\nConnection: close\r\n\r\n"
         ),
     )
     .await;
@@ -706,24 +707,105 @@ async fn api_state_and_pair_errors_never_expose_secrets() {
 #[tokio::test]
 async fn post_shutdown_stops_ui_server_cleanly() {
     let dir = tempfile::tempdir().unwrap();
-    let (ui, _, _, _) = start_test_ui(dir.path()).await;
-    let (cookie, csrf) = authenticate(&ui).await;
-    let origin = format!("http://{}", ui.addr);
+    let server_dir = dir.path().to_path_buf();
+    let (ready_tx, ready_rx) = mpsc::channel::<(SocketAddr, String)>();
+
+    // Run the UI server on its own multi-threaded runtime that awaits `ui.wait()` concurrently
+    // and tears the runtime down immediately on return (matching `factory-runner ui` exiting).
+    let server_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("dedicated UI runtime");
+        let wait_result = rt.block_on(async move {
+            let (ui, _, _, _) = start_test_ui(&server_dir).await;
+            ready_tx
+                .send((ui.addr, ui.auth_url.clone()))
+                .expect("send UI address");
+            ui.wait().await
+        });
+        rt.shutdown_background();
+        wait_result
+    });
+
+    let (addr, auth_url) = ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("UI server should start");
+    let (cookie, csrf) = authenticate_at(addr, &auth_url).await;
+    let origin = format!("http://{addr}");
 
     let resp = send_raw(
-        ui.addr,
+        addr,
         &format!(
-            "POST /api/shutdown HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            ui.addr
+            "POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         ),
     )
     .await;
     assert_eq!(resp.status, 200);
+    assert_eq!(resp.json(), serde_json::json!({ "ok": true }));
+    assert_security_headers(&resp);
 
-    timeout(Duration::from_secs(3), ui.wait())
-        .await
-        .expect("UI server should stop promptly after POST /api/shutdown")
+    let wait_result = timeout(
+        Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || server_thread.join().expect("server thread panicked")),
+    )
+    .await
+    .expect("UI server should stop promptly after POST /api/shutdown")
+    .expect("join task should succeed");
+    wait_result.expect("UI server should exit cleanly");
+}
+
+#[tokio::test]
+async fn post_shutdown_drains_response_and_bounds_stalled_sockets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ui, _, _, _) = start_test_ui(dir.path()).await;
+    let addr = ui.addr;
+
+    // Park a stalled idle socket sending an incomplete HTTP request (whose header read timeout is
+    // 5s) before authenticating so the accept loop has already spawned its connection task.
+    let mut stalled = TcpStream::connect(addr).await.unwrap();
+    stalled.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+
+    let (cookie, csrf) = authenticate(&ui).await;
+    let origin = format!("http://{addr}");
+    let shutdown_req = format!(
+        "POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+
+    let started = Instant::now();
+    let ((resp, resp_elapsed), (wait_res, wait_elapsed)) = tokio::join!(
+        async {
+            let resp = send_raw(addr, &shutdown_req).await;
+            (resp, started.elapsed())
+        },
+        async {
+            let res = timeout(Duration::from_secs(4), ui.wait()).await;
+            (res, started.elapsed())
+        }
+    );
+
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.json(), serde_json::json!({ "ok": true }));
+    assert_security_headers(&resp);
+    assert!(
+        resp_elapsed < Duration::from_millis(1500),
+        "POST /api/shutdown response should flush before drain timeout, took {resp_elapsed:?}"
+    );
+
+    wait_res
+        .expect("stalled socket must not block shutdown beyond drain timeout")
         .expect("UI server should exit cleanly");
+    assert!(
+        wait_elapsed >= Duration::from_millis(1500),
+        "UI server should wait for active connections up to drain timeout, exited in {wait_elapsed:?}"
+    );
+    assert!(
+        wait_elapsed < Duration::from_secs(4),
+        "UI server should abort stalled socket at drain timeout rather than header timeout, took {wait_elapsed:?}"
+    );
+
+    drop(stalled);
 }
 
 #[test]
