@@ -11,10 +11,13 @@ pub mod gate;
 pub mod git;
 pub mod image;
 pub mod keystore;
+pub mod pairing;
 pub mod paths;
 pub mod policy;
+pub mod protocol;
 pub mod session;
 pub mod settings;
+pub mod ticket;
 pub mod token;
 
 #[cfg(test)]

@@ -5,7 +5,10 @@ use std::{
 
 use tokio::time::timeout;
 
-use super::{LinkAddr, LinkEndpoint, LinkError, PathKind, RelayChoice, backoff, generate_secret};
+use super::{
+    LinkAddr, LinkEndpoint, LinkError, PathKind, RelayChoice, backoff, generate_secret,
+    public_id_from_secret, validate_endpoint_id, validate_relay_url,
+};
 
 /// Binds without a relay, and on loopback only, so that Windows Firewall never prompts.
 async fn loopback_endpoint() -> LinkEndpoint {
@@ -109,4 +112,54 @@ fn addr_round_trips_through_json() {
     let json = serde_json::to_string(&addr).unwrap();
 
     assert_eq!(serde_json::from_str::<LinkAddr>(&json).unwrap(), addr);
+}
+
+#[test]
+fn public_id_from_secret_is_deterministic_and_valid_endpoint_id() {
+    let secret = generate_secret();
+    let first = public_id_from_secret(&secret);
+    let second = public_id_from_secret(&secret);
+
+    assert_eq!(first, second);
+    assert!(validate_endpoint_id(&first).is_ok());
+
+    let other = generate_secret();
+    assert_ne!(first, public_id_from_secret(&other));
+}
+
+#[tokio::test]
+async fn public_id_from_secret_matches_bound_endpoint_id() {
+    let secret = generate_secret();
+    let expected = public_id_from_secret(&secret);
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let endpoint = LinkEndpoint::bind_on(secret, RelayChoice::None, true, Some(loopback))
+        .await
+        .expect("binds to loopback");
+
+    assert_eq!(endpoint.id(), expected);
+    endpoint.close().await;
+}
+
+#[test]
+fn validate_endpoint_id_rejects_malformed_ids() {
+    for bad in ["", "not-an-id", "zzzz", "ae58ff88"] {
+        let err = validate_endpoint_id(bad).unwrap_err();
+        assert!(
+            matches!(err, LinkError::InvalidId { .. }),
+            "{bad:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn validate_relay_url_accepts_https_and_rejects_malformed_urls() {
+    assert!(validate_relay_url("https://relay.example.com").is_ok());
+    assert!(validate_relay_url("https://relay.example.com./").is_ok());
+    for bad in ["", "not a url", "://missing-scheme"] {
+        let err = validate_relay_url(bad).unwrap_err();
+        assert!(
+            matches!(err, LinkError::InvalidRelayUrl { .. }),
+            "{bad:?}: {err:?}"
+        );
+    }
 }
