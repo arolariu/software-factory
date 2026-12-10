@@ -204,6 +204,13 @@ class BeforeDispatchFailure extends Error {
   }
 }
 
+class ResponseTooLargeError extends Error {
+  constructor() {
+    super('GitHub response too large');
+    this.name = 'ResponseTooLargeError';
+  }
+}
+
 function providerFailure(error: unknown, effectId?: string): ApiFailure {
   if (error instanceof BeforeDispatchFailure) return providerFailure(error.failure, effectId);
   if (error instanceof ApiFailure) return new ApiFailure(error.code, error.retryAfter, undefined, effectId ?? error.existingId);
@@ -330,9 +337,10 @@ export function createArtifactGitHubService({
     const { host, scope, name } = connection.target;
     const origin = host === 'github.com' ? 'https://api.github.com' : `https://api.${host}`;
     const base = `/repos/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
-    let guardFailure: BeforeDispatchFailure | undefined;
+    let fetchFailure: BeforeDispatchFailure | ResponseTooLargeError | undefined;
 
     const guardedFetcher: typeof fetch = async (url, init) => {
+      fetchFailure = undefined;
       if (init?.method !== 'GET') {
         try {
           const latest = await resolveAccess(requester, connectionId);
@@ -345,8 +353,8 @@ export function createArtifactGitHubService({
             throw new ApiFailure('ACCESS_UNVERIFIED');
           }
         } catch (error) {
-          guardFailure = new BeforeDispatchFailure(error);
-          throw guardFailure;
+          fetchFailure = new BeforeDispatchFailure(error);
+          throw fetchFailure;
         }
       }
       const response = await fetcher(url, init);
@@ -359,7 +367,8 @@ export function createArtifactGitHubService({
       const length = response.headers.get('content-length');
       if (length !== null && (!/^\d+$/.test(length) || Number(length) > limit)) {
         await response.body?.cancel();
-        throw new Error('GitHub response too large');
+        fetchFailure = new ResponseTooLargeError();
+        throw fetchFailure;
       }
       if (!response.body) return response;
       const reader = response.body.getReader();
@@ -372,7 +381,8 @@ export function createArtifactGitHubService({
           total += value.byteLength;
           if (total > limit) {
             await reader.cancel();
-            throw new Error('GitHub response too large');
+            fetchFailure = new ResponseTooLargeError();
+            throw fetchFailure;
           }
           chunks.push(value);
         }
@@ -401,9 +411,9 @@ export function createArtifactGitHubService({
           acceptedStatuses,
         });
       } catch (error) {
-        if (guardFailure) {
-          const failure = guardFailure;
-          guardFailure = undefined;
+        if (fetchFailure) {
+          const failure = fetchFailure;
+          fetchFailure = undefined;
           throw failure;
         }
         throw error;
@@ -586,9 +596,9 @@ export function createArtifactGitHubService({
           acceptedStatuses: [400, 401, 403, 404, 409, 422],
         });
       } catch (error) {
-        if (guardFailure) {
-          const failure = guardFailure;
-          guardFailure = undefined;
+        if (fetchFailure) {
+          const failure = fetchFailure;
+          fetchFailure = undefined;
           throw failure;
         }
         throw error;
@@ -746,7 +756,13 @@ export function createArtifactGitHubService({
   }
 
   async function readBlobByShaWithApi(api: ApiClient, blobSha: string, maxBytes: number): Promise<Buffer | null> {
-    const data = object(await api.request(`/git/blobs/${blobSha}`));
+    let data: Record<string, unknown>;
+    try {
+      data = object(await api.request(`/git/blobs/${blobSha}`));
+    } catch (error) {
+      if (error instanceof ResponseTooLargeError) return null;
+      throw error;
+    }
     return decodeVerifiedBlob(data, blobSha, maxBytes);
   }
 
@@ -901,7 +917,15 @@ export function createArtifactGitHubService({
           return { ok: false, reasonCode: 'EXTERNAL_COMMITS_DETECTED' };
         }
         const maxBytes = classified.kind === 'run' ? JOB_RUN_YAML_MAX_BYTES : JOB_YAML_MAX_BYTES;
-        const pathEntry = await api.pathBlob(filename, params.headSha);
+        let pathEntry: { kind: 'file'; sha: string } | { kind: 'other' } | null;
+        try {
+          pathEntry = await api.pathBlob(filename, params.headSha);
+        } catch (error) {
+          if (error instanceof ResponseTooLargeError) {
+            return { ok: false, reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+          }
+          throw error;
+        }
         if (!pathEntry || pathEntry.kind !== 'file') {
           return { ok: false, reasonCode: 'FOREIGN_BRANCH_CONTENT' };
         }
@@ -974,24 +998,36 @@ export function createArtifactGitHubService({
     return { exhausted };
   }
 
-  async function observeEffect(effect: ArtifactEffect, api: ApiClient, commitSha: string): Promise<ArtifactEvidence | null> {
-    const entry = await api.pathBlob(effect.repositoryPath, commitSha);
-    if (!entry) return null;
-    if (entry.kind !== 'file') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
-    const data = object(await api.request(`/git/blobs/${entry.sha}`));
-    const bytes = decodeVerifiedBlob(data, entry.sha, ATTACHMENT_MAX_BYTES);
-    if (!bytes) return null;
-    if (bytes.length !== effect.sizeBytes || digest(bytes) !== effect.contentDigest) {
-      throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+  async function observeEffect(
+    effect: ArtifactEffect,
+    api: ApiClient,
+    commitSha: string,
+    options?: { candidateCommit?: boolean },
+  ): Promise<ArtifactEvidence | null> {
+    const allowMutableMismatch = effect.namespace !== 'attachments' && !options?.candidateCommit;
+    try {
+      const entry = await api.pathBlob(effect.repositoryPath, commitSha);
+      if (!entry) return null;
+      if (entry.kind !== 'file') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+      const data = object(await api.request(`/git/blobs/${entry.sha}`));
+      const bytes = decodeVerifiedBlob(data, entry.sha, ATTACHMENT_MAX_BYTES);
+      if (!bytes) return null;
+      if (bytes.length !== effect.sizeBytes || digest(bytes) !== effect.contentDigest) {
+        if (allowMutableMismatch) return null;
+        throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+      }
+      return {
+        kind: 'path_confirmed',
+        providerRef: effect.branchName,
+        path: effect.repositoryPath,
+        blobSha: entry.sha,
+        commitSha,
+        observedAt: now(),
+      };
+    } catch (error) {
+      if (allowMutableMismatch && error instanceof ResponseTooLargeError) return null;
+      throw error;
     }
-    return {
-      kind: 'path_confirmed',
-      providerRef: effect.branchName,
-      path: effect.repositoryPath,
-      blobSha: entry.sha,
-      commitSha,
-      observedAt: now(),
-    };
   }
 
   async function createGitCommit(
@@ -1551,14 +1587,14 @@ export function createArtifactGitHubService({
       token,
       requester,
       connection.id,
-      responseLimit(Math.max(effect.sizeBytes, MANIFEST_MAX_BYTES)),
+      responseLimit(Math.max(effect.sizeBytes, INSPECT_MAX_BYTES)),
     );
     try {
       await api.verifyRepository();
       if (effect.evidence?.providerRef === ARTIFACT_CANDIDATE_REF) {
         const candidate = effect.evidence;
         if (!candidate.commitSha || !candidate.blobSha) return effect;
-        const found = await observeEffect(effect, api, candidate.commitSha);
+        const found = await observeEffect(effect, api, candidate.commitSha, { candidateCommit: true });
         if (!found) return effect;
         if (found.blobSha !== candidate.blobSha) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
         const confirmed = effects.confirm(effect.id, found)!;
@@ -1574,8 +1610,13 @@ export function createArtifactGitHubService({
       if (!remote || remote === 'not_modified') return effect;
 
       if (effect.state === 'failed') {
-        const existing = await api.pathBlob(effect.repositoryPath, remote.sha);
-        if (existing) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+        if (effect.namespace === 'attachments') {
+          const existing = await api.pathBlob(effect.repositoryPath, remote.sha);
+          if (existing) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+        } else {
+          const matched = await observeEffect(effect, api, remote.sha);
+          if (matched) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+        }
         return effects.releaseForRetry(effect.id, {
           kind: 'path_absent',
           providerRef: `${effect.branchName}@${remote.sha}`,
@@ -1765,8 +1806,14 @@ export function createArtifactGitHubService({
         throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
       }
 
+      const replayExistingSelf = existingSelf !== undefined
+        && (existingSelf.state === 'confirmed'
+          || existingSelf.state === 'uncertain'
+          || existingSelf.state === 'in_flight');
+
       if (
-        params.throwStaleHeadError
+        !replayExistingSelf
+        && params.throwStaleHeadError
         && params.expectedBaseSha !== undefined
         && params.expectedBaseSha !== null
         && branch.lastFactoryCommitSha !== params.expectedBaseSha
@@ -1870,7 +1917,7 @@ export function createArtifactGitHubService({
         effect = effects.recordCandidate(effect.id, primaryFile.expectedBlobSha, commitSha)!;
 
         const refCheck = await api.ref(branchName);
-        const found = await observeEffect(effect, api, commitSha);
+        const found = await observeEffect(effect, api, commitSha, { candidateCommit: true });
         if (!found || found.blobSha !== primaryFile.expectedBlobSha) {
           throw new Error('Artifact write could not be verified');
         }
@@ -2019,12 +2066,19 @@ export function createArtifactGitHubService({
           const diffFiles: ArtifactBranchDriftFileDto[] = [];
 
           const readOptionalBlob = async (filePath: string, commitRef: string): Promise<Buffer | null> => {
-            const entry = await api.pathBlob(filePath, commitRef);
+            let entry: { kind: 'file'; sha: string } | { kind: 'other' } | null;
+            try {
+              entry = await api.pathBlob(filePath, commitRef);
+            } catch (error) {
+              if (error instanceof ResponseTooLargeError) return null;
+              throw error;
+            }
             if (!entry || entry.kind !== 'file') return null;
             try {
               return await readBlobByShaWithApi(api, entry.sha, JOB_RUN_YAML_MAX_BYTES);
-            } catch {
-              return null;
+            } catch (error) {
+              if (error instanceof ProviderFailure && error.status === 404) return null;
+              throw error;
             }
           };
 

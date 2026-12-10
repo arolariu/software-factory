@@ -4030,8 +4030,13 @@ describe('artifact-github', () => {
       expect(renDiff.files[0]!.patch).toContain('-id: old-job');
       expect(renDiff.files[0]!.patch).toContain('+id: new-job');
 
-      // Unreadable blob (tampered/500) during getDriftDiff marks file invalid with null patch
-      renFix.hooks.onGetBlob = () => new Response('boom', { status: 500 });
+      // Tampered blob (SHA-1 mismatch) during getDriftDiff marks file invalid with null patch
+      renFix.hooks.onGetBlob = (blobSha) => Response.json({
+        sha: blobSha,
+        size: 8,
+        encoding: 'base64',
+        content: Buffer.from('tampered').toString('base64'),
+      });
       const unreadableDiff = await renFix.service.getDriftDiff(alice, 'conn-1');
       expect(unreadableDiff.valid).toBe(false);
       expect(unreadableDiff.files[0]).toMatchObject({ path: 'jobs/new-job/job.yaml', valid: false, patch: null });
@@ -4080,6 +4085,388 @@ describe('artifact-github', () => {
       ffBadAtt.hooks.onCompare = () => new Response('err', { status: 500 });
       await expect(ffBadAtt.service.syncBranch(alice, 'conn-1')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
       ffBadAtt.hooks.onCompare = undefined;
+    });
+
+    it('Fix Round 1 (Critical #1): timed-out and failed mutable jobs/* updates reconcile cleanly without false ATTACHMENT_CONFLICT', async () => {
+      const f = createFixture({ subject: '4242' });
+      const init = await f.service.ensureBranch(alice, 'conn-1');
+      const v1Job = makeJobYaml('ci-triage', { description: 'v1 description' });
+      const v2Job = makeJobYaml('ci-triage', { description: 'v2 updated description' });
+      const v3Job = makeJobYaml('ci-triage', { description: 'v3 recovered description' });
+
+      // Seed existing job.yaml via commitArtifacts
+      const created = await f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'ci-triage',
+        namespace: 'jobs',
+        requestId: 'job-v1',
+        primaryPath: 'jobs/ci-triage/job.yaml',
+        files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: v1Job }],
+        commitMessage: 'Create ci-triage v1',
+        expectedBaseSha: init.lastFactoryCommitSha!,
+      });
+      expect(created.effect.state).toBe('confirmed');
+
+      // 1. Timed-out update (504 before GitHub commits): remote HEAD stays at v1 (previous YAML bytes)
+      f.hooks.onPatchRef = () => new Response('gateway timeout', { status: 504 });
+      let uncertainErr: unknown;
+      try {
+        await f.service.commitArtifacts(alice, 'conn-1', {
+          scopeId: 'ci-triage',
+          namespace: 'jobs',
+          requestId: 'job-v2-timeout',
+          primaryPath: 'jobs/ci-triage/job.yaml',
+          files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: v2Job }],
+          commitMessage: 'Update ci-triage v2',
+          expectedBaseSha: created.commitSha,
+        });
+      } catch (err) {
+        uncertainErr = err;
+      }
+      f.hooks.onPatchRef = undefined;
+      expect(uncertainErr).toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      const uncertainId = (uncertainErr as ApiFailure).existingId!;
+      expect(f.effects.get(uncertainId)?.state).toBe('uncertain');
+
+      // inspectBranch and syncBranch must NOT crash with ATTACHMENT_CONFLICT while remote still holds v1
+      expect(await f.service.inspectBranch(alice, 'conn-1')).toMatchObject({
+        state: 'ready',
+        lastFactoryCommitSha: created.commitSha,
+      });
+      expect(await f.service.syncBranch(alice, 'conn-1')).toMatchObject({
+        state: 'ready',
+        lastFactoryCommitSha: created.commitSha,
+      });
+
+      // recheckEffect keeps the effect uncertain (ATTACHMENT_UNCERTAIN, NOT ATTACHMENT_CONFLICT)
+      await expect(f.service.recheckEffect(alice, 'conn-1', uncertainId)).rejects.toMatchObject({
+        code: 'ATTACHMENT_UNCERTAIN',
+        existingId: uncertainId,
+      });
+      expect(f.effects.get(uncertainId)?.state).toBe('uncertain');
+
+      // New unrelated commitArtifacts surfaces ARTIFACT_BRANCH_NEEDS_RECOVERY (NOT ATTACHMENT_CONFLICT)
+      await expect(f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'ci-triage',
+        namespace: 'jobs',
+        requestId: 'job-v3-blocked',
+        primaryPath: 'jobs/ci-triage/job.yaml',
+        files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: v3Job }],
+        commitMessage: 'Blocked by unsettled write',
+      })).rejects.toMatchObject({
+        code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY',
+        existingId: uncertainId,
+      });
+
+      // Abandon uncertain write -> inspectBranch restores ready -> fresh requestId succeeds
+      await f.service.abandonEffect(alice, 'conn-1', uncertainId);
+      expect(f.branches.get('conn-1')?.state).toBe('needs_recovery');
+      expect(await f.service.inspectBranch(alice, 'conn-1')).toMatchObject({
+        state: 'ready',
+        lastFactoryCommitSha: created.commitSha,
+      });
+      const recovered = await f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'ci-triage',
+        namespace: 'jobs',
+        requestId: 'job-v2-retry',
+        primaryPath: 'jobs/ci-triage/job.yaml',
+        files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: v2Job }],
+        commitMessage: 'Update ci-triage v2 after abandon',
+        expectedBaseSha: created.commitSha,
+      });
+      expect(recovered.effect.state).toBe('confirmed');
+
+      // 2. Failed update (429 rate-limited) on existing job.yaml -> recheckEffect releases for retry (ATTACHMENT_RETRYABLE) -> same requestId succeeds
+      f.hooks.onPatchRef = () => new Response('{}', { status: 429, headers: { 'retry-after': '5' } });
+      let failedErr: unknown;
+      try {
+        await f.service.commitArtifacts(alice, 'conn-1', {
+          scopeId: 'ci-triage',
+          namespace: 'jobs',
+          requestId: 'job-v3-rate-limited',
+          primaryPath: 'jobs/ci-triage/job.yaml',
+          files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: v3Job }],
+          commitMessage: 'Update ci-triage v3',
+          expectedBaseSha: recovered.commitSha,
+        });
+      } catch (err) {
+        failedErr = err;
+      }
+      f.hooks.onPatchRef = undefined;
+      expect(failedErr).toMatchObject({ code: 'RATE_LIMITED' });
+      const failedId = (failedErr as ApiFailure).existingId!;
+      expect(f.effects.get(failedId)?.state).toBe('failed');
+
+      await expect(f.service.recheckEffect(alice, 'conn-1', failedId)).rejects.toMatchObject({
+        code: 'ATTACHMENT_RETRYABLE',
+        existingId: failedId,
+      });
+      expect(f.effects.get(failedId)?.state).toBe('reserved');
+
+      const retriedAfterFail = await f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'ci-triage',
+        namespace: 'jobs',
+        requestId: 'job-v3-rate-limited',
+        primaryPath: 'jobs/ci-triage/job.yaml',
+        files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: v3Job }],
+        commitMessage: 'Update ci-triage v3',
+        expectedBaseSha: recovered.commitSha,
+      });
+      expect(retriedAfterFail.effect.state).toBe('confirmed');
+
+      // 3. Failed effect whose exact contentDigest already exists at remote HEAD rejects release with ATTACHMENT_CONFLICT
+      f.hooks.onPatchRef = () => new Response('{}', { status: 429, headers: { 'retry-after': '5' } });
+      let sameContentFailErr: unknown;
+      try {
+        await f.service.commitArtifacts(alice, 'conn-1', {
+          scopeId: 'ci-triage',
+          namespace: 'jobs',
+          requestId: 'job-v3-already-present',
+          primaryPath: 'jobs/ci-triage/job.yaml',
+          files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: v3Job }],
+          commitMessage: 'Duplicate v3',
+        });
+      } catch (err) {
+        sameContentFailErr = err;
+      }
+      f.hooks.onPatchRef = undefined;
+      const sameContentFailId = (sameContentFailErr as ApiFailure).existingId!;
+      expect(f.effects.get(sameContentFailId)?.state).toBe('failed');
+      await expect(f.service.recheckEffect(alice, 'conn-1', sameContentFailId)).rejects.toMatchObject({
+        code: 'ATTACHMENT_CONFLICT',
+        existingId: sameContentFailId,
+      });
+
+      // 4. Timed-out update that DID land on GitHub confirms via recheckEffect and advances head
+      const v4Job = makeJobYaml('ci-triage', { description: 'v4 landed before timeout' });
+      let landedSha = '';
+      f.hooks.onPatchRef = (branch, body) => {
+        landedSha = String(body['sha']);
+        f.refs.set(branch, landedSha);
+        return new Response('gateway timeout', { status: 504 });
+      };
+      let landedErr: unknown;
+      try {
+        await f.service.commitArtifacts(alice, 'conn-1', {
+          scopeId: 'ci-triage',
+          namespace: 'jobs',
+          requestId: 'job-v4-landed',
+          primaryPath: 'jobs/ci-triage/job.yaml',
+          files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: v4Job }],
+          commitMessage: 'Update ci-triage v4',
+        });
+      } catch (err) {
+        landedErr = err;
+      }
+      f.hooks.onPatchRef = undefined;
+      const landedEffectId = (landedErr as ApiFailure).existingId!;
+      const confirmed = await f.service.recheckEffect(alice, 'conn-1', landedEffectId);
+      expect(confirmed.effect.state).toBe('confirmed');
+      expect(confirmed.effect.commitSha).toBe(landedSha);
+      expect(f.branches.get('conn-1')?.lastFactoryCommitSha).toBe(landedSha);
+    });
+
+    it('Fix Round 1 (Important #1): idempotent commitArtifacts replay succeeds when expectedBaseSha is supplied', async () => {
+      const f = createFixture({ subject: '4242' });
+      const init = await f.service.ensureBranch(alice, 'conn-1');
+      const sha1 = init.lastFactoryCommitSha!;
+      const jobV1 = makeJobYaml('ci-triage', { description: 'initial' });
+      const jobV2 = makeJobYaml('ci-triage', { description: 'second' });
+
+      // Write with expectedBaseSha: sha1 advances head to sha2
+      const first = await f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'ci-triage',
+        namespace: 'jobs',
+        requestId: 'idem-base-1',
+        primaryPath: 'jobs/ci-triage/job.yaml',
+        files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: jobV1 }],
+        commitMessage: 'Create ci-triage',
+        expectedBaseSha: sha1,
+      });
+      const sha2 = first.commitSha;
+      expect(sha2).not.toBe(sha1);
+
+      // Replaying the SAME requestId with the original expectedBaseSha: sha1 must return confirmed result (no ArtifactStaleHeadError, no new GraphQL write)
+      const gqlBefore = f.requests.filter((r) => r.method === 'POST' && r.path === '/graphql').length;
+      const replayed = await f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'ci-triage',
+        namespace: 'jobs',
+        requestId: 'idem-base-1',
+        primaryPath: 'jobs/ci-triage/job.yaml',
+        files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: jobV1 }],
+        commitMessage: 'Create ci-triage',
+        expectedBaseSha: sha1,
+      });
+      expect(replayed.commitSha).toBe(sha2);
+      expect(replayed.effect.id).toBe(first.effect.id);
+      expect(f.requests.filter((r) => r.method === 'POST' && r.path === '/graphql')).toHaveLength(gqlBefore);
+
+      // Replaying an uncertain effect with its original expectedBaseSha reconciles and confirms it
+      let sha3 = '';
+      f.hooks.onPatchRef = (branch, body) => {
+        sha3 = String(body['sha']);
+        f.refs.set(branch, sha3);
+        return new Response('gateway timeout', { status: 504 });
+      };
+      await expect(f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'ci-triage',
+        namespace: 'jobs',
+        requestId: 'idem-base-2',
+        primaryPath: 'jobs/ci-triage/job.yaml',
+        files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: jobV2 }],
+        commitMessage: 'Update ci-triage',
+        expectedBaseSha: sha2,
+      })).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      f.hooks.onPatchRef = undefined;
+
+      // Advance branch head via inspectBranch first or directly replay with expectedBaseSha: sha2
+      const replayedUncertain = await f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'ci-triage',
+        namespace: 'jobs',
+        requestId: 'idem-base-2',
+        primaryPath: 'jobs/ci-triage/job.yaml',
+        files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: jobV2 }],
+        commitMessage: 'Update ci-triage',
+        expectedBaseSha: sha2,
+      });
+      expect(replayedUncertain.effect.state).toBe('confirmed');
+      expect(replayedUncertain.commitSha).toBe(sha3);
+
+      // A fresh requestId with stale expectedBaseSha still throws ArtifactStaleHeadError
+      await expect(f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'ci-triage',
+        namespace: 'jobs',
+        requestId: 'fresh-stale-req',
+        primaryPath: 'jobs/ci-triage/job.yaml',
+        files: [{ repositoryPath: 'jobs/ci-triage/job.yaml', displayName: 'job.yaml', mimeType: 'application/x-yaml', bytes: jobV2 }],
+        commitMessage: 'Fresh stale write',
+        expectedBaseSha: sha1,
+      })).rejects.toBeInstanceOf(ArtifactStaleHeadError);
+    });
+
+    it('Fix Round 1 (Important #2): oversized jobs/* blob (> 128 KiB) fails closed as FOREIGN_BRANCH_CONTENT and invalid drift file instead of PROVIDER_ERROR', async () => {
+      // > 128 KiB YAML so base64 JSON response exceeds responseLimit(INSPECT_MAX_BYTES)
+      const hugeRunYaml = Buffer.from(`schemaVersion: 1\n# ${'a'.repeat(JOB_RUN_YAML_MAX_BYTES + 100_000)}\n`, 'utf8');
+
+      // 1. Owner-verified fast-forward with > 128 KiB jobs/* blob -> drifts with FOREIGN_BRANCH_CONTENT (NOT PROVIDER_ERROR)
+      const ff = createFixture({ subject: '4242' });
+      await ff.service.ensureBranch(alice, 'conn-1');
+      ff.pushCommit(
+        branchName,
+        { 'jobs/ci-triage/runs/sched-20261210T0900Z.yaml': hugeRunYaml },
+        { verified: true, authorId: 4242, message: 'Add oversized run yaml' },
+      );
+      expect(await ff.service.syncBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      });
+
+      // getDriftDiff on that drifted branch reports the oversized file as invalid (NOT PROVIDER_ERROR)
+      const ffDrift = await ff.service.getDriftDiff(alice, 'conn-1');
+      expect(ffDrift.valid).toBe(false);
+      expect(ffDrift.files).toHaveLength(1);
+      expect(ffDrift.files[0]).toMatchObject({
+        path: 'jobs/ci-triage/runs/sched-20261210T0900Z.yaml',
+        status: 'added',
+        patch: null,
+        valid: false,
+        validationError: 'File exceeds size cap or failed SHA-1 verification.',
+      });
+
+      // Also verify when /contents/* itself returns an oversized body (> responseLimit(INSPECT_MAX_BYTES))
+      ff.hooks.onGetContent = () => Response.json({
+        type: 'file',
+        sha: gitBlobSha(hugeRunYaml),
+        encoding: 'base64',
+        content: hugeRunYaml.toString('base64'),
+      });
+      const ffDriftHugeContent = await ff.service.getDriftDiff(alice, 'conn-1');
+      expect(ffDriftHugeContent.valid).toBe(false);
+      expect(ffDriftHugeContent.files[0]).toMatchObject({
+        path: 'jobs/ci-triage/runs/sched-20261210T0900Z.yaml',
+        patch: null,
+        valid: false,
+        validationError: 'File exceeds size cap or failed SHA-1 verification.',
+      });
+      ff.hooks.onGetContent = undefined;
+
+      // 2. Adoption (ensureBranch) where tree under-reports size so /git/blobs/* hits ResponseTooLargeError -> FOREIGN_BRANCH_CONTENT
+      const adopt = createFixture({ subject: '4242' });
+      const adoptSha = adopt.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: adopt.validManifestText(),
+        'jobs/ci-triage/runs/sched-20261210T0900Z.yaml': hugeRunYaml,
+      });
+      const adoptTreeSha = adopt.commits.get(adoptSha)!.treeSha;
+      const hugeBlobSha = gitBlobSha(hugeRunYaml);
+      adopt.hooks.onGetTree = (treeSha, recursive) => {
+        if (treeSha === adoptTreeSha && recursive) {
+          return Response.json({
+            sha: adoptTreeSha,
+            truncated: false,
+            tree: [
+              { path: ARTIFACT_MANIFEST_PATH, type: 'blob', sha: adopt.commits.get(adoptSha)!.files.get(ARTIFACT_MANIFEST_PATH)!, size: 120 },
+              // Under-reported size forces readBlobByShaWithApi to fetch the > 128 KiB blob
+              { path: 'jobs/ci-triage/runs/sched-20261210T0900Z.yaml', type: 'blob', sha: hugeBlobSha, size: 1024 },
+            ],
+          });
+        }
+        return undefined;
+      };
+      expect(await adopt.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      });
+
+      // getDriftDiff on adoption drift (buildFromHeadTree path) reports invalid file (NOT PROVIDER_ERROR)
+      const adoptDiff = await adopt.service.getDriftDiff(alice, 'conn-1');
+      expect(adoptDiff.valid).toBe(false);
+      expect(adoptDiff.files).toEqual([
+        expect.objectContaining({
+          path: 'jobs/ci-triage/runs/sched-20261210T0900Z.yaml',
+          status: 'added',
+          patch: null,
+          valid: false,
+          validationError: 'File exceeds size cap or failed SHA-1 verification.',
+        }),
+      ]);
+      adopt.hooks.onGetTree = undefined;
+    });
+
+    it('Fix Round 1 (Important #3): getDriftDiff propagates rate-limit, auth, and server failures instead of swallowing them', async () => {
+      const f = createFixture({ subject: '1001' });
+      await f.service.ensureBranch(alice, 'conn-1');
+      f.pushCommit(
+        branchName,
+        { 'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage') },
+        { verified: false, authorId: 9999 },
+      );
+      expect(await f.service.inspectBranch(alice, 'conn-1')).toMatchObject({ state: 'drifted' });
+
+      // 429 RATE_LIMITED on blob fetch must propagate
+      f.hooks.onGetBlob = () => new Response('{}', { status: 429, headers: { 'retry-after': '15' } });
+      await expect(f.service.getDriftDiff(alice, 'conn-1')).rejects.toMatchObject({
+        code: 'RATE_LIMITED',
+        retryAfter: 15,
+      });
+
+      // 401 AUTH_REQUIRED on blob fetch must propagate
+      f.hooks.onGetBlob = () => Response.json({ message: 'Bad credentials' }, { status: 401 });
+      await expect(f.service.getDriftDiff(alice, 'conn-1')).rejects.toMatchObject({
+        code: 'AUTH_REQUIRED',
+      });
+
+      // 403 ACCESS_DENIED on blob fetch must propagate
+      f.hooks.onGetBlob = () => Response.json({ message: 'Resource not accessible' }, { status: 403 });
+      await expect(f.service.getDriftDiff(alice, 'conn-1')).rejects.toMatchObject({
+        code: 'ACCESS_DENIED',
+      });
+
+      // 500 PROVIDER_ERROR on blob fetch must propagate
+      f.hooks.onGetBlob = () => new Response('boom', { status: 500 });
+      await expect(f.service.getDriftDiff(alice, 'conn-1')).rejects.toMatchObject({
+        code: 'PROVIDER_ERROR',
+      });
+
+      f.hooks.onGetBlob = undefined;
     });
   });
 });
