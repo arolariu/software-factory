@@ -731,7 +731,7 @@ async fn drive_endpoint_session(
         res = timeout(CONNECT_TIMEOUT, endpoint.dial(&pairing.gateway)) => match res {
             Ok(Ok(conn)) => conn,
             Ok(Err(LinkError::Refused)) => {
-                return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store));
+                return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store).await);
             }
             Ok(Err(err)) => {
                 return SessionOutcome::Disconnected {
@@ -754,7 +754,7 @@ async fn drive_endpoint_session(
         res = timeout(CONNECT_TIMEOUT, conn.open()) => match res {
             Ok(Ok(streams)) => streams,
             Ok(Err(LinkError::Refused)) => {
-                return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store));
+                return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store).await);
             }
             Ok(Err(err)) => {
                 return SessionOutcome::Disconnected {
@@ -873,7 +873,9 @@ async fn run_stream_protocol(
                 }
                 Some(FrameEvent::Message(JsonRpcMessage::Notification { method, params })) => {
                     if method == METHOD_RUNNER_UNPAIRED {
-                        return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store));
+                        return SessionOutcome::Unpaired(
+                            wipe_local_pairing(data_dir, key_store).await,
+                        );
                     }
                     if method == METHOD_PAIRING_UPDATED {
                         apply_pairing_updated(data_dir, pairing, status, params).await;
@@ -1117,9 +1119,9 @@ async fn run_stream_protocol(
                     }
                     JsonRpcMessage::Notification { method, params } => {
                         if method == METHOD_RUNNER_UNPAIRED {
-                            return SessionOutcome::Unpaired(wipe_local_pairing(
-                                data_dir, key_store,
-                            ));
+                            return SessionOutcome::Unpaired(
+                                wipe_local_pairing(data_dir, key_store).await,
+                            );
                         }
                         if method == METHOD_PAIRING_UPDATED {
                             apply_pairing_updated(data_dir, pairing, status, params).await;
@@ -1269,7 +1271,7 @@ async fn classify_stream_disconnect(
     fallback_error: String,
 ) -> SessionOutcome {
     if check_if_refused(conn).await {
-        return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store));
+        return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store).await);
     }
     SessionOutcome::Disconnected {
         was_connected,
@@ -1305,15 +1307,27 @@ async fn acquire_pairing_lock(data_dir: &Path) -> Result<std::fs::File, LinkClie
         .map_err(LinkClientError::Lock)
 }
 
-fn wipe_local_pairing(data_dir: &Path, key_store: &KeyStore) -> Option<String> {
-    let _lock = atomic::acquire_lock(&data_dir.join(PAIRING_LOCK_FILE)).ok();
-    let pairing_err = PairingRecord::remove(data_dir).err();
-    let key_err = key_store.delete().err();
-    match (pairing_err, key_err) {
-        (None, None) => None,
-        (Some(p), None) => Some(p.to_string()),
-        (None, Some(k)) => Some(k.to_string()),
-        (Some(p), Some(k)) => Some(format!("{p}; {k}")),
+async fn wipe_local_pairing(data_dir: &Path, key_store: &KeyStore) -> Option<String> {
+    let _lock = match acquire_pairing_lock(data_dir).await {
+        Ok(lock) => lock,
+        Err(err) => return Some(err.to_string()),
+    };
+    let dir = data_dir.to_path_buf();
+    let ks = key_store.clone();
+    match tokio::task::spawn_blocking(move || {
+        let pairing_err = PairingRecord::remove(&dir).err();
+        let key_err = ks.delete().err();
+        match (pairing_err, key_err) {
+            (None, None) => None,
+            (Some(p), None) => Some(p.to_string()),
+            (None, Some(k)) => Some(k.to_string()),
+            (Some(p), Some(k)) => Some(format!("{p}; {k}")),
+        }
+    })
+    .await
+    {
+        Ok(err) => err,
+        Err(_) => Some("pairing cleanup task panicked".to_owned()),
     }
 }
 
