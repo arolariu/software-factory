@@ -354,8 +354,14 @@ impl LinkWorker {
             // reload triggered concurrently while reading or connecting is not missed.
             let _ = reload_rx.borrow_and_update();
 
-            let pairing = match PairingRecord::load(&data_dir) {
-                Ok(Some(record)) => record,
+            // Load pairing.json and runner key together under `pairing.lock` (releasing the lock
+            // before dialing) so the worker cannot observe an in-progress `pair.claim` provisional
+            // record or an interleaved key/record pair.
+            let loaded = tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                res = load_pairing_and_key_locked(&data_dir, &key_store) => res,
+            };
+            let (pairing, secret_key) = match loaded {
                 Ok(None) => {
                     backoff_attempt = 0;
                     set_snapshot(&status, LinkSnapshot::unpaired()).await;
@@ -364,7 +370,8 @@ impl LinkWorker {
                         _ = wait_for_reload(&mut reload_rx) => continue,
                     }
                 }
-                Err(err) => {
+                Ok(Some((pairing, secret_key))) => (pairing, secret_key),
+                Err((err_msg, pairing_state)) => {
                     set_snapshot(
                         &status,
                         LinkSnapshot {
@@ -372,60 +379,8 @@ impl LinkWorker {
                             path: None,
                             capacity: None,
                             last_heartbeat_at: None,
-                            last_error: Some(err.to_string()),
-                            pairing_state: None,
-                        },
-                    )
-                    .await;
-                    let delay = backoff(backoff_attempt);
-                    backoff_attempt = backoff_attempt.saturating_add(1);
-                    tokio::select! {
-                        _ = wait_for_shutdown(&mut shutdown_rx) => break,
-                        _ = wait_for_reload(&mut reload_rx) => {
-                            backoff_attempt = 0;
-                            continue;
-                        }
-                        _ = tokio::time::sleep(delay) => continue,
-                    }
-                }
-            };
-
-            let secret_key = match key_store.load() {
-                Ok(Some((key, _backend))) => key,
-                Ok(None) => {
-                    set_snapshot(
-                        &status,
-                        LinkSnapshot {
-                            state: LinkState::Error,
-                            path: None,
-                            capacity: None,
-                            last_heartbeat_at: None,
-                            last_error: Some(LinkClientError::MissingRunnerKey.to_string()),
-                            pairing_state: Some(pairing.state),
-                        },
-                    )
-                    .await;
-                    let delay = backoff(backoff_attempt);
-                    backoff_attempt = backoff_attempt.saturating_add(1);
-                    tokio::select! {
-                        _ = wait_for_shutdown(&mut shutdown_rx) => break,
-                        _ = wait_for_reload(&mut reload_rx) => {
-                            backoff_attempt = 0;
-                            continue;
-                        }
-                        _ = tokio::time::sleep(delay) => continue,
-                    }
-                }
-                Err(err) => {
-                    set_snapshot(
-                        &status,
-                        LinkSnapshot {
-                            state: LinkState::Error,
-                            path: None,
-                            capacity: None,
-                            last_heartbeat_at: None,
-                            last_error: Some(err.to_string()),
-                            pairing_state: Some(pairing.state),
+                            last_error: Some(err_msg),
+                            pairing_state,
                         },
                     )
                     .await;
@@ -1008,17 +963,14 @@ async fn run_stream_protocol(
                 };
             }
             _ = wait_for_reload(reload_rx) => {
-                // Re-read pairing.json and key store: reconnect/idle if identity or pairing
-                // changed, otherwise push updated settings/capacity immediately over this link.
-                let disk_pairing = match PairingRecord::load(data_dir) {
-                    Ok(Some(record)) => record,
-                    Ok(None) | Err(_) => return SessionOutcome::Reload,
-                };
-                let disk_key_matches = matches!(
-                    key_store.load(),
-                    Ok(Some((key, _))) if *key == **active_secret
-                );
-                if !disk_key_matches
+                // Re-read pairing.json and key store together under `pairing.lock`: reconnect/idle
+                // if identity or pairing changed, otherwise push updated settings/capacity now.
+                let (disk_pairing, disk_key) =
+                    match load_pairing_and_key_locked(data_dir, key_store).await {
+                        Ok(Some(pair)) => pair,
+                        Ok(None) | Err(_) => return SessionOutcome::Reload,
+                    };
+                if *disk_key != **active_secret
                     || disk_pairing.runner_id != pairing.runner_id
                     || disk_pairing.runner_name != pairing.runner_name
                     || disk_pairing.gateway != pairing.gateway
@@ -1297,6 +1249,37 @@ async fn check_if_refused(conn: &LinkConnection) -> bool {
 
 async fn close_endpoint_bounded(endpoint: LinkEndpoint) {
     let _ = timeout(ENDPOINT_CLOSE_TIMEOUT, endpoint.close()).await;
+}
+
+async fn load_pairing_and_key_locked(
+    data_dir: &Path,
+    key_store: &KeyStore,
+) -> Result<Option<(PairingRecord, RunnerSecretKey)>, (String, Option<PairingState>)> {
+    let _lock = acquire_pairing_lock(data_dir)
+        .await
+        .map_err(|err| (err.to_string(), None))?;
+    let dir = data_dir.to_path_buf();
+    let ks = key_store.clone();
+    tokio::task::spawn_blocking(move || {
+        let pairing = match PairingRecord::load(&dir) {
+            Ok(Some(record)) => record,
+            Ok(None) => return Ok(None),
+            Err(err) => return Err((err.to_string(), None)),
+        };
+        let key = match ks.load() {
+            Ok(Some((key, _backend))) => key,
+            Ok(None) => {
+                return Err((
+                    LinkClientError::MissingRunnerKey.to_string(),
+                    Some(pairing.state),
+                ));
+            }
+            Err(err) => return Err((err.to_string(), Some(pairing.state))),
+        };
+        Ok(Some((pairing, key)))
+    })
+    .await
+    .map_err(|_| ("pairing load task panicked".to_owned(), None))?
 }
 
 async fn acquire_pairing_lock(data_dir: &Path) -> Result<std::fs::File, LinkClientError> {
