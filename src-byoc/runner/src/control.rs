@@ -39,7 +39,7 @@ use zeroize::Zeroizing;
 use crate::{
     atomic,
     keystore::KeyStore,
-    link_client::{LinkSnapshot, UnpairOutcome, unpair_runner},
+    link_client::{LinkSnapshot, UnpairOutcome, unpair_runner_cancellable},
 };
 
 /// Filename for the private loopback control descriptor inside `<data>`.
@@ -51,7 +51,6 @@ const CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CLIENT_UNPAIR_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const SERVER_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const SERVER_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
-const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_CONTROL_FILE_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
 
@@ -355,6 +354,7 @@ struct ControlState {
     key_store: KeyStore,
     status: Arc<RwLock<LinkSnapshot>>,
     reload_tx: watch::Sender<u64>,
+    shutdown_tx: watch::Sender<bool>,
     unpair_lock: Arc<Mutex<()>>,
     token: Zeroizing<String>,
     expected_ip_host: String,
@@ -393,18 +393,20 @@ impl ControlServer {
             .map_err(ControlError::Bind)?;
         let addr = listener.local_addr().map_err(ControlError::Bind)?;
 
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
         let state = Arc::new(ControlState {
             data_dir,
             key_store,
             status,
             reload_tx,
+            shutdown_tx: shutdown_tx.clone(),
             unpair_lock: Arc::new(Mutex::new(())),
             token: token.clone(),
             expected_ip_host: format!("127.0.0.1:{}", addr.port()),
             expected_localhost_host: format!("localhost:{}", addr.port()),
         });
 
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut connections = JoinSet::new();
             loop {
@@ -433,8 +435,7 @@ impl ControlServer {
                 });
             }
 
-            // Stop accepting new connections and drain in-flight HTTP handlers and detached
-            // unpair mutations while the caller (daemon) still holds `runner.lock`.
+            // Stop accepting new connections and drain in-flight HTTP handlers.
             drop(listener);
             let _ = timeout(SERVER_DRAIN_TIMEOUT, async {
                 while connections.join_next().await.is_some() {}
@@ -443,8 +444,11 @@ impl ControlServer {
             connections.abort_all();
             while connections.join_next().await.is_some() {}
 
-            // Wait for any detached `unpair_task` that survived a client disconnect.
-            let _ = timeout(SERVER_DRAIN_TIMEOUT, state.unpair_lock.lock()).await;
+            // Wait unconditionally for any active unpair mutation to finish (queued unpairs waiting
+            // for `pairing.lock` cancel immediately on `shutdown_tx`; active ones finish within
+            // `UNPAIR_TIMEOUT + ENDPOINT_CLOSE_TIMEOUT`) so `runner.lock` is never released while
+            // a background credential mutation is still running.
+            let _ = state.unpair_lock.lock().await;
         });
 
         Ok(Self {
@@ -469,14 +473,12 @@ impl ControlServer {
         }
     }
 
-    /// Gracefully stops accepting connections and closes the listening socket.
+    /// Gracefully stops accepting connections and drains or cancels any in-flight unpair before
+    /// returning so the caller can safely release `runner.lock`.
     pub async fn shutdown(mut self) {
         let _ = self.shutdown_tx.send(true);
         if let Some(task) = self.task.take() {
-            let abort_handle = task.abort_handle();
-            if timeout(SERVER_SHUTDOWN_TIMEOUT, task).await.is_err() {
-                abort_handle.abort();
-            }
+            let _ = task.await;
         }
     }
 }
@@ -540,24 +542,43 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ControlState>) -> Res
 }
 
 async fn handle_unpair(state: Arc<ControlState>) -> Response<Full<Bytes>> {
-    // Acquire the unpair lock before spawning so `ControlServer::shutdown()` reliably observes
-    // any in-flight unpair even if the HTTP client disconnects mid-flight.
-    let guard = state.unpair_lock.clone().lock_owned().await;
+    let mut shutdown_rx = state.shutdown_tx.subscribe();
+    if *shutdown_rx.borrow() {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "daemon is shutting down");
+    }
+
+    // Acquire the unpair lock (cancellable if shutdown begins while queued behind another unpair)
+    // before spawning so `ControlServer::shutdown()` reliably tracks every active mutation.
+    let guard = tokio::select! {
+        biased;
+        _ = wait_for_shutdown(&mut shutdown_rx) => {
+            return json_error(StatusCode::SERVICE_UNAVAILABLE, "daemon is shutting down");
+        }
+        guard = state.unpair_lock.clone().lock_owned() => guard,
+    };
+    if *shutdown_rx.borrow() {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "daemon is shutting down");
+    }
+
     let unpair_task = tokio::spawn(async move {
         let _guard = guard;
-        let result = unpair_runner(&state.data_dir, &state.key_store).await;
-        trigger_reload(&state.reload_tx);
+        let result =
+            unpair_runner_cancellable(&state.data_dir, &state.key_store, &mut shutdown_rx).await;
+        if matches!(result, Ok(Some(_))) {
+            trigger_reload(&state.reload_tx);
+        }
         result
     });
 
     match unpair_task.await {
-        Ok(Ok(outcome)) => match serde_json::to_vec(&outcome) {
+        Ok(Ok(Some(outcome))) => match serde_json::to_vec(&outcome) {
             Ok(body) => json_response(StatusCode::OK, Bytes::from(body)),
             Err(_) => json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "could not serialize unpair outcome",
             ),
         },
+        Ok(Ok(None)) => json_error(StatusCode::SERVICE_UNAVAILABLE, "daemon is shutting down"),
         Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         Err(_) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,

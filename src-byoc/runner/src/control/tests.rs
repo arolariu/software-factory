@@ -608,6 +608,67 @@ async fn server_shutdown_drains_in_flight_unpair_before_returning() {
 }
 
 #[tokio::test]
+async fn server_shutdown_cancels_queued_unpair_blocked_on_pairing_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+    let secret = Zeroizing::new(generate_secret());
+    key_store.store(&secret).unwrap();
+    let record = PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: "runner-queued-unpair".to_owned(),
+        instance_name: "Test Factory".to_owned(),
+        runner_name: "workstation".to_owned(),
+        gateway: factory_link::LinkAddr {
+            id: factory_link::public_id_from_secret(&generate_secret()),
+            direct: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 41111))],
+            relay: None,
+        },
+        paired_at: "2026-12-10T12:00:00Z".to_owned(),
+        state: PairingState::Paired,
+    };
+    record.save(dir.path()).unwrap();
+
+    // Simulate a concurrent `pair.claim` holding `pairing.lock`.
+    let external_lock = crate::atomic::acquire_lock(&dir.path().join("pairing.lock")).unwrap();
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (reload_tx, _reload_rx) = watch::channel(0u64);
+    let server = ControlServer::start(
+        dir.path().to_path_buf(),
+        key_store.clone(),
+        status,
+        reload_tx,
+    )
+    .await
+    .unwrap();
+    server.control_file().save(dir.path()).unwrap();
+
+    let unpair_dir = dir.path().to_path_buf();
+    let unpair_call = tokio::spawn(async move { ControlClient::notify_unpair(&unpair_dir).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let started = Instant::now();
+    server.shutdown().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "shutdown must cancel queued unpair promptly instead of timing out"
+    );
+
+    // Release the external pairing lock and confirm no lingering unpair task deletes credentials.
+    drop(external_lock);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        PairingRecord::load(dir.path()).unwrap().as_ref(),
+        Some(&record)
+    );
+    assert!(key_store.load().unwrap().is_some());
+    assert!(matches!(
+        unpair_call.await.unwrap(),
+        ControlUnpairOutcome::DaemonError(_)
+    ));
+}
+
+#[tokio::test]
 async fn hung_control_server_times_out_within_client_bound() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))

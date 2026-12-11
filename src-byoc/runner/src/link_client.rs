@@ -293,6 +293,35 @@ pub async fn unpair_runner(
     key_store: &KeyStore,
 ) -> Result<UnpairOutcome, LinkClientError> {
     let _pairing_lock = acquire_pairing_lock(data_dir).await?;
+    unpair_runner_locked(data_dir, key_store).await
+}
+
+/// Like [`unpair_runner`], but cancels cleanly without modifying credentials if `shutdown_rx`
+/// signals before `pairing.lock` is acquired (so daemon shutdown never leaks a queued mutation).
+/// Once `pairing.lock` is acquired, the unpair finishes completely.
+pub(crate) async fn unpair_runner_cancellable(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> Result<Option<UnpairOutcome>, LinkClientError> {
+    if *shutdown_rx.borrow_and_update() {
+        return Ok(None);
+    }
+    let _pairing_lock = tokio::select! {
+        biased;
+        _ = wait_for_shutdown(shutdown_rx) => return Ok(None),
+        res = acquire_pairing_lock(data_dir) => res?,
+    };
+    if *shutdown_rx.borrow_and_update() {
+        return Ok(None);
+    }
+    unpair_runner_locked(data_dir, key_store).await.map(Some)
+}
+
+async fn unpair_runner_locked(
+    data_dir: &Path,
+    key_store: &KeyStore,
+) -> Result<UnpairOutcome, LinkClientError> {
     let (pairing, had_pairing) = match PairingRecord::load(data_dir) {
         Ok(Some(record)) => (Some(record), true),
         Ok(None) => (None, false),
