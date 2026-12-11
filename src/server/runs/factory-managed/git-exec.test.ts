@@ -1,0 +1,309 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  getNullHooksPath,
+  GitExecError,
+  nullHooksPath,
+  probeGit,
+  runGit,
+  type GitRunner,
+} from './git-exec.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('probeGit', () => {
+  it('returns available: true for Git >= 2.38 (including minor, major, and vendor suffixes)', async () => {
+    const cases = [
+      { stdout: 'git version 2.38\n', expectedVersion: '2.38' },
+      { stdout: 'git version 2.38.0\n', expectedVersion: '2.38.0' },
+      { stdout: 'git version 2.45.0\n', expectedVersion: '2.45.0' },
+      { stdout: 'git version 2.56.1.vfs.0.1\n', expectedVersion: '2.56.1.vfs.0.1' },
+      { stdout: 'git version 2.45.2.windows.1\n', expectedVersion: '2.45.2.windows.1' },
+      { stdout: 'git version 2.39.3 (Apple Git-146)\n', expectedVersion: '2.39.3' },
+      { stdout: 'git version 3.0.0\n', expectedVersion: '3.0.0' },
+    ];
+
+    for (const { stdout, expectedVersion } of cases) {
+      const exec: GitRunner = vi.fn().mockResolvedValue({ stdout, stderr: '' });
+      const result = await probeGit({ exec });
+      expect(result).toEqual({ available: true, version: expectedVersion, reasonCode: null });
+      expect(exec).toHaveBeenCalledWith(['--version'], expect.objectContaining({ timeoutMs: expect.any(Number) }));
+    }
+  });
+
+  it('returns GIT_UNAVAILABLE for Git < 2.38, unparseable output, or ENOENT errors', async () => {
+    const oldExec: GitRunner = vi.fn().mockResolvedValue({ stdout: 'git version 2.37.1\n', stderr: '' });
+    expect(await probeGit({ exec: oldExec })).toEqual({
+      available: false,
+      version: '2.37.1',
+      reasonCode: 'GIT_UNAVAILABLE',
+    });
+
+    const major1Exec: GitRunner = vi.fn().mockResolvedValue({ stdout: 'git version 1.9.5\n', stderr: '' });
+    expect(await probeGit({ exec: major1Exec })).toEqual({
+      available: false,
+      version: '1.9.5',
+      reasonCode: 'GIT_UNAVAILABLE',
+    });
+
+    const weirdExec: GitRunner = vi.fn().mockResolvedValue({ stdout: 'not-git-output\n', stderr: '' });
+    expect(await probeGit({ exec: weirdExec })).toEqual({
+      available: false,
+      version: null,
+      reasonCode: 'GIT_UNAVAILABLE',
+    });
+
+    const missingExec: GitRunner = vi.fn().mockRejectedValue(Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }));
+    expect(await probeGit({ exec: missingExec })).toEqual({
+      available: false,
+      version: null,
+      reasonCode: 'GIT_UNAVAILABLE',
+    });
+  });
+
+  it('probes the real local git binary and caches within ttlMs until expiry or force: true', async () => {
+    let clock = 1_000;
+    const now = () => clock;
+
+    const first = await probeGit({ force: true, ttlMs: 60_000, now });
+    expect(first.available).toBe(true);
+    expect(first.version).toMatch(/^\d+\.\d+/);
+    expect(first.reasonCode).toBeNull();
+
+    // Cached call returns identical object reference within TTL
+    clock += 30_000;
+    const second = await probeGit({ ttlMs: 60_000, now });
+    expect(second).toBe(first);
+
+    // Expired call refreshes
+    clock += 60_001;
+    const third = await probeGit({ ttlMs: 60_000, now });
+    expect(third).toEqual(first);
+    expect(third).not.toBe(first);
+
+    // Custom exec always bypasses cache
+    const custom = await probeGit({
+      exec: async () => ({ stdout: 'git version 2.37.0\n', stderr: '' }),
+      now,
+    });
+    expect(custom.available).toBe(false);
+  });
+});
+
+describe('nullHooksPath', () => {
+  it('returns NUL on win32 and /dev/null on POSIX platforms', () => {
+    expect(getNullHooksPath('win32')).toBe('NUL');
+    expect(getNullHooksPath('linux')).toBe('/dev/null');
+    expect(getNullHooksPath('darwin')).toBe('/dev/null');
+    expect(nullHooksPath).toBe(getNullHooksPath(process.platform));
+  });
+});
+
+describe('runGit', () => {
+  it('defaults core.hooksPath to nullHooksPath, disables submodules, strips sensitive parent env, and passes auth only in GIT_CONFIG_* env', async () => {
+    const prevSecret = process.env['FACTORY_VAULT_SECRET'];
+    const prevGhToken = process.env['GITHUB_TOKEN'];
+    process.env['FACTORY_VAULT_SECRET'] = 'top-secret-vault-key';
+    process.env['GITHUB_TOKEN'] = 'ghp_parent_should_be_stripped';
+
+    try {
+      const captured: { args: readonly string[]; options: Parameters<GitRunner>[1] }[] = [];
+      const exec: GitRunner = async (args, options) => {
+        captured.push({ args, options });
+        return { stdout: 'ok\n', stderr: '' };
+      };
+
+      const token = 'ghs_superSecretToken_12345';
+      const cwd = makeTempDir('factory-cwd-');
+
+      const result = await runGit(['fetch', 'origin', 'main'], {
+        cwd,
+        auth: { username: 'x-access-token', token },
+        env: {
+          GIT_AUTHOR_NAME: 'Ada Lovelace',
+          GIT_TERMINAL_PROMPT: '1', // Must be overridden back to '0'
+        },
+        timeoutMs: 15_000,
+        exec,
+      });
+
+      expect(result).toEqual({ stdout: 'ok\n', stderr: '' });
+      expect(captured).toHaveLength(1);
+      const call = captured[0]!;
+
+      // Hooks & submodules disabled in argv; auth NEVER in argv
+      expect(call.args).toEqual([
+        '-c',
+        `core.hooksPath=${nullHooksPath}`,
+        '-c',
+        'submodule.recurse=false',
+        'fetch',
+        'origin',
+        'main',
+      ]);
+      expect(call.args.join(' ')).not.toContain(token);
+      expect(call.args.join(' ')).not.toContain('Authorization');
+
+      // Explicit hooksPath override is honored when provided
+      await runGit(['status'], { cwd, hooksPath: '/custom/hooks', exec });
+      expect(captured[1]!.args).toEqual([
+        '-c',
+        'core.hooksPath=/custom/hooks',
+        '-c',
+        'submodule.recurse=false',
+        'status',
+      ]);
+
+      // Sensitive parent env stripped; safe git isolation env enforced
+      const childEnv = call.options.env!;
+      expect(childEnv['FACTORY_VAULT_SECRET']).toBeUndefined();
+      expect(childEnv['GITHUB_TOKEN']).toBeUndefined();
+      expect(childEnv['GIT_TERMINAL_PROMPT']).toBe('0');
+      expect(childEnv['GIT_CONFIG_NOSYSTEM']).toBe('1');
+      expect(childEnv['GIT_CONFIG_GLOBAL']).toBe(nullHooksPath);
+      expect(childEnv['GIT_AUTHOR_NAME']).toBe('Ada Lovelace');
+
+      // Auth passed via GIT_CONFIG_* in child env
+      const expectedEncoded = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
+      expect(childEnv['GIT_CONFIG_COUNT']).toBe('1');
+      expect(childEnv['GIT_CONFIG_KEY_0']).toBe('http.extraHeader');
+      expect(childEnv['GIT_CONFIG_VALUE_0']).toBe(`Authorization: Basic ${expectedEncoded}`);
+      expect(call.options.cwd).toBe(cwd);
+      expect(call.options.timeoutMs).toBe(15_000);
+    } finally {
+      if (prevSecret === undefined) delete process.env['FACTORY_VAULT_SECRET'];
+      else process.env['FACTORY_VAULT_SECRET'] = prevSecret;
+      if (prevGhToken === undefined) delete process.env['GITHUB_TOKEN'];
+      else process.env['GITHUB_TOKEN'] = prevGhToken;
+    }
+  });
+
+  it('redacts raw token and base64 Basic credential from thrown error message, stdout, and stderr', async () => {
+    const token = 'ghs_RedactionTestToken_987654321';
+    const encoded = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
+    const cwd = makeTempDir('factory-cwd-');
+
+    const failingExec: GitRunner = async () => {
+      const err = Object.assign(
+        new Error(`git failed with token ${token} and header Authorization: Basic ${encoded}`),
+        {
+          code: 128,
+          stdout: `stdout leaked ${token}`,
+          stderr: `fatal: authentication failed for Authorization: Basic ${encoded} (${token})`,
+        },
+      );
+      throw err;
+    };
+
+    let caught: unknown;
+    try {
+      await runGit(['push', 'origin', 'HEAD'], {
+        cwd,
+        auth: { username: 'x-access-token', token },
+        exec: failingExec,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(GitExecError);
+    const gitErr = caught as GitExecError;
+    expect(gitErr.code).toBe(128);
+    expect(gitErr.message).not.toContain(token);
+    expect(gitErr.message).not.toContain(encoded);
+    expect(gitErr.stdout).not.toContain(token);
+    expect(gitErr.stdout).not.toContain(encoded);
+    expect(gitErr.stderr).not.toContain(token);
+    expect(gitErr.stderr).not.toContain(encoded);
+    expect(gitErr.stderr).toContain('[REDACTED]');
+
+    // Also handles non-Error throws and Errors without code/stdout/stderr safely
+    await expect(
+      runGit(['status'], {
+        cwd,
+        auth: { username: 'x-access-token', token },
+        exec: async () => {
+          throw `raw string failure leaking ${token}`;
+        },
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      return err instanceof GitExecError && err.code === null && !err.message.includes(token) && err.message.includes('[REDACTED]');
+    });
+
+    await expect(
+      runGit(['status'], {
+        cwd,
+        auth: { username: 'x-access-token', token: '' },
+        exec: async () => {
+          throw new Error('plain error without metadata');
+        },
+      }),
+    ).rejects.toMatchObject({ code: null, stdout: '', stderr: '' });
+  });
+
+  it('executes real git commands with nullHooksPath ignoring planted hooks, never writes credentials to .git/config, and respects AbortSignal', async () => {
+    const root = makeTempDir('factory-real-git-');
+    const repoDir = join(root, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+
+    const token = 'ghs_NeverOnDisk_55555';
+    await runGit(['init', '--initial-branch', 'main'], {
+      cwd: repoDir,
+      auth: { username: 'x-access-token', token },
+    });
+
+    const configPath = join(repoDir, '.git', 'config');
+    expect(existsSync(configPath)).toBe(true);
+    const configContent = readFileSync(configPath, 'utf8');
+    expect(configContent).not.toContain(token);
+    expect(configContent).not.toContain('extraHeader');
+
+    // A planted pre-commit hook in .git/hooks must NOT execute when core.hooksPath is nullHooksPath
+    const hooksDir = join(repoDir, '.git', 'hooks');
+    mkdirSync(hooksDir, { recursive: true });
+    writeFileSync(join(hooksDir, 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(repoDir, 'file.txt'), 'hello\n', 'utf8');
+    await runGit(['add', '-A'], { cwd: repoDir });
+    await runGit(['commit', '-m', 'Initial commit'], {
+      cwd: repoDir,
+      env: {
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.test',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.test',
+      },
+    });
+
+    // Real non-zero exit throws GitExecError
+    await expect(
+      runGit(['rev-parse', '--verify', 'refs/heads/does-not-exist'], {
+        cwd: repoDir,
+      }),
+    ).rejects.toBeInstanceOf(GitExecError);
+
+    // Pre-aborted AbortSignal rejects cleanly
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      runGit(['status'], {
+        cwd: repoDir,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow();
+  });
+});

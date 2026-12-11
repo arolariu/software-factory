@@ -6,7 +6,8 @@ import {
   runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type EffectRecord, type PieceRecord, type PieceState,
   type Plan, type ConflictAttemptRecord, type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord,
   type RoundRecord, type RunRecord, type RunState, type RunSyncMode, type SessionRecord, type SessionRole, type Verdict,
-  type WorkMode, type NewRunCostCheckpoint, type RunCostCheckpoint,
+  type WorkMode, type NewRunCostCheckpoint, type RunCostCheckpoint, type WorkspaceRecord, type WorkspaceState,
+  type LocalPassKind, type LocalTurnRecord, type LocalTurnStatus,
 } from '../runs/types.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop' | 'takeover';
@@ -86,6 +87,14 @@ export type NewConflictAttempt = Pick<ConflictAttemptRecord, 'runId' | 'trigger'
   | 'expectedBaseSha' | 'expectedHeadSha'>;
 export type ConflictAttemptPatch = Partial<Pick<ConflictAttemptRecord, 'observedModel' | 'state' | 'outcome'
   | 'problemCode' | 'problemNote' | 'expectedBaseSha' | 'expectedHeadSha'>>;
+export type NewWorkspace = {
+  runId: string; branchName: string; workspacePath: string; baseSha?: string | null; headSha?: string | null;
+  pushedSha?: string | null; state: WorkspaceState; retainUntil?: number | null;
+};
+export type WorkspacePatch = Partial<Pick<WorkspaceRecord, 'baseSha' | 'headSha' | 'pushedSha' | 'state' | 'retainUntil'>>;
+export type NewLocalTurn = Pick<LocalTurnRecord, 'sessionRowId' | 'runId' | 'passKind' | 'baseSha'>;
+export type LocalTurnPatch = Partial<Pick<LocalTurnRecord, 'resultSha' | 'status' | 'errorCode' | 'errorNote'
+  | 'startedAt' | 'endedAt' | 'heartbeatAt'>>;
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
 export type RunDefaults = ApiDto<'runDefaults'>;
 
@@ -96,7 +105,7 @@ type RunRow = {
   issue_url: string; work_mode: WorkMode; custom_instructions: string | null;
   planner_model: string; planner_effort: string | null; implementer_model: string;
   implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
-  merger_model: string | null;
+  merger_model: string | null; merger_effort: string | null;
   conflict_max_attempts: number; conflict_stage_ms: number;
   state: RunState; resume_state: RunState | null; attention_code: string | null; attention_note: string | null;
   pending_feedback: string | null; plan_correction_used: number; pull_number: number | null; pull_url: string | null;
@@ -150,6 +159,15 @@ type ConflictAttemptRow = {
   observed_model: string | null; expected_base_sha: string | null; expected_head_sha: string;
   state: ConflictAttemptRecord['state']; outcome: ConflictAttemptRecord['outcome']; problem_code: string | null;
   problem_note: string | null; created_at: number; updated_at: number;
+};
+type WorkspaceRow = {
+  run_id: string; branch_name: string; workspace_path: string; base_sha: string | null; head_sha: string | null;
+  pushed_sha: string | null; state: WorkspaceState; retain_until: number | null; created_at: number; updated_at: number;
+};
+type LocalTurnRow = {
+  session_row_id: string; run_id: string; pass_kind: LocalPassKind; base_sha: string; result_sha: string | null;
+  status: LocalTurnStatus; error_code: string | null; error_note: string | null;
+  started_at: number | null; ended_at: number | null; heartbeat_at: number | null; created_at: number; updated_at: number;
 };
 type TakeoverIntentRow = {
   run_id: string; requester_id: string; request_id: string; fingerprint: string;
@@ -222,7 +240,7 @@ const toRun = (row: RunRow): RunRecord => ({
   planner: { model: row.planner_model, reasoningEffort: row.planner_effort },
   implementer: { model: row.implementer_model, reasoningEffort: row.implementer_effort },
   reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },
-  merger: { model: row.merger_model ?? row.implementer_model, reasoningEffort: null },
+  merger: { model: row.merger_model ?? row.implementer_model, reasoningEffort: row.merger_effort },
   conflictLimits: { maxAttempts: row.conflict_max_attempts, timeoutMs: row.conflict_stage_ms },
   state: row.state, resumeState: row.resume_state, attentionCode: row.attention_code, attentionNote: row.attention_note,
   pendingFeedback: row.pending_feedback, planCorrectionUsed: row.plan_correction_used === 1,
@@ -300,6 +318,17 @@ const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
     : { aiCredits: row.source_ai_credits, premiumRequests: row.source_premium_requests },
   observationMarker: row.observation_marker, createdAt: row.created_at, updatedAt: row.updated_at,
 });
+const toWorkspace = (row: WorkspaceRow): WorkspaceRecord => ({
+  runId: row.run_id, branchName: row.branch_name, workspacePath: row.workspace_path, baseSha: row.base_sha,
+  headSha: row.head_sha, pushedSha: row.pushed_sha, state: row.state, retainUntil: row.retain_until,
+  createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toLocalTurn = (row: LocalTurnRow): LocalTurnRecord => ({
+  sessionRowId: row.session_row_id, runId: row.run_id, passKind: row.pass_kind, baseSha: row.base_sha,
+  resultSha: row.result_sha, status: row.status, errorCode: row.error_code, errorNote: row.error_note,
+  startedAt: row.started_at, endedAt: row.ended_at, heartbeatAt: row.heartbeat_at,
+  createdAt: row.created_at, updatedAt: row.updated_at,
+});
 
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
 // resume_state: entering a blocked state remembers the state to return to, and leaving one forgets it.
@@ -317,11 +346,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const insertRun = db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,
       copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
       parent_issue_number,title,issue_url,work_mode,custom_instructions,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
-      reviewer_effort,reviewer_same_family,merger_model,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at,
+      reviewer_effort,reviewer_same_family,merger_model,merger_effort,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at,
       sync_mode,owner_device_id,owner_device_name,ownership_epoch,snapshot_version,synced_snapshot_version,legacy_free_text_redacted,remote_blob_sha)
     VALUES (@id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,@repoOwner,@repoName,
       @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,
-      @customInstructions,@plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,@mergerModel,
+      @customInstructions,@plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,@mergerModel,@mergerEffort,
       @conflictMaxAttempts,@conflictStageMs,'planning',@at,@at,@at,
       'owned',@ownerDeviceId,@ownerDeviceName,1,1,0,0,NULL)
     ON CONFLICT DO NOTHING`);
@@ -336,11 +365,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       AND (@createdAt IS NULL OR created_at<@createdAt OR (created_at=@createdAt AND id>@id))
     ORDER BY created_at DESC,id LIMIT @limit`);
   // A run in needs_recovery while planning waits on a planner session, the only effect on the whole run that planning makes.
-  // The engine bounds that wait, so the run keeps polling; one held on a filing write waits for Recheck. GitHub-managed runs
-  // also poll while awaiting approval so githubWatch sees a merge or close of the pull request. Mirrored runs are never polled.
+  // The engine bounds that wait, so the run keeps polling; one held on a filing write waits for Recheck. Runs with a draft
+  // pull request (or GitHub-managed runs) also poll while awaiting approval so watch sees a merge or close of the pull request.
+  // Mirrored runs are never polled.
   const due = db.prepare<[number, number], RunRow>(`SELECT * FROM runs WHERE sync_mode='owned' AND ${nonterminal}
       AND (
-        ((state<>'awaiting_approval' OR work_mode='github_managed')
+        ((state<>'awaiting_approval' OR work_mode='github_managed' OR pull_number IS NOT NULL)
           AND (state<>'needs_attention' OR attention_code IN
             ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED','VISUAL_EVIDENCE_INVALID'))
           AND (state<>'needs_recovery' OR resume_state='planning')
@@ -370,7 +400,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,
       work_item_key,parent_issue_number,title,issue_url,work_mode,custom_instructions,
       planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,reviewer_effort,reviewer_same_family,
-      merger_model,conflict_max_attempts,conflict_stage_ms,state,resume_state,attention_code,attention_note,
+      merger_model,merger_effort,conflict_max_attempts,conflict_stage_ms,state,resume_state,attention_code,attention_note,
       pending_feedback,plan_correction_used,pull_number,pull_url,pull_head_sha,pull_draft,
       next_poll_at,created_at,updated_at,sync_mode,owner_device_id,owner_device_name,ownership_epoch,
       snapshot_version,synced_snapshot_version,legacy_free_text_redacted,remote_blob_sha
@@ -379,7 +409,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       @repoOwner,@repoName,@providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,
       @workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,@customInstructions,
       @plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,
-      @mergerModel,@conflictMaxAttempts,@conflictStageMs,@state,@resumeState,@attentionCode,@attentionNote,
+      @mergerModel,@mergerEffort,@conflictMaxAttempts,@conflictStageMs,@state,@resumeState,@attentionCode,@attentionNote,
       @pendingFeedback,@planCorrectionUsed,@pullNumber,@pullUrl,@pullHeadSha,@pullDraft,
       @nextPollAt,@createdAt,@updatedAt,'mirrored',@ownerDeviceId,@ownerDeviceName,@ownershipEpoch,
       @snapshotVersion,@snapshotVersion,0,@remoteBlobSha
@@ -393,7 +423,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       work_mode=@workMode,custom_instructions=@customInstructions,
       planner_model=@plannerModel,planner_effort=@plannerEffort,implementer_model=@implementerModel,implementer_effort=@implementerEffort,
       reviewer_model=@reviewerModel,reviewer_effort=@reviewerEffort,reviewer_same_family=@reviewerSameFamily,
-      merger_model=@mergerModel,conflict_max_attempts=@conflictMaxAttempts,conflict_stage_ms=@conflictStageMs,
+      merger_model=@mergerModel,merger_effort=@mergerEffort,conflict_max_attempts=@conflictMaxAttempts,conflict_stage_ms=@conflictStageMs,
       state=@state,resume_state=@resumeState,attention_code=@attentionCode,attention_note=@attentionNote,
       pending_feedback=@pendingFeedback,plan_correction_used=@planCorrectionUsed,
       pull_number=@pullNumber,pull_url=@pullUrl,pull_head_sha=@pullHeadSha,pull_draft=@pullDraft,
@@ -624,6 +654,35 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const fillCostCheckpoint = db.prepare(`UPDATE run_cost_checkpoints SET
     ai_credits=coalesce(ai_credits,?),premium_requests=coalesce(premium_requests,?),updated_at=?
     WHERE run_id=? AND stage=? AND run_session_id=? AND source=? AND source_id=? AND observation_marker=?`);
+  const workspaceRow = db.prepare<[string], WorkspaceRow>('SELECT * FROM run_workspaces WHERE run_id=?');
+  const upsertWorkspaceStmt = db.prepare(`INSERT INTO run_workspaces
+    (run_id,branch_name,workspace_path,base_sha,head_sha,pushed_sha,state,retain_until,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(run_id) DO UPDATE SET
+      branch_name=excluded.branch_name,workspace_path=excluded.workspace_path,
+      base_sha=excluded.base_sha,head_sha=excluded.head_sha,pushed_sha=excluded.pushed_sha,
+      state=excluded.state,retain_until=excluded.retain_until,updated_at=excluded.updated_at`);
+  const writeWorkspace = db.prepare(`UPDATE run_workspaces SET
+    base_sha=?,head_sha=?,pushed_sha=?,state=?,retain_until=?,updated_at=? WHERE run_id=?`);
+  const expiredWorkspaceRows = db.prepare<[number], WorkspaceRow>(
+    "SELECT * FROM run_workspaces WHERE state='retained' AND retain_until IS NOT NULL AND retain_until<=? ORDER BY retain_until ASC,created_at ASC,run_id ASC",
+  );
+  const provisioningWorkspaceRows = db.prepare<[], WorkspaceRow>(
+    "SELECT * FROM run_workspaces WHERE state='provisioning' ORDER BY created_at ASC,run_id ASC",
+  );
+  const insertLocalTurn = db.prepare<unknown[], LocalTurnRow>(`INSERT INTO run_local_turns
+    (session_row_id,run_id,pass_kind,base_sha,status,created_at,updated_at)
+    VALUES (?,?,?,?,'queued',?,?) RETURNING *`);
+  const localTurnRow = db.prepare<[string], LocalTurnRow>('SELECT * FROM run_local_turns WHERE session_row_id=?');
+  const activeLocalTurnRows = db.prepare<[], LocalTurnRow>(
+    "SELECT * FROM run_local_turns WHERE status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
+  );
+  const activeLocalTurnRowsByRun = db.prepare<[string], LocalTurnRow>(
+    "SELECT * FROM run_local_turns WHERE run_id=? AND status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
+  );
+  const writeLocalTurn = db.prepare(`UPDATE run_local_turns SET
+    result_sha=?,status=?,error_code=?,error_note=?,started_at=?,ended_at=?,heartbeat_at=?,updated_at=?
+    WHERE session_row_id=?`);
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -877,6 +936,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       reviewerEffort: run.reviewer.reasoningEffort,
       reviewerSameFamily: Number(run.reviewer.sameFamily),
       mergerModel: run.merger.model,
+      mergerEffort: run.merger.reasoningEffort,
       conflictMaxAttempts: run.conflictLimits.maxAttempts,
       conflictStageMs: run.conflictLimits.timeoutMs,
       state: run.state,
@@ -1146,6 +1206,34 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     insertActivityRow(runId, 'note', `Taken over by ${patch.ownerDeviceName} (epoch ${patch.ownershipEpoch})`);
     return load(runId) as RunRecord;
   });
+  const upsertWorkspace = db.transaction((input: NewWorkspace): WorkspaceRecord => {
+    const at = now();
+    const existing = workspaceRow.get(input.runId);
+    const baseSha = input.baseSha !== undefined ? input.baseSha : (existing?.base_sha ?? null);
+    const headSha = input.headSha !== undefined ? input.headSha : (existing?.head_sha ?? null);
+    const pushedSha = input.pushedSha !== undefined ? input.pushedSha : (existing?.pushed_sha ?? null);
+    const retainUntil = input.retainUntil !== undefined ? input.retainUntil : (existing?.retain_until ?? null);
+    upsertWorkspaceStmt.run(
+      input.runId, input.branchName, input.workspacePath, baseSha, headSha, pushedSha,
+      input.state, retainUntil, at, at,
+    );
+    return toWorkspace(workspaceRow.get(input.runId) as WorkspaceRow);
+  });
+  const updateWorkspace = db.transaction((runId: string, patch: WorkspacePatch): void => {
+    const row = workspaceRow.get(runId);
+    if (!row) return;
+    const next = { ...toWorkspace(row), ...patch };
+    writeWorkspace.run(next.baseSha, next.headSha, next.pushedSha, next.state, next.retainUntil, now(), runId);
+  });
+  const updateLocalTurn = db.transaction((sessionRowId: string, patch: LocalTurnPatch): void => {
+    const row = localTurnRow.get(sessionRowId);
+    if (!row) return;
+    const next = { ...toLocalTurn(row), ...patch };
+    writeLocalTurn.run(
+      next.resultSha, next.status, next.errorCode, next.errorNote,
+      next.startedAt, next.endedAt, next.heartbeatAt, now(), sessionRowId,
+    );
+  });
 
   return {
     atomic<T>(work: () => T): T { return db.transaction(work).immediate(); },
@@ -1170,7 +1258,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         ownerDeviceId: run.ownerDeviceId ?? null, ownerDeviceName: run.ownerDeviceName ?? null,
         plannerModel: planner.model, plannerEffort: planner.reasoningEffort, implementerModel: implementer.model,
         implementerEffort: implementer.reasoningEffort, reviewerModel: reviewer.model, reviewerEffort: reviewer.reasoningEffort,
-        reviewerSameFamily: Number(reviewer.sameFamily), mergerModel: merger.model,
+        reviewerSameFamily: Number(reviewer.sameFamily), mergerModel: merger.model, mergerEffort: merger.reasoningEffort,
         conflictMaxAttempts: runLimits.maxConflictAttempts,
         conflictStageMs: runLimits.conflictStageMs, at: now(),
       });
@@ -1364,6 +1452,30 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     closedPrs(runId: string): Map<string, ClosedPr[]> {
       return new Map(closedPrRows.all(runId).map((row) => [row.piece_id, JSON.parse(row.closed_prs) as ClosedPr[]]));
     },
+    workspace(runId: string): WorkspaceRecord | undefined {
+      const row = workspaceRow.get(runId);
+      return row && toWorkspace(row);
+    },
+    upsertWorkspace: upsertWorkspace.immediate,
+    updateWorkspace: updateWorkspace.immediate,
+    expiredWorkspaces(at: number): WorkspaceRecord[] {
+      return expiredWorkspaceRows.all(at).map(toWorkspace);
+    },
+    provisioningWorkspaces(): WorkspaceRecord[] {
+      return provisioningWorkspaceRows.all().map(toWorkspace);
+    },
+    addLocalTurn(input: NewLocalTurn): LocalTurnRecord {
+      const at = now();
+      return toLocalTurn(insertLocalTurn.get(input.sessionRowId, input.runId, input.passKind, input.baseSha, at, at) as LocalTurnRow);
+    },
+    localTurn(sessionRowId: string): LocalTurnRecord | undefined {
+      const row = localTurnRow.get(sessionRowId);
+      return row && toLocalTurn(row);
+    },
+    activeLocalTurns(runId?: string): LocalTurnRecord[] {
+      return (runId === undefined ? activeLocalTurnRows.all() : activeLocalTurnRowsByRun.all(runId)).map(toLocalTurn);
+    },
+    updateLocalTurn: updateLocalTurn.immediate,
   };
 }
 export type RunStore = ReturnType<typeof createRunStore>;

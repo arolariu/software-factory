@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
@@ -16,10 +18,13 @@ import { createMetadataSyncService } from '../repositories/metadata-sync.js';
 import type { RunConnection } from './capabilities.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { pollMs } from './engine.js';
-import { createFakePorts, seedRun } from './fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun } from './fake-ports.js';
+import { toPullRequestHostPort } from './factory-managed/host-port.js';
+import type { LocalSessionSupervisor } from './factory-managed/local-sessions.js';
+import type { GitWorkspacePort } from './factory-managed/workspace.js';
 import { marker } from './instructions.js';
 import { createRuns } from './module.js';
-import { RunAccessLost, type Plan } from './types.js';
+import { RunAccessLost, type LocalRunAccessPorts, type Plan } from './types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -28,19 +33,59 @@ const alice = { id: 'alice' };
 const active = { state: 'active' } as const;
 const offered: TeamRunSettings = { mode: 'all' };
 const plan: Plan = {
+  schemaVersion: 2,
+  issueNumber: 42,
   summary: 'Encode the cursor, then document large imports.',
+  goal: 'Encode the import pagination cursor.',
+  nonGoals: ['No UI changes.'],
+  constraints: ['Keep API backward compatible.'],
+  risks: [{ risk: 'Invalid cursor.', mitigation: 'Validate cursor format.' }],
   pieces: [
-    { id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [] },
-    { id: 'p2', title: 'Docs for large imports', scope: 'Document the cursor.', acceptanceChecks: ['Docs name it'], dependsOn: ['p1'] },
+    {
+      id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.',
+      targetPaths: ['src/cursor.ts'], acceptanceChecks: ['Pages 10k rows'],
+      verification: ['npm test'], dependsOn: [], visualEvidenceRequired: false,
+    },
+    {
+      id: 'p2', title: 'Docs for large imports', scope: 'Document the cursor.',
+      targetPaths: ['docs/imports.md'], acceptanceChecks: ['Docs name it'],
+      verification: ['npm test'], dependsOn: ['p1'], visualEvidenceRequired: false,
+    },
   ],
 };
+const planMarkdown = [
+  '# Specification',
+  '## Problem',
+  'Large imports time out.',
+  '## Goals',
+  'Encode pagination cursor.',
+  '## Non-goals',
+  'No UI changes.',
+  '## Approach',
+  '```mermaid\nflowchart LR\n  A --> B\n```',
+  '## Risks',
+  'Validate cursor format.',
+  '## Pieces',
+  'Pieces below.',
+  `\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``,
+].join('\n\n');
+const adrMarkdown = [
+  '# Decision',
+  '## Context',
+  'Large imports need stable cursors.',
+  '## Decision',
+  'Use base64url JSON cursors.',
+  '## Alternatives',
+  'Offset paging breaks under concurrent writes.',
+  '## Consequences',
+  'Stable paging with small overhead.',
+].join('\n\n');
 const catalogModel = (id: string, policy: 'enabled' | 'disabled', reasoning: string[] = []) =>
   ({ id, name: id.toUpperCase(), policy, reasoning, defaultReasoning: null });
 const startRun = (patch: Partial<ApiDto<'startRun'>> = {}): ApiDto<'startRun'> => ({
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot', workMode: 'github_managed', planner: { model: 'gpt-5' },
   ...patch,
 });
-const reply = ({ summary, pieces }: Plan) => `${summary}\n\n\`\`\`json\n${JSON.stringify({ pieces })}\n\`\`\``;
 const connection: RunConnection = {
   id: 'conn', repoId: 'repo', generation: 1, grantId: 'grant', provider: 'github', repositoryId: '7', scope: '5',
   target: { host: 'github.com', scope: 'org', project: null, name: 'repo' }, identityId: 'identity',
@@ -56,8 +101,7 @@ function problem(read: () => unknown): string | undefined {
   return undefined;
 }
 
-// The runs module over a real store and the fake GitHub, agent tasks and sessions of alice's org/repo (#42 is open). Without
-// the access seam it opens ports with the identity's grants, of which this one has no Copilot account.
+// The runs module over a real store and the fake GitHub, agent tasks, local workspace and local supervisor of alice's org/repo.
 function fixture(settings: TeamRunSettings = offered, seams: { access?: false; catalog?: false } = {}) {
   const db = new SQLite(':memory:');
   databases.push(db);
@@ -73,6 +117,58 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
   const clock = { now: 1_000_000 };
   const ports = createFakePorts();
   ports.state.now = () => clock.now;
+  const workspacesRoot = join(tmpdir(), 'module-workspaces');
+  const committedSha = 'b'.repeat(40);
+  const enqueued: { runId: string; sessionRowId: string; passKind: string; model: string; reasoningEffort: string | null }[] = [];
+  const cleanedPaths: string[] = [];
+  const workspace: GitWorkspacePort = {
+    ensureWorkspace: vi.fn(async ({ runId }) => ({
+      workspacePath: join(workspacesRoot, runId), relativePath: runId,
+      baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, diverged: false,
+    })),
+    resetToHead: vi.fn(async () => {}),
+    validateChanges: vi.fn(async () => ({
+      ok: true as const,
+      files: [{ path: 'docs/plans/issue-42/plan.md', previousPath: null }, { path: 'docs/plans/issue-42/adr.md', previousPath: null }],
+    })),
+    diffFiles: vi.fn(async () => [
+      { path: 'docs/plans/issue-42/plan.md', previousPath: null },
+      { path: 'docs/plans/issue-42/adr.md', previousPath: null },
+    ]),
+    readFile: vi.fn(async (_wsPath, relPath) => {
+      if (relPath === 'docs/plans/issue-42/plan.md') return planMarkdown;
+      if (relPath === 'docs/plans/issue-42/adr.md') return adrMarkdown;
+      return null;
+    }),
+    commitAll: vi.fn(async () => ({
+      sha: committedSha,
+      files: [{ path: 'docs/plans/issue-42/plan.md', previousPath: null }, { path: 'docs/plans/issue-42/adr.md', previousPath: null }],
+    })),
+    push: vi.fn(async ({ branchName, expectedSha }) => {
+      ports.state.branchHeads.set(branchName, expectedSha);
+      return { sha: expectedSha };
+    }),
+    syncBaseAndTestMerge: vi.fn(async () => ({
+      baseSha: fakeBaseMainSha, headSha: committedSha, behindCount: 0, hasConflicts: false, conflictedFiles: [],
+    })),
+    startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    abortMergeIfActive: vi.fn(async () => {}),
+    scanConflictMarkers: vi.fn(async () => 'clean' as const),
+    isAncestor: vi.fn(async () => true),
+    cleanup: vi.fn(async (wsPath: string) => { cleanedPaths.push(wsPath); }),
+  };
+  const supervisor: LocalSessionSupervisor = {
+    enqueue: vi.fn((launch) => {
+      enqueued.push({
+        runId: launch.runId, sessionRowId: launch.sessionRowId, passKind: launch.passKind,
+        model: launch.model, reasoningEffort: launch.reasoningEffort,
+      });
+    }),
+    isLive: vi.fn(() => false),
+    abortForRun: vi.fn(async () => {}),
+    abortAll: vi.fn(async () => {}),
+    recoverInterrupted: vi.fn(() => 0),
+  };
   const state = {
     settings,
     entitlement: 'verified' as ApiDto<'copilotAccounts'>['items'][number]['entitlement'],
@@ -91,48 +187,70 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
     }),
   };
   const catalog = vi.fn(async () => state.catalog);
-  const access = { open: async () => ports, forRequester: async () => ports };
+  const access = {
+    open: async () => ports,
+    forRequester: async () => ports,
+    openLocal: async (r: { repoOwner: string; repoName: string; requesterLogin: string; requesterGithubId: string }):
+      Promise<LocalRunAccessPorts> => ({
+      host: toPullRequestHostPort(ports.github),
+      github: ports.github,
+      gitAuth: async () => ({ username: 'x-access-token', token: 'ghu_repo' }),
+      copilotToken: async () => 'ghu_copilot',
+      remoteUrl: `https://github.com/${r.repoOwner}/${r.repoName}.git`,
+      author: { name: r.requesterLogin, email: `${r.requesterGithubId}+${r.requesterLogin}@users.noreply.github.com` },
+    }),
+  };
   const runs = createRuns({
     db, options: { settings: () => state.settings }, fetcher: vi.fn<typeof fetch>(), cursorKey: new Uint8Array(32).fill(3), identity,
     now: () => clock.now,
+    probeGit: async () => ({ available: true, version: '2.45.0', reasonCode: null }),
+    workspacesRoot,
+    workspace,
+    supervisor,
     ...(seams.catalog !== false && { catalog }),
     ...(seams.access !== false && { access }),
   });
-  return { db, clock, ports, state, catalog, access, runs };
+  return { db, clock, ports, state, catalog, access, runs, workspacesRoot, workspace, supervisor, enqueued, cleanedPaths, committedSha };
 }
 
-// A factory-managed run on #42. GitHub refuses the cloud sessions it needs, so none can be started now, but one started before
-// still runs.
 function factoryRun({ db, clock }: ReturnType<typeof fixture>): string {
   return seedRun(db, createRunStore(db, () => clock.now), { planner: { model: 'gpt-5', reasoningEffort: 'low' } }).id;
 }
 
-// A factory-managed run on #42 whose planner proposed the plan.
+// A factory-managed run on #42 whose local planner turn completed, committed, pushed, and opened its draft PR.
 async function awaitingApproval(world: ReturnType<typeof fixture>) {
-  const { runs, ports, clock } = world;
+  const { runs, db, clock, enqueued } = world;
   const runId = factoryRun(world);
   await runs.runNext();
-  const [planner] = ports.state.sessions;
-  const [turnId] = [...planner?.turns.keys() ?? []];
-  if (!planner || turnId === undefined) throw new Error('The planner did not start.');
-  planner.turns.set(turnId, { status: 'ended', text: reply(plan), activity: [], usage: null });
+  const launched = enqueued.find((item) => item.runId === runId);
+  if (!launched) throw new Error('The local planner did not start.');
+  const store = createRunStore(db, () => clock.now);
+  store.updateLocalTurn(launched.sessionRowId, { status: 'completed', endedAt: clock.now });
   clock.now += pollMs.active;
   await runs.runNext();
   return runId;
 }
 
-it('takes a factory-managed run from planning to awaiting approval', async () => {
+it('takes a factory-managed run from planning to awaiting approval, cleans workspace on reject, and closes supervisor', async () => {
   const world = fixture();
-  const { runs, ports } = world;
+  const { runs, enqueued, workspacesRoot, cleanedPaths, supervisor } = world;
   const runId = await awaitingApproval(world);
-  expect(ports.state.sessions).toEqual([expect.objectContaining({ branch: 'main', model: 'gpt-5', reasoningEffort: 'low' })]);
+  expect(enqueued).toEqual([expect.objectContaining({
+    runId, passKind: 'planner_initial', model: 'gpt-5', reasoningEffort: 'low',
+  })]);
   const detail = await runs.port.detail(alice, runId);
   expect(detail).toMatchObject({
     run: { runId, workItemKey: '42', state: 'awaiting_approval', workMode: 'factory_managed' },
     planner: { model: 'gpt-5', reasoningEffort: 'low' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
-    plan: { revision: 1, summary: plan.summary, pieces: plan.pieces, decision: null },
+    plan: {
+      revision: 1, summary: plan.summary,
+      pieces: plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) => ({
+        id, title, scope, acceptanceChecks, dependsOn,
+      })),
+      decision: null,
+    },
     actions: { approve: { available: true }, requestChanges: { available: true }, reject: { available: true } },
   });
   expect(await runs.port.list(alice, 'conn', active)).toMatchObject({ items: [{ runId, state: 'awaiting_approval' }], nextCursor: null });
@@ -141,6 +259,11 @@ it('takes a factory-managed run from planning to awaiting approval', async () =>
     state: 'waiting_input', blocker: 'plan_approval',
   })]);
   expect(runs.statistics(alice)).toMatchObject({ active: 1, completed: 0, deliveredPrs: 0 });
+
+  await runs.port.decide(alice, runId, { requestId: 'reject-1', revision: 1, decision: 'reject' });
+  await vi.waitFor(() => expect(cleanedPaths).toContain(join(workspacesRoot, runId)));
+  await runs.close();
+  expect(supervisor.abortAll).toHaveBeenCalledOnce();
 });
 
 // The identity module reports every Copilot account's cloud agent entitlement as unverified (R76).
@@ -164,9 +287,9 @@ it('starts a run end to end for an account whose entitlement is unverified', asy
   await expect(runs.port.start(alice, 'conn', startRun({ workItemKey: '43' }))).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
 });
 
-it('files pieces after approval', async () => {
+it('moves a factory-managed run straight to working on approval and stops cleanly', async () => {
   const world = fixture();
-  const { runs, ports } = world;
+  const { runs, enqueued, supervisor, workspacesRoot, cleanedPaths } = world;
   const runId = await awaitingApproval(world);
   expect(await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' }))
     .toEqual({ operationId: expect.any(String) });
@@ -174,15 +297,16 @@ it('files pieces after approval', async () => {
   const detail = await runs.port.detail(alice, runId);
   expect(detail.run.state).toBe('working');
   expect(detail.pieces).toMatchObject([
-    { id: 'p1', state: 'filed', issue: { number: 43, url: 'https://github.com/org/repo/issues/43' } },
-    { id: 'p2', state: 'blocked', issue: { number: 44, url: 'https://github.com/org/repo/issues/44' } },
+    { id: 'p1', state: 'implementing' },
+    { id: 'p2', state: 'pending' },
   ]);
-  const issue = (number: number) => ports.state.issues.find((candidate) => candidate.number === number);
-  expect(issue(42)?.subIssueIds).toEqual(['100043', '100044']);
-  expect(issue(44)?.blockedByIds).toEqual(['100043']);
-  expect(ports.state.comments).toEqual([expect.objectContaining({ issueNumber: 42, authorLogin: 'alice' })]);
+  expect(enqueued.at(-1)).toMatchObject({ runId, passKind: 'implement_piece', model: 'gpt-5', reasoningEffort: 'high' });
   expect(await runs.port.stop(alice, runId)).toEqual({ operationId: expect.any(String) });
   expect((await runs.port.detail(alice, runId)).run.state).toBe('stopping');
+  await runs.runNext();
+  expect((await runs.port.detail(alice, runId)).run.state).toBe('stopped');
+  expect(supervisor.abortForRun).toHaveBeenCalledWith(runId);
+  expect(cleanedPaths).toContain(join(workspacesRoot, runId));
 });
 
 it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
@@ -202,20 +326,20 @@ it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
 
 it('holds active runs while team runs are off for them, and resumes them once they are back on', async () => {
   const world = fixture();
-  const { runs, state, ports, clock } = world;
+  const { runs, state, ports, clock, enqueued } = world;
   const factory = factoryRun(world);
   state.settings = { mode: 'off' };
   await runs.runNext();
   const held = await runs.port.detail(alice, factory);
   expect(held).toMatchObject({ run: { state: 'needs_attention' }, attention: { code: 'RUNS_DISABLED', note: null } });
   expect(held.actions.stop).toEqual({ available: true });
-  expect(ports.state.sessions).toEqual([]);
+  expect(enqueued).toEqual([]);
 
   state.settings = offered;
   clock.now += pollMs.parked;
   await runs.runNext();
   expect((await runs.port.detail(alice, factory)).run.state).toBe('planning');
-  expect(ports.state.sessions).toHaveLength(1);
+  expect(enqueued).toHaveLength(1);
 
   // Only factory-managed work is enabled now, so a GitHub-managed run is held too.
   await runs.port.stop(alice, factory);
@@ -224,13 +348,13 @@ it('holds active runs while team runs are off for them, and resumes them once th
   state.settings = { mode: 'factory_managed' };
   await runs.runNext();
   await runs.runNext();
-  expect((await runs.port.detail(alice, factory)).run.state).toBe('stopping');
+  expect((await runs.port.detail(alice, factory)).run.state).toBe('stopped');
   expect(await runs.port.detail(alice, github.runId)).toMatchObject({ run: { state: 'needs_attention' }, attention: { code: 'RUNS_DISABLED' } });
 });
 
 it("names an issue's run and closes Start run on it, and leaves issues alone where runs aren't offered", async () => {
   const world = fixture({ mode: 'off' });
-  const { runs, state } = world;
+  const { runs, state, db, clock } = world;
   const row = (key: string) => ({
     key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const, author: null,
     createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
@@ -242,7 +366,9 @@ it("names an issue's run and closes Start run on it, and leaves issues alone whe
   expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual({ ...row('42'), run: null });
   const runId = await awaitingApproval(world);
   await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
-  await runs.runNext();
+  const store = createRunStore(db, () => clock.now);
+  store.updatePiece(runId, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
+  store.updatePiece(runId, 'p2', { issueNumber: 44, issueId: '100044', issueUrl: 'https://github.com/org/repo/issues/44' });
   const relate = runs.issueRows(alice, 'conn');
   expect(relate(row('42'))).toEqual({
     ...row('42'), run: { runId, relation: 'parent' }, launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
@@ -271,7 +397,7 @@ it("reads the requester's run commands as completed operations", async () => {
 });
 
 // Acceptance: an account with models from only one family.
-it('offers a reviewer of the same family when the account enables no other, but starts no factory-managed run', async () => {
+it('offers a reviewer of the same family when the account enables no other, and starts a factory-managed run with sameFamily', async () => {
   const world = fixture();
   const { runs, state } = world;
   state.catalog = {
@@ -286,59 +412,61 @@ it('offers a reviewer of the same family when the account enables no other, but 
     workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5' },
     merger: { model: 'auto' },
   });
-  // Only factory-managed work takes a reviewer, and GitHub refuses the cloud sessions it needs.
-  const reviewed = startRun({ workMode: 'factory_managed', implementer: { model: 'gpt-5' }, reviewer: { model: 'gpt-5-mini' } });
-  await expect(runs.port.start(alice, 'conn', reviewed)).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  const accepted = await runs.port.start(alice, 'conn', startRun({
+    workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: 'low' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    reviewer: { model: 'gpt-5-mini' },
+    merger: { model: 'auto' },
+  }));
+  const detail = await runs.port.detail(alice, accepted.runId);
+  expect(detail).toMatchObject({
+    run: { workMode: 'factory_managed', state: 'planning' },
+    planner: { model: 'gpt-5', reasoningEffort: 'low' },
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+    reviewer: { model: 'gpt-5-mini', reasoningEffort: null, sameFamily: true },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
 });
 
-it('starts a reopened piece on the next tick, whatever its closed pull request left uncertain', async () => {
+it('re-implements a failed factory-managed piece with retry guidance on the next tick', async () => {
   const world = fixture();
-  const { runs, db, clock } = world;
+  const { runs, db, clock, enqueued } = world;
   const runId = await awaitingApproval(world);
   await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
-  await runs.runNext();
   const store = createRunStore(db, () => clock.now);
-  const effects = createRunEffects(db, () => clock.now);
-  // The first piece's pull request was closed while the outcome of its findings comment was unknown.
-  store.updatePiece(runId, 'p1', { state: 'closed', prNumber: 61, prUrl: 'https://github.com/org/repo/pull/61', headSha: 'sha-61' });
-  const findings = effects.reserve({ runId, pieceId: 'p1', kind: 'post_comment', subject: 'findings:p1:1', generation: 1 });
-  effects.begin(findings.id);
-  effects.uncertain(findings.id, 'PROVIDER_ERROR');
-  await runs.port.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' });
-  // Late enough that the tick would reconcile the comment if it were still uncertain.
+  store.updatePiece(runId, 'p1', { state: 'implementing', blocker: 'implementer_failed' });
+  await runs.port.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1', guidance: 'Add unit tests' });
   clock.now += reconcileDelayMs;
   await runs.runNext();
   const [piece] = (await runs.port.detail(alice, runId)).pieces;
-  expect(piece).toMatchObject({ id: 'p1', state: 'implementing', blocker: null, pr: null, previousPrs: [{ number: 61 }] });
-  expect(effects.find(runId, 'post_comment', 'findings:p1:1')).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
-  expect(world.ports.state.sessions).toHaveLength(2);
+  expect(piece).toMatchObject({ id: 'p1', state: 'implementing', blocker: null });
+  expect(enqueued.at(-1)).toMatchObject({ runId, passKind: 'implement_piece' });
 });
 
 // Acceptance: a start on an issue that is a piece of an active run.
 it("refuses a start on a piece of an active run, by the run's records and by the piece's marker", async () => {
   const world = fixture();
-  const { runs, ports } = world;
+  const { runs, ports, db, clock } = world;
   const runId = await awaitingApproval(world);
   await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
-  // Before filing, the second piece's issue already exists with its marker, but the run hasn't recorded it.
+  const store = createRunStore(db, () => clock.now);
+  // Before recording piece issue numbers, a piece's issue with its marker is refused.
   const marked = ports.state.issues.find(({ number }) => number === 42)!;
   ports.state.issues.push({ ...marked, number: 50, id: '100050', url: 'https://github.com/org/repo/issues/50',
     body: `Document the cursor.\n\n${marker(runId, 'issue:p2')}` });
   const start = (requestId: string, workItemKey: string) =>
     Promise.resolve(runs.port.start(alice, 'conn', startRun({ startRequestId: requestId, workItemKey }))).catch((error: unknown) => error);
   expect(await start('start-2', '50')).toMatchObject({ code: 'PIECE_OF_ACTIVE_RUN' });
-  await runs.runNext();
-  const filed = (await runs.port.detail(alice, runId)).pieces.map(({ id, issue }) => [id, issue?.number]);
-  expect(filed).toEqual([['p1', 51], ['p2', 52]]);
-  // Once filed, the run's records name the piece even if its issue no longer carries the marker.
-  const recorded = ports.state.issues.find(({ number }) => number === 51)!;
-  recorded.body = 'The marker was edited out.';
+  // Once recorded on a piece, the run's records name the piece even if its issue no longer carries the marker.
+  ports.state.issues.push({ ...marked, number: 51, id: '100051', url: 'https://github.com/org/repo/issues/51', body: 'The marker was edited out.' });
+  store.updatePiece(runId, 'p1', { issueNumber: 51, issueId: '100051', issueUrl: 'https://github.com/org/repo/issues/51' });
   expect(await start('start-3', '51')).toMatchObject({ code: 'PIECE_OF_ACTIVE_RUN' });
   expect(await start('start-4', '42')).toMatchObject({ code: 'RUN_ALREADY_ACTIVE' });
   expect((await runs.port.list(alice, 'conn', active)).items.map(({ runId: id }) => id)).toEqual([runId]);
   // A piece of a run that ended is free to start its own run.
   await runs.port.stop(alice, runId);
-  createRunStore(world.db, () => world.clock.now).transition(runId, ['stopping'], 'stopped');
+  store.transition(runId, ['stopping'], 'stopped');
   expect(await start('start-5', '51')).toMatchObject({ runId: expect.any(String), state: 'planning' });
 });
 
@@ -779,53 +907,47 @@ it('records owner device on start, publishes urgent milestones, skips no-op tick
   expect(enqueued.at(-1)).toMatchObject({ runId: started.runId, snapshotVersion: 3, urgent: true });
   expect(store.run(started.runId)?.state).toBe('stopped');
 
-  // 4. Factory-managed run: planner start -> first observation -> no-op poll -> plan revision -> decide -> filing (records run_piece provenance!) -> working.
+  // 4. GitHub-managed run: planner start -> no-op poll -> plan revision -> decide -> working.
   enqueued.length = 0;
   recordedWorkItems.length = 0;
-  const runId = seedRun(db, store, { planner: { model: 'gpt-5', reasoningEffort: 'low' } }).id;
-  await runs.runNext(); // starts planner session (session created, no state change -> coalesced)
+  const runId = seedRun(db, store, { workMode: 'github_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' } }).id;
+  await runs.runNext(); // assigns Copilot and starts planner session (no state change -> coalesced)
   expect(enqueued).toHaveLength(1);
   expect(enqueued[0]).toMatchObject({ runId, urgent: false });
 
-  // First poll observes providerState = in_progress (coalesced routine update).
-  enqueued.length = 0;
-  clock.now += pollMs.active;
-  await runs.runNext();
-  expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: false })]);
-
-  // Subsequent no-op poll tick while planner turn is still pending (only observedAt ticks) -> enqueues NOTHING!
+  // Subsequent no-op poll tick while waiting for Copilot PR -> enqueues NOTHING!
   enqueued.length = 0;
   clock.now += pollMs.active;
   await runs.runNext();
   expect(enqueued).toEqual([]);
 
-  // Planner finishes with plan -> transitions to awaiting_approval (urgent!)
-  const [planner] = ports.state.sessions;
-  const [turnId] = [...planner!.turns.keys()];
-  planner!.turns.set(turnId!, { status: 'ended', text: reply(plan), activity: [], usage: null });
+  // Copilot opens the draft PR with plan + ADR and completes planning -> transitions to awaiting_approval (urgent!)
+  const { taskId: plannerTaskId } = ports.copilot.openPull({
+    closes: 42,
+    files: {
+      'docs/plans/issue-42/plan.md': planMarkdown,
+      'docs/plans/issue-42/adr.md': adrMarkdown,
+    },
+  });
   clock.now += pollMs.active;
-  ports.copilot.task(planner!.id, 'idle');
+  await runs.runNext(); // links task + PR (state still planning while task is in_progress)
+  expect(store.run(runId)?.state).toBe('planning');
+
+  enqueued.length = 0;
+  ports.copilot.task(plannerTaskId, 'completed');
+  clock.now += pollMs.active;
   await runs.runNext();
   expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: true })]);
   expect(store.run(runId)?.state).toBe('awaiting_approval');
 
-  // Deciding plan -> urgent enqueue (and replay does NOT enqueue again).
+  // Deciding plan -> transitions directly to working with urgent enqueue (and replay does NOT enqueue again).
   enqueued.length = 0;
   await runs.port.decide(alice, runId, { requestId: 'dec-1', revision: 1, decision: 'approve' });
+  expect(store.run(runId)?.state).toBe('working');
   expect(enqueued).toHaveLength(1);
   expect(enqueued[0]).toMatchObject({ runId, urgent: true });
   await runs.port.decide(alice, runId, { requestId: 'dec-1', revision: 1, decision: 'approve' });
   expect(enqueued).toHaveLength(1);
-
-  // Filing tick -> files piece sub-issues, records origin: 'run_piece' provenance, transitions to working (urgent!).
-  enqueued.length = 0;
-  await runs.runNext();
-  expect(store.run(runId)?.state).toBe('working');
-  expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: true })]);
-  expect(recordedWorkItems).toEqual([
-    expect.objectContaining({ workItemKey: '43', origin: 'run_piece', title: 'Page cursor encoding' }),
-    expect.objectContaining({ workItemKey: '44', origin: 'run_piece', title: 'Docs for large imports' }),
-  ]);
 
   // 5. Routine cost-only updates via hydrateCosts are coalesced to >= 60s.
   // Clear prior outbox entries so we can inspect next_attempt_at for this run directly.
@@ -1603,7 +1725,7 @@ it('enqueueStartupBackfill recovers already-synced runs mutated before outbox en
   const { db, runs, store, enqueued, clock, ports } = syncFixture();
 
   // 1. Synced run that only gets schedule() is NOT returned by enqueueStartupBackfill()
-  const cleanId = seedRun(db, store, { parentIssueNumber: 81, workItemKey: '81' }).id;
+  const cleanId = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 81, workItemKey: '81' }).id;
   store.markSnapshotSynced(cleanId, 'a'.repeat(40), store.run(cleanId)!.snapshotVersion);
   store.schedule(cleanId, clock.now + 30_000);
 

@@ -6,10 +6,12 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import { createEffectsRunner } from './effects-runner.js';
 import { createFakePorts, seedRun } from './fake-ports.js';
-import type { PhaseContext } from './phase.js';
+import type { PhaseContext, WorkModeStrategy } from './phase.js';
 import { approveHeldRuns, effect, gateNotes, holdVisualEvidence, readChecks, visualEvidenceProblem } from './pull-checks.js';
 import type { Plan, WorkflowRunInfo } from './types.js';
-import { createWorkMode } from './work-modes.js';
+
+const unused = () => Promise.reject(new Error('pull-checks never calls workMode methods.'));
+const workMode: WorkModeStrategy = { conflictResolution: true, start: unused, observe: unused, followUp: unused, retry: unused };
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -32,7 +34,7 @@ function fixture() {
   });
   const ctx: PhaseContext = {
     run: store.run(run.id)!, ports, store, effects: createEffectsRunner({ effects, store, now }),
-    workMode: createWorkMode('github_managed'), now, newId: () => 'id-1', signal: undefined,
+    workMode, now, newId: () => 'id-1', signal: undefined,
   };
   return { ctx, ports };
 }

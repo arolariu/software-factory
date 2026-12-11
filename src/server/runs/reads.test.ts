@@ -968,6 +968,22 @@ it('counts a completed GitHub-managed run as a delivered pull request', () => {
   expect(reads.statistics(alice)).toMatchObject({ active: 1, completed: 1, deliveredPrs: 1 });
 });
 
+it('counts a completed single-PR factory-managed run with ready pieces as a delivered pull request', () => {
+  const { store, reads, create } = fixture();
+  const done = create(42, 1_000, { workMode: 'factory_managed' });
+  store.appendRevision(done, plan, { headSha: 'abc', outsideFiles: 0 });
+  store.decideRevision(done, 1, 'approve', null);
+  store.createPieces(done, plan);
+  for (const id of ['p1', 'p2']) store.updatePiece(done, id, { state: 'ready', openFindings: 0 });
+  store.transition(done, ['planning'], 'ready_for_review');
+  store.transition(done, ['ready_for_review'], 'completed');
+
+  const active = create(43, 2_000, { workMode: 'factory_managed' });
+  store.transition(active, ['planning'], 'ready_for_review');
+
+  expect(reads.statistics(alice)).toMatchObject({ active: 1, completed: 1, deliveredPrs: 1 });
+});
+
 it('projects stage costs across SQLite reconstruction and repeated hydration', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {});
   const directory = mkdtempSync(join(tmpdir(), 'run-costs-'));

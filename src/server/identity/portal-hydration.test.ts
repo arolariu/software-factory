@@ -11,6 +11,7 @@ const fake = vi.hoisted(() => ({
   hydrate: vi.fn(),
   recover: vi.fn(),
   runNext: vi.fn(async () => {}),
+  close: vi.fn(async () => {}),
   fetcher: undefined as typeof fetch | undefined,
   catalog: undefined as unknown,
 }));
@@ -18,7 +19,9 @@ vi.mock('../runs/module.js', () => ({
   createRuns: (opts: { fetcher: typeof fetch; catalog?: unknown }) => {
     fake.fetcher = opts.fetcher;
     fake.catalog = opts.catalog;
-    return { port: {}, hydrateCosts: fake.hydrate, recoverInterrupted: fake.recover, runNext: fake.runNext };
+    return {
+      port: {}, hydrateCosts: fake.hydrate, recoverInterrupted: fake.recover, runNext: fake.runNext, close: fake.close,
+    };
   },
 }));
 

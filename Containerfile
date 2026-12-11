@@ -14,6 +14,10 @@ RUN --mount=type=secret,id=npm_config,required=true \
 COPY package.json package-lock.json .npmrc ./
 
 FROM npm-base AS build
+# Factory-managed workspace and git-exec tests invoke local git >= 2.38 during npm test.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=npm_config,required=true \
     NPM_CONFIG_USERCONFIG=/run/secrets/npm_config \
     npm ci --include=dev --ignore-scripts --strict-peer-deps --no-audit --no-fund
@@ -31,9 +35,10 @@ RUN --mount=type=secret,id=npm_config,required=true \
     npm ci --omit=dev --include=optional --ignore-scripts --strict-peer-deps --no-audit --no-fund
 
 FROM ${NODE_IMAGE} AS runtime
-# The Copilot SDK's native Linux runtime verifies TLS against the OS trust store through the system OpenSSL.
+# OpenSSL verifies TLS for the Copilot SDK runtime; Debian Bookworm's git (2.39.x >= 2.38)
+# backs Factory-managed workspaces including `git merge-tree --write-tree`.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 git \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 FACTORY_DATA_DIR=/data

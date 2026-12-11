@@ -64,6 +64,7 @@ export interface FakeCopilot {
   completeReview(pullNumber: number, headSha: string, findings: Finding[]): void;
 }
 export type FakePorts = RunPorts & {
+  sessions: SessionPort;
   state: FakeState; copilot: FakeCopilot; fault(target: string, mode: FaultMode, code?: string): void; calls: string[];
 };
 
@@ -240,6 +241,31 @@ export function createFakePorts(): FakePorts {
       const found = state.pulls.find(({ number }) => number === pullNumber);
       return found ? pullInfo(found) : null;
     }),
+    createPull: ({ title, body, head, base, draft }) => call('github.createPull', () => {
+      const number = Math.max(0, ...numbers()) + 1;
+      const { owner, name, id } = state.repository;
+      const headSha = state.branchHeads.get(head) ?? snapshot(new Map());
+      const baseSha = state.branchHeads.get(base);
+      const created: FakePull = {
+        number, url: `https://github.com/${owner}/${name}/pull/${number}`, headSha, headRef: head, headRepoId: id,
+        baseRef: base, state: 'open', merged: false, draft, authorLogin: state.viewer.login,
+        title, body, labels: [], mergeable: true, mergeableState: 'clean',
+        ...(baseSha !== undefined && { baseSha }),
+        files: [], complete: true, closingIssueNumbers: [],
+      };
+      state.pulls.push(created);
+      return pullInfo(created);
+    }),
+    updatePull: (pullNumber, { body }) => call('github.updatePull', () => {
+      const pull = pullOf(pullNumber);
+      pull.body = body;
+      return pullInfo(pull);
+    }),
+    findPullByHead: ({ head, base }) => call('github.findPullByHead', () => {
+      const found = state.pulls.find((candidate) =>
+        candidate.state === 'open' && candidate.headRef === head && candidate.baseRef === base);
+      return found ? pullInfo(found) : null;
+    }),
     pullFiles: (pullNumber) => call('github.pullFiles', () => {
       const { files, complete } = pullOf(pullNumber);
       return { files: structuredClone(files), complete };
@@ -280,6 +306,8 @@ export function createFakePorts(): FakePorts {
       if (base === head) return 'identical';
       return state.ancestry.get(head)?.has(base) === true ? 'ahead' : 'diverged';
     }),
+    hasCommit: (sha) => call('github.hasCommit', () =>
+      state.files.has(sha) || [...state.branchHeads.values()].includes(sha)),
     checkRuns: (sha) => call('github.checkRuns', () => structuredClone(state.checkRuns.get(sha) ?? [])),
     statuses: (sha) => call('github.statuses', () => structuredClone(state.statuses.get(sha) ?? [])),
     workflowRuns: (sha) => call('github.workflowRuns', () =>

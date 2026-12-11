@@ -64,6 +64,26 @@ describe('Information page content', () => {
     expect(informationRecords.destination.fields.find((field) => field.label === 'Merge')?.value)
       .toContain('in the portal or on GitHub');
     expect(informationRecords['factory-implement'].evidence.join(' ')).toContain('.github/workflows');
+
+    // Factory-managed reflects multi-phase local Copilot SDK orchestration while keeping BYOC-only customizations clear.
+    const factoryText = [
+      informationRecords['factory-managed'].summary,
+      ...informationRecords['factory-managed'].fields.map((f) => f.value),
+      ...informationRecords['factory-managed'].evidence,
+      informationRecords['factory-direct'].summary,
+      informationRecords['factory-implement'].summary,
+      ...informationRecords['factory-implement'].fields.map((f) => f.value),
+      informationRecords['factory-review'].summary,
+    ].join(' ');
+    expect(factoryText).toContain('Copilot SDK');
+    expect(factoryText).toContain('plan');
+    expect(factoryText).toContain('conflict resolution');
+    expect(factoryText).toContain('shell');
+    expect(factoryText).toContain('@copilot');
+    expect(factoryText).toContain('BYOC');
+    expect(informationRecords['factory-direct'].stage).toBe('plan');
+    expect(runtimeInformation.find((r) => r.id === 'factory')?.customizations)
+      .toContain('factory skills and MCP tools are not available');
   });
 
   it('keeps the switchyard to fifteen distinct readable controls', () => {

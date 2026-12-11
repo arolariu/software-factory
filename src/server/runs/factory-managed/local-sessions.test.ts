@@ -1,0 +1,1254 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import SQLite from 'better-sqlite3';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiFailure } from '../../http/problems.js';
+import { migrate } from '../../persistence/migrations.js';
+import { createRunStore, type NewRun, type RunStore } from '../../persistence/run-store.js';
+import {
+  createDefaultLocalClient,
+  createLocalSessionSupervisor,
+  defaultLocalTurnTimeoutMs,
+  defaultMaxConcurrentLocalSessions,
+  type LocalClientFactory,
+  type LocalSdkClient,
+  type LocalSdkClientOptions,
+  type LocalSdkEvent,
+  type LocalSdkSession,
+  type LocalSdkSessionConfig,
+  type LocalTurnLaunch,
+} from './local-sessions.js';
+
+const databases: SQLite.Database[] = [];
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  for (const db of databases.splice(0)) {
+    if (db.open) db.close();
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+const baseSha = 'a'.repeat(40);
+
+const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
+  requesterId: 'alice',
+  connectionId: 'conn',
+  repoId: 'repo',
+  identityId: 'identity',
+  connectionGeneration: 1,
+  copilotAccountId: 'copilot',
+  repoOwner: 'org',
+  repoName: 'repo',
+  providerRepoId: '7',
+  defaultBranch: 'main',
+  requesterLogin: 'alice',
+  requesterGithubId: '14',
+  workItemKey: String(issue),
+  parentIssueNumber: issue,
+  title: `Issue #${issue}`,
+  issueUrl: `https://github.com/org/repo/issues/${issue}`,
+  workMode: 'factory_managed',
+  planner: { model: 'claude-opus-4', reasoningEffort: 'medium' },
+  implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+  reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+  merger: { model: 'claude-sonnet-4', reasoningEffort: null },
+  ...patch,
+});
+
+function createTestStore() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject)
+      VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
+      VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 10_000 };
+  const store = createRunStore(db, () => clock.now);
+  return { db, clock, store };
+}
+
+function seedTurn(
+  store: RunStore,
+  issue: number,
+  options: {
+    runId?: string;
+    role?: 'planner' | 'implementer' | 'reviewer' | 'resolver';
+    pieceId?: string | null;
+    passKind?: LocalTurnLaunch['passKind'];
+    model?: string;
+    reasoningEffort?: string | null;
+    workspacePath?: string;
+    prompt?: string;
+    copilotToken?: () => Promise<string>;
+  } = {},
+): LocalTurnLaunch {
+  const runId = options.runId ?? store.createRun(newRun(issue));
+  if (options.pieceId && !store.pieces(runId).some((p) => p.pieceId === options.pieceId)) {
+    store.createPieces(runId, {
+      summary: 'Test plan',
+      pieces: [
+        {
+          id: options.pieceId,
+          title: 'Piece',
+          scope: 'scope',
+          acceptanceChecks: ['passes'],
+          dependsOn: [],
+        },
+      ],
+    });
+  }
+  const session = store.addSession({
+    runId,
+    pieceId: options.pieceId ?? null,
+    role: options.role ?? 'planner',
+    workMode: 'factory_managed',
+    model: options.model ?? 'claude-opus-4',
+    reasoningEffort: options.reasoningEffort !== undefined ? options.reasoningEffort : 'medium',
+    sessionId: null,
+    headSha: baseSha,
+    pendingTurnId: null,
+  });
+  store.addLocalTurn({
+    sessionRowId: session.id,
+    runId,
+    passKind: options.passKind ?? 'planner_initial',
+    baseSha,
+  });
+  return {
+    runId,
+    sessionRowId: session.id,
+    pieceId: options.pieceId ?? null,
+    passKind: options.passKind ?? 'planner_initial',
+    workspacePath: options.workspacePath ?? makeTempDir('factory-local-ws-'),
+    model: options.model ?? 'claude-opus-4',
+    reasoningEffort: options.reasoningEffort !== undefined ? options.reasoningEffort : 'medium',
+    prompt: options.prompt ?? 'SECRET_PROMPT_BODY_DO_NOT_LOG',
+    copilotToken: options.copilotToken ?? (async () => 'ghu_secret_ephemeral_token_12345'),
+  };
+}
+
+interface FakeSessionHandle {
+  sessionId: string;
+  emit(event: LocalSdkEvent): void;
+  finish(value?: unknown): void;
+  fail(error: unknown): void;
+  aborted: boolean;
+  disconnected: boolean;
+  forceStopped: boolean;
+  clientOptions: LocalSdkClientOptions;
+  sessionConfig: LocalSdkSessionConfig;
+  sendPrompt: string | null;
+  sendTimeoutMs: number | undefined;
+}
+
+let fakeSessionCounter = 0;
+
+function createFakeClientFactory(options: {
+  metrics?: unknown | (() => Promise<unknown>);
+  autoComplete?: boolean;
+  onCreated?: (handle: FakeSessionHandle) => void;
+} = {}) {
+  const handles: FakeSessionHandle[] = [];
+
+  const factory: LocalClientFactory = async (clientOptions) => {
+    let forceStopped = false;
+    let currentHandle: FakeSessionHandle | undefined;
+
+    const client: LocalSdkClient = {
+      async start() {},
+      async forceStop() {
+        forceStopped = true;
+        if (currentHandle) currentHandle.forceStopped = true;
+      },
+      async createSession(sessionConfig) {
+        fakeSessionCounter += 1;
+        const sessionId = `sdk-session-${fakeSessionCounter}`;
+        const listeners = new Set<(event: LocalSdkEvent) => void>();
+        const pending = Promise.withResolvers<unknown>();
+
+        const handle: FakeSessionHandle = {
+          sessionId,
+          emit(event) {
+            for (const listener of [...listeners]) listener(event);
+          },
+          finish(value) {
+            pending.resolve(value);
+          },
+          fail(error) {
+            pending.reject(error);
+          },
+          aborted: false,
+          disconnected: false,
+          forceStopped,
+          clientOptions,
+          sessionConfig,
+          sendPrompt: null,
+          sendTimeoutMs: undefined,
+        };
+        currentHandle = handle;
+        handles.push(handle);
+
+        const session: LocalSdkSession = {
+          sessionId,
+          on(handler) {
+            listeners.add(handler);
+            return () => listeners.delete(handler);
+          },
+          async sendAndWait(input, timeoutMs) {
+            handle.sendPrompt = input.prompt;
+            handle.sendTimeoutMs = timeoutMs;
+            options.onCreated?.(handle);
+            if (options.autoComplete) {
+              pending.resolve(undefined);
+            }
+            return pending.promise;
+          },
+          async abort() {
+            handle.aborted = true;
+          },
+          async disconnect() {
+            handle.disconnected = true;
+          },
+          rpc: {
+            usage: {
+              async getMetrics() {
+                if (typeof options.metrics === 'function') {
+                  return (options.metrics as () => Promise<unknown>)();
+                }
+                return options.metrics ?? {
+                  aiCreditsStatus: 'complete',
+                  totalNanoAiu: 2_500_000_000,
+                  totalPremiumRequestCost: 3,
+                };
+              },
+            },
+          },
+        };
+        return session;
+      },
+    };
+    return client;
+  };
+
+  return { factory, handles };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for condition.');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+describe('createLocalSessionSupervisor', () => {
+  it('exports default concurrency and timeout constants', () => {
+    expect(defaultMaxConcurrentLocalSessions).toBe(2);
+    expect(defaultLocalTurnTimeoutMs).toBe(1_800_000);
+  });
+
+  it('runs turns asynchronously, strips child env, logs category-only deduplicated activity, captures SDK costs, cleans up, and wakes the run', async () => {
+    const { store, clock } = createTestStore();
+    const savedEnv = {
+      FACTORY_SECRET_TEST: process.env['FACTORY_SECRET_TEST'],
+      GITHUB_TOKEN: process.env['GITHUB_TOKEN'],
+      GH_TOKEN: process.env['GH_TOKEN'],
+    };
+    process.env['FACTORY_SECRET_TEST'] = 'vault-key-must-never-leak';
+    process.env['GITHUB_TOKEN'] = 'ghp_host_token_must_never_leak';
+    process.env['GH_TOKEN'] = 'gho_host_token_must_never_leak';
+
+    try {
+      const workspace = makeTempDir('factory-local-happy-');
+      const launch = seedTurn(store, 42, { workspacePath: workspace });
+      store.schedule(launch.runId, 999_999);
+
+      const { factory, handles } = createFakeClientFactory();
+      const supervisor = createLocalSessionSupervisor({
+        store,
+        createClient: factory,
+        now: () => (clock.now += 100),
+      });
+
+      // enqueue must be synchronous and non-blocking, and idempotent by sessionRowId
+      supervisor.enqueue(launch);
+      supervisor.enqueue(launch);
+      expect(supervisor.isLive(launch.sessionRowId)).toBe(true);
+
+      await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+      const handle = handles[0]!;
+
+      // Verify stripped env and client options (baseDirectory points to ephemeralHome, not workspace)
+      expect(handle.clientOptions.gitHubToken).toBe('ghu_secret_ephemeral_token_12345');
+      expect(handle.clientOptions.useLoggedInUser).toBe(false);
+      expect(handle.clientOptions.mode).toBe('empty');
+      expect(handle.clientOptions.logLevel).toBe('none');
+      expect(handle.clientOptions.workingDirectory).toBe(workspace);
+      expect(handle.clientOptions.env['FACTORY_SECRET_TEST']).toBeUndefined();
+      expect(handle.clientOptions.env['GITHUB_TOKEN']).toBeUndefined();
+      expect(handle.clientOptions.env['GH_TOKEN']).toBeUndefined();
+      const ephemeralHome = handle.clientOptions.env['HOME'] as string;
+      expect(ephemeralHome).toBeTruthy();
+      expect(handle.clientOptions.baseDirectory).toBe(ephemeralHome);
+      expect(handle.clientOptions.baseDirectory).not.toBe(workspace);
+      expect(handle.clientOptions.env['USERPROFILE']).toBe(ephemeralHome);
+      expect(existsSync(ephemeralHome)).toBe(true);
+
+      // Verify session config isolation
+      expect(handle.sessionConfig.model).toBe('claude-opus-4');
+      expect(handle.sessionConfig.reasoningEffort).toBe('medium');
+      expect(handle.sessionConfig.workingDirectory).toBe(workspace);
+      expect(handle.sessionConfig.customAgentsLocalOnly).toBe(true);
+      expect(handle.sessionConfig.mcpServers).toEqual({});
+      expect(handle.sessionConfig.availableTools).toEqual(['builtin:*']);
+      expect('onUserInputRequest' in handle.sessionConfig).toBe(false);
+      // Permission guard wired to workspacePath
+      expect(handle.sessionConfig.onPermissionRequest({ kind: 'mcp' })).toEqual({
+        kind: 'denied-by-rules',
+        rules: [],
+      });
+      expect(handle.sessionConfig.onPermissionRequest({ kind: 'read', path: '../outside.txt' })).toEqual({
+        kind: 'denied-by-rules',
+        rules: [],
+      });
+
+      // Emit root + tool + sub-agent events (with duplicate consecutive tool categories)
+      handle.emit({ type: 'assistant.turn_start', data: { turnId: 't1' } });
+      handle.emit({ type: 'assistant.turn_start', data: { turnId: 't2' } }); // should not duplicate Turn started
+      handle.emit({ type: 'tool.execution_start', data: { toolName: 'edit', arguments: 'SECRET_FILE_CONTENT' } });
+      handle.emit({ type: 'tool.execution_start', data: { toolName: 'create' } }); // consecutive Edited files -> dedup
+      handle.emit({ type: 'tool.execution_start', data: { toolName: 'powershell', command: 'echo SECRET_CMD' } });
+      handle.emit({ type: 'tool.execution_start', data: { toolName: 'grep' } });
+      handle.emit({ type: 'tool.execution_start', data: { toolName: 'view' } });
+      handle.emit({ type: 'assistant.turn_start', agentId: 'sub-1', data: { turnId: 'st1' } }); // sub-agent ignored
+      handle.emit({ type: 'assistant.turn_end', agentId: 'sub-1', data: { turnId: 'st1' } }); // sub-agent ignored
+      handle.emit({ type: 'session.error', data: { message: 'SECRET_ERROR_DO_NOT_LOG' } }); // heartbeat only, never logged
+      handle.emit({ type: 'assistant.turn_end', data: { turnId: 't2' } });
+
+      handle.finish({ data: { content: 'SECRET_TRANSCRIPT_DO_NOT_LOG' } });
+
+      await waitFor(() => !supervisor.isLive(launch.sessionRowId));
+
+      // Verify turn completed
+      const turn = store.localTurn(launch.sessionRowId)!;
+      expect(turn.status).toBe('completed');
+      expect(turn.startedAt).not.toBeNull();
+      expect(turn.endedAt).not.toBeNull();
+      expect(turn.heartbeatAt).not.toBeNull();
+      expect(turn.errorCode).toBeNull();
+      expect(turn.errorNote).toBeNull();
+
+      // Verify session updated with SDK sessionId + usage
+      const sessionRow = store.sessions(launch.runId).find((s) => s.id === launch.sessionRowId)!;
+      expect(sessionRow.sessionId).toBe(handle.sessionId);
+      expect(sessionRow.providerState).toBe('completed');
+      expect(sessionRow.usageSource).toBe('sdk');
+      expect(sessionRow.usage).toEqual({ aiCredits: 2.5, premiumRequests: 3 });
+      expect(sessionRow.turnEndedAt).not.toBeNull();
+
+      // Verify cost checkpoint captured
+      const checkpoints = store.costCheckpoints(launch.runId);
+      expect(checkpoints).toHaveLength(1);
+      expect(checkpoints[0]!.source).toBe('sdk');
+      expect(checkpoints[0]!.sourceId).toBe(handle.sessionId);
+      expect(checkpoints[0]!.stage).toBe('planning');
+      expect(checkpoints[0]!.usage).toEqual({ aiCredits: 2.5, premiumRequests: 3 });
+
+      // Verify deduplicated category-only activity with zero secret/prompt/transcript leakage
+      const activity = store.activity(launch.runId, 50).reverse();
+      expect(activity.map((a) => [a.kind, a.label])).toEqual([
+        ['turn_started', 'Turn started'],
+        ['tool', 'Edited files'],
+        ['tool', 'Ran a command'],
+        ['tool', 'Searched'],
+        ['tool', 'Used a tool'],
+        ['turn_ended', 'Turn ended'],
+      ]);
+      const serialized = JSON.stringify({ activity, turn });
+      expect(serialized).not.toContain('SECRET_PROMPT');
+      expect(serialized).not.toContain('SECRET_FILE_CONTENT');
+      expect(serialized).not.toContain('SECRET_CMD');
+      expect(serialized).not.toContain('SECRET_TRANSCRIPT');
+      expect(serialized).not.toContain('ghu_secret');
+
+      // Verify cleanup and immediate schedule wake-up
+      expect(handle.disconnected).toBe(true);
+      expect(handle.forceStopped).toBe(true);
+      expect(existsSync(ephemeralHome)).toBe(false);
+      expect(store.run(launch.runId)!.nextPollAt).toBeLessThanOrEqual(clock.now);
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('enforces maxConcurrent = 2 FIFO queueing and max 1 active turn per run', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      maxConcurrent: 2,
+      now: () => (clock.now += 10),
+    });
+
+    const run1Turn1 = seedTurn(store, 101, { role: 'planner', reasoningEffort: null });
+    const run1Turn2 = seedTurn(store, 101, {
+      runId: run1Turn1.runId,
+      role: 'implementer',
+      pieceId: 'p1',
+      passKind: 'implement_piece',
+    });
+    const run2Turn = seedTurn(store, 102, { role: 'planner' });
+    const run3Turn = seedTurn(store, 103, { role: 'planner' });
+
+    supervisor.enqueue(run1Turn1);
+    supervisor.enqueue(run1Turn2); // same runId -> must NOT occupy 2nd slot while run1Turn1 is running
+    supervisor.enqueue(run2Turn); // different runId -> takes 2nd slot immediately
+    supervisor.enqueue(run3Turn); // global cap full -> waits FIFO
+
+    await waitFor(() => handles.length === 2 && handles.every((h) => h.sendPrompt !== null));
+    // Verify reasoningEffort is omitted when null
+    expect('reasoningEffort' in handles[0]!.sessionConfig).toBe(false);
+    expect(store.localTurn(run1Turn1.sessionRowId)!.status).toBe('running');
+    expect(store.localTurn(run1Turn2.sessionRowId)!.status).toBe('queued');
+    expect(store.localTurn(run2Turn.sessionRowId)!.status).toBe('running');
+    expect(store.localTurn(run3Turn.sessionRowId)!.status).toBe('queued');
+    expect(supervisor.isLive(run1Turn2.sessionRowId)).toBe(true);
+    expect(supervisor.isLive(run3Turn.sessionRowId)).toBe(true);
+
+    // Finish run2Turn -> run1Turn1 still owns run1, so run3Turn starts next (work-conserving FIFO)
+    handles[1]!.finish();
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    expect(store.localTurn(run3Turn.sessionRowId)!.status).toBe('running');
+    expect(store.localTurn(run1Turn2.sessionRowId)!.status).toBe('queued');
+
+    // Finish run1Turn1 -> run1Turn2 now becomes eligible and starts
+    handles[0]!.finish();
+    await waitFor(() => handles.length === 4 && handles[3]!.sendPrompt !== null);
+    expect(store.localTurn(run1Turn2.sessionRowId)!.status).toBe('running');
+
+    // Finish remaining
+    handles[2]!.finish();
+    handles[3]!.finish();
+    await waitFor(() =>
+      !supervisor.isLive(run1Turn2.sessionRowId) && !supervisor.isLive(run3Turn.sessionRowId),
+    );
+    expect(store.localTurn(run1Turn2.sessionRowId)!.status).toBe('completed');
+    expect(store.localTurn(run3Turn.sessionRowId)!.status).toBe('completed');
+  });
+
+  it('handles turn timeout by aborting session, force-stopping client, and marking timed_out', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      turnTimeoutMs: 40,
+      now: () => (clock.now += 10),
+    });
+
+    const launch = seedTurn(store, 201);
+    supervisor.enqueue(launch);
+
+    await waitFor(() => !supervisor.isLive(launch.sessionRowId));
+    expect(handles).toHaveLength(1);
+    expect(handles[0]!.aborted).toBe(true);
+    expect(handles[0]!.forceStopped).toBe(true);
+
+    const turn = store.localTurn(launch.sessionRowId)!;
+    expect(turn.status).toBe('timed_out');
+    expect(turn.errorCode).toBe('LOCAL_SESSION_TIMEOUT');
+    expect(turn.errorNote).toBe('Local Copilot session timed out.');
+    expect(store.sessions(launch.runId)[0]!.providerState).toBe('timed_out');
+  });
+
+  it('classifies auth errors and unexpected failures without leaking secrets or prompts', async () => {
+    const { store, clock } = createTestStore();
+    const { factory } = createFakeClientFactory({
+      metrics: async () => {
+        throw new Error('metrics unavailable');
+      },
+    });
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      now: () => (clock.now += 10),
+    });
+
+    const defaultSupervisor = createLocalSessionSupervisor({ store });
+    expect(defaultSupervisor.recoverInterrupted()).toBe(0);
+
+    const authLaunch = seedTurn(store, 301, {
+      copilotToken: async () => {
+        throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+      },
+    });
+    const grantAuthLaunch = seedTurn(store, 304, {
+      copilotToken: async () => {
+        throw new ApiFailure('GRANT_REAUTH_REQUIRED');
+      },
+    });
+    const genericFailureLaunch = seedTurn(store, 302, {
+      copilotToken: async () => {
+        throw new Error('raw provider error containing ghu_secret_token and SECRET_PROMPT');
+      },
+    });
+    const otherApiFailureLaunch = seedTurn(store, 303, {
+      copilotToken: async () => {
+        throw new ApiFailure('PROVIDER_ERROR');
+      },
+    });
+    const tokenTimeoutLaunch = seedTurn(store, 305, {
+      copilotToken: async () => {
+        throw new Error('Request timed out');
+      },
+    });
+
+    supervisor.enqueue(authLaunch);
+    supervisor.enqueue(grantAuthLaunch);
+    supervisor.enqueue(genericFailureLaunch);
+    supervisor.enqueue(otherApiFailureLaunch);
+    supervisor.enqueue(tokenTimeoutLaunch);
+
+    await waitFor(
+      () =>
+        !supervisor.isLive(authLaunch.sessionRowId) &&
+        !supervisor.isLive(grantAuthLaunch.sessionRowId) &&
+        !supervisor.isLive(genericFailureLaunch.sessionRowId) &&
+        !supervisor.isLive(otherApiFailureLaunch.sessionRowId) &&
+        !supervisor.isLive(tokenTimeoutLaunch.sessionRowId),
+    );
+
+    const authTurn = store.localTurn(authLaunch.sessionRowId)!;
+    expect(authTurn.status).toBe('failed');
+    expect(authTurn.errorCode).toBe('COPILOT_REAUTH_REQUIRED');
+    expect(store.sessions(authLaunch.runId)[0]!.providerState).toBe('failed');
+
+    const grantTurn = store.localTurn(grantAuthLaunch.sessionRowId)!;
+    expect(grantTurn.status).toBe('failed');
+    expect(grantTurn.errorCode).toBe('COPILOT_REAUTH_REQUIRED');
+
+    const genericTurn = store.localTurn(genericFailureLaunch.sessionRowId)!;
+    expect(genericTurn.status).toBe('failed');
+    expect(genericTurn.errorCode).toBe('LOCAL_SESSION_FAILED');
+    expect(genericTurn.errorNote).not.toContain('ghu_secret_token');
+    expect(genericTurn.errorNote).not.toContain('SECRET_PROMPT');
+
+    const apiTurn = store.localTurn(otherApiFailureLaunch.sessionRowId)!;
+    expect(apiTurn.status).toBe('failed');
+    expect(apiTurn.errorCode).toBe('PROVIDER_ERROR');
+
+    const timeoutTurn = store.localTurn(tokenTimeoutLaunch.sessionRowId)!;
+    expect(timeoutTurn.status).toBe('timed_out');
+    expect(timeoutTurn.errorCode).toBe('LOCAL_SESSION_TIMEOUT');
+  });
+
+  it('completes cleanly when usage metrics fail or report zero usage', async () => {
+    const { store, clock } = createTestStore();
+    const { factory: throwingFactory } = createFakeClientFactory({
+      autoComplete: true,
+      metrics: async () => {
+        throw new Error('metrics rpc failed');
+      },
+    });
+    const supervisor1 = createLocalSessionSupervisor({
+      store,
+      createClient: throwingFactory,
+      now: () => (clock.now += 10),
+    });
+    const launch1 = seedTurn(store, 310);
+    supervisor1.enqueue(launch1);
+    await waitFor(() => !supervisor1.isLive(launch1.sessionRowId));
+    expect(store.localTurn(launch1.sessionRowId)!.status).toBe('completed');
+    expect(store.costCheckpoints(launch1.runId)).toHaveLength(0);
+
+    const { factory: zeroFactory } = createFakeClientFactory({
+      autoComplete: true,
+      metrics: { aiCreditsStatus: 'complete', totalNanoAiu: 0, totalPremiumRequestCost: 0 },
+    });
+    const supervisor2 = createLocalSessionSupervisor({
+      store,
+      createClient: zeroFactory,
+      now: () => (clock.now += 10),
+    });
+    const launch2 = seedTurn(store, 311);
+    supervisor2.enqueue(launch2);
+    await waitFor(() => !supervisor2.isLive(launch2.sessionRowId));
+    expect(store.localTurn(launch2.sessionRowId)!.status).toBe('completed');
+    expect(store.sessions(launch2.runId)[0]!.usageSource).toBeNull();
+  });
+
+  it('abortForRun aborts running and queued turns for that run only, and abortAll stops all remaining turns', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      maxConcurrent: 2,
+      now: () => (clock.now += 10),
+    });
+
+    const runA1 = seedTurn(store, 401, { role: 'planner' });
+    const runA2 = seedTurn(store, 401, {
+      runId: runA1.runId,
+      role: 'implementer',
+      pieceId: 'p1',
+      passKind: 'implement_piece',
+    });
+    const runB = seedTurn(store, 402, { role: 'planner' });
+    const runC = seedTurn(store, 403, { role: 'planner' });
+
+    supervisor.enqueue(runA1);
+    supervisor.enqueue(runA2); // queued for runA
+    supervisor.enqueue(runB); // running in slot 2
+    supervisor.enqueue(runC); // queued in slot 3
+
+    await waitFor(() => handles.length === 2 && handles.every((h) => h.sendPrompt !== null));
+
+    await supervisor.abortForRun(runA1.runId);
+
+    // Both runA1 (running) and runA2 (queued) must be aborted and retired
+    expect(handles[0]!.aborted).toBe(true);
+    expect(handles[0]!.forceStopped).toBe(true);
+    expect(store.localTurn(runA1.sessionRowId)!.status).toBe('aborted');
+    expect(store.localTurn(runA2.sessionRowId)!.status).toBe('aborted');
+    expect(store.sessions(runA1.runId).every((s) => !s.active && s.providerState === 'cancelled')).toBe(true);
+
+    // runB stayed untouched and runC was pumped into the freed slot
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    expect(store.localTurn(runB.sessionRowId)!.status).toBe('running');
+    expect(store.localTurn(runC.sessionRowId)!.status).toBe('running');
+
+    // Queue another turn then abortAll
+    const runD = seedTurn(store, 404, { role: 'planner' });
+    supervisor.enqueue(runD);
+    await supervisor.abortAll();
+
+    expect(store.localTurn(runB.sessionRowId)!.status).toBe('aborted');
+    expect(store.localTurn(runC.sessionRowId)!.status).toBe('aborted');
+    expect(store.localTurn(runD.sessionRowId)!.status).toBe('aborted');
+    expect(supervisor.isLive(runB.sessionRowId)).toBe(false);
+    expect(supervisor.isLive(runC.sessionRowId)).toBe(false);
+    expect(supervisor.isLive(runD.sessionRowId)).toBe(false);
+    expect(handles).toHaveLength(3); // runD was never launched during shutdown
+  });
+
+  it('recoverInterrupted marks orphaned active DB turns as failed and retires their sessions while sparing live turns', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      now: () => (clock.now += 10),
+    });
+
+    // Orphaned turns already in DB from before restart (never enqueued in this supervisor)
+    const orphanQueued = seedTurn(store, 501);
+    const orphanRunning = seedTurn(store, 502);
+    store.updateLocalTurn(orphanRunning.sessionRowId, { status: 'running', startedAt: 5_000 });
+
+    // Live turn currently running in this supervisor
+    const liveTurn = seedTurn(store, 503);
+    supervisor.enqueue(liveTurn);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const recovered = supervisor.recoverInterrupted();
+    expect(recovered).toBe(2);
+
+    for (const orphan of [orphanQueued, orphanRunning]) {
+      const turn = store.localTurn(orphan.sessionRowId)!;
+      expect(turn.status).toBe('failed');
+      expect(turn.errorCode).toBe('LOCAL_SESSION_INTERRUPTED');
+      expect(turn.errorNote).toBe('Local session was interrupted by a server restart.');
+      expect(turn.endedAt).not.toBeNull();
+
+      const session = store.sessions(orphan.runId).find((s) => s.id === orphan.sessionRowId)!;
+      expect(session.active).toBe(false);
+      expect(session.providerState).toBe('failed');
+    }
+
+    // Live turn remains running and active
+    expect(store.localTurn(liveTurn.sessionRowId)!.status).toBe('running');
+    expect(store.sessions(liveTurn.runId)[0]!.active).toBe(true);
+
+    // Running recoverInterrupted again is idempotent
+    expect(supervisor.recoverInterrupted()).toBe(0);
+
+    await supervisor.abortAll();
+  });
+
+  it('handles abort during token acquisition, missing run abort, SDK timeout rejection, partial metrics, and cleanup failures', async () => {
+    const { store, clock } = createTestStore();
+
+    // 1. Default client factory constructs a CopilotClient without spawning until start()
+    const ws = makeTempDir('factory-local-default-client-');
+    const defaultClient = await createDefaultLocalClient({
+      gitHubToken: 'ghu_unused',
+      useLoggedInUser: false,
+      mode: 'empty',
+      workingDirectory: ws,
+      baseDirectory: ws,
+      env: {},
+      logLevel: 'none',
+    });
+    expect(typeof defaultClient.start).toBe('function');
+    expect(typeof defaultClient.createSession).toBe('function');
+    expect(typeof defaultClient.forceStop).toBe('function');
+
+    // 2. Abort while copilotToken() is still pending (before client/session exist) + abortForRun on unknown run
+    const tokenGate = Promise.withResolvers<string>();
+    const { factory } = createFakeClientFactory({
+      autoComplete: true,
+      metrics: { totalPremiumRequestCost: 2 },
+    });
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      now: () => (clock.now += 10),
+    });
+
+    await supervisor.abortForRun('no-such-run');
+
+    const abortDuringToken = seedTurn(store, 601, {
+      copilotToken: () => tokenGate.promise,
+    });
+    supervisor.enqueue(abortDuringToken);
+    await supervisor.abortForRun(abortDuringToken.runId);
+    tokenGate.resolve('late-token');
+    expect(store.localTurn(abortDuringToken.sessionRowId)!.status).toBe('aborted');
+
+    // 3. Partial usage metrics (premiumRequests only, aiCredits null) + invalid metrics (null)
+    const partialLaunch = seedTurn(store, 602);
+    supervisor.enqueue(partialLaunch);
+    await waitFor(() => !supervisor.isLive(partialLaunch.sessionRowId));
+    expect(store.sessions(partialLaunch.runId)[0]!.usage).toEqual({ aiCredits: null, premiumRequests: 2 });
+
+    // 4. Cleanup failures (disconnect/forceStop reject) and SDK TimeoutError from sendAndWait
+    const flakyFactory: LocalClientFactory = async () => ({
+      async start() {},
+      async forceStop() {
+        throw new Error('forceStop failed');
+      },
+      async createSession() {
+        fakeSessionCounter += 1;
+        return {
+          sessionId: `sdk-session-${fakeSessionCounter}`,
+          on: () => () => {},
+          async sendAndWait() {
+            throw new DOMException('SDK sendAndWait timed out', 'TimeoutError');
+          },
+          async abort() {
+            throw new Error('abort failed');
+          },
+          async disconnect() {
+            throw new Error('disconnect failed');
+          },
+          rpc: { usage: { getMetrics: async () => null } },
+        };
+      },
+    });
+    const flakySupervisor = createLocalSessionSupervisor({
+      store,
+      createClient: flakyFactory,
+      now: () => (clock.now += 10),
+    });
+    const timeoutLaunch = seedTurn(store, 603);
+    flakySupervisor.enqueue(timeoutLaunch);
+    await waitFor(() => !flakySupervisor.isLive(timeoutLaunch.sessionRowId));
+    expect(store.localTurn(timeoutLaunch.sessionRowId)!.status).toBe('timed_out');
+    expect(store.localTurn(timeoutLaunch.sessionRowId)!.errorCode).toBe('LOCAL_SESSION_TIMEOUT');
+
+    // 5. Invalid (non-object) metrics yield null usage without failing turn
+    const invalidMetricsFactory = createFakeClientFactory({ autoComplete: true, metrics: 'not-an-object' }).factory;
+    const supervisor3 = createLocalSessionSupervisor({
+      store,
+      createClient: invalidMetricsFactory,
+      now: () => (clock.now += 10),
+    });
+    const invalidMetricsLaunch = seedTurn(store, 604);
+    supervisor3.enqueue(invalidMetricsLaunch);
+    await waitFor(() => !supervisor3.isLive(invalidMetricsLaunch.sessionRowId));
+    expect(store.localTurn(invalidMetricsLaunch.sessionRowId)!.status).toBe('completed');
+    expect(store.sessions(invalidMetricsLaunch.runId)[0]!.usageSource).toBeNull();
+    // 6. Abort while createClient() is still in flight still force-stops the late client
+    const clientGate = Promise.withResolvers<LocalSdkClient>();
+    let lateForceStopped = false;
+    const lateClientSupervisor = createLocalSessionSupervisor({
+      store,
+      createClient: () => clientGate.promise,
+      now: () => (clock.now += 10),
+    });
+    const abortDuringCreate = seedTurn(store, 605);
+    lateClientSupervisor.enqueue(abortDuringCreate);
+    await waitFor(() => store.localTurn(abortDuringCreate.sessionRowId)!.status === 'running');
+    await lateClientSupervisor.abortForRun(abortDuringCreate.runId);
+    clientGate.resolve({
+      async start() {},
+      async forceStop() {
+        lateForceStopped = true;
+      },
+      async createSession() {
+        throw new Error('should not createSession');
+      },
+    });
+    await waitFor(() => lateForceStopped);
+    expect(store.localTurn(abortDuringCreate.sessionRowId)!.status).toBe('aborted');
+  });
+
+  it('prevents unhandled rejections when sendAndWait or start rejects after abort/timeout, and stops late-settling start() without racing', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const { store, clock } = createTestStore();
+
+      // 1. sendAndWait rejects after abortForRun
+      const { factory: abortFactory, handles: abortHandles } = createFakeClientFactory();
+      const abortSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: abortFactory,
+        now: () => (clock.now += 10),
+      });
+      const abortLaunch = seedTurn(store, 701);
+      abortSupervisor.enqueue(abortLaunch);
+      await waitFor(() => abortHandles.length === 1 && abortHandles[0]!.sendPrompt !== null);
+      await abortSupervisor.abortForRun(abortLaunch.runId);
+      abortHandles[0]!.fail(new Error('late sendAndWait rejection after abort'));
+
+      // 2. sendAndWait rejects after timeout
+      const { factory: timeoutFactory, handles: timeoutHandles } = createFakeClientFactory();
+      const timeoutSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: timeoutFactory,
+        turnTimeoutMs: 30,
+        now: () => (clock.now += 10),
+      });
+      const timeoutLaunch = seedTurn(store, 702);
+      timeoutSupervisor.enqueue(timeoutLaunch);
+      await waitFor(() => !timeoutSupervisor.isLive(timeoutLaunch.sessionRowId));
+      timeoutHandles[0]!.fail(new Error('late sendAndWait rejection after timeout'));
+
+      // 3. client.start() rejects after abortForRun (must not call forceStop while spawning or leak unhandled rejection)
+      const rejectingStartGate = Promise.withResolvers<void>();
+      let rejectingStartCalled = false;
+      let rejectingStartForceStops = 0;
+      const rejectingStartSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: async () => ({
+          start: () => {
+            rejectingStartCalled = true;
+            return rejectingStartGate.promise;
+          },
+          async forceStop() {
+            rejectingStartForceStops += 1;
+          },
+          async createSession() {
+            throw new Error('should not createSession');
+          },
+        }),
+        now: () => (clock.now += 10),
+      });
+      const startRejectLaunch = seedTurn(store, 703);
+      rejectingStartSupervisor.enqueue(startRejectLaunch);
+      await waitFor(() => rejectingStartCalled);
+      await rejectingStartSupervisor.abortForRun(startRejectLaunch.runId);
+      expect(rejectingStartForceStops).toBe(0);
+      rejectingStartGate.reject(new Error('late start rejection after abort'));
+
+      // 4. client.start() resolves after abortForRun -> forceStop called only on late settlement (not raced while spawning)
+      const resolvingStartGate = Promise.withResolvers<void>();
+      let resolvingStartCalled = false;
+      let resolvingStartForceStops = 0;
+      const resolvingStartSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: async () => ({
+          start: () => {
+            resolvingStartCalled = true;
+            return resolvingStartGate.promise;
+          },
+          async forceStop() {
+            resolvingStartForceStops += 1;
+          },
+          async createSession() {
+            throw new Error('should not createSession');
+          },
+        }),
+        now: () => (clock.now += 10),
+      });
+      const startResolveLaunch = seedTurn(store, 704);
+      resolvingStartSupervisor.enqueue(startResolveLaunch);
+      await waitFor(() => resolvingStartCalled);
+      await resolvingStartSupervisor.abortForRun(startResolveLaunch.runId);
+      expect(resolvingStartForceStops).toBe(0);
+      resolvingStartGate.resolve();
+      await waitFor(() => resolvingStartForceStops === 1);
+
+      // Flush macrotasks so any unhandledRejection would surface
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('skips delta events, throttles heartbeats, batches writes atomically, and avoids premature Turn ended on intermediate tool turns', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+
+    const atomicSpy = vi.spyOn(store, 'atomic');
+    const updateTurnSpy = vi.spyOn(store, 'updateLocalTurn');
+    const updateSessionSpy = vi.spyOn(store, 'updateSession');
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      now: () => clock.now,
+    });
+
+    // Part 1: multi-iteration tool-calling turn with deltas + heartbeat throttling
+    const launch = seedTurn(store, 801);
+    supervisor.enqueue(launch);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const handle = handles[0]!;
+
+    atomicSpy.mockClear();
+    updateTurnSpy.mockClear();
+    updateSessionSpy.mockClear();
+
+    // High-frequency delta events must perform ZERO SQLite writes
+    clock.now += 10_000;
+    handle.emit({ type: 'assistant.message_delta', data: { deltaContent: 'hi' } });
+    handle.emit({ type: 'assistant.reasoning_delta', data: { deltaContent: 'thinking' } });
+    handle.emit({ type: 'assistant.tool_call_delta', data: {} });
+    handle.emit({ type: 'assistant.streaming_delta', data: {} });
+    handle.emit({ type: 'custom.delta', data: {} });
+    expect(updateTurnSpy).not.toHaveBeenCalled();
+    expect(updateSessionSpy).not.toHaveBeenCalled();
+    expect(atomicSpy).not.toHaveBeenCalled();
+
+    // Non-delta event after >= 5_000 ms emits ONE batched atomic heartbeat
+    handle.emit({ type: 'session.info', data: {} });
+    expect(atomicSpy).toHaveBeenCalledTimes(1);
+    expect(updateTurnSpy).toHaveBeenCalledTimes(1);
+    expect(updateSessionSpy).toHaveBeenCalledTimes(1);
+
+    // Subsequent non-delta non-activity events within < 5_000 ms are throttled (0 writes)
+    clock.now += 1_000;
+    handle.emit({ type: 'session.info', data: {} });
+    handle.emit({ type: 'assistant.turn_end', data: { turnId: 't0' } });
+    expect(atomicSpy).toHaveBeenCalledTimes(1);
+
+    // Multi-step tool-calling loop: intermediate assistant.turn_end and tool-requesting assistant.message must NOT emit Turn ended
+    clock.now += 100;
+    handle.emit({ type: 'assistant.turn_start', data: { turnId: 't1' } });
+    handle.emit({
+      type: 'assistant.message',
+      data: { content: '', toolRequests: [{ toolCallId: 'tc1', name: 'edit' }] },
+    });
+    handle.emit({ type: 'tool.execution_start', data: { toolName: 'edit' } });
+    handle.emit({ type: 'assistant.turn_end', data: { turnId: 't1' } });
+    handle.emit({ type: 'assistant.turn_start', data: { turnId: 't2' } });
+    handle.emit({ type: 'tool.execution_start', data: { toolName: 'powershell' } });
+    handle.emit({ type: 'assistant.turn_end', data: { turnId: 't2' } });
+
+    // Before turn completes, Turn ended must NOT have been recorded
+    const midActivity = store.activity(launch.runId, 50).reverse();
+    expect(midActivity.map((a) => [a.kind, a.label])).toEqual([
+      ['turn_started', 'Turn started'],
+      ['tool', 'Edited files'],
+      ['tool', 'Ran a command'],
+    ]);
+
+    handle.finish();
+    await waitFor(() => !supervisor.isLive(launch.sessionRowId));
+
+    const finalActivity = store.activity(launch.runId, 50).reverse();
+    expect(finalActivity.map((a) => [a.kind, a.label])).toEqual([
+      ['turn_started', 'Turn started'],
+      ['tool', 'Edited files'],
+      ['tool', 'Ran a command'],
+      ['turn_ended', 'Turn ended'],
+    ]);
+
+    // Part 2: concluding root assistant.message (multi-chunk) emits Turn ended once and is not duplicated on completion
+    const launch2 = seedTurn(store, 802);
+    supervisor.enqueue(launch2);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    const handle2 = handles[1]!;
+
+    handle2.emit({ type: 'assistant.turn_start', data: { turnId: 't1' } });
+    handle2.emit({ type: 'assistant.message', data: { content: 'chunk0', chunkIndex: 0, chunkCount: 2 } });
+    expect(store.activity(launch2.runId, 50).map((a) => a.kind)).toEqual(['turn_started']);
+
+    handle2.emit({ type: 'assistant.message', data: { content: 'chunk1', chunkIndex: 1, chunkCount: 2 } });
+    expect(store.activity(launch2.runId, 50).reverse().map((a) => [a.kind, a.label])).toEqual([
+      ['turn_started', 'Turn started'],
+      ['turn_ended', 'Turn ended'],
+    ]);
+
+    handle2.finish();
+    await waitFor(() => !supervisor.isLive(launch2.sessionRowId));
+    expect(store.activity(launch2.runId, 50).reverse().map((a) => [a.kind, a.label])).toEqual([
+      ['turn_started', 'Turn started'],
+      ['turn_ended', 'Turn ended'],
+    ]);
+  });
+
+  it('bounds wedged getMetrics() RPC with timeout and abort signal without leaking unhandled rejections', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const { store, clock } = createTestStore();
+
+      // 1. Wedged getMetrics() times out cleanly and turn completes without usage; late rejection is swallowed
+      const wedgedMetrics1 = Promise.withResolvers<unknown>();
+      const { factory: timeoutFactory } = createFakeClientFactory({
+        autoComplete: true,
+        metrics: () => wedgedMetrics1.promise,
+      });
+      const timeoutSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: timeoutFactory,
+        metricsTimeoutMs: 30,
+        now: () => (clock.now += 10),
+      });
+      const launch1 = seedTurn(store, 901);
+      timeoutSupervisor.enqueue(launch1);
+      await waitFor(() => !timeoutSupervisor.isLive(launch1.sessionRowId));
+      expect(store.localTurn(launch1.sessionRowId)!.status).toBe('completed');
+      expect(store.sessions(launch1.runId)[0]!.usageSource).toBeNull();
+      wedgedMetrics1.reject(new Error('late metrics rejection after timeout'));
+
+      // 2. Abort during wedged getMetrics() aborts immediately instead of hanging until metrics timeout
+      const wedgedMetrics2 = Promise.withResolvers<unknown>();
+      let metricsCalled = false;
+      const { factory: abortFactory } = createFakeClientFactory({
+        autoComplete: true,
+        metrics: () => {
+          metricsCalled = true;
+          return wedgedMetrics2.promise;
+        },
+      });
+      const abortSupervisor = createLocalSessionSupervisor({
+        store,
+        createClient: abortFactory,
+        metricsTimeoutMs: 60_000,
+        now: () => (clock.now += 10),
+      });
+      const launch2 = seedTurn(store, 902);
+      abortSupervisor.enqueue(launch2);
+      await waitFor(() => metricsCalled);
+      await abortSupervisor.abortForRun(launch2.runId);
+      expect(store.localTurn(launch2.sessionRowId)!.status).toBe('aborted');
+      expect(store.sessions(launch2.runId)[0]!.providerState).toBe('cancelled');
+      wedgedMetrics2.reject(new Error('late metrics rejection after abort'));
+
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('enforces the turn deadline during bootstrap (copilotToken and client.start) and frees the concurrency slot for queued turns', async () => {
+    const { store, clock } = createTestStore();
+    const neverToken = Promise.withResolvers<string>();
+    const neverStart = Promise.withResolvers<void>();
+    let clientCalls = 0;
+
+    const { factory: normalFactory, handles } = createFakeClientFactory({ autoComplete: true });
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      maxConcurrent: 1,
+      turnTimeoutMs: 40,
+      now: () => (clock.now += 10),
+      createClient: async (opts) => {
+        clientCalls += 1;
+        if (clientCalls === 1) {
+          return {
+            start: () => neverStart.promise,
+            async forceStop() {},
+            async createSession() {
+              throw new Error('should not createSession');
+            },
+          };
+        }
+        return normalFactory(opts);
+      },
+    });
+
+    // 1. Stalled copilotToken() times out within turnTimeoutMs and releases the slot to the queued turn
+    const stalledTokenTurn = seedTurn(store, 910, { copilotToken: () => neverToken.promise });
+    const stalledStartTurn = seedTurn(store, 911);
+    const queuedHealthyTurn = seedTurn(store, 912);
+
+    supervisor.enqueue(stalledTokenTurn);
+    supervisor.enqueue(stalledStartTurn);
+    supervisor.enqueue(queuedHealthyTurn);
+
+    await waitFor(
+      () =>
+        !supervisor.isLive(stalledTokenTurn.sessionRowId) &&
+        !supervisor.isLive(stalledStartTurn.sessionRowId) &&
+        !supervisor.isLive(queuedHealthyTurn.sessionRowId),
+    );
+
+    expect(store.localTurn(stalledTokenTurn.sessionRowId)!.status).toBe('timed_out');
+    expect(store.localTurn(stalledTokenTurn.sessionRowId)!.errorCode).toBe('LOCAL_SESSION_TIMEOUT');
+    expect(store.sessions(stalledTokenTurn.runId)[0]!.providerState).toBe('timed_out');
+
+    expect(store.localTurn(stalledStartTurn.sessionRowId)!.status).toBe('timed_out');
+    expect(store.localTurn(stalledStartTurn.sessionRowId)!.errorCode).toBe('LOCAL_SESSION_TIMEOUT');
+    expect(store.sessions(stalledStartTurn.runId)[0]!.providerState).toBe('timed_out');
+
+    // 3rd queued turn ran once the stalled bootstrap slots freed up
+    expect(store.localTurn(queuedHealthyTurn.sessionRowId)!.status).toBe('completed');
+    expect(handles).toHaveLength(1);
+  });
+
+  it('captures best-effort SDK usage and cost checkpoints on failed, timed-out, and owner-aborted sessions without stalling on wedged teardown metrics', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory({
+      metrics: {
+        aiCreditsStatus: 'complete',
+        totalNanoAiu: 1_500_000_000,
+        totalPremiumRequestCost: 2,
+      },
+    });
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      maxConcurrent: 3,
+      turnTimeoutMs: 50,
+      metricsTimeoutMs: 40,
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Failed turn after session creation
+    const failedTurn = seedTurn(store, 920);
+    supervisor.enqueue(failedTurn);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    handles[0]!.fail(new Error('model crashed mid-turn'));
+    await waitFor(() => !supervisor.isLive(failedTurn.sessionRowId));
+
+    expect(store.localTurn(failedTurn.sessionRowId)!.status).toBe('failed');
+    expect(store.sessions(failedTurn.runId)[0]!.usageSource).toBe('sdk');
+    expect(store.sessions(failedTurn.runId)[0]!.usage).toEqual({ aiCredits: 1.5, premiumRequests: 2 });
+    expect(store.costCheckpoints(failedTurn.runId)).toHaveLength(1);
+    expect(store.costCheckpoints(failedTurn.runId)[0]!.usage).toEqual({ aiCredits: 1.5, premiumRequests: 2 });
+
+    // 2. Timed-out turn after session creation
+    const timedOutTurn = seedTurn(store, 921);
+    supervisor.enqueue(timedOutTurn);
+    await waitFor(() => !supervisor.isLive(timedOutTurn.sessionRowId));
+
+    expect(store.localTurn(timedOutTurn.sessionRowId)!.status).toBe('timed_out');
+    expect(store.sessions(timedOutTurn.runId)[0]!.usageSource).toBe('sdk');
+    expect(store.sessions(timedOutTurn.runId)[0]!.usage).toEqual({ aiCredits: 1.5, premiumRequests: 2 });
+    expect(store.costCheckpoints(timedOutTurn.runId)).toHaveLength(1);
+
+    // 3. Owner-aborted turn after session creation
+    const abortSupervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      turnTimeoutMs: 60_000,
+      metricsTimeoutMs: 40,
+      now: () => (clock.now += 10),
+    });
+    const abortedTurn = seedTurn(store, 922);
+    abortSupervisor.enqueue(abortedTurn);
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    await abortSupervisor.abortForRun(abortedTurn.runId);
+
+    expect(store.localTurn(abortedTurn.sessionRowId)!.status).toBe('aborted');
+    expect(store.sessions(abortedTurn.runId)[0]!.providerState).toBe('cancelled');
+    expect(store.sessions(abortedTurn.runId)[0]!.usageSource).toBe('sdk');
+    expect(store.sessions(abortedTurn.runId)[0]!.usage).toEqual({ aiCredits: 1.5, premiumRequests: 2 });
+    expect(store.costCheckpoints(abortedTurn.runId)).toHaveLength(1);
+
+    // 4. Hanging getMetrics() during abort teardown bounds cleanly via metricsTimeoutMs without stalling shutdown
+    const wedgedTeardown = Promise.withResolvers<unknown>();
+    const { factory: wedgedFactory, handles: wedgedHandles } = createFakeClientFactory({
+      metrics: () => wedgedTeardown.promise,
+    });
+    const wedgedSupervisor = createLocalSessionSupervisor({
+      store,
+      createClient: wedgedFactory,
+      turnTimeoutMs: 60_000,
+      metricsTimeoutMs: 30,
+      now: () => (clock.now += 10),
+    });
+    const wedgedTurn = seedTurn(store, 923);
+    wedgedSupervisor.enqueue(wedgedTurn);
+    await waitFor(() => wedgedHandles.length === 1 && wedgedHandles[0]!.sendPrompt !== null);
+    await wedgedSupervisor.abortForRun(wedgedTurn.runId);
+
+    expect(store.localTurn(wedgedTurn.sessionRowId)!.status).toBe('aborted');
+    expect(store.sessions(wedgedTurn.runId)[0]!.usageSource).toBeNull();
+    expect(store.costCheckpoints(wedgedTurn.runId)).toHaveLength(0);
+    wedgedTeardown.reject(new Error('late teardown metrics error'));
+  });
+
+  it('marks enqueued local sessions as providerState queued while waiting for a concurrency slot, then in_progress when started', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      maxConcurrent: 2,
+      now: () => (clock.now += 10),
+    });
+
+    const turn1 = seedTurn(store, 930);
+    const turn2 = seedTurn(store, 931);
+    const turn3 = seedTurn(store, 932);
+
+    supervisor.enqueue(turn1);
+    supervisor.enqueue(turn2);
+    supervisor.enqueue(turn3);
+
+    await waitFor(() => handles.length === 2 && handles.every((h) => h.sendPrompt !== null));
+
+    expect(store.sessions(turn1.runId)[0]!.providerState).toBe('in_progress');
+    expect(store.sessions(turn2.runId)[0]!.providerState).toBe('in_progress');
+    expect(store.sessions(turn3.runId)[0]!.providerState).toBe('queued');
+
+    // Free slot 1 -> turn3 transitions from 'queued' to 'in_progress'
+    handles[0]!.finish();
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    expect(store.sessions(turn3.runId)[0]!.providerState).toBe('in_progress');
+
+    handles[1]!.finish();
+    handles[2]!.finish();
+    await waitFor(() => !supervisor.isLive(turn2.sessionRowId) && !supervisor.isLive(turn3.sessionRowId));
+  });
+});

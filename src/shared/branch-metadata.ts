@@ -71,6 +71,7 @@ const effectKindSchema = names(
   'create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
   'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run',
   'request_copilot_review', 'mark_ready', 'merge_pull',
+  'push_branch', 'create_pull', 'update_pull_body',
 );
 const effectStateSchema = names('reserved', 'in_flight', 'confirmed', 'uncertain', 'failed');
 const activityKindSchema = names('state', 'effect', 'turn_started', 'turn_ended', 'tool', 'note');

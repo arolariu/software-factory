@@ -765,6 +765,161 @@ it('handles malformed, pending-without-ref, skipped, and run-wide expired Copilo
   expect(find('request_copilot_review', skippedSubject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
 });
 
+it('reconciles push_branch across exact, ahead, identical, behind, diverged, missing, null ancestry, and invalid subjects', async () => {
+  const { ctx, runner, ports, store, run, effects, find } = fixture('factory_managed');
+  const branch = 'factory/issue-42-abcd1234';
+  const sha = 'a1b2c3d4e5f60000000000000000000000000001';
+  const newerSha = 'a1b2c3d4e5f60000000000000000000000000002';
+
+  const makeUncertain = (subject: string) => {
+    const row = effects.reserve({ runId: run.id, pieceId: null, kind: 'push_branch', subject, generation: 1 });
+    const begun = effects.begin(row.id)!;
+    effects.uncertain(begun.id, 'PROVIDER_ERROR');
+    return effects.find(run.id, 'push_branch', subject)!;
+  };
+
+  // 1. Missing remote branch -> absent (released to reserved)
+  const missingEffect = makeUncertain(`push:${branch}:${sha}`);
+  await expect(runner.reconcile(ctx, missingEffect)).resolves.toBe('absent');
+  expect(find('push_branch', `push:${branch}:${sha}`)).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  // 2. Exact remote SHA match -> confirmed
+  const exactSubject = `push:${branch}:exactsha`;
+  ports.state.branchHeads.set(branch, 'exactsha');
+  const exactEffect = makeUncertain(exactSubject);
+  await expect(runner.reconcile(ctx, exactEffect)).resolves.toBe('confirmed');
+  expect(find('push_branch', exactSubject)).toMatchObject({ state: 'confirmed', providerRef: 'exactsha' });
+  expect(store.activity(run.id, 1)).toMatchObject([{ kind: 'effect', label: 'Pushed the run branch', pieceId: null }]);
+
+  // 3. Remote SHA differs: compareAncestry(commitSha, remote.sha) returns ahead / identical / behind / diverged / null
+  ports.state.branchHeads.set(branch, newerSha);
+  const compareSpy = vi.spyOn(ports.github, 'compareAncestry');
+
+  compareSpy.mockResolvedValueOnce('ahead');
+  const aheadEffect = makeUncertain(`push:${branch}:sha-ahead`);
+  await expect(runner.reconcile(ctx, aheadEffect)).resolves.toBe('confirmed');
+  expect(compareSpy).toHaveBeenLastCalledWith('sha-ahead', newerSha);
+  expect(find('push_branch', `push:${branch}:sha-ahead`)).toMatchObject({ state: 'confirmed', providerRef: 'sha-ahead' });
+
+  compareSpy.mockResolvedValueOnce('identical');
+  const identicalEffect = makeUncertain(`push:${branch}:sha-identical`);
+  await expect(runner.reconcile(ctx, identicalEffect)).resolves.toBe('confirmed');
+  expect(find('push_branch', `push:${branch}:sha-identical`)).toMatchObject({ state: 'confirmed', providerRef: 'sha-identical' });
+
+  compareSpy.mockResolvedValueOnce('behind');
+  const behindEffect = makeUncertain(`push:${branch}:sha-behind`);
+  await expect(runner.reconcile(ctx, behindEffect)).resolves.toBe('absent');
+  expect(find('push_branch', `push:${branch}:sha-behind`)).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  compareSpy.mockResolvedValueOnce('diverged');
+  const divergedEffect = makeUncertain(`push:${branch}:sha-diverged`);
+  await expect(runner.reconcile(ctx, divergedEffect)).resolves.toBe('absent');
+  expect(find('push_branch', `push:${branch}:sha-diverged`)).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  // When compareAncestry returns null: absent commit (hasCommit -> false) releases the effect;
+  // existing commit (hasCommit -> true) or failing hasCommit stays unknown.
+  const hasCommitSpy = vi.spyOn(ports.github, 'hasCommit');
+  compareSpy.mockResolvedValueOnce(null);
+  hasCommitSpy.mockResolvedValueOnce(false);
+  const absentCommit = makeUncertain(`push:${branch}:sha-not-uploaded`);
+  await expect(runner.reconcile(ctx, absentCommit)).resolves.toBe('absent');
+  expect(hasCommitSpy).toHaveBeenLastCalledWith('sha-not-uploaded');
+  expect(find('push_branch', `push:${branch}:sha-not-uploaded`)).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  compareSpy.mockResolvedValueOnce(null);
+  hasCommitSpy.mockResolvedValueOnce(true);
+  const unknownAncestry = makeUncertain(`push:${branch}:sha-null`);
+  await expect(runner.reconcile(ctx, unknownAncestry)).resolves.toBe('unknown');
+  expect(hasCommitSpy).toHaveBeenLastCalledWith('sha-null');
+  expect(find('push_branch', `push:${branch}:sha-null`)).toMatchObject({ state: 'uncertain' });
+
+  compareSpy.mockResolvedValueOnce(null);
+  hasCommitSpy.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  const probeFailed = makeUncertain(`push:${branch}:sha-probe-error`);
+  await expect(runner.reconcile(ctx, probeFailed)).resolves.toBe('unknown');
+  expect(find('push_branch', `push:${branch}:sha-probe-error`)).toMatchObject({ state: 'uncertain' });
+
+  // 4. Invalid subjects -> unknown
+  for (const badSubject of ['wrong:branch:sha', 'push::sha', `push:${branch}:`, `push:${branch}:sha:extra`]) {
+    const badEffect = makeUncertain(badSubject);
+    await expect(runner.reconcile(ctx, badEffect)).resolves.toBe('unknown');
+  }
+});
+
+it('reconciles create_pull when matching PR exists, is absent, or subject is invalid', async () => {
+  const { ctx, runner, ports, store, run, effects, find, uncertain, settleLater } = fixture('factory_managed');
+  const branch = 'factory/issue-42-abcd1234';
+  const subject = `pull:${branch}`;
+  const input = { pieceId: null, kind: 'create_pull', subject } as const;
+  const act = async () => {
+    const created = await ports.github.createPull({
+      title: 'Fix pagination', body: 'Summary', head: branch, base: run.defaultBranch, draft: true,
+    });
+    return String(created.number);
+  };
+
+  // Failed before GitHub acted -> absent (released)
+  await uncertain('github.createPull', false, input, act);
+  await settleLater();
+  expect(find('create_pull', subject)).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  // Lost response after GitHub created the PR -> confirmed with PR number
+  await uncertain('github.createPull', true, input, act);
+  await settleLater();
+  expect(find('create_pull', subject)).toMatchObject({ state: 'confirmed', providerRef: '43', attempts: 2 });
+  expect(store.activity(run.id, 1)).toMatchObject([{ kind: 'effect', label: 'Opened the pull request', pieceId: null }]);
+
+  // Invalid subjects -> unknown
+  for (const badSubject of ['wrong:branch', 'pull:', 'pull:branch:extra']) {
+    const row = effects.reserve({ runId: run.id, pieceId: null, kind: 'create_pull', subject: badSubject, generation: 1 });
+    effects.begin(row.id);
+    effects.uncertain(row.id, 'PROVIDER_ERROR');
+    await expect(runner.reconcile(ctx, effects.find(run.id, 'create_pull', badSubject)!)).resolves.toBe('unknown');
+  }
+});
+
+it('reconciles update_pull_body by checking marker presence and validating subject', async () => {
+  const { ctx, runner, ports, store, run, effects, find, uncertain, settleLater } = fixture('factory_managed');
+  const created = await ports.github.createPull({
+    title: 'Fix pagination', body: 'Initial body', head: 'factory/issue-42-abcd1234', base: 'main', draft: true,
+  });
+  const hash = 'sha256deadbeef';
+  const subject = `pull-body:${created.number}:${hash}`;
+  const input = { pieceId: null, kind: 'update_pull_body', subject } as const;
+  const act = async () => {
+    await ports.github.updatePull(created.number, { body: `Updated body\n\n${marker(run.id, subject)}` });
+    return hash;
+  };
+
+  // Failed before updating body -> marker absent -> released
+  await uncertain('github.updatePull', false, input, act);
+  await settleLater();
+  expect(find('update_pull_body', subject)).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  // Lost response after updating body with marker -> confirmed with contentHash
+  await uncertain('github.updatePull', true, input, act);
+  await settleLater();
+  expect(find('update_pull_body', subject)).toMatchObject({ state: 'confirmed', providerRef: hash, attempts: 2 });
+  expect(store.activity(run.id, 1)).toMatchObject([
+    { kind: 'effect', label: 'Updated the pull request description', pieceId: null },
+  ]);
+
+  // Missing PR -> absent
+  const missingPrSubject = `pull-body:999:${hash}`;
+  const missingRow = effects.reserve({ runId: run.id, pieceId: null, kind: 'update_pull_body', subject: missingPrSubject, generation: 1 });
+  effects.begin(missingRow.id);
+  effects.uncertain(missingRow.id, 'PROVIDER_ERROR');
+  await expect(runner.reconcile(ctx, effects.find(run.id, 'update_pull_body', missingPrSubject)!)).resolves.toBe('absent');
+
+  // Invalid subjects -> unknown
+  for (const badSubject of ['wrong:43:hash', 'pull-body:0:hash', 'pull-body:-1:hash', 'pull-body:abc:hash', 'pull-body:43:', 'pull-body:43:hash:extra']) {
+    const row = effects.reserve({ runId: run.id, pieceId: null, kind: 'update_pull_body', subject: badSubject, generation: 1 });
+    effects.begin(row.id);
+    effects.uncertain(row.id, 'PROVIDER_ERROR');
+    await expect(runner.reconcile(ctx, effects.find(run.id, 'update_pull_body', badSubject)!)).resolves.toBe('unknown');
+  }
+});
+
 it('rejects perform() and settle() with RunStopping without reserving or dispatching when stepped down, epoch changes, or signal aborts', async () => {
   const f1 = fixture();
   const act1 = vi.fn(f1.createIssue());

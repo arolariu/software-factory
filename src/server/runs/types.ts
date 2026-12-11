@@ -1,3 +1,7 @@
+import type { LocalAuthor } from './factory-managed/context.js';
+import type { GitAuth } from './factory-managed/git-exec.js';
+import type { PullRequestHostPort } from './factory-managed/host-port.js';
+
 export const runLimits = {
   maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
   maxConflictAttempts: 3, conflictStageMs: 1_800_000,
@@ -19,9 +23,43 @@ export type PieceBlocker = (typeof pieceBlockers)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
 export const effectKinds = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
   'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run', 'request_copilot_review',
-  'mark_ready', 'merge_pull'] as const;
+  'mark_ready', 'merge_pull', 'push_branch', 'create_pull', 'update_pull_body'] as const;
 export type EffectKind = (typeof effectKinds)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
+export const workspaceStates = ['provisioning', 'ready', 'busy', 'retained', 'cleaned'] as const;
+export type WorkspaceState = (typeof workspaceStates)[number];
+export interface WorkspaceRecord {
+  runId: string;
+  branchName: string;
+  workspacePath: string;
+  baseSha: string | null;
+  headSha: string | null;
+  pushedSha: string | null;
+  state: WorkspaceState;
+  retainUntil: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+export const localPassKinds = ['planner_initial', 'planner_revise', 'planner_fix', 'planner_replan',
+  'implement_piece', 'review_piece', 'fix_piece', 'resolve_conflicts', 'fix_visual_evidence'] as const;
+export type LocalPassKind = (typeof localPassKinds)[number];
+export const localTurnStatuses = ['queued', 'running', 'completed', 'failed', 'aborted', 'timed_out'] as const;
+export type LocalTurnStatus = (typeof localTurnStatuses)[number];
+export interface LocalTurnRecord {
+  sessionRowId: string;
+  runId: string;
+  passKind: LocalPassKind;
+  baseSha: string;
+  resultSha: string | null;
+  status: LocalTurnStatus;
+  errorCode: string | null;
+  errorNote: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  heartbeatAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
 export type AgentTaskState = 'queued' | 'in_progress' | 'completed' | 'failed' | 'idle' | 'waiting_for_user' | 'timed_out' | 'cancelled';
 export type ChecksState = 'awaiting_approval' | 'none' | 'pending' | 'passed' | 'failed';
 export type ActivityKind = 'state' | 'effect' | 'turn_started' | 'turn_ended' | 'tool' | 'note';
@@ -227,6 +265,9 @@ export interface GitHubPort {
   observeCopilotReview(input: { pullNumber: number; headSha: string; providerRef: string | null }):
     Promise<CopilotReviewObservation>;
   pull(pullNumber: number): Promise<PullInfo | null>;
+  createPull(input: { title: string; body: string; head: string; base: string; draft: boolean }): Promise<PullInfo>;
+  updatePull(pullNumber: number, input: { body: string }): Promise<PullInfo>;
+  findPullByHead(input: { head: string; base: string }): Promise<PullInfo | null>;
   pullFiles(pullNumber: number): Promise<{ files: PullFile[]; complete: boolean }>;
   closingIssueNumbers(pullNumber: number): Promise<number[]>;
   // Leaves a pull request that isn't a draft as it is.
@@ -240,6 +281,7 @@ export interface GitHubPort {
   // one given when GitHub can't compare the commits or leaves the file list out.
   compare(base: string, head: string): Promise<{ files: PullFile[]; complete: boolean }>;
   compareAncestry(base: string, head: string): Promise<'identical' | 'ahead' | 'behind' | 'diverged' | null>;
+  hasCommit(sha: string): Promise<boolean>;
   checkRuns(sha: string): Promise<CheckRun[]>;
   statuses(sha: string): Promise<CommitStatus[]>;
   workflowRuns(sha: string): Promise<WorkflowRunInfo[]>;
@@ -257,7 +299,15 @@ export interface SessionPort {
   readTurn(input: { sessionId: string; turnId: string }, signal?: AbortSignal): Promise<TurnRead>;
   readUsage?(sessionId: string, signal?: AbortSignal): Promise<SessionUsage | null>;
 }
-export interface RunPorts { github: GitHubPort; tasks: AgentTasksPort; sessions: SessionPort }
+export interface RunPorts { github: GitHubPort; tasks: AgentTasksPort; sessions?: SessionPort }
+export interface LocalRunAccessPorts {
+  host: PullRequestHostPort;
+  github: GitHubPort;
+  gitAuth: () => Promise<GitAuth>;
+  copilotToken: () => Promise<string>;
+  remoteUrl: string;
+  author: LocalAuthor;
+}
 export type AccessLostCode = 'ACCESS_LOST' | 'ACCOUNT_CHANGED' | 'REAUTH_REQUIRED' | 'GENERATION_ADVANCED' | 'TARGET_GONE'
   | 'CONNECTION_REMOVED';
 export class RunAccessLost extends Error {
@@ -272,4 +322,5 @@ export class RunAccessLost extends Error {
 export interface RunAccess {
   open(run: RunRecord, signal?: AbortSignal): Promise<RunPorts>;
   openRepository?(run: RunRecord, signal?: AbortSignal): Promise<GitHubPort>;
+  openLocal?(run: RunRecord, signal?: AbortSignal): Promise<LocalRunAccessPorts>;
 }

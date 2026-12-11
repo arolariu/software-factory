@@ -58,6 +58,8 @@ const doneLabels: Record<EffectKind, string> = {
   assign_copilot: 'Assigned Copilot', unassign_copilot: 'Unassigned Copilot', approve_workflow_run: 'Approved a workflow run',
   request_copilot_review: 'Scheduled a Copilot code review',
   mark_ready: 'Marked the pull request ready for review', merge_pull: 'Merged the pull request',
+  push_branch: 'Pushed the run branch', create_pull: 'Opened the pull request',
+  update_pull_body: 'Updated the pull request description',
 };
 const actions: Record<EffectKind, string> = {
   create_session: 'create session', resume_session: 'resume session', create_issue: 'create issue',
@@ -65,6 +67,8 @@ const actions: Record<EffectKind, string> = {
   assign_copilot: 'assign Copilot', unassign_copilot: 'unassign Copilot', approve_workflow_run: 'approve workflow run',
   request_copilot_review: 'request a Copilot code review',
   mark_ready: 'mark the pull request ready for review', merge_pull: 'merge the pull request',
+  push_branch: 'push the run branch', create_pull: 'open the pull request',
+  update_pull_body: 'update the pull request description',
 };
 
 // An effect on the whole run has no piece of its own, but its subject may still name the piece it concerns.
@@ -113,8 +117,10 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       const id = sessionId();
       return (await tasks.task(id)) === null ? null : id;
     }
-    case 'resume_session':
+    case 'resume_session': {
+      if (!sessions) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return (await sessions.readTurn({ sessionId: sessionId(), turnId: second }, ctx.signal)).status === 'missing' ? null : second;
+    }
     case 'create_issue': {
       const found = await github.findIssueByMarker(tag(), effect.reservedAt - markerWindowMs, run.requesterLogin);
       return found && `${found.id}#${found.number}`;
@@ -155,6 +161,43 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       return (await github.pull(Number(first)))?.draft === false ? 'ready' : null;
     case 'merge_pull':
       return (await github.pull(Number(first)))?.merged === true ? 'merged' : null;
+    case 'push_branch': {
+      const parts = effect.subject.split(':');
+      const [pushPrefix, branchName, commitSha] = parts;
+      if (parts.length !== 3 || pushPrefix !== 'push' || !branchName || !commitSha) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      const remote = await github.branch(branchName);
+      if (remote === null) return null;
+      if (remote.sha === commitSha) return commitSha;
+      const ancestry = await github.compareAncestry(commitSha, remote.sha);
+      if (ancestry === 'ahead' || ancestry === 'identical') return commitSha;
+      if (ancestry === 'behind' || ancestry === 'diverged') return null;
+      if (typeof github.hasCommit === 'function') {
+        const exists = await github.hasCommit(commitSha);
+        if (!exists) return null;
+      }
+      throw new ApiFailure('PROVIDER_ERROR');
+    }
+    case 'create_pull': {
+      const parts = effect.subject.split(':');
+      const [pullPrefix, branchName] = parts;
+      if (parts.length !== 2 || pullPrefix !== 'pull' || !branchName) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      const found = await github.findPullByHead({ head: branchName, base: run.defaultBranch });
+      return found ? String(found.number) : null;
+    }
+    case 'update_pull_body': {
+      const parts = effect.subject.split(':');
+      const [bodyPrefix, rawPullNumber, contentHash] = parts;
+      const pullNumber = Number(rawPullNumber);
+      if (parts.length !== 3 || bodyPrefix !== 'pull-body' || !Number.isSafeInteger(pullNumber) || pullNumber < 1 || !contentHash) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      const found = await github.pull(pullNumber);
+      return found?.body?.includes(tag()) ? contentHash : null;
+    }
   }
 }
 

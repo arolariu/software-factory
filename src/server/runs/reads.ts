@@ -399,11 +399,19 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
     },
     statistics(requester: Requester): NonNullable<ApiDto<'statistics'>['runs']> {
       const runs = visibleRuns(requester, false);
-      const deliveredGithub = runs.filter(({ state, workMode }) => state === 'completed' && workMode === 'github_managed').length;
+      let deliveredPrs = 0;
+      for (const run of runs) {
+        const mergedPieces = store.pieces(run.id).filter(({ state }) => state === 'merged').length;
+        if (mergedPieces > 0) {
+          deliveredPrs += mergedPieces;
+        } else if (run.state === 'completed') {
+          deliveredPrs += 1;
+        }
+      }
       return {
         active: runs.filter(({ state }) => !isTerminal(state)).length,
         completed: runs.filter(({ state }) => state === 'completed').length,
-        deliveredPrs: runs.flatMap((run) => store.pieces(run.id)).filter(({ state }) => state === 'merged').length + deliveredGithub,
+        deliveredPrs,
         usage: totalUsage(runs.flatMap((run) => durableUsage(store.sessions(run.id), store.costCheckpoints(run.id)))),
       };
     },

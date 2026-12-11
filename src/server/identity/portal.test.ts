@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { buildApp } from '../build-app.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
-import { createConfiguredPortal, openIdentityPortal } from './portal.js';
+import { createArtifactVisualUploader, createConfiguredPortal, openIdentityPortal } from './portal.js';
 import type { StartClaim } from '../persistence/task-start.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { openCredentialVault } from './credentials.js';
@@ -472,7 +472,7 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     });
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, inspectCopilot, undefined, { settings }, undefined, draft, fieldDraft);
+    randomBytes(32), transport, inspectCopilot, undefined, { settings, workspacesRoot: join(root, 'workspaces') }, undefined, draft, fieldDraft);
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
@@ -1780,6 +1780,36 @@ it('guards issueCreateOptions and draftIssueField access, provider errors, and e
   } finally {
     await world.close();
   }
+});
+
+it('uploads visual evidence via ArtifactGitHubService with deterministic keys and commit-pinned raw URLs', async () => {
+  const sha = 'a'.repeat(40);
+  const putArtifact = vi.fn(async (_req, _connId, input: { repositoryPath: string }) => ({
+    effect: { commitSha: sha, repositoryPath: input.repositoryPath },
+    branch: {},
+    connection: { target: { host: 'github.com', scope: 'me', name: 'disposable' } },
+  }));
+  const uploader = createArtifactVisualUploader({ putArtifact: putArtifact as never });
+  const result = await uploader.upload({
+    requesterId: 'u1', connectionId: 'c1', runId: 'run-1', key: 'visual:before:1',
+    bytes: Buffer.from([1, 2, 3]), mimeType: 'image/png', displayName: 'before.png',
+  });
+  expect(putArtifact).toHaveBeenCalledOnce();
+  expect(putArtifact.mock.calls[0]?.[2]).toMatchObject({
+    scopeId: 'run:run-1', namespace: 'jobs', requestId: 'visual:before:1', mimeType: 'image/png', displayName: 'before.png',
+  });
+  expect(result.url).toMatch(new RegExp(`^https://github\\.com/me/disposable/raw/${sha}/jobs/run-1/visual-evidence/[0-9a-f]{32}\\.png$`));
+
+  // Invalid commitSha rejects with PROVIDER_ERROR.
+  putArtifact.mockResolvedValueOnce({
+    effect: { commitSha: null as unknown as string, repositoryPath: 'jobs/run-1/visual-evidence/x.png' },
+    branch: {},
+    connection: { target: { host: 'github.com', scope: 'me', name: 'disposable' } },
+  });
+  await expect(uploader.upload({
+    requesterId: 'u1', connectionId: 'c1', runId: 'run-1', key: 'visual:after:1',
+    bytes: Buffer.from([1, 2, 3]), mimeType: 'image/webp', displayName: 'after.webp',
+  })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
 it('keeps read-only and empty repos connected on eager artifact init and returns 409 CAPABILITY_UNAVAILABLE on attachment upload', async () => {

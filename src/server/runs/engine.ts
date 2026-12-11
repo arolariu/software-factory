@@ -6,6 +6,16 @@ import type { RunStore } from '../persistence/run-store.js';
 import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
+import { enterFactoryConflictStage, factoryConflicts, recoverFactoryVisual } from './factory-managed/conflicts.js';
+import {
+  resolveWorkspacePath, retireLocalSession, workspaceRetentionMs, type LocalPhaseContext,
+} from './factory-managed/context.js';
+import type { LocalSessionSupervisor } from './factory-managed/local-sessions.js';
+import { factoryPieces } from './factory-managed/pieces.js';
+import { factoryPlanning } from './factory-managed/planning.js';
+import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
+import { factoryWatch } from './factory-managed/watch.js';
+import type { GitWorkspacePort } from './factory-managed/workspace.js';
 import { githubPieces, isApiFixSubject } from './github-managed/pieces.js';
 import { githubConflicts } from './github-managed/conflicts.js';
 import { documentPaths } from './github-managed/documents.js';
@@ -16,16 +26,12 @@ import { githubWatch } from './github-managed/pull.js';
 import { mention, retire } from './github-managed/mentions.js';
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
 import type { FiledPieceIssue, Phase, PhaseContext, WorkModeStrategy } from './phase.js';
-import { filing } from './phases/filing.js';
-import { implementing } from './phases/implementing.js';
-import { planning } from './phases/planning.js';
-import { reviewing } from './phases/reviewing.js';
-import { deriveWorkingState, isTerminal, isVisualEvidenceSession, visualEvidenceSubjectPrefix } from './states.js';
+import { isTerminal, isVisualEvidenceSession, visualEvidenceSubjectPrefix } from './states.js';
 import {
-  RunAccessLost, runStates, type AccessLostCode, type AgentTaskState, type EffectKind, type EffectRecord, type MergeMethod,
-  type PullInfo, type RunAccess, type RunPorts, type RunRecord, type RunState, type SessionRecord, type WorkMode,
+  RunAccessLost, runStates, type AccessLostCode, type AgentTasksPort, type AgentTaskState, type EffectKind, type EffectRecord,
+  type LocalRunAccessPorts, type MergeMethod, type PullInfo, type RunAccess, type RunPorts, type RunRecord, type RunState,
+  type SessionRecord, type WorkMode,
 } from './types.js';
-import { createWorkMode } from './work-modes.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { captureCost, costObservationMarker } from './costs.js';
 import { costTaskTakenUp, progressOf, runningSession } from './github-managed/copilot-sessions.js';
@@ -33,11 +39,18 @@ import { pickUsage } from './usage.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
-type PhaseName = 'planning' | 'filing' | 'implementing' | 'reviewing' | 'githubPlanning' | 'githubPieces'
-  | 'githubConflicts' | 'githubWatch';
+export interface LocalEngineDeps {
+  workspace: GitWorkspacePort;
+  supervisor: LocalSessionSupervisor;
+  workspacesRoot: string;
+  visualUploader?: VisualEvidenceUploader | null;
+}
+
+type PhaseName = 'githubPlanning' | 'githubPieces' | 'githubConflicts' | 'githubWatch';
+type LocalPhaseName = 'factoryPlanning' | 'factoryWatch' | 'factoryPieces' | 'factoryConflicts' | 'recoverFactoryVisual';
+type LocalPhase = (ctx: LocalPhaseContext) => Promise<void>;
 // An opened run's context, and whether opening it already settled its effects (after a reconnect).
-type Opened = { ctx: PhaseContext; settled: boolean };
-const workingStates: readonly RunState[] = ['working', 'waiting_for_merge', 'ready_for_review'];
+type Opened = { ctx: PhaseContext; localCtx?: LocalPhaseContext; settled: boolean };
 const liveStates = runStates.filter((state) => !isTerminal(state));
 // A stop always wins: a stopping run is never blocked on the requester again.
 const blockableStates: readonly RunState[] = liveStates.filter((state) => state !== 'stopping');
@@ -63,6 +76,16 @@ const cadence = (run: RunRecord) => run.state === 'awaiting_approval' || run.sta
   run.state === 'waiting_for_merge' || parked(run) || visualWaiting(run) || plannerWaiting(run) || disabled(run) || plannerHeld(run)
   ? pollMs.parked : pollMs.active;
 
+const unavailableCall = () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE'));
+const absentTasks: AgentTasksPort = { task: unavailableCall, tasksSince: unavailableCall };
+const defaultWorkMode = (): WorkModeStrategy => ({
+  conflictResolution: true,
+  start: unavailableCall,
+  observe: unavailableCall,
+  followUp: unavailableCall,
+  retry: unavailableCall,
+});
+
 // Advances one due run per call, never overlapping. Every provider call runs with the requester's own grants, as opened by
 // `access` for the run's connection generation, and every external effect goes through the effect ledger. `offered` says
 // whether team runs are still offered for the run's repository and work mode.
@@ -81,32 +104,46 @@ const accessLossProblem: Record<AccessLostCode, ApiFailure['code']> = {
 export function createRunEngine(deps: {
   store: RunStore; effects: RunEffects; access: RunAccess; workModes?: (mode: WorkMode) => WorkModeStrategy;
   offered?: (run: RunRecord) => boolean; visualEvidenceEnabled?: () => boolean;
+  local?: LocalEngineDeps;
   onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean }) => void;
   onPieceIssueFiled?: (run: RunRecord, issue: FiledPieceIssue) => void;
   verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
   requestKey?: Uint8Array; now?: () => number; newId?: () => string;
   phases?: Partial<Record<PhaseName, Phase>>;
+  localPhases?: Partial<Record<LocalPhaseName, LocalPhase>>;
 }): {
   runNext(signal?: AbortSignal): Promise<void>;
   refreshRun(runId: string, signal?: AbortSignal): Promise<void>;
   mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal): Promise<MergeRunResult>;
   cancelRun(runId: string): void;
   recoverInterrupted(): void;
+  cleanupWorkspace(runId: string): Promise<void>;
 } {
   const {
-    store, effects, access, workModes = (mode) => createWorkMode(mode), offered = () => true,
-    visualEvidenceEnabled = () => true, requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
+    store, effects, access, workModes = defaultWorkMode, offered = () => true,
+    visualEvidenceEnabled = () => true, local, requestKey = new Uint8Array(32), now = Date.now, newId = randomUUID,
   } = deps;
-  const phases = { planning, filing, implementing, reviewing, githubPlanning, githubPieces, githubConflicts, githubWatch,
-    ...deps.phases };
-  const runner = createEffectsRunner({ effects, store, now });
-  const phaseFor: Partial<Record<RunState, Phase>> = {
-    planning: phases.planning, filing: phases.filing, working: work, waiting_for_merge: work, ready_for_review: work,
+  const phases = { githubPlanning, githubPieces, githubConflicts, githubWatch, ...deps.phases };
+  const localPhase: Record<LocalPhaseName, LocalPhase> = {
+    factoryPlanning,
+    factoryWatch,
+    factoryPieces: (ctx) => factoryPieces(ctx, enterFactoryConflictStage),
+    factoryConflicts,
+    recoverFactoryVisual,
+    ...deps.localPhases,
   };
+  const runner = createEffectsRunner({ effects, store, now });
   const githubPhaseFor: Partial<Record<RunState, Phase>> = {
     planning: phases.githubPlanning, awaiting_approval: phases.githubWatch, working: phases.githubPieces,
     resolving_conflicts: phases.githubConflicts,
     ready_for_review: phases.githubWatch,
+  };
+  const factoryPhaseFor: Partial<Record<RunState, LocalPhase>> = {
+    planning: localPhase.factoryPlanning,
+    awaiting_approval: localPhase.factoryWatch,
+    working: localPhase.factoryPieces,
+    resolving_conflicts: localPhase.factoryConflicts,
+    ready_for_review: localPhase.factoryWatch,
   };
   let running: Promise<void> | undefined;
   const activeRunControllers = new Map<string, Set<AbortController>>();
@@ -114,10 +151,12 @@ export function createRunEngine(deps: {
 
   function cancelRun(runId: string): void {
     const controllers = activeRunControllers.get(runId);
-    if (!controllers) return;
-    for (const controller of controllers) {
-      if (!controller.signal.aborted) controller.abort(STEPPED_DOWN_ABORT);
+    if (controllers) {
+      for (const controller of controllers) {
+        if (!controller.signal.aborted) controller.abort(STEPPED_DOWN_ABORT);
+      }
     }
+    if (local) void local.supervisor.abortForRun(runId);
   }
 
   function createRunScope(runId: string, parentSignal: AbortSignal | undefined): {
@@ -232,6 +271,68 @@ export function createRunEngine(deps: {
       visualEvidenceEnabled: visualEvidenceEnabled(),
       ...(deps.onPieceIssueFiled && { onPieceIssueFiled: (issue: FiledPieceIssue) => deps.onPieceIssueFiled!(run, issue) }) });
 
+  const localContext = (run: RunRecord, localPorts: LocalRunAccessPorts, signal: AbortSignal | undefined):
+    { ctx: PhaseContext; localCtx: LocalPhaseContext } => {
+    const phaseCtx = context(run, { github: localPorts.github, tasks: absentTasks }, signal);
+    const localCtx: LocalPhaseContext = {
+      run,
+      host: localPorts.host,
+      workspace: local!.workspace,
+      supervisor: local!.supervisor,
+      store,
+      effects: runner,
+      phaseCtx,
+      visualUploader: local!.visualUploader ?? null,
+      workspacesRoot: local!.workspacesRoot,
+      remoteUrl: localPorts.remoteUrl,
+      gitAuth: localPorts.gitAuth,
+      copilotToken: localPorts.copilotToken,
+      author: localPorts.author,
+      now,
+      newId,
+      signal,
+      visualEvidenceEnabled: visualEvidenceEnabled(),
+    };
+    return { ctx: phaseCtx, localCtx };
+  };
+
+  async function cleanupWorkspace(runId: string): Promise<void> {
+    if (!local) return;
+    const ws = store.workspace(runId);
+    if (!ws || ws.state === 'cleaned') return;
+    try {
+      await local.workspace.cleanup(resolveWorkspacePath(local, ws.workspacePath));
+      store.updateWorkspace(runId, { state: 'cleaned', retainUntil: null });
+    } catch {
+      // Keep the workspace eligible for a later expired-workspace sweep.
+    }
+  }
+
+  async function sweepExpiredWorkspaces(): Promise<void> {
+    if (!local) return;
+    for (const ws of store.expiredWorkspaces(now())) {
+      await cleanupWorkspace(ws.runId);
+    }
+  }
+
+  function markWorkspaceForCleanup(runId: string): void {
+    const ws = store.workspace(runId);
+    if (ws && ws.state !== 'cleaned') {
+      store.updateWorkspace(runId, { state: 'retained', retainUntil: now() });
+    }
+  }
+
+  function scheduleTerminalWorkspaceCleanup(runId: string): void {
+    markWorkspaceForCleanup(runId);
+    if (!local) return;
+    void Promise.resolve()
+      .then(async () => {
+        await local.supervisor.abortForRun(runId);
+        await cleanupWorkspace(runId);
+      })
+      .catch(() => {});
+  }
+
   function end(runId: string, to: 'failed' | 'stopped', code: string) {
     store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
   }
@@ -265,6 +366,7 @@ export function createRunEngine(deps: {
       if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
       const run = store.run(runId) as RunRecord;
       for (const session of store.sessions(runId).filter(({ active }) => active)) detachRemediation(run, session);
+      markWorkspaceForCleanup(runId);
       return true;
     });
   }
@@ -286,12 +388,24 @@ export function createRunEngine(deps: {
   function accessLost(runId: string, code: AccessLostCode) {
     // Removing the connection stops the run; its issues and pull requests stay as they are.
     if (code === 'CONNECTION_REMOVED') {
-      if (endStopping(runId)) return;
-      return end(runId, 'stopped', 'CONNECTION_REMOVED');
+      if (endStopping(runId)) {
+        scheduleTerminalWorkspaceCleanup(runId);
+        return;
+      }
+      end(runId, 'stopped', 'CONNECTION_REMOVED');
+      scheduleTerminalWorkspaceCleanup(runId);
+      return;
     }
     // The requester has already stopped the run, so it never waits for a reconnect.
-    if (code !== 'GENERATION_ADVANCED' && endStopping(runId)) return;
-    if (code === 'TARGET_GONE') return end(runId, 'failed', 'REPOSITORY_GONE');
+    if (code !== 'GENERATION_ADVANCED' && endStopping(runId)) {
+      scheduleTerminalWorkspaceCleanup(runId);
+      return;
+    }
+    if (code === 'TARGET_GONE') {
+      end(runId, 'failed', 'REPOSITORY_GONE');
+      scheduleTerminalWorkspaceCleanup(runId);
+      return;
+    }
     if (hold(runId, 'needs_auth', code)) schedule(runId, now() + pollMs.auth);
   }
 
@@ -334,31 +448,64 @@ export function createRunEngine(deps: {
     });
   }
 
+  async function openOnce(target: RunRecord, signal: AbortSignal | undefined): Promise<Omit<Opened, 'settled'>> {
+    if (target.workMode === 'factory_managed') {
+      if (!access.openLocal) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const localPorts = await access.openLocal(target, signal);
+      if (!local) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return localContext(target, localPorts, signal);
+    }
+    return { ctx: context(target, await access.open(target, signal), signal) };
+  }
+
   // After a verified reconnect, the effects made under the old generation are reconciled with the new grants first, and
   // the run is then reported as settled. It moves to the new generation once every one of them was looked up: an unknown
   // effect on the whole run blocks the run, and an unknown piece effect its piece. A stopping run makes no new effects, so it
   // moves on at once.
   async function open(run: RunRecord, signal: AbortSignal | undefined): Promise<Opened | undefined> {
     try {
-      return { ctx: context(run, await access.open(run, signal), signal), settled: false };
+      return { ...(await openOnce(run, signal)), settled: false };
     } catch (error) {
       const generation = error instanceof RunAccessLost && error.code === 'GENERATION_ADVANCED' ? error.generation : null;
       if (generation === null) throw error;
       const reopened = { ...run, connectionGeneration: generation };
-      const ctx = context(reopened, await access.open(reopened, signal), signal);
-      if (!(await settled(ctx))) return undefined;
+      const opened = await openOnce(reopened, signal);
+      if (!(await settled(opened.ctx))) return undefined;
       const waiting = effects.unsettled(run.id)
         .some(({ state, updatedAt }) => state !== 'failed' && now() - updatedAt < reconcileDelayMs);
       if (run.state !== 'stopping' && waiting) return undefined;
       store.advanceGeneration(run.id, generation);
-      return { ctx, settled: true };
+      return { ...opened, settled: true };
     }
   }
 
   // A revoked grant can still be read, so a run waiting on auth resumes only once each grant answers a call for the
   // requester. Until then it stays as it is, with no transition and no activity row.
-  async function reauthorized(ctx: PhaseContext): Promise<boolean> {
+  async function reauthorized(ctx: PhaseContext, localCtx?: LocalPhaseContext): Promise<boolean> {
     const { run, ports } = ctx;
+    if (run.workMode === 'factory_managed' && localCtx) {
+      try {
+        if (!(await localCtx.host.issue(run.parentIssueNumber))) {
+          if (!isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
+          await endLocal(localCtx, 'failed', 'ISSUE_GONE');
+          return false;
+        }
+        await localCtx.copilotToken();
+      } catch (error) {
+        if (!isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
+        if (!(error instanceof RunAccessLost) && !lostAccess(error)) throw error;
+        if (endStopping(run.id)) {
+          await localCtx.supervisor.abortForRun(run.id);
+          await cleanupWorkspace(run.id);
+        } else {
+          schedule(run.id, now() + pollMs.auth);
+        }
+        return false;
+      }
+      if (!isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
+      store.resume(run.id);
+      return true;
+    }
     try {
       if (!(await ports.github.issue(run.parentIssueNumber))) {
         if (!isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
@@ -377,153 +524,140 @@ export function createRunEngine(deps: {
     return true;
   }
 
-  // Runs the work phases, then moves the run to the state its pieces imply. A parked run leaves needs_attention only once
-  // its pieces can move; until then it stays as it is, with no transition and no activity row.
-  async function work(ctx: PhaseContext) {
-    await phases.implementing(ctx);
-    await phases.reviewing(ctx);
-    if (visualWaiting(store.run(ctx.run.id) as RunRecord)) return;
-    for (const piece of store.pieces(ctx.run.id).filter((item) => item.state === 'ready' && item.prNumber !== null)) {
-      const pull = await ctx.ports.github.pull(piece.prNumber as number);
-      if (!pull || pull.state !== 'open') continue;
-      const problem = await visualEvidenceProblem(ctx, pull, piece.issueNumber);
-      if (problem !== null) return holdVisualEvidence(ctx, problem);
-    }
-    const next = deriveWorkingState(store.pieces(ctx.run.id));
-    if (!parked(ctx.run)) {
-      const patch = next === 'needs_attention' ? { attentionCode: 'PIECES_BLOCKED', attentionNote: null } : {};
-      store.transition(ctx.run.id, workingStates, next, patch);
-    } else if (next !== 'needs_attention') {
-      store.transition(ctx.run.id, ['needs_attention'], next, { attentionCode: null, attentionNote: null });
-    }
-  }
-
   async function recoverVisual(ctx: PhaseContext): Promise<void> {
     const { run, store, ports: { github } } = ctx;
-    if (run.workMode === 'github_managed') {
-      if (!run.pull) return;
-      const resolver = store.activeSession(run.id, 'resolver', null);
-      const activeVisual = resolver && isVisualEvidenceSession(resolver) ? resolver : undefined;
-      const pull = await github.pull(run.pull.number);
-      if (!pull || pull.state !== 'open') {
+    if (!run.pull) return;
+    const resolver = store.activeSession(run.id, 'resolver', null);
+    const activeVisual = resolver && isVisualEvidenceSession(resolver) ? resolver : undefined;
+    const pull = await github.pull(run.pull.number);
+    if (!pull || pull.state !== 'open') {
+      if (activeVisual) retire(ctx, activeVisual);
+      return void await phases.githubWatch(ctx);
+    }
+    if (ctx.visualEvidenceEnabled === false) {
+      store.atomic(() => {
         if (activeVisual) retire(ctx, activeVisual);
-        return void await phases.githubWatch(ctx);
-      }
-      if (ctx.visualEvidenceEnabled === false) {
-        store.atomic(() => {
-          if (activeVisual) retire(ctx, activeVisual);
-          store.resetConflictStage(run.id, pull.headSha, true);
-          store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
-          store.addActivity(run.id, 'note', 'Visual evidence check disabled');
-        });
+        store.resetConflictStage(run.id, pull.headSha, true);
+        store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+        store.addActivity(run.id, 'note', 'Visual evidence check disabled');
+      });
+      return;
+    }
+    const resumeVerified = () => {
+      store.atomic(() => {
+        if (activeVisual) retire(ctx, activeVisual);
+        store.resetConflictStage(run.id, pull.headSha, true);
+        store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+        store.addActivity(run.id, 'note', 'Visual evidence rechecked');
+      });
+    };
+    const postVisualFix = async (subject: string, problem: string) => {
+      const rendered = renderGitHubInstruction({
+        pass: 'fix_visual_evidence',
+        pullNumber: pull.number,
+        baseBranch: run.defaultBranch,
+        planDirectory: documentPaths(run.parentIssueNumber).directory,
+        keepDraft: pull.draft,
+        problem,
+        customInstructions: run.customInstructions,
+      });
+      if (!rendered.ok) {
+        if (activeVisual) retire(ctx, activeVisual);
+        holdVisualEvidence(ctx, `${problem} Could not request Copilot automatically. Update the pull request or retry with Copilot.`);
         return;
       }
-      const resumeVerified = () => {
-        store.atomic(() => {
-          if (activeVisual) retire(ctx, activeVisual);
-          store.resetConflictStage(run.id, pull.headSha, true);
-          store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
-          store.addActivity(run.id, 'note', 'Visual evidence rechecked');
-        });
-      };
-      const postVisualFix = async (subject: string, problem: string) => {
-        const rendered = renderGitHubInstruction({
-          pass: 'fix_visual_evidence',
-          pullNumber: pull.number,
-          baseBranch: run.defaultBranch,
-          planDirectory: documentPaths(run.parentIssueNumber).directory,
-          keepDraft: pull.draft,
-          problem,
-          customInstructions: run.customInstructions,
-        });
-        if (!rendered.ok) {
-          if (activeVisual) retire(ctx, activeVisual);
-          holdVisualEvidence(ctx, `${problem} Could not request Copilot automatically. Update the pull request or retry with Copilot.`);
-          return;
-        }
-        const posted = await mention(ctx, pull, {
-          role: 'resolver', pieceId: null, subject,
-          body: rendered.text,
-        });
-        if (posted.status === 'sent') {
-          store.addActivity(run.id, 'note', 'Requested Copilot to add before/after visual evidence');
+      const posted = await mention(ctx, pull, {
+        role: 'resolver', pieceId: null, subject,
+        body: rendered.text,
+      });
+      if (posted.status === 'sent') {
+        store.addActivity(run.id, 'note', 'Requested Copilot to add before/after visual evidence');
+        schedule(run.id, now() + pollMs.active);
+      } else if (posted.status === 'pending') {
+        // Preserve Retry-After scheduling when rate-limited (state stays 'reserved').
+        if (effects.find(run.id, 'post_comment', subject)?.state !== 'reserved') schedule(run.id, now() + pollMs.active);
+      } else {
+        store.addActivity(run.id, 'note', posted.note);
+        holdVisualEvidence(ctx, `${problem} Could not request Copilot automatically. Update the pull request or retry with Copilot.`);
+      }
+    };
+    if (activeVisual) {
+      const subject = activeVisual.pendingTurnId as string;
+      if (ctx.effects.confirmedAt(ctx, 'post_comment', subject) !== null) {
+        const progress = await progressOf(ctx, activeVisual, pull);
+        if (progress.kind === 'working' || progress.kind === 'waiting') {
           schedule(run.id, now() + pollMs.active);
-        } else if (posted.status === 'pending') {
-          // Preserve Retry-After scheduling when rate-limited (state stays 'reserved').
-          if (effects.find(run.id, 'post_comment', subject)?.state !== 'reserved') schedule(run.id, now() + pollMs.active);
-        } else {
-          store.addActivity(run.id, 'note', posted.note);
-          holdVisualEvidence(ctx, `${problem} Could not request Copilot automatically. Update the pull request or retry with Copilot.`);
-        }
-      };
-      if (activeVisual) {
-        const subject = activeVisual.pendingTurnId as string;
-        if (ctx.effects.confirmedAt(ctx, 'post_comment', subject) !== null) {
-          const progress = await progressOf(ctx, activeVisual, pull);
-          if (progress.kind === 'working' || progress.kind === 'waiting') {
-            schedule(run.id, now() + pollMs.active);
-            return;
-          }
-          const problem = await visualEvidenceProblem(ctx, pull);
-          if (problem === null) {
-            resumeVerified();
-            return;
-          }
-          retire(ctx, activeVisual);
-          if (progress.kind === 'agent_waiting') {
-            holdVisualEvidence(ctx, 'Copilot is waiting for input while adding before/after screenshots. Continue on GitHub, then recheck or retry.');
-            return;
-          }
-          if (progress.kind === 'failed') {
-            holdVisualEvidence(ctx, `${problem} Copilot failed to add visual evidence. Update the pull request or retry with Copilot.`);
-            return;
-          }
-          holdVisualEvidence(ctx, `${problem} Copilot finished without valid before/after screenshots. Update the pull request or retry with Copilot.`);
           return;
         }
-        // Unconfirmed reserved visual-evidence retry: check if screenshots already appeared, or wait if another PR session is running.
         const problem = await visualEvidenceProblem(ctx, pull);
         if (problem === null) {
           resumeVerified();
           return;
         }
-        if (!ctx.effects.attempted(ctx, 'post_comment', subject) && (await runningSession(ctx, pull)) !== null) {
-          schedule(run.id, now() + pollMs.active);
+        retire(ctx, activeVisual);
+        if (progress.kind === 'agent_waiting') {
+          holdVisualEvidence(ctx, 'Copilot is waiting for input while adding before/after screenshots. Continue on GitHub, then recheck or retry.');
           return;
         }
-        await postVisualFix(subject, problem);
+        if (progress.kind === 'failed') {
+          holdVisualEvidence(ctx, `${problem} Copilot failed to add visual evidence. Update the pull request or retry with Copilot.`);
+          return;
+        }
+        holdVisualEvidence(ctx, `${problem} Copilot finished without valid before/after screenshots. Update the pull request or retry with Copilot.`);
         return;
       }
+      // Unconfirmed reserved visual-evidence retry: check if screenshots already appeared, or wait if another PR session is running.
       const problem = await visualEvidenceProblem(ctx, pull);
       if (problem === null) {
         resumeVerified();
         return;
       }
-      const prefix = visualEvidenceSubjectPrefix(pull.number);
-      const firstSubject = `${prefix}1`;
-      const firstEffect = effects.find(run.id, 'post_comment', firstSubject);
-      if (effects.countByPrefix(run.id, 'post_comment', prefix) === 0 || firstEffect?.state === 'reserved') {
-        if ((await runningSession(ctx, pull)) !== null) {
-          schedule(run.id, now() + pollMs.active);
-          return;
-        }
-        await postVisualFix(firstSubject, problem);
+      if (!ctx.effects.attempted(ctx, 'post_comment', subject) && (await runningSession(ctx, pull)) !== null) {
+        schedule(run.id, now() + pollMs.active);
         return;
       }
-      holdVisualEvidence(ctx, problem);
+      await postVisualFix(subject, problem);
       return;
     }
-    if (ctx.visualEvidenceEnabled !== false) {
-      for (const piece of store.pieces(run.id).filter((item) => item.prNumber !== null &&
-        (item.state === 'ready' || (item.state === 'in_review' &&
-          store.rounds(run.id, item.pieceId).some((round) => round.state === 'posted'))))) {
-        const pull = await github.pull(piece.prNumber as number);
-        if (!pull || pull.state !== 'open') continue;
-        const problem = await visualEvidenceProblem(ctx, pull, piece.issueNumber);
-        if (problem !== null) return holdVisualEvidence(ctx, problem);
-      }
+    const problem = await visualEvidenceProblem(ctx, pull);
+    if (problem === null) {
+      resumeVerified();
+      return;
     }
-    store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+    const prefix = visualEvidenceSubjectPrefix(pull.number);
+    const firstSubject = `${prefix}1`;
+    const firstEffect = effects.find(run.id, 'post_comment', firstSubject);
+    if (effects.countByPrefix(run.id, 'post_comment', prefix) === 0 || firstEffect?.state === 'reserved') {
+      if ((await runningSession(ctx, pull)) !== null) {
+        schedule(run.id, now() + pollMs.active);
+        return;
+      }
+      await postVisualFix(firstSubject, problem);
+      return;
+    }
+    holdVisualEvidence(ctx, problem);
+  }
+
+  async function stopLocal(localCtx: LocalPhaseContext): Promise<void> {
+    const { run } = localCtx;
+    await localCtx.supervisor.abortForRun(run.id);
+    store.atomic(() => {
+      for (const session of store.sessions(run.id).filter(({ active }) => active)) retireLocalSession(localCtx, session);
+      store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
+      markWorkspaceForCleanup(run.id);
+    });
+    await cleanupWorkspace(run.id);
+  }
+
+  async function endLocal(localCtx: LocalPhaseContext, to: 'failed' | 'stopped', code: string): Promise<void> {
+    const { run } = localCtx;
+    await localCtx.supervisor.abortForRun(run.id);
+    store.atomic(() => {
+      for (const session of store.sessions(run.id).filter(({ active }) => active)) retireLocalSession(localCtx, session);
+      end(run.id, to, code);
+      markWorkspaceForCleanup(run.id);
+    });
+    await cleanupWorkspace(run.id);
   }
 
   // Stopping never closes issues or pull requests: the run waits until no session is queued or in progress. A run stopped
@@ -580,14 +714,26 @@ export function createRunEngine(deps: {
     }
   }
 
-  async function dispatch(ctx: PhaseContext) {
+  async function dispatch(ctx: PhaseContext, localCtx?: LocalPhaseContext) {
     const { run, ports } = ctx;
+    if (run.workMode === 'factory_managed' && localCtx) {
+      if (run.state === 'stopping') return stopLocal(localCtx);
+      if (visualWaiting(run)) {
+        if (!(await localCtx.host.issue(run.parentIssueNumber))) return endLocal(localCtx, 'failed', 'ISSUE_GONE');
+        return localPhase.recoverFactoryVisual(localCtx);
+      }
+      const phase = parked(run) ? localPhase.factoryPieces
+        : plannerWaiting(run) ? localPhase.factoryPlanning
+        : factoryPhaseFor[run.state];
+      if (!phase) return;
+      if (!(await localCtx.host.issue(run.parentIssueNumber))) return endLocal(localCtx, 'failed', 'ISSUE_GONE');
+      await phase(localCtx);
+      return;
+    }
     if (run.state === 'stopping') return stop(ctx);
     if (visualWaiting(run) && !(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
     if (visualWaiting(run)) return recoverVisual(ctx);
-    const phase = run.workMode === 'github_managed'
-      ? (parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state])
-      : (parked(run) ? work : plannerWaiting(run) ? phases.planning : phaseFor[run.state]);
+    const phase = parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state];
     if (!phase) return;
     if (!(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
     await phase(ctx);
@@ -632,10 +778,13 @@ export function createRunEngine(deps: {
     store.schedule(runId, stage?.outcome === 'running' ? Math.min(at, stage.deadlineAt) : at);
   }
 
-  function expireConflict(runId: string): boolean {
+  async function expireConflict(runId: string): Promise<boolean> {
     const run = store.run(runId);
     const stage = store.conflictStage(runId);
     if (!run || stage?.outcome !== 'running' || now() < stage.deadlineAt) return false;
+    if (run.workMode === 'factory_managed' && local) {
+      await local.supervisor.abortForRun(runId);
+    }
     store.atomic(() => {
       const attempt = store.conflictAttempts(runId).findLast(({ state }) => state !== 'completed');
       if (attempt) {
@@ -649,6 +798,12 @@ export function createRunEngine(deps: {
       store.updateConflictStage(runId, {
         outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
       });
+      if (run.workMode === 'factory_managed') {
+        const ws = store.workspace(runId);
+        if (ws && ws.state !== 'cleaned') {
+          store.updateWorkspace(runId, { state: 'retained', retainUntil: now() + workspaceRetentionMs });
+        }
+      }
       store.transition(runId, ['working', 'resolving_conflicts'], 'needs_attention', {
         attentionCode: 'CONFLICT_RESOLUTION_TIMEOUT',
         attentionNote: 'Automatic conflict resolution timed out before the stage completed.',
@@ -693,7 +848,7 @@ export function createRunEngine(deps: {
           return;
         }
         expectedEpoch = active.ownershipEpoch;
-        if (expireConflict(due.id)) return;
+        if (await expireConflict(due.id)) return;
         schedule(due.id, now() + cadence(active));
         const opened = await open(active, linkedSignal);
         if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
@@ -702,7 +857,7 @@ export function createRunEngine(deps: {
         }
         if (!opened) return;
         if (active.state === 'needs_auth') {
-          const ok = await reauthorized(opened.ctx);
+          const ok = await reauthorized(opened.ctx, opened.localCtx);
           if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
             steppedDown = true;
             return;
@@ -710,19 +865,26 @@ export function createRunEngine(deps: {
           if (!ok) return;
         }
         if (!offer(due.id)) return;
-        if (expireConflict(due.id)) return;
+        if (await expireConflict(due.id)) return;
         // The run as it is now: a stop or step-down may have landed while the tick awaited the provider.
-        const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
+        const current = (): { ctx: PhaseContext; localCtx?: LocalPhaseContext } => {
+          const latestRun = store.run(due.id) as RunRecord;
+          const ctx = { ...opened.ctx, run: latestRun };
+          if (!opened.localCtx) return { ctx };
+          return { ctx, localCtx: { ...opened.localCtx, run: latestRun, phaseCtx: ctx } };
+        };
         if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
           steppedDown = true;
           return;
         }
-        if (!opened.settled && !(await settled(current()))) return;
+        const first = current();
+        if (!opened.settled && !(await settled(first.ctx))) return;
         if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
           steppedDown = true;
           return;
         }
-        await dispatch(current());
+        const next = current();
+        await dispatch(next.ctx, next.localCtx);
         if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
           steppedDown = true;
         }
@@ -740,11 +902,15 @@ export function createRunEngine(deps: {
       }
     } finally {
       scope.dispose();
+      if (steppedDown && due.workMode === 'factory_managed' && local) {
+        await local.supervisor.abortForRun(due.id);
+      }
       if (!steppedDown) notifyIfChanged(due.id, before);
     }
   }
 
   async function advance(signal: AbortSignal | undefined) {
+    await sweepExpiredWorkspaces();
     const due = store.nextDue(now());
     if (!due) return;
     await advanceOne(due, signal);
@@ -767,6 +933,7 @@ export function createRunEngine(deps: {
       const moved = current?.state === 'completed' ||
         store.transition(runId, ['ready_for_review', 'stopping'], 'completed', { attentionCode: null, attentionNote: null });
       if (!moved) throw new ApiFailure('ACTION_UNAVAILABLE');
+      markWorkspaceForCleanup(runId);
       store.recordRequest(requesterId, requestId, 'action', signed, runId);
       return { status: 'merged' as const };
     });
@@ -782,15 +949,7 @@ export function createRunEngine(deps: {
     if (!access.openRepository) return open(run, signal);
     const repoPorts = (github: Awaited<ReturnType<NonNullable<RunAccess['openRepository']>>>): RunPorts => ({
       github,
-      tasks: {
-        task: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
-        tasksSince: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
-      },
-      sessions: {
-        start: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
-        send: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
-        readTurn: () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE')),
-      },
+      tasks: absentTasks,
     });
     try {
       return { ctx: context(run, repoPorts(await access.openRepository(run, signal)), signal), settled: false };
@@ -861,7 +1020,9 @@ export function createRunEngine(deps: {
           holdVisualEvidence(ctx, problem);
           throw new ApiFailure('ACTION_UNAVAILABLE');
         }
-        return finishMerged(runId, requesterId, input.requestId, signed);
+        const completed = finishMerged(runId, requesterId, input.requestId, signed);
+        await cleanupWorkspace(runId);
+        return completed;
       }
       if (!pull || pull.state !== 'open') throw new ApiFailure('ACTION_UNAVAILABLE');
       store.setPullDraft(runId, pull.draft);
@@ -948,7 +1109,11 @@ export function createRunEngine(deps: {
         return 'merged';
       });
       assertStillOwned();
-      if (merged.status === 'confirmed') return finishMerged(runId, requesterId, input.requestId, signed);
+      if (merged.status === 'confirmed') {
+        const completed = finishMerged(runId, requesterId, input.requestId, signed);
+        await cleanupWorkspace(runId);
+        return completed;
+      }
       if (merged.status === 'uncertain') {
         store.atomic(() => {
           unconfirmed(store.run(runId) as RunRecord, merged.effect);
@@ -999,6 +1164,53 @@ export function createRunEngine(deps: {
     cancelRun,
     recoverInterrupted() {
       effects.recoverInterrupted();
+      if (local) {
+        const orphaned = store.activeLocalTurns().filter((turn) => !local.supervisor.isLive(turn.sessionRowId));
+        local.supervisor.recoverInterrupted();
+        for (const turn of orphaned) {
+          const run = store.run(turn.runId);
+          if (!run || isTerminal(run.state) || run.syncMode === 'mirrored') continue;
+          if (turn.passKind.startsWith('planner_') && run.state === 'planning') {
+            let transitioned = false;
+            store.atomic(() => {
+              transitioned = store.transition(run.id, ['planning'], 'needs_attention', {
+                attentionCode: 'PLANNING_FAILED',
+                attentionNote: 'Local session was interrupted by a server restart.',
+              });
+              const ws = store.workspace(run.id);
+              if (ws && ws.state !== 'cleaned') {
+                store.updateWorkspace(run.id, { state: 'retained', retainUntil: now() + workspaceRetentionMs });
+              }
+            });
+            if (transitioned) deps.onRunChanged?.(run.id, { urgent: true, stateChanged: true, versionBumped: true });
+          } else if (turn.passKind === 'resolve_conflicts' && run.state === 'resolving_conflicts') {
+            let updatedAttempt = false;
+            store.atomic(() => {
+              const attempt = store.conflictAttempts(run.id).findLast(({ state }) => state !== 'completed');
+              if (attempt) {
+                store.updateConflictAttempt(run.id, attempt.attempt, {
+                  state: 'completed',
+                  outcome: 'failed',
+                  problemCode: 'CONFLICT_RESOLUTION_FAILED',
+                  problemNote: 'Local session was interrupted by a server restart.',
+                });
+                updatedAttempt = true;
+              }
+              store.schedule(run.id, now());
+            });
+            if (updatedAttempt) deps.onRunChanged?.(run.id, { urgent: true, stateChanged: false, versionBumped: true });
+          } else {
+            store.schedule(run.id, now());
+          }
+        }
+        for (const ws of store.provisioningWorkspaces()) {
+          const hasLiveTurn = store.activeLocalTurns(ws.runId).some((turn) => local.supervisor.isLive(turn.sessionRowId));
+          if (!hasLiveTurn) {
+            store.updateWorkspace(ws.runId, { state: 'retained', retainUntil: now() });
+          }
+        }
+        void sweepExpiredWorkspaces();
+      }
       for (const run of store.incompatiblePlanRuns()) {
         if (run.workMode !== 'github_managed') continue;
         const pieces = store.pieces(run.id);
@@ -1018,5 +1230,6 @@ export function createRunEngine(deps: {
         if (resumed) deps.onRunChanged?.(run.id, { urgent: true, stateChanged: true, versionBumped: true });
       }
     },
+    cleanupWorkspace,
   };
 }

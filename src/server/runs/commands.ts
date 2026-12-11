@@ -96,15 +96,9 @@ function encodeTakeoverSnapshot(
 }
 
 const nonterminal = runStates.filter((state) => !isTerminal(state));
-// A closed piece starts over as a new attempt: its pull request, review rounds and checks no longer apply, and the replacement's
-// effects get subjects of their own rather than resuming whatever the previous attempt left uncertain.
-const reopened = (piece: PieceRecord) => ({
-  prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null,
-  checksTotal: null, checksWaitStartedAt: null, attempts: piece.attempts + 1,
-});
 const accepted = ({ runId }: Receipt): ApiDto<'runAccepted'> => ({ runId, state: 'planning' });
-// An approved plan's pieces are filed as sub-issues, except in a GitHub-managed run, which implements them in its pull request.
-const approved = ({ workMode }: RunRecord) => workMode === 'github_managed' ? 'working' : 'filing';
+// Both GitHub-managed and factory-managed runs implement approved pieces directly on their single draft PR.
+const approved = () => 'working' as const;
 // The engine parks a run once every remaining piece needs the requester. Acting on a piece lets the engine look again, and the
 // engine parks the run again if it is still stuck.
 const parked = (run: RunRecord) => run.state === 'needs_attention'
@@ -117,12 +111,13 @@ function ensure(availability: Availability): void {
 export function createRunCommands(deps: {
   store: RunStore; effects: RunEffects; capabilities: RunCapabilities;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; requestKey: Uint8Array;
+  onRejected?: (runId: string) => void;
   instance?: { get(): FactoryInstanceIdentity };
   takeover?: RunTakeoverPort;
   onRunChanged?: (runId: string, change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean }) => void;
   newId?: () => string; now?: () => number;
 }) {
-  const { store, effects, capabilities, requestKey, newId = randomUUID, now = Date.now } = deps;
+  const { store, effects, capabilities, requestKey, onRejected, newId = randomUUID, now = Date.now } = deps;
   const fingerprint = (kind: RequestKind, target: string, input: unknown) =>
     createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
 
@@ -249,8 +244,11 @@ export function createRunCommands(deps: {
       }
     }
     const trimmed = guidance?.trim() || null;
+    const mergerModel = run.workMode === 'factory_managed' && run.merger.model === 'auto'
+      ? run.implementer.model
+      : run.merger.model;
     const attempt = store.addConflictAttempt({
-      runId: run.id, trigger: 'owner', guidance: trimmed, mergerModel: run.merger.model,
+      runId: run.id, trigger: 'owner', guidance: trimmed, mergerModel,
       expectedBaseSha: stage.expectedBaseSha, expectedHeadSha: stage.expectedHeadSha,
     });
     store.resetConflictStage(run.id, stage.expectedHeadSha, false);
@@ -266,42 +264,27 @@ export function createRunCommands(deps: {
       subject.startsWith(visualEvidencePrefix) && (state === 'in_flight' || state === 'uncertain'));
     if (unresolved) throw new ApiFailure('ACTION_UNAVAILABLE');
     const prefix = visualEvidenceSubjectPrefix(pull.number);
-    const nextAttempt = effects.countByPrefix(run.id, 'post_comment', prefix) + 1;
+    const nextAttempt = run.workMode === 'factory_managed'
+      ? store.sessions(run.id).filter((session) =>
+        session.role === 'resolver' && session.pieceId === null
+        && (store.localTurn(session.id)?.passKind === 'fix_visual_evidence'
+          || (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false)),
+      ).length + 1
+      : effects.countByPrefix(run.id, 'post_comment', prefix) + 1;
     store.addSession({
-      runId: run.id, pieceId: null, role: 'resolver', workMode: 'github_managed', model: 'auto',
-      reasoningEffort: null, sessionId: null, headSha: pull.headSha, pendingTurnId: `${prefix}${nextAttempt}`,
+      runId: run.id, pieceId: null, role: 'resolver', workMode: run.workMode,
+      model: run.workMode === 'factory_managed' ? run.implementer.model : 'auto',
+      reasoningEffort: run.workMode === 'factory_managed' ? run.implementer.reasoningEffort : null,
+      sessionId: null, headSha: pull.headSha, pendingTurnId: `${prefix}${nextAttempt}`,
     });
     store.addActivity(run.id, 'note', `Requested Copilot visual-evidence retry ${nextAttempt}`);
   }
 
-  function retryPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[], guidance?: string): void {
+  function retryPiece(run: RunRecord, piece: PieceRecord, guidance?: string): void {
     const trimmed = guidance?.trim();
     const retryGuidance = trimmed ? trimmed : null;
     if (retryGuidance !== null) store.addActivity(run.id, 'note', 'Retry requested with additional context', piece.pieceId);
-    // A GitHub-managed piece is implemented again in the run's pull request: the pieces phase asks Copilot to implement a pending
-    // piece, under its next attempt.
-    if (run.workMode === 'github_managed') {
-      store.updatePiece(run.id, piece.pieceId, { state: 'pending', blocker: null, retryGuidance });
-      return;
-    }
-    const closed = piece.state === 'closed';
-    // A closed pull request stays in the piece's history once the piece starts over on a replacement.
-    if (closed && piece.prNumber !== null && piece.prUrl !== null) {
-      store.appendClosedPr(run.id, piece.pieceId, { number: piece.prNumber, url: piece.prUrl });
-    }
-    // Whatever the previous attempt left in flight or uncertain served the closed pull request, so its outcome no longer
-    // matters. Left unsettled, it would be looked up on a pull request the piece no longer has, and block the replacement.
-    if (closed) {
-      for (const effect of effects.unsettled(run.id)) {
-        if (effect.pieceId === piece.pieceId && effect.state !== 'failed') effects.abandon(effect.id, 'PROVIDER_ERROR');
-      }
-    }
-    store.updatePiece(run.id, piece.pieceId, { state: 'filed', blocker: null, retryGuidance, ...(closed && reopened(piece)) });
-    for (const dependent of pieces) {
-      if (dependent.blocker === 'prerequisite_closed' && dependent.dependsOn.includes(piece.pieceId)) {
-        store.updatePiece(run.id, dependent.pieceId, { blocker: null });
-      }
-    }
+    store.updatePiece(run.id, piece.pieceId, { state: 'pending', blocker: null, retryGuidance });
   }
 
   function skipPiece(run: RunRecord, piece: PieceRecord, pieces: readonly PieceRecord[]): void {
@@ -415,7 +398,8 @@ export function createRunCommands(deps: {
       return accepted(outcome);
     },
     decide(requester: Requester, runId: string, input: ApiDto<'planDecision'>): ApiDto<'operationAccepted'> {
-      return command(requester, runId, 'plan_decision', input, (run) => {
+      let rejected = false;
+      const result = command(requester, runId, 'plan_decision', input, (run) => {
         if (run.state !== 'awaiting_approval') throw new ApiFailure('PLAN_DECISION_CLOSED');
         const revisions = store.revisions(runId);
         const latest = revisions.at(-1);
@@ -432,8 +416,17 @@ export function createRunCommands(deps: {
         }
         if (input.decision === 'approve') store.createPieces(runId, latest.plan);
         deactivatePlanner(runId);
-        store.transition(runId, ['awaiting_approval'], input.decision === 'approve' ? approved(run) : 'rejected');
+        store.transition(runId, ['awaiting_approval'], input.decision === 'approve' ? approved() : 'rejected');
+        if (input.decision === 'reject') {
+          const ws = store.workspace(runId);
+          if (ws && ws.state !== 'cleaned') {
+            store.updateWorkspace(runId, { state: 'retained', retainUntil: now() });
+          }
+          rejected = true;
+        }
       });
+      if (rejected) onRejected?.(runId);
+      return result;
     },
     act(requester: Requester, runId: string, input: ApiDto<'runAction'>): ApiDto<'operationAccepted'> {
       return command(requester, runId, 'action', input, (run) => {
@@ -485,7 +478,7 @@ export function createRunCommands(deps: {
           skipPiece(run, piece, pieces);
         } else {
           ensure(actions.retryPiece);
-          retryPiece(run, piece, pieces, input.guidance);
+          retryPiece(run, piece, input.guidance);
         }
         if (parked(run)) store.resume(runId);
       });

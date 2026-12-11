@@ -75,17 +75,17 @@ it('renders the complete semantic runtime comparison from the preserved facts', 
   expect(table.getByRole('row', { name: /GitHub-managed/ }).element().textContent).toContain('@copilot and the GitHub API.');
 });
 
-it('shows the direct route as implementation rather than a separate plan', async () => {
+it('shows the Factory-managed plan stage on the production chain', async () => {
   mountReport('path', 'factory-direct');
 
   await expect.element(page.getByRole('heading', {
-    name: 'Factory-managed goes directly to implementation.',
+    name: 'Factory-managed plans locally on a draft pull request.',
   })).toBeVisible();
-  expect(target.querySelector<HTMLElement>('.production-chain .on')?.textContent).toContain('Implement');
+  expect(target.querySelector<HTMLElement>('.production-chain .on')?.textContent).toContain('Plan');
 });
 
 const routeRecords: readonly [InformationSectionId, InformationRecordId, string, string][] = [
-  ['path', 'factory-direct', 'Factory-managed goes directly to implementation.', 'No separate plan'],
+  ['path', 'factory-direct', 'Factory-managed plans locally on a draft pull request.', 'draft pull request'],
   ['path', 'github-plan', 'GitHub-managed plans on a draft pull request.', 'Plan files committed'],
   ['path', 'byoc-implement', 'One implementer works on each approved piece.', 'One draft pull request per approved piece.'],
   ['path', 'byoc-review', 'A reviewer checks each BYOC pull-request head.', 'Up to 2 bounded rounds.'],

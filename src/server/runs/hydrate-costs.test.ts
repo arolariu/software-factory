@@ -251,20 +251,24 @@ it('discards an in-flight response when the source becomes reused by a later pas
   expect(store.costCheckpoints(runId)).toEqual([]);
 });
 
-it('isolates unavailable sources, uses read-only SDK fallback, and logs only safe counts', async () => {
+it('skips factory_managed rows completely without opening access or querying tasks API, and logs only safe counts', async () => {
   const log = vi.spyOn(console, 'info').mockImplementation(() => {});
   const { store, runId, add } = fixture();
   add('missing');
-  add('sdk', 'factory_managed');
+  add('local-sdk', 'factory_managed');
   add('failure');
-  const provider = access(async (id) => {
-    if (id === 'failure' || id === 'sdk') throw new Error('private provider response');
-    return null;
-  }, vi.fn(async () => ({ aiCredits: null, premiumRequests: 1 })));
-  await hydrateCosts({ store, access: provider, signal: signal(), now: () => 250, random: () => 0 });
-  expect(store.costCheckpoints(runId)).toMatchObject([{
-    source: 'sdk', sourceId: 'sdk', observationMarker: expect.any(Number), usage: { aiCredits: null, premiumRequests: 1 },
-  }]);
+  const open = vi.fn(async () => ({
+    tasks: {
+      task: async (id: string) => {
+        if (id === 'local-sdk') throw new Error('must never touch tasks API for factory_managed');
+        if (id === 'failure') throw new Error('private provider response');
+        return null;
+      },
+    },
+  }) as unknown as RunPorts);
+  await hydrateCosts({ store, access: { open }, signal: signal(), now: () => 250, random: () => 0 });
+  expect(store.costCheckpoints(runId)).toEqual([]);
+  expect(open).toHaveBeenCalledTimes(2);
   expect(JSON.stringify(log.mock.calls)).not.toContain('private');
 });
 
@@ -285,31 +289,18 @@ it('rejects mismatched task identities and continues hydrating other sources', a
     { selected: 3, captured: 1, unavailable: 2, failed: 0, timedOut: false });
 });
 
-it('does not checkpoint invalid SDK measurements and leaves prior measurements intact', async () => {
+it('leaves prior factory_managed SDK checkpoints intact without calling provider access', async () => {
   const log = vi.spyOn(console, 'info').mockImplementation(() => {});
   const { store, runId, add } = fixture();
   const row = add('sdk', 'factory_managed');
   captureCost(store, row, 'sdk', 'sdk', { aiCredits: 2, premiumRequests: 1 }, 100);
   const before = store.costCheckpoints(runId);
-  const provider = access(async () => null, async () => ({ aiCredits: -1, premiumRequests: Number.NaN }));
-  await hydrateCosts({ store, access: provider, signal: signal(), random: () => 0, now: () => 250 });
+  const open = vi.fn(async () => { throw new Error('should not open access for factory_managed'); });
+  await hydrateCosts({ store, access: { open }, signal: signal(), random: () => 0, now: () => 250 });
+  expect(open).not.toHaveBeenCalled();
   expect(store.costCheckpoints(runId)).toEqual(before);
   expect(log).toHaveBeenCalledWith('Cost hydration completed.',
-    { selected: 1, captured: 0, unavailable: 1, failed: 0, timedOut: false });
-});
-
-it('discards an SDK response when the pass switches sources', async () => {
-  vi.spyOn(console, 'info').mockImplementation(() => {});
-  const { store, runId, add } = fixture();
-  const row = add('shared', 'factory_managed');
-  const pending = Promise.withResolvers<SessionUsage | null>();
-  const read = vi.fn(() => pending.promise);
-  const hydration = hydrateCosts({ store, access: access(async () => null, read), signal: signal(), random: () => 0 });
-  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
-  store.updateSession(row.id, { sessionId: 'replacement' });
-  pending.resolve({ aiCredits: 2, premiumRequests: null });
-  await hydration;
-  expect(store.costCheckpoints(runId)).toEqual([]);
+    { selected: 1, captured: 0, unavailable: 0, failed: 0, timedOut: false });
 });
 
 it('bounds selection, rotates its starting point, and cancels an outstanding provider call', async () => {
@@ -401,24 +392,8 @@ it('handles pre-aborted signals, oversized source IDs, sibling checkpoints, and 
     random: () => 0,
   });
 
-  // Abort that lands right as sessions.readUsage resolves hits the post-SDK-usage abort check.
-  const sdkRow = add('sdk-abort', 'factory_managed');
-  const afterSdkAbort = new AbortController();
-  await hydrateCosts({
-    store,
-    access: access(
-      async () => null,
-      async () => {
-        Promise.resolve().then(() => Promise.resolve().then(() => afterSdkAbort.abort()));
-        return { aiCredits: 1, premiumRequests: null };
-      },
-    ),
-    signal: afterSdkAbort.signal,
-    random: () => 0,
-  });
-  expect(store.costCheckpoints(runId).some((c) => c.runSessionId === sdkRow.id)).toBe(false);
-
   // captureCost ignores invalid inputs and missing/mismatched sessions cleanly.
+  const sdkRow = add('sdk-ignored', 'factory_managed');
   captureCost(store, sdkRow, 'tasks_api', '', { aiCredits: 1, premiumRequests: null }, 100);
   captureCost(store, sdkRow, 'tasks_api', 'src-1', { aiCredits: 1, premiumRequests: null }, -1);
   captureCost(store, { ...sdkRow, id: 'nonexistent' }, 'tasks_api', 'src-1', { aiCredits: 1, premiumRequests: null }, 100);

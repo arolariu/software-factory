@@ -727,6 +727,25 @@ it('reports comparison ancestry separately from changed files', async () => {
   await expect(port.compareAncestry('gone', 'head')).resolves.toBeNull();
 });
 
+it('checks whether a commit SHA exists on GitHub (200 -> true, 404/422 -> false, 500 -> throws)', async () => {
+  const { fetcher, port } = github(
+    Response.json({ sha: 'abc123' }),
+    new Response('', { status: 404 }),
+    new Response('', { status: 422 }),
+    new Response('', { status: 500 }),
+  );
+  await expect(port.hasCommit('abc123')).resolves.toBe(true);
+  await expect(port.hasCommit('missing')).resolves.toBe(false);
+  await expect(port.hasCommit('invalid')).resolves.toBe(false);
+  await expect(port.hasCommit('err500')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/git/commits/abc123` },
+    { method: 'GET', url: `${repo}/git/commits/missing` },
+    { method: 'GET', url: `${repo}/git/commits/invalid` },
+    { method: 'GET', url: `${repo}/git/commits/err500` },
+  ]);
+});
+
 it('reads a comparison without a file list as incomplete', async () => {
   const { fetcher, port } = github(Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, commits: [] }));
   expect(await port.compare('abc', 'def')).toEqual({ files: [], complete: false });
@@ -1095,3 +1114,79 @@ it('handles malformed review timestamps, paginated threads, and null thread comm
   await expect(badCommentDate.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
     .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
 });
+
+it('creates a pull request via POST /pulls and parses the PullInfo response', async () => {
+  const { fetcher, port } = github(
+    Response.json({
+      ...pull, number: 44, html_url: 'https://github.com/octo-org/widgets/pull/44',
+      title: 'Fix pagination', body: 'Implements cursor paging', draft: true,
+      head: { sha: 'deadbeef', ref: 'factory/issue-42-abcd1234', repo: { id: 81 } },
+      base: { ref: 'main', sha: 'base0001' },
+      user: requester,
+    }, { status: 201 }),
+    Response.json({ number: 'bad' }, { status: 201 }),
+    new Response(JSON.stringify({ message: 'Validation Failed' }), { status: 422 }),
+  );
+  await expect(port.createPull({
+    title: 'Fix pagination', body: 'Implements cursor paging',
+    head: 'factory/issue-42-abcd1234', base: 'main', draft: true,
+  })).resolves.toMatchObject({
+    number: 44, url: 'https://github.com/octo-org/widgets/pull/44',
+    title: 'Fix pagination', body: 'Implements cursor paging', draft: true,
+    headSha: 'deadbeef', headRef: 'factory/issue-42-abcd1234', headRepoId: '81',
+    baseRef: 'main', baseSha: 'base0001', authorLogin: 'requester', state: 'open', merged: false,
+  });
+  expect(sent(fetcher)[0]).toEqual({
+    method: 'POST', url: `${repo}/pulls`,
+    body: { title: 'Fix pagination', body: 'Implements cursor paging', head: 'factory/issue-42-abcd1234', base: 'main', draft: true },
+  });
+  await expect(port.createPull({
+    title: 'Bad', body: '', head: 'feat/x', base: 'main', draft: false,
+  })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.createPull({
+    title: 'Dup', body: '', head: 'feat/x', base: 'main', draft: false,
+  })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+});
+
+it('updates a pull request body via PATCH /pulls/{pullNumber}', async () => {
+  const { fetcher, port } = github(
+    Response.json({ ...pull, number: 44, body: 'Updated summary\n\n<!-- marker -->' }),
+    Response.json({ invalid: true }),
+    new Response('', { status: 404 }),
+  );
+  await expect(port.updatePull(44, { body: 'Updated summary\n\n<!-- marker -->' })).resolves.toMatchObject({
+    number: 44, body: 'Updated summary\n\n<!-- marker -->', headSha: 'abc123', baseRef: 'main',
+  });
+  expect(sent(fetcher)[0]).toEqual({
+    method: 'PATCH', url: `${repo}/pulls/44`, body: { body: 'Updated summary\n\n<!-- marker -->' },
+  });
+  await expect(port.updatePull(44, { body: 'x' })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.updatePull(999, { body: 'x' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});
+
+it('finds an open pull request by head and base branch using owner:head filter', async () => {
+  const wrongBase = {
+    ...pull, number: 43, head: { sha: 'aaa', ref: 'factory/issue-42-abcd1234', repo: { id: 81 } }, base: { ref: 'develop' },
+  };
+  const matching = {
+    ...pull, number: 44, html_url: 'https://github.com/octo-org/widgets/pull/44',
+    head: { sha: 'bbb', ref: 'factory/issue-42-abcd1234', repo: { id: 81 } }, base: { ref: 'main' },
+  };
+  const { fetcher, port } = github(
+    Response.json([wrongBase, matching]),
+    Response.json([wrongBase]),
+    Response.json([]),
+    Response.json({ not: 'an array' }),
+  );
+  await expect(port.findPullByHead({ head: 'factory/issue-42-abcd1234', base: 'main' })).resolves.toMatchObject({
+    number: 44, headRef: 'factory/issue-42-abcd1234', baseRef: 'main', headSha: 'bbb',
+  });
+  expect(sent(fetcher)[0]).toEqual({
+    method: 'GET',
+    url: `${repo}/pulls?head=octo-org%3Afactory%2Fissue-42-abcd1234&base=main&state=open&per_page=10`,
+  });
+  await expect(port.findPullByHead({ head: 'factory/issue-42-abcd1234', base: 'main' })).resolves.toBeNull();
+  await expect(port.findPullByHead({ head: 'factory/issue-42-abcd1234', base: 'main' })).resolves.toBeNull();
+  await expect(port.findPullByHead({ head: 'factory/issue-42-abcd1234', base: 'main' })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+

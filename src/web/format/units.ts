@@ -1,4 +1,4 @@
-// One AI credit is 1e9 nano-AIU, as the server counts it in src/server/runs/copilot/sessions.ts.
+// One AI credit is 1e9 nano-AIU, as the server counts it in src/server/runs/factory-managed/local-sessions.ts.
 const nanoAiuPerCredit = 1e9;
 const credits = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
 const usd = new Intl.NumberFormat('en-US', {

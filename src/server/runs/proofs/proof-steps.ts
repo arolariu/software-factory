@@ -110,6 +110,7 @@ async function fileSubIssue(probe: Probe, parentNumber: number, piece: PlanPiece
 
 async function startSession(probe: Probe, role: string, input: { branch: string; model: string; prompt: string }) {
   const { ctx } = probe;
+  if (!ctx.ports.sessions) throw new ProofFailure('Cloud sessions are no longer supported.');
   const sessionId = ctx.newId();
   const turnId = ctx.newId();
   probe.step(`starting the ${role} session`);
@@ -193,6 +194,7 @@ function turnShape(events: readonly CloudEvent[], turnId: string, text: string) 
 async function awaitTurn(probe: Probe, role: string, sessionId: string, turnId: string) {
   const { ctx } = probe;
   const { tasks, sessions } = ctx.ports;
+  if (!sessions) throw new ProofFailure('Cloud sessions are no longer supported.');
   let pendingReads = 0;
   const turn = await probe.until(`the ${role}'s turn to end`, async () => {
     const task = await tasks.task(sessionId);
@@ -350,6 +352,7 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
     probe.note({ sessionId, prNumber, headBefore: before.headSha });
     const turnId = ctx.newId();
     probe.step('resuming the implementer with findings');
+    if (!ctx.ports.sessions) throw new ProofFailure('Cloud sessions are no longer supported.');
     await ctx.ports.sessions.send({ sessionId, turnId, prompt: followUp({
       workMode: 'factory_managed', findings: [addLine('proof-2', 'Revised after review.')], failingChecks: [],
       marker: marker(probe.runId, 'mention:proof-2:1'),

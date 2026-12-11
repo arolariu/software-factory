@@ -28,7 +28,7 @@ ADR 0023 rule 3 names ten zones; each reaches what this table lists, nothing els
 | (1) Owner's browser | The portal, a static app from the factory's origin ([ADR 0002][a0002]) | Session cookie, CSRF token | The factory's origin; navigations to platforms | Platform APIs, tokens, runners |
 | (2) Factory server process | Run engine, connectors, token broker, event hub, factory MCP gateway; the `factory-gateway`; the desktop supervisor | The vault key; tokens and MCP secrets in memory while in use | Vault, `factory.sqlite`, zone 9, the relay, guarded MCP servers and plugin sources, its children | Other hosts; redirects with a token |
 | (3) Vault | `credentials.sqlite`, AES-256-GCM bound to each row ([ADR 0004][a0004]) | Grants, MCP secrets | — | Any reader but zone 2 |
-| (4) Factory-managed runtime child | A task session's Copilot runtime ([ADR 0013][a0013]) | The owner's Copilot token | Its task tree through allowed file tools; the Copilot service | Shell, network tools, the git directory, the data directory beyond its tree |
+| (4) Factory-managed runtime child | A local SDK pass's Copilot runtime ([ADR 0030][a0030], supersedes [ADR 0013][a0013]) | The owner's Copilot token (over stdio only; never exported to child shell env) | Its task workspace (`<data>/workspaces/<run-id>/`) through file + workspace shell tools; the Copilot service | `mcp`/`url` tools, factory env (`FACTORY_*`, vault keys, git credentials), `.git/**` (read and write) and `.github/workflows/**` (write; plus shell access) via permission guard + post-turn diff validation (single-owner host trust boundary, AR7) |
 | (5) Drafting sessions | A Copilot runtime per drafting session ([ADR 0014][a0014]) | The owner's Copilot token | The Copilot service | Files, tools, repositories |
 | (6) Local MCP server processes | Third-party stdio servers, one per server version per run ([ADR 0017][a0017]) | Their own secrets | Their working directory; the network | Data directory, vault, key, DPAPI scope, other servers, the factory's memory and loopback |
 | (7) Runner host process | `factory-runner` and its container engine ([ADR 0007][a0007]) | Its key; per-lease tokens; a push token for one operation | The gateway or the relay; git hosts; package registries | Refresh tokens, MCP secrets |
@@ -44,7 +44,7 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 |---|---|---|---|
 | B1 | (1) and (2) | Owner actions, reads, events | Cookie, `Origin`, CSRF token; the portal's headers |
 | B2 | (2) and (3) | Grants, MCP secrets | Encryption bound to each row; the key kept apart |
-| B3 | (2) and (4) | Copilot token, prompts, tool requests | Permission handler; minimal environment; sandbox (should) |
+| B3 | (2) and (4) | Copilot token, prompts, tool requests | Hard workspace path containment on file tools, `mcp`/`url` denial, best-effort shell command filtering, stripped child env, authoritative post-turn diff validation ([ADR 0030][a0030]; AR7) |
 | B4 | (2) and (5) | Copilot token, prompts, one JSON block | No tools; schema check |
 | B5 | (2) with (6) and third parties | Calls, secrets, results, plugin files | Process sandbox; network guard; pinned hashes; limits |
 | B6 | (2) and (9) | Reads, writes, tokens, git | Connectors; effect ledger; neutralizer; no redirects |
@@ -184,11 +184,11 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B2.1 | I | A copy of the data directory or a backup leaks | Grants encrypted; the key outside both databases, backed up apart | [ADR 0004][a0004] | Built |
 | B2.2 | T | Ciphertexts swapped between rows | Each ciphertext bound to its row and grant | [ADR 0004][a0004] | Built |
 | B2.3 | I | A token, or a tool's arguments or result, lands in `factory.sqlite`, a log or an event | Canary scans; `tool.called` holds metadata only | Rule 10; [ADR 0017][a0017] rule 13 | Proposed |
-| B3.1 | E | An injected agent asks for a shell, a URL or a path outside the tree | Only file tools inside the tree; `..`, links and reparse points refused (spike F2) | [ADR 0013][a0013] rule 7 | Proposed |
-| B3.2 | T, E | Edits to `.git`, workflows, symlinks or LFS paths, to escape or to run code in CI | Git directory outside the tree; `core.symlinks=false`; the diff review refuses them | [ADR 0013][a0013] rule 18 | Proposed |
-| B3.3 | E | The repository's MCP servers, hooks or custom agents load | Discovery off; an empty Copilot home; spike F3 | [ADR 0013][a0013] rule 8 | Proposed |
-| B3.4 | I, E | A flaw in the handler or the runtime reads the vault key: the child runs as the factory's user | Minimal environment; the process sandbox once spike G-1 passes for it | Rule 14 | Accepted risk (AR7) |
-| B3.5 | I | A git credential persists in the workspace or a process argument | A one-shot helper answers from memory; no token in URLs | [ADR 0013][a0013] rule 16 | Proposed |
+| B3.1 | E | An injected agent asks for `mcp`/`url` tools, a path outside the workspace, or forbidden git/workflow shell operations | Hard workspace containment on `read`/`write` file tools (symlink escapes, `..`, `.git/**` on read and write, and `.github/workflows/**` on write refused); `mcp`/`url` unconditionally denied; best-effort shell filtering blocks explicit `git push`, `git remote`, credential helpers, `GIT_ASKPASS`, and `.git/` / `.github/workflows/` access or mutations | [ADR 0030][a0030] rule 9 | Built |
+| B3.2 | T, E | Edits to `.git/**`, `.github/workflows/**`, symlinks or workspace escapes to persist tampering or run arbitrary code in CI | Authoritative post-turn `validateChanges` diff check refuses `.git/**`, `.github/workflows/**`, symlink/workspace escapes and empty diffs before commit/push; `core.hooksPath` is overridden per command to the non-directory OS null device (`NUL` on Windows, `/dev/null` on POSIX) so session-planted hooks cannot execute, and submodules stay off | [ADR 0030][a0030] rule 9 | Built |
+| B3.3 | E | The repository's MCP servers, hooks or custom agents load | `mode: 'empty'`, `customAgentsLocalOnly: true`, `mcpServers: {}`, and an ephemeral `HOME` per session | [ADR 0030][a0030] rule 5 | Built |
+| B3.4 | I, E | A workspace shell command or runtime flaw executes as the factory's OS user on the single-owner host | Stripped child environment (`PATH`, `SystemRoot`, `TEMP`, `TMP`, ephemeral `HOME`; zero vault keys or git tokens), permission guard, and post-turn diff validation; BYOC session containers remain the isolation tier for untrusted repositories | [ADR 0030][a0030] rules 9–10; rule 14 | Accepted risk (AR7) |
+| B3.5 | I | A git credential persists in the workspace, `.git/config`, or a process argument | Per-command in-memory git auth via isolated env (`GIT_CONFIG_COUNT=1`, `http.extraHeader`), `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` (`NUL` on Windows), never written to disk or argv, and redacted on errors | [ADR 0030][a0030] rule 9 | Built |
 | B4.1 | T | A hidden instruction in a picked work item or repository document steers the draft | No tools; bounded repository excerpts fenced as reference data, not instructions; schema check; neutralized output; the owner reads before Create | [ADR 0014][a0014] rules 3, 6, 9; [documentation grounding decision](../plans/issue-78/adr.md) | Proposed |
 | B5.1 | I, E | A local server reads the vault key, the data directory or the DPAPI scope | Process sandbox; local servers merge only after spike G-1 | [ADR 0017][a0017] rule 11; rules 12, 13 | Proposed |
 | B5.2 | S, E | A local server calls the API, or poses as the gateway on loopback | The sandbox blocks loopback; listeners authenticate | Rules 12, 15 | Proposed |
@@ -298,8 +298,8 @@ ADR 0023 rule 18 asks the owner to sign this list.
 | AR3 | Sessions share a kernel | No mature microVM everywhere | Container hardening | [ADR 0007][a0007] | A microVM back end |
 | AR4 | Parked checkouts may hold secrets | Parking frees room | Deleted when the piece merges or closes, or the run ends | [BYOC design][s-byoc] | — |
 | AR5 | The factory can't revoke an Azure DevOps token early | A client can't revoke an Entra access token | One token per push; push guard; issuances recorded | [ADR 0015][a0015] rule 16 | — |
-| AR6 | CI runs an agent's unreviewed change with its workflows' secrets | Otherwise runs stall at each push | Workflow changes wait for the owner | [ADR 0012][a0012]; [ADR 0013][a0013] | — |
-| AR7 | Only the permission handler confines the factory-managed child | The runtime isn't proven in the sandbox | No shell; file tools in the tree | [ADR 0013][a0013]; rule 14 | Spike G-1 passes for it |
+| AR6 | CI runs an agent's unreviewed change with its workflows' secrets | Otherwise runs stall at each push | Workflow changes wait for the owner | [ADR 0012][a0012]; [ADR 0030][a0030] | — |
+| AR7 | Factory-managed local SDK sessions execute workspace shell commands (builds, linters, tests) as the factory OS user without an OS kernel sandbox on the single-owner host | Needed for 1:1 build/test parity with GitHub-managed without requiring cross-platform kernel sandboxing in Phase 1; BYOC session containers remain the isolation tier for untrusted repositories | Stripped child environment (no `FACTORY_*`, vault keys, or git tokens); hard file-tool workspace containment; `mcp`/`url` denial; best-effort shell command filtering; disabled repo MCP/hooks/custom agents; per-command in-memory git credentials strictly outside the session; authoritative post-turn diff validation blocking `.git/**`, `.github/workflows/**`, and workspace escapes | [ADR 0030][a0030] rules 8–10; [factory-managed parity design][s-fm-parity]; rule 14 | Optional OS-level process sandbox for local SDK shells, or untrusted repos run on BYOC |
 | AR8 | GitHub's Copilot cloud agent reads the issue and pull request by itself | That's how the agent works | Plan approval; the owner merges | [ADR 0012][a0012] | — |
 | AR9 | Injected text steers an agent within its own reach | No fence stops a model being persuaded | Every zone's limits; schema checks | ADR 0023 | — |
 
@@ -362,11 +362,13 @@ AR1 and AR2 together are the largest exposure: a session can read a token that w
 [a0022]: ../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md
 [a0024]: ../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md
 [a0029]: ../adr/0029-scheduled-jobs-on-the-artifact-branch.md
+[a0030]: ../adr/0030-factory-managed-local-sdk-orchestrator.md
 [s-rc]: ../superpowers/specs/2026-11-29-runtime-contract-design.md
 [s-gw]: ../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md
 [s-plug]: ../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md
 [s-conn]: ../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md
 [s-fm]: ../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md
+[s-fm-parity]: ../superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md
 [s-id]: ../superpowers/specs/2026-11-29-identity-and-tokens-design.md
 [s-byoc]: ../superpowers/specs/2026-11-29-byoc-runner-design.md
 [p-byoc]: ../superpowers/plans/2026-11-29-byoc-runner-proofs.md

@@ -44,6 +44,7 @@ const migrations: readonly Migration[] = [
   { version: 33, sql: readMigration('./20261211120000-management-factory-instance.sql') },
   { version: 34, sql: readMigration('./20261211120100-repositories-branch-metadata-sync.sql') },
   { version: 35, sql: readMigration('./20261211120200-runs-cross-device-ownership.sql') },
+  { version: 36, sql: readMigration('./20261211130000-runs-factory-managed-local.sql') },
 ];
 
 const requiredTables = [
@@ -55,7 +56,7 @@ const requiredTables = [
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
   'run_review_rounds', 'run_effects', 'run_requests', 'run_takeover_intents', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
-  'run_cost_checkpoints',
+  'run_cost_checkpoints', 'run_workspaces', 'run_local_turns',
   'repository_issue_updates',
   'artifact_branches', 'artifact_effects', 'attachment_batches',
   'work_item_metadata', 'synced_artifact_blobs', 'artifact_metadata_outbox',
@@ -73,6 +74,7 @@ const requiredIndexes = [
   'one_active_resolver', 'run_conflict_attempts_by_run', 'run_session_run_identity', 'run_cost_checkpoints_by_run',
   'run_sessions_insights_window', 'run_cost_checkpoints_by_session',
   'runs_insights_scope', 'run_sessions_insights_scope', 'run_sessions_insights_order',
+  'run_local_turns_active',
   'repository_issue_updates_unsettled',
   'artifact_effects_unsettled',
   'artifact_metadata_outbox_due',

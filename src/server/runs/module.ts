@@ -22,6 +22,12 @@ import { createRunAccess, type AccessIdentity, type RunAccessService } from './a
 import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
 import { createRunCommands, type RunTakeoverPort } from './commands.js';
 import { createRunEngine } from './engine.js';
+import type { GitProbeResult } from './factory-managed/git-exec.js';
+import {
+  createLocalSessionSupervisor, type LocalClientFactory, type LocalSessionSupervisor,
+} from './factory-managed/local-sessions.js';
+import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
+import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed/workspace.js';
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
@@ -31,7 +37,7 @@ import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrat
 import { isTerminal } from './states.js';
 import { RunAccessLost, type AccessLostCode, type RunRecord, type RunState, type RunSyncMode } from './types.js';
 
-export interface RunsOptions { settings(): TeamRunSettings }
+export interface RunsOptions { settings(): TeamRunSettings; workspacesRoot?: string }
 export type RunMetadataSync = Pick<
   MetadataSyncService,
   'enqueueRunSnapshot' | 'recordCreatedWorkItem' | 'notifyWorkItemRunChanged'
@@ -61,6 +67,16 @@ export function createRuns(deps: {
   // Copilot's catalog, whose models are null while it can't list them.
   catalog?: (requester: Requester, accountId: string) => Promise<Pick<ApiDto<'copilotCatalog'>, 'models'>>;
   access?: RunAccessService;
+  workspacesRoot?: string;
+  visualUploader?: VisualEvidenceUploader | null;
+  probeGit?: () => Promise<GitProbeResult>;
+  localSessionOptions?: {
+    createClient?: LocalClientFactory;
+    maxConcurrent?: number;
+    turnTimeoutMs?: number;
+  };
+  workspace?: GitWorkspacePort;
+  supervisor?: LocalSessionSupervisor;
   instance?: FactoryInstanceStore;
   artifacts?: RunArtifactsPort;
   metadata?: Pick<MetadataStore, 'recordSyncedBlobs' | 'cancelOutbox'>;
@@ -74,6 +90,18 @@ export function createRuns(deps: {
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
+  const workspacesRoot = deps.workspacesRoot ?? options.workspacesRoot;
+  const workspace = deps.workspace ?? (workspacesRoot ? createGitWorkspacePort({ workspacesRoot }) : undefined);
+  const supervisor = deps.supervisor
+    ?? (workspace ? createLocalSessionSupervisor({ store, now, ...deps.localSessionOptions }) : undefined);
+  const local = workspace && supervisor
+    ? {
+      workspace,
+      supervisor,
+      workspacesRoot: workspacesRoot ?? '',
+      visualUploader: deps.visualUploader ?? null,
+    }
+    : undefined;
 
   let cancelInFlightRun = (_runId: string): void => {};
 
@@ -242,8 +270,32 @@ export function createRuns(deps: {
     settings: options.settings, access: identity.readGrant, copilotAccounts: identity.copilotAccounts, models,
     connection: (requester, connectionId) => identity.repositoryContext(connectionId, requester),
     portsFor: access.forRequester, defaults: (requester) => store.runDefaults(requester.id),
-    activePieces: (repoId) => store.activePiecesIn(repoId), now,
+    activePieces: (repoId) => store.activePiecesIn(repoId),
+    ...(deps.probeGit && { probeGit: deps.probeGit }),
+    now,
   });
+  const engine = createRunEngine({
+    store, effects, access, requestKey, now,
+    ...(local && { local }),
+    offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
+    visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
+    onRunChanged: publishRunChange,
+    ...(deps.verifyOwnershipBeforeWrite && { verifyOwnershipBeforeWrite: deps.verifyOwnershipBeforeWrite }),
+    onPieceIssueFiled(run, issue) {
+      if (run.syncMode !== 'owned' || !metadataSync) return;
+      const requester: Requester = { id: run.requesterId };
+      const connection = identity.repositoryContext(run.connectionId, requester);
+      if (!connection) return;
+      metadataSync.recordCreatedWorkItem(requester, connection, {
+        workItemKey: issue.workItemKey,
+        issueUrl: issue.issueUrl,
+        title: issue.title,
+        origin: 'run_piece',
+        createdAt: issue.createdAt,
+      });
+    },
+  });
+  cancelInFlightRun = engine.cancelRun;
   const takeoverPort: RunTakeoverPort | undefined = artifacts && {
     async readRemoteSnapshot(requester, run) {
       const current = artifacts.getBranchStatus(requester, run.connectionId);
@@ -362,7 +414,9 @@ export function createRuns(deps: {
   const commands = createRunCommands({
     store, effects, capabilities, access: identity.readGrant, requestKey, instance: factoryInstance,
     ...(takeoverPort && { takeover: takeoverPort }),
-    onRunChanged: publishRunChange, now,
+    onRunChanged: publishRunChange,
+    onRejected: (runId) => { void engine.cleanupWorkspace(runId); },
+    now,
   });
   const reads = createRunReads({
     store, effects, access: identity.readGrant,
@@ -371,27 +425,6 @@ export function createRuns(deps: {
   });
   const insights = createInsightsReads({ store, cursorKey, access: identity.readGrant,
     connections: (requester) => identity.connections?.(requester) ?? { items: [] }, now });
-  const engine = createRunEngine({
-    store, effects, access, requestKey, now,
-    offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
-    visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
-    onRunChanged: publishRunChange,
-    ...(deps.verifyOwnershipBeforeWrite && { verifyOwnershipBeforeWrite: deps.verifyOwnershipBeforeWrite }),
-    onPieceIssueFiled(run, issue) {
-      if (run.syncMode !== 'owned' || !metadataSync) return;
-      const requester: Requester = { id: run.requesterId };
-      const connection = identity.repositoryContext(run.connectionId, requester);
-      if (!connection) return;
-      metadataSync.recordCreatedWorkItem(requester, connection, {
-        workItemKey: issue.workItemKey,
-        issueUrl: issue.issueUrl,
-        title: issue.title,
-        origin: 'run_piece',
-        createdAt: issue.createdAt,
-      });
-    },
-  });
-  cancelInFlightRun = engine.cancelRun;
 
   const maxLiveFiles = 100;
   const maxLiveDocChars = 65_536;
@@ -621,5 +654,8 @@ export function createRuns(deps: {
     operation: reads.operation,
     activeSessions: reads.activeSessions,
     statistics: reads.statistics,
+    async close(): Promise<void> {
+      await supervisor?.abortAll();
+    },
   };
 }

@@ -10,12 +10,16 @@ export function isVisualEvidenceSession(
   session: Pick<SessionRecord, 'active' | 'role' | 'pieceId' | 'pendingTurnId'>,
 ): boolean {
   return session.active && session.role === 'resolver' && session.pieceId === null
-    && (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false);
+    && (session.pendingTurnId === 'fix_visual_evidence'
+      || (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false));
 }
 
 const terminal = new Set<RunState>(terminalRunStates);
 const progressing = new Set<PieceState>(['pending', 'filed', 'implementing', 'in_review', 'revising']);
-const planningAttention = new Set<string | null>(['PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING', 'PLAN_UNCHANGED']);
+const planningAttention = new Set<string | null>([
+  'PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING', 'PLAN_UNCHANGED',
+  'LOCAL_SESSION_TIMEOUT', 'WORKSPACE_DIVERGED',
+]);
 const check = (passes: boolean, reasonCode: string) => passes ? null : reasonCode;
 // The first failing check names the reason.
 const availability = (...reasons: (string | null)[]): Availability => {
@@ -79,12 +83,10 @@ export function runActions(input: {
       'NOT_NEEDED',
     )),
     retryConflicts: availability(halted, mirrored, pullClosedReason(run),
-      check(run.workMode === 'github_managed', 'NOT_NEEDED'),
       check(!resolverActive, 'SESSION_ACTIVE'),
       check(run.state === 'needs_attention' && conflictRetry, 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),
     retryVisualEvidence: availability(halted, mirrored, pullClosedReason(run),
-      check(run.workMode === 'github_managed', 'NOT_NEEDED'),
       check(!resolverActive && !visualFixActive, 'SESSION_ACTIVE'),
       check(run.state === 'needs_attention' && run.attentionCode === 'VISUAL_EVIDENCE_INVALID', 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),

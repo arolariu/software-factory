@@ -1388,4 +1388,42 @@ describe('serializeRunSnapshot', () => {
       'review:sdk:src-a',
     ]);
   });
+
+  it('round-trips factory_managed local effect kinds and merger reasoningEffort cleanly', () => {
+    const run = makeRun({
+      workMode: 'factory_managed',
+      merger: { model: 'gpt-5', reasoningEffort: 'high' },
+    });
+    const localEffects: EffectRecord[] = [
+      makeEffect({ id: 'eff-push', kind: 'push_branch', subject: 'push:factory/issue-42-abcd1234:deadbeef', providerRef: 'deadbeef', reservedAt: 1_700_000_010_000 }),
+      makeEffect({ id: 'eff-pull', kind: 'create_pull', subject: 'pull:factory/issue-42-abcd1234', providerRef: '118', reservedAt: 1_700_000_020_000 }),
+      makeEffect({ id: 'eff-body', kind: 'update_pull_body', subject: 'pull-body:118:sha256hash', providerRef: 'sha256hash', reservedAt: 1_700_000_030_000 }),
+    ];
+
+    const { snapshot, bytes } = serializeRunSnapshot({
+      run,
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: localEffects,
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+
+    expect(snapshot.config.workMode).toBe('factory_managed');
+    expect(snapshot.config.merger).toEqual({ model: 'gpt-5', reasoningEffort: 'high' });
+    expect(snapshot.effects.map((e) => e.kind)).toEqual(['push_branch', 'create_pull', 'update_pull_body']);
+    expect(
+      parseRunBranchSnapshot(bytes.toString('utf8'), {
+        provider: 'github',
+        repositoryId: run.providerRepoId,
+        runId: run.id,
+      }),
+    ).toEqual(snapshot);
+  });
 });

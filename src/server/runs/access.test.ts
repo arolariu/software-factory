@@ -3,8 +3,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createRunAccess, type AccessIdentity } from './access.js';
 import type { RunConnection } from './capabilities.js';
-import type { createSessionPort } from './copilot/sessions.js';
-import { RunAccessLost, type RunRecord, type SessionPort } from './types.js';
+import { RunAccessLost, type RunRecord } from './types.js';
 
 const alice = { id: 'alice' };
 const connection: RunConnection = {
@@ -25,7 +24,6 @@ const run: RunRecord = {
   updatedAt: 0, syncMode: 'owned', ownerDeviceId: null, ownerDeviceName: null, ownershipEpoch: 1, snapshotVersion: 1,
   syncedSnapshotVersion: 0, legacyFreeTextRedacted: false, remoteBlobSha: null,
 };
-const turn = { sessionId: 'session-1', turnId: 'turn-1' };
 
 function world() {
   const state = {
@@ -41,11 +39,7 @@ function world() {
     copilotLaunchAccount: vi.fn((_requester: Requester, accountId: string) => accountId === 'copilot' ? state.account : undefined),
   } satisfies AccessIdentity;
   const fetcher = vi.fn<typeof fetch>(async () => new Response('', { status: 500 }));
-  const sessions: SessionPort = {
-    start: vi.fn(async () => ({ sessionUrl: null })), send: vi.fn(async () => {}), readTurn: vi.fn(async () => ({ status: 'missing' as const })),
-  };
-  const sessionPort = vi.fn<typeof createSessionPort>(() => sessions);
-  return { state, identity, fetcher, sessions, sessionPort, access: createRunAccess({ identity, fetcher, sessionPort }) };
+  return { state, identity, fetcher, access: createRunAccess({ identity, fetcher }) };
 }
 
 async function refusal(pending: Promise<unknown>): Promise<RunAccessLost> {
@@ -92,7 +86,7 @@ it('loses access with ACCESS_LOST when the grant is denied or the connection wen
   // An unverified grant is still the requester's: only a denial ends access.
   state.grant = 'unverified';
   state.connection = connection;
-  await expect(access.open(run)).resolves.toMatchObject({ sessions: expect.any(Object) });
+  await expect(access.open(run)).resolves.toMatchObject({ github: expect.any(Object), tasks: expect.any(Object) });
 });
 
 it('loses access with ACCOUNT_CHANGED when the connection or the Copilot account belongs to another identity', async () => {
@@ -144,8 +138,8 @@ it('leaves other token failures to the engine', async () => {
   await expect(access.forRequester(alice, 'conn', 'copilot')).rejects.toBe(outage);
 });
 
-it('binds GitHub writes to the repository grant and sessions to the Copilot grant', async () => {
-  const { identity, fetcher, sessions, sessionPort, access } = world();
+it('binds GitHub writes to the repository grant and agent tasks to the Copilot grant', async () => {
+  const { identity, fetcher, access } = world();
   fetcher.mockImplementation(async (url, init) => {
     const { pathname } = new URL(String(url));
     if (pathname === '/repos/org/repo/issues' && init?.method === 'POST') {
@@ -158,7 +152,6 @@ it('binds GitHub writes to the repository grant and sessions to the Copilot gran
       });
     }
     if (pathname === '/graphql') return Response.json({ data: { node: { number: 61, repository: { databaseId: 7 } } } });
-    if (pathname === '/user') return Response.json({ login: 'alice', id: 14 });
     return new Response('', { status: 404 });
   });
   const sent = () => fetcher.mock.calls.map(([url, init]) => [
@@ -175,37 +168,41 @@ it('binds GitHub writes to the repository grant and sessions to the Copilot gran
     ['GET', 'https://api.github.com/agents/repos/org/repo/tasks/task-1', 'Bearer ghu_copilot'],
     ['POST', 'https://api.github.com/graphql', 'Bearer ghu_repository'],
   ]);
-  expect(ports.sessions).toBe(sessions);
-  expect(sessionPort).toHaveBeenCalledExactlyOnceWith({
-    token: 'ghu_copilot', repository: { owner: 'org', name: 'repo' }, expectedLogin: 'alice',
-  });
   expect(identity.readTokens).toHaveBeenCalledExactlyOnceWith('repository-grant', alice);
   expect(identity.readCopilotToken).toHaveBeenCalledExactlyOnceWith('copilot', alice);
+});
 
-  // Before a run exists, a session is bound to the GitHub user behind the repository grant, read only when it is used.
-  fetcher.mockClear();
-  sessionPort.mockClear();
-  const before = await access.forRequester(alice, 'conn', 'copilot');
-  expect(sessionPort).not.toHaveBeenCalled();
-  const start = { ...turn, branch: 'main', model: 'gpt-5', reasoningEffort: null, prompt: 'Plan the issue.' };
-  const signal = new AbortController().signal;
-  expect(await before.sessions.start(start, signal)).toEqual({ sessionUrl: null });
-  await before.sessions.send({ ...turn, prompt: 'Revise the plan.' }, signal);
-  expect(await before.sessions.readTurn(turn, signal)).toEqual({ status: 'missing' });
-  expect(sessions.start).toHaveBeenLastCalledWith(start, signal);
-  expect(sessions.send).toHaveBeenLastCalledWith({ ...turn, prompt: 'Revise the plan.' }, signal);
-  expect(sessions.readTurn).toHaveBeenLastCalledWith(turn, signal);
-  expect(sessionPort.mock.calls.map(([input]) => input)).toEqual(Array.from({ length: 3 }, () => ({
-    token: 'ghu_copilot', repository: { owner: 'org', name: 'repo' }, expectedLogin: 'alice',
-  })));
-  expect(sent()).toEqual(Array.from({ length: 3 }, () => ['GET', 'https://api.github.com/user', 'Bearer ghu_repository']));
+it('opens local access with PullRequestHostPort, fresh gitAuth/copilotToken, remoteUrl, and author without agent tasks', async () => {
+  const { state, identity, fetcher, access } = world();
+  fetcher.mockResolvedValueOnce(Response.json({
+    number: 42, id: 100042, html_url: 'https://github.com/org/repo/issues/42', state: 'open', title: 'Issue', body: '', assignees: [],
+  }));
+  identity.readTokens
+    .mockResolvedValueOnce({ accessToken: 'ghu_repo_1' })
+    .mockResolvedValueOnce({ accessToken: 'ghu_repo_2' });
+  identity.readCopilotToken
+    .mockResolvedValueOnce('ghu_copilot_1')
+    .mockResolvedValueOnce('ghu_copilot_2');
 
-  // readUsage returns null when the underlying session port does not implement it, and delegates when it does.
-  expect(await before.sessions.readUsage?.('session-1', signal)).toBeNull();
-  const readUsage = vi.fn(async () => ({ aiCredits: 2, premiumRequests: 1 }));
-  sessions.readUsage = readUsage;
-  expect(await before.sessions.readUsage?.('session-1', signal)).toEqual({ aiCredits: 2, premiumRequests: 1 });
-  expect(readUsage).toHaveBeenCalledWith('session-1', signal);
+  const local = await access.openLocal!(run);
+  expect(local.remoteUrl).toBe('https://github.com/org/repo.git');
+  expect(local.author).toEqual({ name: 'alice', email: '14+alice@users.noreply.github.com' });
+  expect(await local.host.issue(42)).toMatchObject({ number: 42, title: 'Issue' });
+  expect(await local.gitAuth()).toEqual({ username: 'x-access-token', token: 'ghu_repo_2' });
+  expect(await local.copilotToken()).toBe('ghu_copilot_2');
+  expect('tasks' in local).toBe(false);
+  expect('sessions' in local).toBe(false);
+
+  // Access guards apply both on openLocal and when reading fresh tokens.
+  state.account = { id: 'copilot', identityId: 'someone-else' };
+  expect(await refusal(local.copilotToken())).toMatchObject({ code: 'ACCOUNT_CHANGED' });
+  expect(await refusal(access.openLocal!(run))).toMatchObject({ code: 'ACCOUNT_CHANGED' });
+  state.account = { id: 'copilot', identityId: 'identity' };
+  state.connection = { ...connection, generation: 3 };
+  expect(await refusal(access.openLocal!(run))).toMatchObject({ code: 'GENERATION_ADVANCED', generation: 3 });
+  state.connection = connection;
+  identity.readTokens.mockRejectedValueOnce(new ApiFailure('AUTH_REQUIRED'));
+  expect(await refusal(local.gitAuth())).toMatchObject({ code: 'REAUTH_REQUIRED' });
 });
 
 it('opens repository-only access without Copilot grants and enforces connection and generation checks', async () => {

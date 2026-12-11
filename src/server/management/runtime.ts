@@ -99,7 +99,9 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
     const settings = githubClientId ? createManagementSettings(db, githubClientId, copilotEnabled) : undefined;
     const stores = githubClientId ? createCapabilityStores({ db, vault, release: options.release ?? 'development' }) : undefined;
     // Team runs follow the owner's setting; the cloud trial never serves them.
-    const teamRuns = settings && !trialTarget ? { settings: settings.teamRuns } : undefined;
+    const teamRuns = settings && !trialTarget
+      ? { settings: settings.teamRuns, workspacesRoot: join(dataDir, 'workspaces') }
+      : undefined;
     const configured = githubClientId ? createConfiguredPortal(db, { origin, registry }, vault, cursorKey, fetchWhileOpen, inspectCopilot,
       trialTarget && { approvedTarget: trialTarget }, teamRuns,
       options.repositoryAutoSync ?? defaultRepositoryAutoSyncPolicy) : undefined;
