@@ -1050,14 +1050,28 @@ it('uploads, previews and publishes a receipt through the private repository bou
         return Response.json({ sha: commit }, { status: 201 });
       }
       if (request.pathname === '/graphql' && method === 'POST') {
-        const body = JSON.parse(String(init?.body)) as { variables: { refName: string; beforeOid: string; afterOid: string } };
-        expect(body.variables).toMatchObject({
-          refName: 'refs/heads/software-factory-artifacts-alice',
-          beforeOid: baseCommit,
-          afterOid: commit,
+        const body = JSON.parse(String(init?.body)) as {
+          query?: string;
+          variables?: {
+            input?: {
+              branch?: { repositoryNameWithOwner?: string; branchName?: string };
+              expectedHeadOid?: string;
+              fileChanges?: { additions?: Array<{ path: string; contents: string }> };
+            };
+          };
+        };
+        expect(String(body.query)).toContain('createCommitOnBranch');
+        const input = body.variables?.input;
+        expect(input?.branch).toEqual({
+          repositoryNameWithOwner: 'me/disposable',
+          branchName: 'software-factory-artifacts-alice',
         });
+        expect(input?.expectedHeadOid).toBe(baseCommit);
+        const addition = input?.fileChanges?.additions?.[0];
+        expect(addition?.contents).toBe(image.toString('base64'));
+        uploadedPath = addition?.path;
         headSha = commit;
-        return Response.json({ data: { updateRefs: { clientMutationId: null } } });
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: commit } } } });
       }
       if (request.pathname.endsWith('/git/refs/heads/software-factory-artifacts-alice') && method === 'PATCH') {
         const body = JSON.parse(String(init?.body)) as { sha: string; force: boolean };
@@ -2104,3 +2118,647 @@ it('serves artifact branch lifecycle routes (get, initialize, recheck, acknowled
     await world.close();
   }
 }, 15_000);
+
+it('exposes jobs port and getArtifactBranchDrift on portal and runs startup recovery, 30s tick, and clean shutdown', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { auth, connection, principal, data, transport } = world;
+    const jobs = auth.portal.modules.jobs;
+    expect(jobs).toBeDefined();
+    expect(auth.portal.modules.repositories.getArtifactBranchDrift).toBeDefined();
+
+    // Lists connected repository before artifact branch is initialized.
+    const listed = await jobs!.list(principal);
+    expect(listed.items).toEqual([]);
+    expect(listed.repositories).toHaveLength(1);
+    expect(listed.repositories[0]).toMatchObject({
+      connectionId: connection.id,
+      provider: 'github',
+      artifactBranch: null,
+    });
+
+    // getArtifactBranchDrift throws NOT_FOUND when no artifact branch row exists yet.
+    await expect(
+      auth.portal.modules.repositories.getArtifactBranchDrift!(principal, connection.id),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    const headSha = '1'.repeat(40);
+    // Seed a ready artifact branch row + cached job to verify drift diff, runNow adapters, recovery, and 30s tick.
+    data.prepare(
+      `INSERT INTO artifact_branches (
+        connection_id, user_id, host, owner_alias, branch_name,
+        state, root_commit_sha, last_factory_commit_sha, observed_head_sha, last_verified_at,
+        created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'alice', 'software-factory-artifacts-alice',
+        'ready', ?, ?, ?, 1, 1, 1)`,
+    ).run(connection.id, principal.id, headSha, headSha, headSha);
+
+    const drift = await auth.portal.modules.repositories.getArtifactBranchDrift!(principal, connection.id);
+    expect(drift).toEqual({
+      baseSha: headSha,
+      headSha,
+      files: [],
+      valid: true,
+      totalFiles: 0,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      truncated: false,
+      omittedCount: 0,
+    });
+
+    // Seed branch sync + a factory_managed job so runNow exercises resolveRepository and resolveCopilotToken.
+    data.prepare(
+      `INSERT INTO job_branch_sync (connection_id, user_id, synced_head_sha, last_synced_at, sync_error_code)
+       VALUES (?, ?, ?, 1, NULL)`,
+    ).run(connection.id, principal.id, headSha);
+    data.prepare(
+      `INSERT INTO job_records (
+        connection_id, user_id, job_id, blob_sha, name, description, status, current_version,
+        cron, timezone, target_branch, model, reasoning_effort, runtime,
+        skills_json, mcp_servers_json, output_policy, created_at, updated_at, deleted_at
+      ) VALUES (?, ?, 'portal-job', ?, 'Portal Job', 'Test job', 'paused', 1,
+        '0 9 * * *', 'UTC', 'main', 'claude-sonnet-4.5', 'medium', 'factory_managed',
+        '[]', '[]', 'draft_issues', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', NULL)`,
+    ).run(connection.id, principal.id, 'a'.repeat(40));
+
+    transport.mockImplementation(async (href) => {
+      const url = new URL(String(href));
+      if (url.pathname === '/repos/me/disposable') {
+        return Response.json({ id: 91, name: 'disposable', owner: { id: 42, login: 'me' }, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice')) {
+        return Response.json({ object: { sha: headSha } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // Exercises resolveRepository + resolveCopilotToken through runNow (missing v1 fails closed with JOB_INVALID_YAML).
+    await expect(
+      jobs!.runNow(principal, connection.id, 'portal-job', { requestId: 'req-portal-1' }),
+    ).rejects.toMatchObject({ code: 'JOB_INVALID_YAML' });
+
+    // Verify start() schedules non-blocking recovery + 30s tick interval and drains cleanly on close().
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      auth.start();
+      await new Promise((resolve) => setImmediate(resolve));
+      vi.advanceTimersByTime(30_000);
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    await world.close();
+  }
+});
+
+it('resolves the claimed management_owner instead of an earlier legacy user row for jobs background workers', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-portal-owner-resolve-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  const registry = createRegistry([{
+    hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true,
+  }]);
+  const vaultKey = randomBytes(32);
+  const openVault = () => openCredentialVault(join(root, 'credentials.sqlite'), Buffer.from(vaultKey));
+  const requestedRepos: string[] = [];
+  const transport = vi.fn<typeof fetch>(async (href) => {
+    const url = new URL(String(href));
+    if (url.pathname.startsWith('/repos/')) requestedRepos.push(url.pathname);
+    return new Response('', { status: 503 });
+  });
+  const auth = createConfiguredPortal(data, { origin, registry }, openVault(), randomBytes(32), transport);
+  try {
+    const { identity } = auth;
+    const tokens = (tag: string) => ({ accessToken: `ghu_${tag}`, refreshToken: null, expiresAt: null });
+
+    // 1. Seed an earlier pre-claim / legacy user row with its own connected repo.
+    const preLegacy = identity.csrf(undefined).sessionId!;
+    const legacySignIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, preLegacy, null);
+    const legacySession = identity.persistAuthorization(preLegacy, legacySignIn.pending, legacySignIn.registration, {
+      subject: '10', label: 'legacy', avatarUrl: null, tokens: tokens('legacy_portal'),
+    }).sessionId!;
+    const legacyPrincipal = identity.resolveRequester(legacySession)!;
+    const legacyRepoUrl = 'https://github.com/legacy/old-repo';
+    const legacyConnSel = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: legacyRepoUrl }, legacySession, legacyPrincipal);
+    identity.persistAuthorization(legacySession, legacyConnSel.pending, legacyConnSel.registration, {
+      subject: '10', label: 'legacy', avatarUrl: null, tokens: tokens('legacy_repo'),
+      repo: { id: '100', scope: '10', name: 'old-repo', host: 'github.com', url: legacyRepoUrl },
+    });
+    const legacyConn = identity.connections(legacyPrincipal).items[0]!;
+
+    // 2. Seed a later user and claim them as management_owner.
+    const preOwner = identity.csrf(undefined).sessionId!;
+    const ownerSignIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, preOwner, null);
+    const ownerSession = identity.persistAuthorization(preOwner, ownerSignIn.pending, ownerSignIn.registration, {
+      subject: '42', label: 'owner', avatarUrl: null, tokens: tokens('owner_portal'),
+    }).sessionId!;
+    const ownerPrincipal = identity.resolveRequester(ownerSession)!;
+    const ownerRepoUrl = 'https://github.com/owner/active-repo';
+    const ownerConnSel = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: ownerRepoUrl }, ownerSession, ownerPrincipal);
+    identity.persistAuthorization(ownerSession, ownerConnSel.pending, ownerConnSel.registration, {
+      subject: '42', label: 'owner', avatarUrl: null, tokens: tokens('owner_repo'),
+      repo: { id: '200', scope: '42', name: 'active-repo', host: 'github.com', url: ownerRepoUrl },
+    });
+    const ownerConn = identity.connections(ownerPrincipal).items[0]!;
+    data.prepare("INSERT INTO management_owner (singleton, provider, host, subject, registration_id) VALUES (1, 'github', 'github.com', '42', ?)")
+      .run(ownerSignIn.registration.binding);
+
+    // Force both connections stale so checkAccess during background recovery clearly reveals which user was resolved.
+    const staleAt = Date.now() - 20 * 60_000;
+    data.prepare('UPDATE connection_access SET access_verified_at=? WHERE connection_id IN (?, ?)').run(staleAt, legacyConn.id, ownerConn.id);
+
+    auth.start();
+    await vi.waitFor(() => {
+      expect(requestedRepos).toContain('/repos/owner/active-repo');
+    });
+    expect(requestedRepos).not.toContain('/repos/legacy/old-repo');
+    auth.stop();
+
+    // 3. When management_owner's portal grant is revoked, resolver returns null and NEVER falls back to legacy user.
+    requestedRepos.length = 0;
+    data.prepare("UPDATE delegated_grants SET revoked_at=1 WHERE user_id=? AND purpose='portal'").run(ownerPrincipal.id);
+    const authRevoked = createConfiguredPortal(data, { origin, registry }, openVault(), randomBytes(32), transport);
+    try {
+      authRevoked.start();
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(requestedRepos).toEqual([]);
+    } finally {
+      await authRevoked.close();
+    }
+
+    // 4. In legacy non-management mode (no management_owner row), legacy_portal_claims selects the claimed user.
+    data.prepare('DELETE FROM management_owner').run();
+    const ownerIdentityRow = data.prepare<[string], { id: string }>(
+      "SELECT id FROM identities WHERE user_id=? AND issuer='portal:github.com' LIMIT 1",
+    ).get(ownerPrincipal.id)!;
+    data.prepare('INSERT INTO legacy_portal_claims (identity_id) VALUES (?)').run(ownerIdentityRow.id);
+    const authLegacyClaim = createConfiguredPortal(data, { origin, registry }, openVault(), randomBytes(32), transport);
+    try {
+      authLegacyClaim.start();
+      await vi.waitFor(() => {
+        expect(requestedRepos).toContain('/repos/owner/active-repo');
+      });
+      expect(requestedRepos).not.toContain('/repos/legacy/old-repo');
+    } finally {
+      await authLegacyClaim.close();
+    }
+
+    // 5. In legacy mode without legacy_portal_claims and >1 users, a single active portal grant disambiguates;
+    //    when 2 active portal grants exist, resolver returns null instead of guessing.
+    data.prepare('DELETE FROM legacy_portal_claims').run();
+    requestedRepos.length = 0;
+    const authSingleActiveGrant = createConfiguredPortal(data, { origin, registry }, openVault(), randomBytes(32), transport);
+    try {
+      authSingleActiveGrant.start();
+      await vi.waitFor(() => {
+        expect(requestedRepos).toContain('/repos/legacy/old-repo');
+      });
+      expect(requestedRepos).not.toContain('/repos/owner/active-repo');
+    } finally {
+      await authSingleActiveGrant.close();
+    }
+
+    data.prepare("UPDATE delegated_grants SET revoked_at=NULL WHERE user_id=? AND purpose='portal'").run(ownerPrincipal.id);
+    requestedRepos.length = 0;
+    const authAmbiguous = createConfiguredPortal(data, { origin, registry }, openVault(), randomBytes(32), transport);
+    try {
+      authAmbiguous.start();
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(requestedRepos).toEqual([]);
+    } finally {
+      await authAmbiguous.close();
+    }
+  } finally {
+    await auth.close();
+    data.close();
+    rmSync(root, { recursive: true });
+  }
+});
+
+it('refreshes stale repository access via throttled checkAccess before startup recovery and scheduled job ticks', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { auth, connection, principal, data, transport } = world;
+    let verifyCalls = 0;
+    const headSha = '1'.repeat(40);
+    data.prepare(
+      `INSERT INTO artifact_branches (
+        connection_id, user_id, host, owner_alias, branch_name,
+        state, root_commit_sha, last_factory_commit_sha, observed_head_sha, last_verified_at,
+        created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'alice', 'software-factory-artifacts-alice',
+        'ready', ?, ?, ?, 1, 1, 1)`,
+    ).run(connection.id, principal.id, headSha, headSha, headSha);
+
+    transport.mockImplementation(async (href) => {
+      const url = new URL(String(href));
+      if (url.pathname === '/repos/me/disposable') {
+        verifyCalls += 1;
+        return Response.json({ id: 91, name: 'disposable', owner: { id: 42, login: 'me' }, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname === '/user/installations') {
+        return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' } }] });
+      }
+      if (url.pathname === '/user/installations/13/repositories') {
+        return Response.json({ repositories: [{ id: 91 }] });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice')) {
+        return Response.json({ object: { sha: headSha } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // Make the connection unverified (> 15 minutes stale) before startup.
+    const staleAt = Date.now() - 20 * 60_000;
+    data.prepare('UPDATE connection_access SET access_verified_at=? WHERE connection_id=?').run(staleAt, connection.id);
+    expect(auth.identity.readGrant(connection.id, principal)).toBe('unverified');
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      auth.start();
+      // Startup recovery refreshes stale access via checkAccess first.
+      await vi.waitFor(() => {
+        expect(auth.identity.readGrant(connection.id, principal)).toBe('valid');
+      });
+      expect(verifyCalls).toBeGreaterThanOrEqual(1);
+
+      // Expire access again (> 15 minutes stale) and advance the 30s jobs tick interval.
+      const callsBeforeTick = verifyCalls;
+      data.prepare('UPDATE connection_access SET access_verified_at=? WHERE connection_id=?').run(staleAt, connection.id);
+      expect(auth.identity.readGrant(connection.id, principal)).toBe('unverified');
+
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => {
+        expect(auth.identity.readGrant(connection.id, principal)).toBe('valid');
+      });
+      expect(verifyCalls).toBeGreaterThan(callsBeforeTick);
+
+      // Stopping while an access refresh is in flight skips the follow-up job task cleanly.
+      const gate = Promise.withResolvers<Response>();
+      const baseTransport = transport.getMockImplementation()!;
+      transport.mockImplementationOnce(async () => gate.promise);
+      data.prepare('UPDATE connection_access SET access_verified_at=? WHERE connection_id=?').run(staleAt, connection.id);
+      vi.advanceTimersByTime(30_000);
+      await vi.waitFor(() => expect(transport.mock.calls.length).toBeGreaterThan(0));
+      auth.stop();
+      gate.reject(new Error('aborted'));
+      transport.mockImplementation(baseTransport);
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    await world.close();
+  }
+});
+
+it('passes targetBranch as ref into documentation.index from jobs readDocumentation', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { auth, connection, principal, data, transport } = world;
+    const headSha = '1'.repeat(40);
+    const commitSha = '2'.repeat(40);
+    const treeSha = '3'.repeat(40);
+
+    data.prepare(
+      `INSERT INTO artifact_branches (
+        connection_id, user_id, host, owner_alias, branch_name,
+        state, root_commit_sha, last_factory_commit_sha, observed_head_sha, last_verified_at,
+        created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'alice', 'software-factory-artifacts-alice',
+        'ready', ?, ?, ?, 1, 1, 1)`,
+    ).run(connection.id, principal.id, headSha, headSha, headSha);
+    data.prepare(
+      `INSERT INTO job_branch_sync (connection_id, user_id, synced_head_sha, last_synced_at, sync_error_code)
+       VALUES (?, ?, ?, 1, NULL)`,
+    ).run(connection.id, principal.id, headSha);
+    data.prepare(
+      `INSERT INTO job_records (
+        connection_id, user_id, job_id, blob_sha, name, description, status, current_version,
+        cron, timezone, target_branch, model, reasoning_effort, runtime,
+        skills_json, mcp_servers_json, output_policy, created_at, updated_at, deleted_at
+      ) VALUES (?, ?, 'docs-branch-job', ?, 'Docs Branch Job', 'Check release docs', 'active', 1,
+        '0 9 * * *', 'UTC', 'release/v2', 'claude-sonnet-4.5', 'medium', 'factory_managed',
+        '[]', '[]', 'report_only', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', NULL)`,
+    ).run(connection.id, principal.id, 'a'.repeat(40));
+    data.prepare(
+      `INSERT INTO job_versions (
+        connection_id, job_id, version, blob_sha, saved_at, note, contract_json, instructions
+      ) VALUES (?, 'docs-branch-job', 1, ?, '2026-12-10T00:00:00.000Z', '', ?, 'Review docs on release/v2.')`,
+    ).run(
+      connection.id,
+      'b'.repeat(40),
+      JSON.stringify({
+        cron: '0 9 * * *',
+        timezone: 'UTC',
+        targetBranch: 'release/v2',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        runtime: 'factory_managed',
+        skills: [],
+        mcpServers: [],
+        outputPolicy: 'report_only',
+      }),
+    );
+
+    let currentHeadSha = headSha;
+    const blobsByPath = new Map<string, { sha: string; bytes: Buffer }>();
+    const blobsBySha = new Map<string, Buffer>();
+    const docsCalled = Promise.withResolvers<void>();
+    documentation.index.mockClear();
+    documentation.index.mockImplementation(async () => {
+      docsCalled.resolve();
+      return { entries: [], cache: 'miss', durationMs: 1 };
+    });
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({
+          id: 91, full_name: 'me/disposable', name: 'disposable',
+          owner: { id: 42, login: 'me' }, private: true, default_branch: 'main', permissions: { push: true },
+        });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as {
+          variables?: { input?: { fileChanges?: { additions?: Array<{ path: string; contents: string }> } } };
+        };
+        for (const addition of body.variables?.input?.fileChanges?.additions ?? []) {
+          const bytes = Buffer.from(addition.contents, 'base64');
+          const sha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+          blobsByPath.set(addition.path, { sha, bytes });
+          blobsBySha.set(sha, bytes);
+        }
+        currentHeadSha = commitSha;
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: commitSha } } } });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/contents/') && method === 'GET') {
+        const filePath = decodeURIComponent(url.pathname.slice('/repos/me/disposable/contents/'.length));
+        const entry = blobsByPath.get(filePath);
+        if (entry) return Response.json({ type: 'file', sha: entry.sha });
+        return new Response('', { status: 404 });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/') && method === 'GET') {
+        const sha = url.pathname.slice('/repos/me/disposable/git/blobs/'.length);
+        const bytes = blobsBySha.get(sha);
+        if (bytes) {
+          return Response.json({ sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') });
+        }
+        return new Response('', { status: 404 });
+      }
+      if (url.pathname === '/repos/me/disposable/branches/release%2Fv2' && method === 'GET') {
+        return Response.json({ commit: { sha: commitSha } });
+      }
+      if (url.pathname === '/repos/me/disposable/pulls' || url.pathname === '/repos/me/disposable/issues' ||
+        url.pathname === '/repos/me/disposable/commits' || url.pathname === '/repos/me/disposable/labels') {
+        return Response.json([]);
+      }
+      if (url.pathname === '/repos/me/disposable/actions/runs') {
+        return Response.json({ workflow_runs: [] });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
+        return Response.json({ object: { sha: currentHeadSha } });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/commits/') && method === 'GET') {
+        return Response.json({ sha: currentHeadSha, tree: { sha: treeSha }, parents: [] });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    await auth.portal.modules.jobs!.runNow(principal, connection.id, 'docs-branch-job', { requestId: 'req-docs-branch-1' });
+    await docsCalled.promise;
+    expect(documentation.index).toHaveBeenCalledWith(
+      {
+        connectionId: connection.id,
+        repositoryId: '91',
+        host: 'github.com',
+        ref: 'release/v2',
+      },
+      expect.any(String),
+      expect.any(AbortSignal),
+    );
+  } finally {
+    await world.close();
+  }
+});
+
+it('reconciles an expired publishing job draft via portal findIssueByMarker without creating a duplicate issue', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { auth, connection, principal, data, transport } = world;
+    const headSha = '1'.repeat(40);
+    const nextCommitSha = '2'.repeat(40);
+    const treeSha = '3'.repeat(40);
+    const marker = '<!-- software-factory:job-draft:portal-reconcile:sched-20261210T0730Z:draft-1 -->';
+
+    const jobYaml = Buffer.from([
+      'schemaVersion: 1',
+      'kind: software-factory-job',
+      'id: portal-reconcile',
+      'name: Portal Reconcile',
+      'description: Reconcile draft via marker',
+      'status: active',
+      'currentVersion: 1',
+      'createdAt: 2026-12-10T00:00:00.000Z',
+      'updatedAt: 2026-12-10T00:00:00.000Z',
+      'deletedAt: null',
+      'contract:',
+      '  cron: "0 9 * * *"',
+      '  timezone: UTC',
+      '  targetBranch: main',
+      '  model: claude-sonnet-4.5',
+      '  reasoningEffort: medium',
+      '  runtime: factory_managed',
+      '  skills: []',
+      '  mcpServers: []',
+      '  outputPolicy: draft_issues',
+      '',
+    ].join('\n'), 'utf8');
+    const versionYaml = Buffer.from([
+      'schemaVersion: 1',
+      'kind: software-factory-job-version',
+      'jobId: portal-reconcile',
+      'version: 1',
+      'savedAt: 2026-12-10T00:00:00.000Z',
+      'note: Initial',
+      'contractSnapshot:',
+      '  cron: "0 9 * * *"',
+      '  timezone: UTC',
+      '  targetBranch: main',
+      '  model: claude-sonnet-4.5',
+      '  reasoningEffort: medium',
+      '  runtime: factory_managed',
+      '  skills: []',
+      '  mcpServers: []',
+      '  outputPolicy: draft_issues',
+      'instructions: Check issues.',
+      '',
+    ].join('\n'), 'utf8');
+    const runYaml = Buffer.from([
+      'schemaVersion: 1',
+      'kind: software-factory-job-run',
+      'jobId: portal-reconcile',
+      'runKey: sched-20261210T0730Z',
+      'runNumber: 1',
+      'trigger: schedule',
+      'scheduledSlot: 2026-12-10T07:30:00.000Z',
+      'version: 1',
+      'claimedByInstanceId: inst-remote-a',
+      'leaseExpiresAt: 2026-12-10T08:15:00.000Z',
+      'startedAt: 2026-12-10T07:30:00.000Z',
+      'finishedAt: 2026-12-10T07:31:00.000Z',
+      'durationSec: 60',
+      'runtime: factory_managed',
+      'model: claude-sonnet-4.5',
+      'reasoningEffort: medium',
+      'outputPolicy: draft_issues',
+      'credits: 0.4',
+      'outcome: needs_decision',
+      'summary: Staged 1 draft',
+      'errorDetail: null',
+      'externalRef: null',
+      'inputSnapshot: null',
+      'output: null',
+      'drafts:',
+      '  - id: draft-1',
+      '    kind: issue',
+      '    title: Reconcile me',
+      '    summary: Summary',
+      '    body: Details',
+      '    labels: []',
+      '    status: publishing',
+      '    publishedAt: null',
+      '    publishedUrl: null',
+      '    publishedNumber: null',
+      '    publishClaimedBy: inst-remote-a',
+      '    publishClaimExpiresAt: 2020-01-01T00:00:00.000Z',
+      '',
+    ].join('\n'), 'utf8');
+
+    const blobsByPath = new Map<string, { sha: string; bytes: Buffer }>();
+    const blobsBySha = new Map<string, Buffer>();
+    for (const [p, bytes] of [
+      ['jobs/portal-reconcile/job.yaml', jobYaml],
+      ['jobs/portal-reconcile/versions/v1.yaml', versionYaml],
+      ['jobs/portal-reconcile/runs/sched-20261210T0730Z.yaml', runYaml],
+    ] as const) {
+      const sha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+      blobsByPath.set(p, { sha, bytes });
+      blobsBySha.set(sha, bytes);
+    }
+
+    data.prepare(
+      `INSERT INTO artifact_branches (
+        connection_id, user_id, host, owner_alias, branch_name,
+        state, root_commit_sha, last_factory_commit_sha, observed_head_sha, last_verified_at,
+        created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'alice', 'software-factory-artifacts-alice',
+        'ready', ?, ?, ?, 1, 1, 1)`,
+    ).run(connection.id, principal.id, headSha, headSha, headSha);
+
+    let currentHeadSha = headSha;
+    let createIssueCalls = 0;
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/user' && method === 'GET') {
+        return Response.json({ id: 42, login: 'me' });
+      }
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({
+          id: 91,
+          name: 'disposable',
+          owner: { id: 42, login: 'me' },
+          private: true,
+          default_branch: 'main',
+          permissions: { push: true },
+        });
+      }
+      if (url.pathname === '/repos/me/disposable/issues' && method === 'POST') {
+        createIssueCalls += 1;
+        return new Response('', { status: 500 });
+      }
+      if (url.pathname === '/repos/me/disposable/issues' && method === 'GET') {
+        return Response.json([
+          {
+            number: 888,
+            id: 1888,
+            html_url: 'https://github.com/me/disposable/issues/888',
+            body: `Details\n\n${marker}`,
+          },
+        ]);
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
+        return Response.json({ object: { sha: currentHeadSha } });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/commits/') && method === 'GET') {
+        return Response.json({ sha: currentHeadSha, tree: { sha: treeSha }, parents: [] });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && method === 'GET') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [...blobsByPath.entries()].map(([path, entry]) => ({
+            path,
+            type: 'blob',
+            sha: entry.sha,
+            size: entry.bytes.byteLength,
+          })),
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/') && method === 'GET') {
+        const sha = url.pathname.slice('/repos/me/disposable/git/blobs/'.length);
+        const bytes = blobsBySha.get(sha);
+        if (bytes) {
+          return Response.json({ sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') });
+        }
+        return new Response('', { status: 404 });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          variables?: { input?: { fileChanges?: { additions?: Array<{ path: string; contents: string }> } } };
+        };
+        for (const addition of body.variables?.input?.fileChanges?.additions ?? []) {
+          const bytes = Buffer.from(addition.contents, 'base64');
+          const sha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+          blobsByPath.set(addition.path, { sha, bytes });
+          blobsBySha.set(sha, bytes);
+        }
+        currentHeadSha = nextCommitSha;
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: nextCommitSha } } } });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/contents/') && method === 'GET') {
+        const filePath = decodeURIComponent(url.pathname.slice('/repos/me/disposable/contents/'.length));
+        const entry = blobsByPath.get(filePath);
+        if (entry) return Response.json({ type: 'file', sha: entry.sha });
+        return new Response('', { status: 404 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const published = await auth.portal.modules.jobs!.publishDraft(
+      principal,
+      connection.id,
+      'portal-reconcile',
+      'sched-20261210T0730Z',
+      'draft-1',
+      { requestId: 'req-portal-reconcile-1' },
+    );
+
+    expect(createIssueCalls).toBe(0);
+    expect(published.executions[0]?.outcome).toBe('succeeded');
+    expect(published.executions[0]?.drafts[0]).toMatchObject({
+      id: 'draft-1',
+      status: 'published',
+      publishedNumber: 888,
+      publishedUrl: 'https://github.com/me/disposable/issues/888',
+    });
+  } finally {
+    await world.close();
+  }
+});

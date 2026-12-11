@@ -1,4 +1,11 @@
 ARG NODE_IMAGE=docker.io/library/node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+ARG RUST_IMAGE=docker.io/library/rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082
+
+FROM ${RUST_IMAGE} AS gateway-build
+WORKDIR /app
+COPY src-byoc ./src-byoc
+RUN cargo build --release --locked --manifest-path src-byoc/Cargo.toml --bin factory-gateway
+
 FROM ${NODE_IMAGE} AS npm-base
 WORKDIR /app
 RUN --mount=type=secret,id=npm_config,required=true \
@@ -15,6 +22,7 @@ RUN --mount=type=secret,id=npm_config,required=true \
     NPM_CONFIG_USERCONFIG=/run/secrets/npm_config \
     npm ci --include=dev --ignore-scripts --strict-peer-deps --no-audit --no-fund
 COPY . .
+COPY --from=gateway-build /app/src-byoc/target/release/factory-gateway /app/src-byoc/target/release/factory-gateway
 ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
 ARG BUILD_RUN_URL=
@@ -37,6 +45,7 @@ ENV NODE_ENV=production PORT=3000 FACTORY_DATA_DIR=/data
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
+COPY --from=gateway-build /app/src-byoc/target/release/factory-gateway /app/dist/bin/factory-gateway
 COPY scripts/healthcheck.sh ./healthcheck.sh
 USER node
 EXPOSE 3000

@@ -276,14 +276,28 @@ The one interface both connectors implement: sync and reads, writes that each ca
 _Avoid_: Provider interface, platform adapter
 
 **Artifact branch**:
-The owner-scoped orphan Git branch (`software-factory-artifacts-<owner-alias>`, `parents: []`, zero source code or workflow files from the default branch) that the factory creates, publishes and maintains on a connected repository for durable, non-secret repository artifacts: a root `manifest.json`, work-item `attachments/`, and reserved `jobs/` and `workers/` namespaces. Bound to the connection in `artifact_branches` so later handle renames never strand artifacts; it never holds secrets, tokens, prompts or transcripts.
+The owner-scoped orphan Git branch (`software-factory-artifacts-<owner-alias>`, `parents: []`, zero source code or workflow files from the default branch) that the factory creates, publishes and maintains on a connected repository for durable, non-secret repository artifacts: a root `manifest.json`, work-item `attachments/`, scheduled `jobs/`, and reserved `workers/` namespaces. Bound to the connection in `artifact_branches` so later handle renames never strand artifacts; it never holds secrets, tokens, prompts or transcripts.
 _Avoid_: Attachment branch, metadata branch
 
 **Artifact store**:
-The platform-neutral repository-storage port (`ArtifactStore`, owned by `repositories`, moving under `connectors` per ADR 0015) that provisions, inspects and writes to a connection's artifact branch using serialized compare-and-swap Git Data API commits and the `artifact_effects` ledger.
+The platform-neutral repository-storage port (`ArtifactStore`, owned by `repositories`, moving under `connectors` per ADR 0015) that provisions, inspects and writes to a connection's artifact branch using serialized compare-and-swap commits (REST Git Data API for initial orphan creation, GraphQL `createCommitOnBranch` for signed updates), owner-verified fast-forward, and the `artifact_effects` ledger.
 
 **Branch drift**:
-A divergence detected between a connection's recorded `last_factory_commit_sha` and the remote artifact branch: unexpected external commits (`EXTERNAL_COMMITS_DETECTED`), a missing, malformed or mismatched `manifest.json` (`FOREIGN_BRANCH_CONTENT`), or a deleted branch (`BRANCH_DELETED`). Factory writes pause while `drifted` until the owner explicitly acknowledges drift, cleans up a foreign branch, or re-initializes it; the factory never force-pushes or rewrites branch history.
+A divergence detected between a connection's recorded `last_factory_commit_sha` and the remote artifact branch: unverified, third-party, or schema-invalid external commits (`EXTERNAL_COMMITS_DETECTED`), a missing, malformed or mismatched `manifest.json` (`FOREIGN_BRANCH_CONTENT`), or a deleted branch (`BRANCH_DELETED`). Factory writes and job execution pause while `drifted` until the owner inspects the drift diff and explicitly acknowledges drift, cleans up a foreign branch, or re-initializes it; the factory never force-pushes or rewrites branch history.
+
+**Owner-verified fast-forward**:
+Automatic advancement of an instance's recorded artifact-branch head (`last_factory_commit_sha`) to a newer remote commit when every commit in the range is cryptographically verified by GitHub as authored by the connection's authenticated owner account (`author.id === connection.subject`), touches only permitted paths without mutating immutable files (`manifest.json`, `attachments/*`, `workers/*`, `jobs/*/versions/v*.yaml`), and passes strict YAML schema validation ([ADR 0029](docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md), proposed). Allows multiple instances of the same owner to share scheduled jobs, worker metadata, and attachments safely without false drift locks.
+
+**Scheduled job**:
+A recurring or on-demand autonomous Copilot batch workflow anchored to one connected repository and stored under `jobs/<job-id>/` (`job.yaml`, `versions/vN.yaml`, `runs/<run-key>.yaml`) on that repository's artifact branch ([ADR 0029](docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md), proposed). Runs execute behind capability checks on `factory-managed`, `GitHub-managed`, or `BYOC` without runtime fallback, and staged draft issues publish only after an explicit owner action.
+_Avoid_: Cron worker, background agent
+
+**Job contract**:
+The mutable execution settings of a scheduled job stored in `jobs/<job-id>/job.yaml` and snapshotted in each `versions/vN.yaml`: 5-field cron expression, IANA timezone, target branch, model, reasoning effort, runtime, BYOC `skills` and `mcpServers` loadouts, and output policy (`report_only`, `draft_issues`, or `draft_pr`).
+
+**Slot claim**:
+A deterministic compare-and-swap commit (`jobs/<job-id>/runs/sched-<YYYYMMDDTHHMMZ>.yaml` with `outcome: running`, `claimedByInstanceId`, and a 45-minute `leaseExpiresAt`) written via `expectedHeadOid` so at most one instance executes a given scheduled cron minute across all of the owner's online instances ([ADR 0029](docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md), proposed).
+_Avoid_: Distributed lock, cron mutex
 
 **Reconciliation marker**:
 Hidden text the factory adds to a write on a platform, naming the effect and its run or draft, so that after a crash the factory finds the write instead of repeating it.

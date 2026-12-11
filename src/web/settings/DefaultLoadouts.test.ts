@@ -49,6 +49,11 @@ const settingsPage: Routes = {
   'GET /api/settings/instance': () => json({ version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all' }),
   'GET /api/connections': () => json({ items: [] }),
   'GET /api/copilot/accounts': () => json({ items: [], defaultAccountId: null }),
+  'GET /api/runners': () => json({
+    gateway: { state: 'unavailable', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
+    settings: { version: 0, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
+    runners: [],
+  }),
   'POST /api/access-checks': () => json({ items: [] }),
 };
 
@@ -212,7 +217,7 @@ it('shows each role with its required tools locked', async () => {
   await expect.element(submitPlan).toHaveAccessibleName('submit_plan declared Required');
   // The section follows Copilot access.
   const headings = texts(root, 'h2');
-  expect(headings.slice(headings.indexOf('Copilot access'))).toEqual(['Copilot access', 'Default loadouts', 'Agent capabilities', 'Team runs']);
+  expect(headings.slice(headings.indexOf('Copilot access'))).toEqual(['Copilot access', 'Default loadouts', 'Agent capabilities', 'BYOC runners', 'Team runs']);
   expect(texts(region().element(), 'form > fieldset > legend')).toEqual(['Planner', 'Implementer', 'Reviewer']);
   for (const [role, name] of [['Planner', 'get_run_context'], ['Implementer', 'get_run_context'], ['Reviewer', 'get_run_context'],
     ['Reviewer', 'submit_review']] as const) {

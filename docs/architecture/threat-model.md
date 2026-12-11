@@ -28,7 +28,7 @@ ADR 0023 rule 3 names ten zones; each reaches what this table lists, nothing els
 | (1) Owner's browser | The portal, a static app from the factory's origin ([ADR 0002][a0002]) | Session cookie, CSRF token | The factory's origin; navigations to platforms | Platform APIs, tokens, runners |
 | (2) Factory server process | Run engine, connectors, token broker, event hub, factory MCP gateway; the `factory-gateway`; the desktop supervisor | The vault key; tokens and MCP secrets in memory while in use | Vault, `factory.sqlite`, zone 9, the relay, guarded MCP servers and plugin sources, its children | Other hosts; redirects with a token |
 | (3) Vault | `credentials.sqlite`, AES-256-GCM bound to each row ([ADR 0004][a0004]) | Grants, MCP secrets | — | Any reader but zone 2 |
-| (4) Factory-managed runtime child | A local SDK pass's Copilot runtime ([ADR 0027][a0027], supersedes [ADR 0013][a0013]) | The owner's Copilot token (over stdio only; never exported to child shell env) | Its task workspace (`<data>/workspaces/<run-id>/`) through file + workspace shell tools; the Copilot service | `mcp`/`url` tools, factory env (`FACTORY_*`, vault keys, git credentials), `.git/**` (read and write) and `.github/workflows/**` (write; plus shell access) via permission guard + post-turn diff validation (single-owner host trust boundary, AR7) |
+| (4) Factory-managed runtime child | A local SDK pass's Copilot runtime ([ADR 0030][a0030], supersedes [ADR 0013][a0013]) | The owner's Copilot token (over stdio only; never exported to child shell env) | Its task workspace (`<data>/workspaces/<run-id>/`) through file + workspace shell tools; the Copilot service | `mcp`/`url` tools, factory env (`FACTORY_*`, vault keys, git credentials), `.git/**` (read and write) and `.github/workflows/**` (write; plus shell access) via permission guard + post-turn diff validation (single-owner host trust boundary, AR7) |
 | (5) Drafting sessions | A Copilot runtime per drafting session ([ADR 0014][a0014]) | The owner's Copilot token | The Copilot service | Files, tools, repositories |
 | (6) Local MCP server processes | Third-party stdio servers, one per server version per run ([ADR 0017][a0017]) | Their own secrets | Their working directory; the network | Data directory, vault, key, DPAPI scope, other servers, the factory's memory and loopback |
 | (7) Runner host process | `factory-runner` and its container engine ([ADR 0007][a0007]) | Its key; per-lease tokens; a push token for one operation | The gateway or the relay; git hosts; package registries | Refresh tokens, MCP secrets |
@@ -44,7 +44,7 @@ Remote MCP servers and plugin sources are untrusted third parties, reached only 
 |---|---|---|---|
 | B1 | (1) and (2) | Owner actions, reads, events | Cookie, `Origin`, CSRF token; the portal's headers |
 | B2 | (2) and (3) | Grants, MCP secrets | Encryption bound to each row; the key kept apart |
-| B3 | (2) and (4) | Copilot token, prompts, tool requests | Hard workspace path containment on file tools, `mcp`/`url` denial, best-effort shell command filtering, stripped child env, authoritative post-turn diff validation ([ADR 0027][a0027]; AR7) |
+| B3 | (2) and (4) | Copilot token, prompts, tool requests | Hard workspace path containment on file tools, `mcp`/`url` denial, best-effort shell command filtering, stripped child env, authoritative post-turn diff validation ([ADR 0030][a0030]; AR7) |
 | B4 | (2) and (5) | Copilot token, prompts, one JSON block | No tools; schema check |
 | B5 | (2) with (6) and third parties | Calls, secrets, results, plugin files | Process sandbox; network guard; pinned hashes; limits |
 | B6 | (2) and (9) | Reads, writes, tokens, git | Connectors; effect ledger; neutralizer; no redirects |
@@ -68,19 +68,40 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   write-only `403` (missing permission or branch ruleset refusal) or `409`
   (0-commit empty repository) degrades only `artifact_branches` to
   `unavailable` and never breaks read connections.
-- Writes use Git Data API commits (`POST /git/blobs`, `POST /git/trees`,
-  `POST /git/commits` with `parents: [last_factory_commit_sha]`) paired with
-  an atomic GraphQL `updateRefs` expected-head compare-and-swap
-  (`beforeOid: last_factory_commit_sha`, `afterOid: commitSha`,
-  `force: false`). Any external forward commit, force-push, or rewind to an
-  ancestor fails the expected-head check atomically and transitions the branch
-  to `drifted` (`EXTERNAL_COMMITS_DETECTED`); unexpected pre-existing content
-  marks `FOREIGN_BRANCH_CONTENT`; deletion marks `BRANCH_DELETED`. All factory
-  writes pause while `drifted` until the owner explicitly acknowledges drift,
-  cleans up a foreign branch or re-initializes it. The factory never
-  force-pushes, resets or deletes remote branch history, and treats every
-  remote read (`manifest.json` capped at 64 KiB and schema-checked, plus
-  attachment blobs) as untrusted data.
+- Initial orphan branch creation uses REST Git Data API commits (`POST /git/blobs`,
+  `POST /git/trees`, `POST /git/commits` with `parents: []`, `POST /git/refs`).
+  Subsequent updates to existing artifact branches (`putArtifact` and multi-file
+  `commitArtifacts`) use GitHub GraphQL `createCommitOnBranch` with
+  `expectedHeadOid: last_factory_commit_sha` so user-to-server (`ghu_`) tokens
+  produce GitHub-verified signed commits (`verified === true`). Any external
+  forward commit, force-push, or rewind fails the expected-head check atomically.
+  When the remote head is ahead, `ArtifactStore` allows **owner-verified
+  fast-forward** ([ADR 0029][a0029]) only when the compare is non-truncated
+  (`status === 'ahead'`, ≤ 50 commits, < 300 files), every commit carries a
+  GitHub-verified signature (`verification.verified === true`) with `author.id`
+  matching the connection's authenticated owner `subject` and
+  `committer.id === connection.subject || committer.login === 'web-flow'`
+  (blocking collaborator GPG spoofing), immutable paths (`manifest.json`,
+  `attachments/*`, `jobs/*/versions/v*.yaml`) are untouched with zero deletions
+  under `jobs/*`, and every added/changed `jobs/` file passes strict YAML 1.2
+  schema validation (core schema, no alias expansion, explicit byte caps) and
+  complete job/version referential integrity. Branch adoption likewise verifies
+  orphan-lineage provenance from the root commit before marking `ready`. Any
+  commit failing those checks transitions the branch to `drifted`
+  (`EXTERNAL_COMMITS_DETECTED`); unexpected pre-existing content marks
+  `FOREIGN_BRANCH_CONTENT`; deletion marks `BRANCH_DELETED`. All factory writes
+  and scheduled-job executions pause while `drifted` until the owner loads and
+  inspects all changed files through paginated drift review
+  (`GET /api/connections/:id/artifacts/branch/drift?offset=&limit=`) and
+  explicitly acknowledges drift (fail-closed until every changed file is viewed
+  and passes YAML/referential validation), cleans up a foreign branch, or
+  re-initializes it. The factory never force-pushes, resets or deletes remote
+  branch history, and treats every remote read (`manifest.json`, `jobs/` YAML
+  files, and attachment blobs) as untrusted data. Scheduled-job outputs and
+  staged drafts committed to `jobs/<job-id>/runs/<run-key>.yaml` MUST pass
+  `neutralizeGitHubText`, explicit size caps, and secret-pattern redaction so
+  secrets, tokens, vault material, and raw Copilot transcripts never reach the
+  contributor-readable artifact branch.
 - Screenshot preview (`GET /api/connections/:id/attachments/:key/preview`)
   accepts only an owned confirmed `artifact_effects.id`
   (`namespace = 'attachments'`) for the current connection, reads the exact
@@ -120,11 +141,11 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B2.1 | I | A copy of the data directory or a backup leaks | Grants encrypted; the key outside both databases, backed up apart | [ADR 0004][a0004] | Built |
 | B2.2 | T | Ciphertexts swapped between rows | Each ciphertext bound to its row and grant | [ADR 0004][a0004] | Built |
 | B2.3 | I | A token, or a tool's arguments or result, lands in `factory.sqlite`, a log or an event | Canary scans; `tool.called` holds metadata only | Rule 10; [ADR 0017][a0017] rule 13 | Proposed |
-| B3.1 | E | An injected agent asks for `mcp`/`url` tools, a path outside the workspace, or forbidden git/workflow shell operations | Hard workspace containment on `read`/`write` file tools (symlink escapes, `..`, `.git/**` on read and write, and `.github/workflows/**` on write refused); `mcp`/`url` unconditionally denied; best-effort shell filtering blocks explicit `git push`, `git remote`, credential helpers, `GIT_ASKPASS`, and `.git/` / `.github/workflows/` access or mutations | [ADR 0027][a0027] rule 9 | Built |
-| B3.2 | T, E | Edits to `.git/**`, `.github/workflows/**`, symlinks or workspace escapes to persist tampering or run arbitrary code in CI | Authoritative post-turn `validateChanges` diff check refuses `.git/**`, `.github/workflows/**`, symlink/workspace escapes and empty diffs before commit/push; `core.hooksPath` is overridden per command to the non-directory OS null device (`NUL` on Windows, `/dev/null` on POSIX) so session-planted hooks cannot execute, and submodules stay off | [ADR 0027][a0027] rule 9 | Built |
-| B3.3 | E | The repository's MCP servers, hooks or custom agents load | `mode: 'empty'`, `customAgentsLocalOnly: true`, `mcpServers: {}`, and an ephemeral `HOME` per session | [ADR 0027][a0027] rule 5 | Built |
-| B3.4 | I, E | A workspace shell command or runtime flaw executes as the factory's OS user on the single-owner host | Stripped child environment (`PATH`, `SystemRoot`, `TEMP`, `TMP`, ephemeral `HOME`; zero vault keys or git tokens), permission guard, and post-turn diff validation; BYOC session containers remain the isolation tier for untrusted repositories | [ADR 0027][a0027] rules 9–10; rule 14 | Accepted risk (AR7) |
-| B3.5 | I | A git credential persists in the workspace, `.git/config`, or a process argument | Per-command in-memory git auth via isolated env (`GIT_CONFIG_COUNT=1`, `http.extraHeader`), `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` (`NUL` on Windows), never written to disk or argv, and redacted on errors | [ADR 0027][a0027] rule 9 | Built |
+| B3.1 | E | An injected agent asks for `mcp`/`url` tools, a path outside the workspace, or forbidden git/workflow shell operations | Hard workspace containment on `read`/`write` file tools (symlink escapes, `..`, `.git/**` on read and write, and `.github/workflows/**` on write refused); `mcp`/`url` unconditionally denied; best-effort shell filtering blocks explicit `git push`, `git remote`, credential helpers, `GIT_ASKPASS`, and `.git/` / `.github/workflows/` access or mutations | [ADR 0030][a0030] rule 9 | Built |
+| B3.2 | T, E | Edits to `.git/**`, `.github/workflows/**`, symlinks or workspace escapes to persist tampering or run arbitrary code in CI | Authoritative post-turn `validateChanges` diff check refuses `.git/**`, `.github/workflows/**`, symlink/workspace escapes and empty diffs before commit/push; `core.hooksPath` is overridden per command to the non-directory OS null device (`NUL` on Windows, `/dev/null` on POSIX) so session-planted hooks cannot execute, and submodules stay off | [ADR 0030][a0030] rule 9 | Built |
+| B3.3 | E | The repository's MCP servers, hooks or custom agents load | `mode: 'empty'`, `customAgentsLocalOnly: true`, `mcpServers: {}`, and an ephemeral `HOME` per session | [ADR 0030][a0030] rule 5 | Built |
+| B3.4 | I, E | A workspace shell command or runtime flaw executes as the factory's OS user on the single-owner host | Stripped child environment (`PATH`, `SystemRoot`, `TEMP`, `TMP`, ephemeral `HOME`; zero vault keys or git tokens), permission guard, and post-turn diff validation; BYOC session containers remain the isolation tier for untrusted repositories | [ADR 0030][a0030] rules 9–10; rule 14 | Accepted risk (AR7) |
+| B3.5 | I | A git credential persists in the workspace, `.git/config`, or a process argument | Per-command in-memory git auth via isolated env (`GIT_CONFIG_COUNT=1`, `http.extraHeader`), `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` (`NUL` on Windows), never written to disk or argv, and redacted on errors | [ADR 0030][a0030] rule 9 | Built |
 | B4.1 | T | A hidden instruction in a picked work item or repository document steers the draft | No tools; bounded repository excerpts fenced as reference data, not instructions; schema check; neutralized output; the owner reads before Create | [ADR 0014][a0014] rules 3, 6, 9; [documentation grounding decision](../plans/issue-78/adr.md) | Proposed |
 | B5.1 | I, E | A local server reads the vault key, the data directory or the DPAPI scope | Process sandbox; local servers merge only after spike G-1 | [ADR 0017][a0017] rule 11; rules 12, 13 | Proposed |
 | B5.2 | S, E | A local server calls the API, or poses as the gateway on loopback | The sandbox blocks loopback; listeners authenticate | Rules 12, 15 | Proposed |
@@ -148,7 +169,8 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B6.10 | R | The owner can't tell what was written in their name | Ledger rows with markers; request ids; issuance records | [ADR 0018][a0018] | Proposed |
 | B6.11 | S | Device-code phishing: the owner approves a code someone else started | Only codes the portal shows; GitHub and Entra name the App | [ADR 0022][a0022] | Proposed |
 | B6.12 | T, I, D | A screenshot or artifact upload targets another repository, carries malformed bytes, or repeats blindly after an unknown write | Owner connection and CSRF checks; decoded image and batch limits (10 MiB / 10 images); POSIX path and namespace checks (`attachments/<uuid>.<ext>`); `artifact_effects` ledger and evidence-based reconciliation, never a blind retry | [Issue #91 decision](../plans/issue-91/adr.md) | Proposed |
-| B6.13 | T, I, E | External commits or foreign files on the artifact branch steer factory state, artifact commits trigger CI workflows, or secrets leak onto a contributor-readable branch | Orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`); non-secret payload allowlist; 64 KiB schema-checked `manifest.json`; CAS Git Data API writes (`force: false`) that pause on drift (`drifted`) until explicit owner recovery; never force-push or auto-trust external commits | [Issue #91 decision](../plans/issue-91/adr.md); [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md) | Proposed |
+| B6.13 | T, I, E | External or spoofed commits, collaborator pushes, or foreign files on the artifact branch steer factory state or scheduled jobs, artifact commits trigger CI workflows, or secrets/transcripts leak onto a contributor-readable branch | Orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`); GraphQL `createCommitOnBranch` signed commits (`expectedHeadOid` CAS); owner-verified fast-forward and orphan-lineage adoption require GitHub signature verification (`verified === true`), exact owner `author.id === subject`, `committer.id === subject \|\| committer.login === 'web-flow'` (blocking collaborator GPG spoofing), non-truncated compare, immutability of `manifest.json`/`attachments/*`/`versions/v*.yaml`, strict YAML 1.2 validation, and complete job/version referential integrity; unverified/foreign commits fail closed as `drifted` until the owner completes paginated drift-diff review (`offset`/`limit`, fail-closed while files remain unloaded) and acknowledges drift; run outputs pass `neutralizeGitHubText`, byte caps, and secret-pattern redaction with zero raw transcripts or tokens | [Issue #91 decision](../plans/issue-91/adr.md); [ADR 0029][a0029]; [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md) | Built (proposed ADR) |
+| B6.14 | T, S, R | A scheduled job double-fires across concurrent instances, leaks prompt-injected mentions/HTML when publishing a staged draft issue, or publishes duplicates after a crash | Deterministic Git-CAS slot claims (`expectedHeadOid` on `runs/sched-<slot>.yaml`) with 10-minute catch-up window and 45-minute lease; fenced repository context for `factory_managed` runs; cross-instance draft publication uses Git-CAS `'publishing'` claims on the run YAML, hidden draft markers (`<!-- software-factory:job-draft:... -->`) for crash reconciliation, owner-initiated Publish with `requestId` through `job_draft_publish_effects`, and `neutralizeGitHubText` | [ADR 0029][a0029]; [ADR 0018][a0018]; rule 8 | Built (proposed ADR) |
 | B7.1 | S | A stranger's runner pairs | A single-use ticket valid 10 minutes; both keys verified | [ADR 0008][a0008] | Proposed |
 | B7.2 | S, E | A stolen runner key asks for tokens | Only for a lease held at its epoch in a live run; unpairing refuses the key and rotates its grant | [ADR 0009][a0009] | Proposed |
 | B7.3 | E | A runner asks for a push token for another branch | The push names branch and head; the broker checks the lease and reserves `push_branch` | [ADR 0015][a0015] rule 15 | Proposed |
@@ -232,8 +254,8 @@ ADR 0023 rule 18 asks the owner to sign this list.
 | AR3 | Sessions share a kernel | No mature microVM everywhere | Container hardening | [ADR 0007][a0007] | A microVM back end |
 | AR4 | Parked checkouts may hold secrets | Parking frees room | Deleted when the piece merges or closes, or the run ends | [BYOC design][s-byoc] | — |
 | AR5 | The factory can't revoke an Azure DevOps token early | A client can't revoke an Entra access token | One token per push; push guard; issuances recorded | [ADR 0015][a0015] rule 16 | — |
-| AR6 | CI runs an agent's unreviewed change with its workflows' secrets | Otherwise runs stall at each push | Workflow changes wait for the owner | [ADR 0012][a0012]; [ADR 0027][a0027] | — |
-| AR7 | Factory-managed local SDK sessions execute workspace shell commands (builds, linters, tests) as the factory OS user without an OS kernel sandbox on the single-owner host | Needed for 1:1 build/test parity with GitHub-managed without requiring cross-platform kernel sandboxing in Phase 1; BYOC session containers remain the isolation tier for untrusted repositories | Stripped child environment (no `FACTORY_*`, vault keys, or git tokens); hard file-tool workspace containment; `mcp`/`url` denial; best-effort shell command filtering; disabled repo MCP/hooks/custom agents; per-command in-memory git credentials strictly outside the session; authoritative post-turn diff validation blocking `.git/**`, `.github/workflows/**`, and workspace escapes | [ADR 0027][a0027] rules 8–10; [factory-managed parity design][s-fm-parity]; rule 14 | Optional OS-level process sandbox for local SDK shells, or untrusted repos run on BYOC |
+| AR6 | CI runs an agent's unreviewed change with its workflows' secrets | Otherwise runs stall at each push | Workflow changes wait for the owner | [ADR 0012][a0012]; [ADR 0030][a0030] | — |
+| AR7 | Factory-managed local SDK sessions execute workspace shell commands (builds, linters, tests) as the factory OS user without an OS kernel sandbox on the single-owner host | Needed for 1:1 build/test parity with GitHub-managed without requiring cross-platform kernel sandboxing in Phase 1; BYOC session containers remain the isolation tier for untrusted repositories | Stripped child environment (no `FACTORY_*`, vault keys, or git tokens); hard file-tool workspace containment; `mcp`/`url` denial; best-effort shell command filtering; disabled repo MCP/hooks/custom agents; per-command in-memory git credentials strictly outside the session; authoritative post-turn diff validation blocking `.git/**`, `.github/workflows/**`, and workspace escapes | [ADR 0030][a0030] rules 8–10; [factory-managed parity design][s-fm-parity]; rule 14 | Optional OS-level process sandbox for local SDK shells, or untrusted repos run on BYOC |
 | AR8 | GitHub's Copilot cloud agent reads the issue and pull request by itself | That's how the agent works | Plan approval; the owner merges | [ADR 0012][a0012] | — |
 | AR9 | Injected text steers an agent within its own reach | No fence stops a model being persuaded | Every zone's limits; schema checks | ADR 0023 | — |
 
@@ -295,7 +317,8 @@ AR1 and AR2 together are the largest exposure: a session can read a token that w
 [a0020]: ../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md
 [a0022]: ../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md
 [a0024]: ../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md
-[a0027]: ../adr/0027-factory-managed-local-sdk-orchestrator.md
+[a0029]: ../adr/0029-scheduled-jobs-on-the-artifact-branch.md
+[a0030]: ../adr/0030-factory-managed-local-sdk-orchestrator.md
 [s-rc]: ../superpowers/specs/2026-11-29-runtime-contract-design.md
 [s-gw]: ../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md
 [s-plug]: ../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md

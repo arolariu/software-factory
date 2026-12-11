@@ -90,7 +90,7 @@ sequenceDiagram
 
 ## Notes
 
-- Zero `@copilot` mentions, zero Copilot issue assignments, zero GitHub Agent Tasks API calls, and zero GitHub Copilot Code Review API calls are issued at any point ([ADR 0027](../../adr/0027-factory-managed-local-sdk-orchestrator.md)).
+- Zero `@copilot` mentions, zero Copilot issue assignments, zero GitHub Agent Tasks API calls, and zero GitHub Copilot Code Review API calls are issued at any point ([ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md)).
 - `LocalSessionSupervisor` enforces a cap of 2 concurrent local SDK sessions per instance (at most 1 per run), runs turns asynchronously off the run-engine tick loop, streams category-only tool labels (`Edited files`, `Ran a command`, `Searched`, `Used a tool`) into `run_activity`, and enforces a 30-minute per-pass timeout.
 - **Stop** aborts any active SDK session immediately (`supervisor.abortForRun`), marks `run_local_turns = aborted`, cleans `<data>/workspaces/<run-id>/` immediately, and transitions the run to `stopped`.
 - **Restart recovery:** on startup, any `queued`/`running` `run_local_turns` row is marked `failed` (`LOCAL_SESSION_INTERRUPTED`) so the owner can retry; any already-`completed` turn with a committed `result_sha` resumes `push_branch`/`create_pull` through `run_effects` without re-running the LLM.
@@ -98,4 +98,4 @@ sequenceDiagram
 
 ## Sources
 
-[ADR 0027](../../adr/0027-factory-managed-local-sdk-orchestrator.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0026](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md) · [Factory-managed runtime parity design](../../superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md) · [L2 · Issue to PR, factory-managed](l2-issue-to-pr-factory-managed.md)
+[ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0026](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md) · [Factory-managed runtime parity design](../../superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md) · [L2 · Issue to PR, factory-managed](l2-issue-to-pr-factory-managed.md)

@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: ["0001"]
 superseded_by: []
 amends: ["0005 point 4", "0005 point 5"]
-amended_by: ["0018", "0027"]
+amended_by: ["0018", "0030"]
 ---
 
 # Agent work runs on one of three runtimes behind one run contract
@@ -30,7 +30,7 @@ Software Factory runs agent work on exactly three runtimes. **GitHub-managed**: 
    - The factory injects no skills, plugins or MCP servers. GitHub applies what the repository itself configures.
 
    ADR 0012 (planned) records the details.
-2. **Factory-managed** (`factory-managed`). A thin wrapper around the Node Copilot SDK runs **local sessions** on the factory host: the agent loop runs in a Copilot runtime process that the factory starts, and model calls go to GitHub's Copilot API under the owner's Copilot grant. It serves GitHub and Azure DevOps repositories, for small tasks only, and it is not the recommended way to do repository work (ADR 0013, planned). It is also the only engine for drafting work items, where sessions are offline: they read from and write to no repository (ADR 0014, planned). *(Proposed amendment — [ADR 0027](0027-factory-managed-local-sdk-orchestrator.md): expands Factory-managed to a full multi-phase local SDK orchestrator—planning, approval, sequential piece implementation, local review and fix rounds, visual evidence, and conflict resolution—with workspace shell tools on one branch and one draft PR, while keeping BYOC-only customizations and factory-owned git pushes.)*
+2. **Factory-managed** (`factory-managed`). A thin wrapper around the Node Copilot SDK runs **local sessions** on the factory host: the agent loop runs in a Copilot runtime process that the factory starts, and model calls go to GitHub's Copilot API under the owner's Copilot grant. It serves GitHub and Azure DevOps repositories, for small tasks only, and it is not the recommended way to do repository work (ADR 0013, planned). It is also the only engine for drafting work items, where sessions are offline: they read from and write to no repository (ADR 0014, planned). *(Proposed amendment — [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md): expands Factory-managed to a full multi-phase local SDK orchestrator—planning, approval, sequential piece implementation, local review and fix rounds, visual evidence, and conflict resolution—with workspace shell tools on one branch and one draft PR, while keeping BYOC-only customizations and factory-owned git pushes.)*
 3. **BYOC** (`byoc`). A runner is a separate Rust product (ADR 0007) that the owner installs on a computer and pairs with the factory (ADR 0008). It takes leases from the factory and runs local Copilot sessions on that computer, one container per session and several sessions per run: a swarm of planner, implementers and reviewer. It serves GitHub and Azure DevOps repositories and is the recommended runtime for Azure DevOps. It is the only runtime that receives the owner's customizations: the runner pulls plugins and skills from the factory into each session's Copilot home (`.copilot/`), and sessions call MCP tools through the factory's MCP gateway, which calls the configured server on their behalf (ADRs 0016 and 0017, planned).
 
 ### One contract
@@ -53,14 +53,14 @@ Software Factory runs agent work on exactly three runtimes. **GitHub-managed**: 
 
 | Capability | GitHub-managed | Factory-managed | BYOC |
 |---|---|---|---|
-| Platforms | GitHub | GitHub (Phase 1); Azure DevOps / other Git hosts via platform-neutral ports ([ADR 0027](0027-factory-managed-local-sdk-orchestrator.md), proposed) | GitHub, Azure DevOps |
+| Platforms | GitHub | GitHub (Phase 1); Azure DevOps / other Git hosts via platform-neutral ports ([ADR 0030](0030-factory-managed-local-sdk-orchestrator.md), proposed) | GitHub, Azure DevOps |
 | Where the agent loop runs | GitHub-hosted compute | Factory host | Runner host, one container per session |
-| Plan phase | Draft PR holding the plan | Local planner session writing `plan.md` & `adr.md` on one draft PR ([ADR 0027](0027-factory-managed-local-sdk-orchestrator.md), proposed; was No in ADR 0013) | Planner session and plan revisions |
-| Review phase | Copilot code review | Local reviewer session per piece + up to 2 fix rounds ([ADR 0027](0027-factory-managed-local-sdk-orchestrator.md), proposed; was No in ADR 0013) | Reviewer sessions |
-| Sessions per run | One Copilot task at a time | One active local SDK session per run (up to 2 concurrent per instance; [ADR 0027](0027-factory-managed-local-sdk-orchestrator.md), proposed) | Several (default: up to 3 at once) |
-| Skills, plugins, MCP from the factory | No | No (BYOC-only, preserved by ADR 0027) | Yes |
-| Builds and tests | Yes, in GitHub's agent environment | Yes, via workspace shell tools on the factory host ([ADR 0027](0027-factory-managed-local-sdk-orchestrator.md), proposed; accepted risk AR7) | Yes, in the session container |
-| Pushes | Copilot | The factory (preserved by ADR 0027) | The runner, to the session branch only |
+| Plan phase | Draft PR holding the plan | Local planner session writing `plan.md` & `adr.md` on one draft PR ([ADR 0030](0030-factory-managed-local-sdk-orchestrator.md), proposed; was No in ADR 0013) | Planner session and plan revisions |
+| Review phase | Copilot code review | Local reviewer session per piece + up to 2 fix rounds ([ADR 0030](0030-factory-managed-local-sdk-orchestrator.md), proposed; was No in ADR 0013) | Reviewer sessions |
+| Sessions per run | One Copilot task at a time | One active local SDK session per run (up to 2 concurrent per instance; [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md), proposed) | Several (default: up to 3 at once) |
+| Skills, plugins, MCP from the factory | No | No (BYOC-only, preserved by ADR 0030) | Yes |
+| Builds and tests | Yes, in GitHub's agent environment | Yes, via workspace shell tools on the factory host ([ADR 0030](0030-factory-managed-local-sdk-orchestrator.md), proposed; accepted risk AR7) | Yes, in the session container |
+| Pushes | Copilot | The factory (preserved by ADR 0030) | The runner, to the session branch only |
 | Pull requests per run | One | One | One per piece |
 | Drafts work items | No | Yes, the only one | No |
 
@@ -130,7 +130,7 @@ Proposed with Wave 3; each takes effect when the ADR it cites is accepted.
 
 - 2026-11-29, proposed with [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md): Rule 5's lifecycle gains two owner operations: `decidePlan`, which approves, requests changes to or rejects a plan revision on runtimes with a plan phase, and `retry`, which names its target (`plan`, `piece`, `review`, `session` or `recheck`); `cancel` stays the adapter's name for the owner's Stop. `advance`, the run engine's internal tick, at most one in flight per run, joins the contract on the engine's side and is never an owner operation.
 - 2026-11-29, proposed with [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md): Rule 5's "idempotent on the run's id" becomes idempotent on the run's id and the owner's request id: `(run_id, request_id)` is unique, a repeat returns the stored receipt, and the same id with another body answers `409 REQUEST_ID_REUSED`. `reconcile` and `advance`, which the engine calls on its own, carry no request id: they read and settle, so repeating them is safe.
-- 2026-12-10, proposed with [ADR 0027](0027-factory-managed-local-sdk-orchestrator.md): Rule 2 and the capability table expand Factory-managed from single file-tool-only sessions (ADR 0013) to a full multi-phase local Copilot SDK orchestrator (`planning`, `awaiting_approval`, sequential piece `working` with local review and up to 2 fix rounds, visual evidence, `resolving_conflicts`, `ready_for_review`) with workspace shell tools on the factory host, while preserving the three-runtime contract, no automatic fallback, BYOC-only customizations (rule 8), and factory-owned git pushes.
+- 2026-12-10, proposed with [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md): Rule 2 and the capability table expand Factory-managed from single file-tool-only sessions (ADR 0013) to a full multi-phase local Copilot SDK orchestrator (`planning`, `awaiting_approval`, sequential piece `working` with local review and up to 2 fix rounds, visual evidence, `resolving_conflicts`, `ready_for_review`) with workspace shell tools on the factory host, while preserving the three-runtime contract, no automatic fallback, BYOC-only customizations (rule 8), and factory-owned git pushes.
 
 ## References
 

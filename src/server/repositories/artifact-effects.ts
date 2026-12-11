@@ -359,7 +359,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
           evidence_provider_ref = ?, evidence_path = ?,
           evidence_blob_sha = NULL, evidence_commit_sha = NULL,
           evidence_observed_at = ?, updated_at = ?
-      WHERE id = ? AND state IN ('failed', 'uncertain') AND attempts < 3
+      WHERE id = ? AND state IN ('failed', 'uncertain', 'in_flight') AND attempts < 3
       RETURNING *`,
   );
   const abandonStmt = db.prepare<[number, string]>(
@@ -508,7 +508,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
     const current = get(id);
     if (
       !current
-      || (current.state !== 'failed' && current.state !== 'uncertain')
+      || (current.state !== 'failed' && current.state !== 'uncertain' && current.state !== 'in_flight')
       || current.attempts >= 3
       || evidence.kind !== 'path_absent'
       || evidence.blobSha !== null

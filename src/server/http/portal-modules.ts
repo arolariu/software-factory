@@ -13,6 +13,19 @@ export type GatedEffect =
   | { kind: 'remove'; connectionId: string }
   | { kind: 'close'; connectionId: string; workItemKey: string };
 
+export interface JobsPort {
+  list: Read<'jobsList'>;
+  sync: Read<'jobsSyncResponse', [ApiDto<'jobsSyncRequest'>?]>;
+  create: Read<'job', [string, ApiDto<'createJob'>]>;
+  updateContract: Read<'job', [string, string, ApiDto<'updateJobContract'>]>;
+  saveVersion: Read<'job', [string, string, ApiDto<'saveJobVersion'>]>;
+  setStatus: Read<'job', [string, string, ApiDto<'setJobStatus'>]>;
+  delete: Read<'deleteJobResponse', [string, string, ApiDto<'deleteJob'>]>;
+  runNow: Read<'jobExecution', [string, string, ApiDto<'triggerJobRun'>]>;
+  publishDraft: Read<'job', [string, string, string, string, ApiDto<'resolveJobDraft'>]>;
+  discardDraft: Read<'job', [string, string, string, string, ApiDto<'resolveJobDraft'>]>;
+}
+
 export interface PortalModules {
   identity: {
     resolveRequester(sessionId: string): Result<Requester | null>;
@@ -44,6 +57,7 @@ export interface PortalModules {
     previewAttachment?: (requester: Requester, connectionId: string, attachmentId: string) =>
       Result<{ bytes: Buffer; mimeType: AttachmentMimeType }>;
     getArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'> | null>;
+    getArtifactBranchDrift?: Read<'artifactBranchDrift', [string, { offset?: number; limit?: number }?]>;
     ensureArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
     recheckArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
     acknowledgeArtifactBranchDrift?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
@@ -89,6 +103,7 @@ export interface PortalModules {
     defaults: Read<'runDefaults'>;
     saveDefaults: Read<'runDefaults', [ApiDto<'runDefaults'>]>;
   };
+  jobs?: JobsPort;
 }
 
 export interface PortalOptions {

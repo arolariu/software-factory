@@ -5,8 +5,10 @@ import { ApiSchemas, type ApiDto, type AuthorizationIntent } from '../../shared/
 import type { AuthorizationService } from '../management/authorization.js';
 import type { SetupStore } from '../management/setup.js';
 import type { ManagementSettings } from '../management/settings.js';
+import type { ByocModule } from '../byoc/module.js';
 import type { CapabilityStores } from '../capabilities/module.js';
 import type { SkillGenerator } from '../capabilities/skill-generation.js';
+import { registerByocRoutes } from './byoc-routes.js';
 import { registerCapabilityRoutes } from './capability-routes.js';
 import { ApiFailure, sendProblem } from './problems.js';
 import type { PortalModules, Requester } from './portal-modules.js';
@@ -23,6 +25,7 @@ export interface ManagementRoutes {
   syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
   nativeSetup?: true | undefined;
   initializeArtifactBranch?: ((requester: Requester, connectionId: string) => void) | undefined;
+  byoc?: ByocModule | undefined;
 }
 
 export function registerManagementRoutes(app: FastifyInstance, management: ManagementRoutes, identity?: PortalModules['identity']) {
@@ -140,6 +143,7 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
     read: async (request) => principal(session(request)),
     write: async (request) => principal(await verified(request)),
   }, management.generateSkill);
+  if (management.byoc) registerByocRoutes(app, { origin: management.origin, byoc: management.byoc, identity });
   app.delete<{ Params: ApiDto<'byId'> }>('/api/connections/:id/authorization', {
     schema: { params: ApiSchemas.byId }, errorHandler: sendProblem,
   }, async (request, reply) => {

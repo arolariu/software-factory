@@ -5,6 +5,7 @@ export interface GitHubDocumentationSource {
   connectionId: string;
   repositoryId: string;
   host: string;
+  ref?: string;
 }
 
 export interface GitHubDocumentationOptions {
@@ -25,6 +26,7 @@ type JsonObject = Record<string, unknown>;
 type Candidate = { path: string; sha: string; size: number; depth: number; kind: 'docs' | 'adr' };
 
 const shaPattern = /^[a-f0-9]{40}$/;
+const githubHostPattern = /^(?:github\.com|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com)$/;
 const extensions = /\.(?:md|mdx|adoc|rst|txt)$/i;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -67,7 +69,7 @@ function heading(path: string, text: string): string | null {
   return null;
 }
 
-/** GitHub.com only. Call with a connection-authorized token; results are untrusted repository text. */
+/** GitHub.com and *.ghe.com. Call with a connection-authorized token; results are untrusted repository text. */
 export function createGitHubDocumentation(options: GitHubDocumentationOptions = {}) {
   const limits = {
     deadline: limit(options.deadlineMs, 60_000),
@@ -91,17 +93,25 @@ export function createGitHubDocumentation(options: GitHubDocumentationOptions = 
     const signal = parent ? AbortSignal.any([parent, AbortSignal.timeout(limits.deadline)]) : AbortSignal.timeout(limits.deadline);
     try {
       signal.throwIfAborted();
-      if (source.host !== 'github.com' || !/^[1-9]\d{0,15}$/.test(source.repositoryId) ||
+      let ref: string | undefined;
+      if (source.ref !== undefined) {
+        const trimmed = typeof source.ref === 'string' ? source.ref.trim() : '';
+        if (!trimmed || trimmed.length > 255 || trimmed === '.' || trimmed.includes('..') ||
+          trimmed.includes('\\') || /[\u0000-\u001f\u007f]/.test(trimmed)) return unavailable();
+        ref = trimmed;
+      }
+      if (!githubHostPattern.test(source.host) || !/^[1-9]\d{0,15}$/.test(source.repositoryId) ||
         !Number.isSafeInteger(Number(source.repositoryId)) || !source.connectionId ||
         source.connectionId.includes('\0') || typeof token !== 'string' || !token) return unavailable();
-      const key = `${source.connectionId}\0${source.repositoryId}`;
+      const origin = source.host === 'github.com' ? 'https://api.github.com' : `https://api.${source.host}`;
+      const key = `${source.connectionId}\0${source.repositoryId}\0${source.host}\0${ref ?? ''}`;
       const startedEpoch = epoch;
       let requests = 0;
       let networkBytes = 0;
       const get = async (path: string): Promise<JsonObject> => {
         signal.throwIfAborted();
         if (++requests > limits.requests) throw new Error('Request limit');
-        const pendingResponse = fetcher(`https://api.github.com/repositories/${source.repositoryId}${path}`, {
+        const pendingResponse = fetcher(`${origin}/repositories/${source.repositoryId}${path}`, {
           method: 'GET', redirect: 'error', signal,
           headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
         });
@@ -140,11 +150,19 @@ export function createGitHubDocumentation(options: GitHubDocumentationOptions = 
         return object(JSON.parse(decoder.decode(Buffer.concat(chunks, size))));
       };
       const repository = await get('');
-      if (!Number.isSafeInteger(repository['id']) || String(repository['id']) !== source.repositoryId ||
-        typeof repository['default_branch'] !== 'string' || !repository['default_branch'] ||
-        repository['default_branch'].length > 255 || repository['default_branch'] === '.' ||
-        repository['default_branch'] === '..') throw new Error('Invalid repository');
-      const commit = await get(`/commits/${encodeURIComponent(repository['default_branch'])}`);
+      if (!Number.isSafeInteger(repository['id']) || String(repository['id']) !== source.repositoryId) {
+        throw new Error('Invalid repository');
+      }
+      let targetRef: string;
+      if (ref !== undefined) {
+        targetRef = ref;
+      } else {
+        if (typeof repository['default_branch'] !== 'string' || !repository['default_branch'] ||
+          repository['default_branch'].length > 255 || repository['default_branch'] === '.' ||
+          repository['default_branch'] === '..') throw new Error('Invalid repository');
+        targetRef = repository['default_branch'];
+      }
+      const commit = await get(`/commits/${encodeURIComponent(targetRef)}`);
       const revision = sha(commit['sha']);
       const rootSha = sha(object(object(commit['commit'])['tree'])['sha']);
       const previous = cache.get(key);
@@ -223,13 +241,8 @@ export function createGitHubDocumentation(options: GitHubDocumentationOptions = 
     index,
     invalidate(connectionId: string, repositoryId?: string) {
       epoch++;
-      if (repositoryId !== undefined) {
-        const key = `${connectionId}\0${repositoryId}`;
-        cache.delete(key);
-      } else {
-        const prefix = `${connectionId}\0`;
-        for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
-      }
+      const prefix = repositoryId !== undefined ? `${connectionId}\0${repositoryId}\0` : `${connectionId}\0`;
+      for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
     },
   };
 }

@@ -58,3 +58,20 @@ it('maps artifact branch conflict codes to 409 problem responses', async () => {
     title: 'Artifact branch needs recovery',
   });
 });
+
+it('maps scheduled job problem codes to their expected HTTP statuses', async () => {
+  const cases = [
+    ['JOB_NAME_TAKEN', 409],
+    ['JOB_CHANGED', 409],
+    ['JOB_RUN_ALREADY_ACTIVE', 409],
+    ['JOB_INVALID_YAML', 422],
+    ['JOB_DRAFT_ALREADY_RESOLVED', 409],
+  ] as const;
+
+  for (const [code, expectedStatus] of cases) {
+    const response = await problemFor(new ApiFailure(code));
+    expect(response.statusCode).toBe(expectedStatus);
+    expect(response.headers['content-type']).toContain('application/problem+json');
+    expect(response.json()).toMatchObject({ status: expectedStatus, code });
+  }
+});

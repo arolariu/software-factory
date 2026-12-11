@@ -77,7 +77,7 @@ flowchart TB
 
 ## Notes
 
-- Zero GitHub cloud-agent API calls occur anywhere in this flow: no `@copilot` mentions, no Copilot issue assignments, no Agent Tasks API, and no GitHub Copilot Code Review API ([ADR 0027](../../adr/0027-factory-managed-local-sdk-orchestrator.md)).
+- Zero GitHub cloud-agent API calls occur anywhere in this flow: no `@copilot` mentions, no Copilot issue assignments, no Agent Tasks API, and no GitHub Copilot Code Review API ([ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md)).
 - `LocalSessionSupervisor` runs up to 2 concurrent local SDK sessions per instance (at most 1 per run), queueing additional turns FIFO without blocking the engine tick loop; each pass times out after 30 minutes (`1_800_000` ms).
 - Before every commit, `GitWorkspacePort.validateChanges` refuses `.git/**`, `.github/workflows/**`, symlink/workspace escapes, and empty diffs; reviewer passes that modify non-review code files are also rejected.
 - Visual evidence is staged in `.software-factory/visual-evidence/`, validated with `sharp`, uploaded to `software-factory-artifacts-<owner-alias>`, deleted before committing so binary images never enter the PR branch, and patched into `pull.body` via `update_pull_body`.
@@ -85,4 +85,4 @@ flowchart TB
 
 ## Sources
 
-[ADR 0027](../../adr/0027-factory-managed-local-sdk-orchestrator.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0026](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md) · [Factory-managed runtime parity design](../../superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md) · [S6 · Factory-managed run](s6-factory-managed-run.md) · [Runtime capability matrix](../runtime-capability-matrix.md)
+[ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0026](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md) · [Factory-managed runtime parity design](../../superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md) · [S6 · Factory-managed run](s6-factory-managed-run.md) · [Runtime capability matrix](../runtime-capability-matrix.md)

@@ -5,7 +5,10 @@ use std::{
 
 use tokio::time::timeout;
 
-use super::{LinkAddr, LinkEndpoint, LinkError, PathKind, RelayChoice, backoff, generate_secret};
+use super::{
+    AcceptDecision, LinkAddr, LinkEndpoint, LinkError, PathKind, RelayChoice, backoff,
+    generate_secret, public_id_from_secret, validate_endpoint_id, validate_relay_url,
+};
 
 /// Binds without a relay, and on loopback only, so that Windows Firewall never prompts.
 async fn loopback_endpoint() -> LinkEndpoint {
@@ -109,4 +112,157 @@ fn addr_round_trips_through_json() {
     let json = serde_json::to_string(&addr).unwrap();
 
     assert_eq!(serde_json::from_str::<LinkAddr>(&json).unwrap(), addr);
+}
+
+#[tokio::test]
+async fn close_refused_and_close_graceful_send_distinct_codes() {
+    let gateway = loopback_endpoint().await;
+    let runner_refused = loopback_endpoint().await;
+    let runner_graceful = loopback_endpoint().await;
+    let gateway_addr = gateway.addr().await.unwrap();
+
+    let server = tokio::spawn(async move {
+        let conn1 = gateway.accept(&|_| true).await.unwrap();
+        conn1.close_refused();
+
+        let conn2 = gateway.accept(&|_| true).await.unwrap();
+        conn2.close_graceful();
+
+        gateway
+    });
+
+    let refused_err = within(async {
+        let conn = runner_refused.dial(&gateway_addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(refused_err, Err(LinkError::Refused)),
+        "expected LinkError::Refused, got {refused_err:?}"
+    );
+
+    let graceful_err = within(async {
+        let conn = runner_graceful.dial(&gateway_addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(graceful_err, Err(LinkError::Connection(_))),
+        "expected non-refused LinkError::Connection, got {graceful_err:?}"
+    );
+
+    let gateway = within(server).await.unwrap();
+    runner_refused.close().await;
+    runner_graceful.close().await;
+    gateway.close().await;
+}
+
+#[tokio::test]
+async fn accept_with_distinguishes_close_graceful_from_refuse() {
+    let gateway = loopback_endpoint().await;
+    let busy_peer = loopback_endpoint().await;
+    let refused_peer = loopback_endpoint().await;
+    let allowed_peer = loopback_endpoint().await;
+    let gateway_addr = gateway.addr().await.unwrap();
+
+    let busy_id = busy_peer.id();
+    let refused_id = refused_peer.id();
+    let allowed_id = allowed_peer.id();
+
+    let busy_match = busy_id.clone();
+    let refused_match = refused_id.clone();
+    let accepting = tokio::spawn(async move {
+        let accepted = gateway
+            .accept_with(&|id| {
+                if id == busy_match {
+                    AcceptDecision::CloseGraceful
+                } else if id == refused_match {
+                    AcceptDecision::Refuse
+                } else {
+                    AcceptDecision::Allow
+                }
+            })
+            .await;
+        (accepted, gateway)
+    });
+
+    let busy_err = within(async {
+        let conn = busy_peer.dial(&gateway_addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(busy_err, Err(LinkError::Connection(_))),
+        "expected graceful LinkError::Connection for CloseGraceful, got {busy_err:?}"
+    );
+
+    let refused_err = within(async {
+        let conn = refused_peer.dial(&gateway_addr).await?;
+        conn.accept_stream().await
+    })
+    .await;
+    assert!(
+        matches!(refused_err, Err(LinkError::Refused)),
+        "expected LinkError::Refused for Refuse, got {refused_err:?}"
+    );
+
+    let allowed_conn = within(allowed_peer.dial(&gateway_addr)).await.unwrap();
+    let (accepted, gateway) = within(accepting).await.unwrap();
+    assert_eq!(accepted.unwrap().remote_id(), allowed_id);
+    assert_eq!(allowed_conn.remote_id(), gateway.id());
+
+    busy_peer.close().await;
+    refused_peer.close().await;
+    allowed_peer.close().await;
+    gateway.close().await;
+}
+
+#[test]
+fn public_id_from_secret_is_deterministic_and_valid_endpoint_id() {
+    let secret = generate_secret();
+    let first = public_id_from_secret(&secret);
+    let second = public_id_from_secret(&secret);
+
+    assert_eq!(first, second);
+    assert!(validate_endpoint_id(&first).is_ok());
+
+    let other = generate_secret();
+    assert_ne!(first, public_id_from_secret(&other));
+}
+
+#[tokio::test]
+async fn public_id_from_secret_matches_bound_endpoint_id() {
+    let secret = generate_secret();
+    let expected = public_id_from_secret(&secret);
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let endpoint = LinkEndpoint::bind_on(secret, RelayChoice::None, true, Some(loopback))
+        .await
+        .expect("binds to loopback");
+
+    assert_eq!(endpoint.id(), expected);
+    endpoint.close().await;
+}
+
+#[test]
+fn validate_endpoint_id_rejects_malformed_ids() {
+    for bad in ["", "not-an-id", "zzzz", "ae58ff88"] {
+        let err = validate_endpoint_id(bad).unwrap_err();
+        assert!(
+            matches!(err, LinkError::InvalidId { .. }),
+            "{bad:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn validate_relay_url_accepts_https_and_rejects_malformed_urls() {
+    assert!(validate_relay_url("https://relay.example.com").is_ok());
+    assert!(validate_relay_url("https://relay.example.com./").is_ok());
+    for bad in ["", "not a url", "://missing-scheme"] {
+        let err = validate_relay_url(bad).unwrap_err();
+        assert!(
+            matches!(err, LinkError::InvalidRelayUrl { .. }),
+            "{bad:?}: {err:?}"
+        );
+    }
 }
