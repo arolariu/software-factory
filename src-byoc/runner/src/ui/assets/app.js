@@ -861,9 +861,18 @@ async function onSettingsReset() {
     return;
   }
   clearSettingsErrors();
+  const settingsInputs = [
+    els.inputCapacity,
+    els.inputCpus,
+    els.inputMemory,
+    els.inputMountPaths,
+  ];
   state.settingsBusy = true;
   els.settingsSaveBtn.disabled = true;
   els.settingsResetBtn.disabled = true;
+  for (const input of settingsInputs) {
+    input.disabled = true;
+  }
   try {
     const result = await apiFetch("/api/settings/reset", {
       method: "POST",
@@ -882,6 +891,9 @@ async function onSettingsReset() {
     state.settingsBusy = false;
     els.settingsSaveBtn.disabled = false;
     els.settingsResetBtn.disabled = false;
+    for (const input of settingsInputs) {
+      input.disabled = false;
+    }
   }
 }
 
