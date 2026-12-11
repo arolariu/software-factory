@@ -1219,6 +1219,72 @@ async fn worker_welcome_preserves_pairing_save_error() {
 }
 
 #[tokio::test]
+async fn stale_session_save_and_wipe_do_not_clobber_replacement_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+
+    let old_secret = Zeroizing::new(generate_secret());
+    let new_secret = Zeroizing::new(generate_secret());
+    let gw_old = LinkAddr {
+        id: public_id_from_secret(&generate_secret()),
+        direct: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 41001))],
+        relay: None,
+    };
+    let gw_new = LinkAddr {
+        id: public_id_from_secret(&generate_secret()),
+        direct: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 41002))],
+        relay: None,
+    };
+
+    // Disk now holds a replacement PendingClaim pairing with `new_secret`.
+    key_store.store(&new_secret).unwrap();
+    let replacement = PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: String::new(),
+        instance_name: "New Factory".to_owned(),
+        runner_name: "box".to_owned(),
+        gateway: gw_new.clone(),
+        paired_at: "2026-12-11T12:00:00Z".to_owned(),
+        state: PairingState::PendingClaim,
+    };
+    replacement.save(dir.path()).unwrap();
+
+    // A delayed state save from the old session must NOT overwrite `replacement`.
+    let old_record = PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: "old-runner-id".to_owned(),
+        instance_name: "Old Factory".to_owned(),
+        runner_name: "box".to_owned(),
+        gateway: gw_old.clone(),
+        paired_at: "2026-12-10T12:00:00Z".to_owned(),
+        state: PairingState::Paired,
+    };
+    super::save_pairing_locked(dir.path(), &key_store, &old_secret, &old_record)
+        .await
+        .unwrap();
+    assert_eq!(
+        PairingRecord::load(dir.path()).unwrap().as_ref(),
+        Some(&replacement),
+        "stale session save must not overwrite replacement PendingClaim record"
+    );
+
+    // A late revocation from the old session must NOT delete `replacement` or `new_secret`.
+    let outcome =
+        super::wipe_if_current_session(dir.path(), &key_store, &old_secret, &gw_old.id).await;
+    assert!(matches!(outcome, super::SessionOutcome::Reload));
+    assert_eq!(
+        PairingRecord::load(dir.path()).unwrap().as_ref(),
+        Some(&replacement),
+        "stale session wipe must not delete replacement pairing.json"
+    );
+    let (disk_key, _) = key_store.load().unwrap().unwrap();
+    assert_eq!(
+        *disk_key, *new_secret,
+        "stale session wipe must not delete replacement key"
+    );
+}
+
+#[tokio::test]
 async fn worker_keeps_pending_claim_when_welcome_omits_runner_id() {
     let dir = tempfile::tempdir().unwrap();
     let shared_adapter = MemoryKeyring::default();

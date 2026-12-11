@@ -686,7 +686,13 @@ async fn drive_endpoint_session(
         res = timeout(CONNECT_TIMEOUT, endpoint.dial(&pairing.gateway)) => match res {
             Ok(Ok(conn)) => conn,
             Ok(Err(LinkError::Refused)) => {
-                return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store).await);
+                return wipe_if_current_session(
+                    data_dir,
+                    key_store,
+                    active_secret,
+                    &pairing.gateway.id,
+                )
+                .await;
             }
             Ok(Err(err)) => {
                 return SessionOutcome::Disconnected {
@@ -709,7 +715,13 @@ async fn drive_endpoint_session(
         res = timeout(CONNECT_TIMEOUT, conn.open()) => match res {
             Ok(Ok(streams)) => streams,
             Ok(Err(LinkError::Refused)) => {
-                return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store).await);
+                return wipe_if_current_session(
+                    data_dir,
+                    key_store,
+                    active_secret,
+                    &pairing.gateway.id,
+                )
+                .await;
             }
             Ok(Err(err)) => {
                 return SessionOutcome::Disconnected {
@@ -783,7 +795,16 @@ async fn run_stream_protocol(
         }
     };
     if let Err(err) = write_frame(send, &hello_msg).await {
-        return classify_stream_disconnect(data_dir, key_store, conn, false, err.to_string()).await;
+        return classify_stream_disconnect(
+            data_dir,
+            key_store,
+            active_secret,
+            &pairing.gateway.id,
+            conn,
+            false,
+            err.to_string(),
+        )
+        .await;
     }
 
     // Wait for `welcome` response to `hello` (id = 1).
@@ -828,12 +849,24 @@ async fn run_stream_protocol(
                 }
                 Some(FrameEvent::Message(JsonRpcMessage::Notification { method, params })) => {
                     if method == METHOD_RUNNER_UNPAIRED {
-                        return SessionOutcome::Unpaired(
-                            wipe_local_pairing(data_dir, key_store).await,
-                        );
+                        return wipe_if_current_session(
+                            data_dir,
+                            key_store,
+                            active_secret,
+                            &pairing.gateway.id,
+                        )
+                        .await;
                     }
                     if method == METHOD_PAIRING_UPDATED {
-                        apply_pairing_updated(data_dir, pairing, status, params).await;
+                        apply_pairing_updated(
+                            data_dir,
+                            key_store,
+                            active_secret,
+                            pairing,
+                            status,
+                            params,
+                        )
+                        .await;
                     }
                 }
                 Some(FrameEvent::Message(JsonRpcMessage::Request { id, method, .. })) => {
@@ -847,6 +880,8 @@ async fn run_stream_protocol(
                         return classify_stream_disconnect(
                             data_dir,
                             key_store,
+                            active_secret,
+                            &pairing.gateway.id,
                             conn,
                             false,
                             err.to_string(),
@@ -859,6 +894,8 @@ async fn run_stream_protocol(
                     return classify_stream_disconnect(
                         data_dir,
                         key_store,
+                        active_secret,
+                        &pairing.gateway.id,
                         conn,
                         false,
                         "gateway closed stream during hello".to_owned(),
@@ -869,6 +906,8 @@ async fn run_stream_protocol(
                     return classify_stream_disconnect(
                         data_dir,
                         key_store,
+                        active_secret,
+                        &pairing.gateway.id,
                         conn,
                         false,
                         err.to_string(),
@@ -914,7 +953,9 @@ async fn run_stream_protocol(
         changed = true;
     }
     if changed {
-        save_error = save_pairing_locked(data_dir, pairing).await.err();
+        save_error = save_pairing_locked(data_dir, key_store, active_secret, pairing)
+            .await
+            .err();
     }
 
     let Some((first_heartbeat_at, heartbeat_interval, heartbeat_ack_timeout)) =
@@ -998,6 +1039,8 @@ async fn run_stream_protocol(
                     return classify_stream_disconnect(
                         data_dir,
                         key_store,
+                        active_secret,
+                        &pairing.gateway.id,
                         conn,
                         true,
                         err.to_string(),
@@ -1021,6 +1064,8 @@ async fn run_stream_protocol(
                     return classify_stream_disconnect(
                         data_dir,
                         key_store,
+                        active_secret,
+                        &pairing.gateway.id,
                         conn,
                         true,
                         err.to_string(),
@@ -1048,7 +1093,13 @@ async fn run_stream_protocol(
                                 && new_state != pairing.state
                             {
                                 pairing.state = new_state;
-                                let _ = save_pairing_locked(data_dir, pairing).await;
+                                let _ = save_pairing_locked(
+                                    data_dir,
+                                    key_store,
+                                    active_secret,
+                                    pairing,
+                                )
+                                .await;
                             }
                             let mut guard = status.write().await;
                             guard.last_heartbeat_at = Some(now_rfc3339());
@@ -1071,12 +1122,24 @@ async fn run_stream_protocol(
                     }
                     JsonRpcMessage::Notification { method, params } => {
                         if method == METHOD_RUNNER_UNPAIRED {
-                            return SessionOutcome::Unpaired(
-                                wipe_local_pairing(data_dir, key_store).await,
-                            );
+                            return wipe_if_current_session(
+                                data_dir,
+                                key_store,
+                                active_secret,
+                                &pairing.gateway.id,
+                            )
+                            .await;
                         }
                         if method == METHOD_PAIRING_UPDATED {
-                            apply_pairing_updated(data_dir, pairing, status, params).await;
+                            apply_pairing_updated(
+                                data_dir,
+                                key_store,
+                                active_secret,
+                                pairing,
+                                status,
+                                params,
+                            )
+                            .await;
                         }
                     }
                     JsonRpcMessage::Request { id, method, .. } => {
@@ -1090,6 +1153,8 @@ async fn run_stream_protocol(
                             return classify_stream_disconnect(
                                 data_dir,
                                 key_store,
+                                active_secret,
+                                &pairing.gateway.id,
                                 conn,
                                 true,
                                 err.to_string(),
@@ -1102,6 +1167,8 @@ async fn run_stream_protocol(
                     return classify_stream_disconnect(
                         data_dir,
                         key_store,
+                        active_secret,
+                        &pairing.gateway.id,
                         conn,
                         true,
                         "gateway closed the link".to_owned(),
@@ -1112,6 +1179,8 @@ async fn run_stream_protocol(
                     return classify_stream_disconnect(
                         data_dir,
                         key_store,
+                        active_secret,
+                        &pairing.gateway.id,
                         conn,
                         true,
                         err.to_string(),
@@ -1158,26 +1227,47 @@ async fn send_heartbeat(
     write_frame(send, &request).await
 }
 
-async fn save_pairing_locked(data_dir: &Path, pairing: &PairingRecord) -> Result<(), String> {
+async fn save_pairing_locked(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    active_secret: &RunnerSecretKey,
+    pairing: &PairingRecord,
+) -> Result<(), String> {
     let _lock = acquire_pairing_lock(data_dir)
         .await
         .map_err(|err| err.to_string())?;
-    // Only update if the same runner pairing is still present on disk (do not resurrect an
-    // unpaired runner if a concurrent unpair removed `pairing.json` while the daemon was live).
-    match PairingRecord::load(data_dir) {
-        Ok(Some(existing))
-            if existing.runner_id == pairing.runner_id
-                || existing.state == PairingState::PendingClaim =>
-        {
-            pairing.save(data_dir).map_err(|err| err.to_string())
+    let dir = data_dir.to_path_buf();
+    let ks = key_store.clone();
+    let expected_key = active_secret.clone();
+    let updated = pairing.clone();
+    tokio::task::spawn_blocking(move || {
+        // Verify the active session's key is still the stored key before mutating `pairing.json`
+        // so a delayed update from a stale connection cannot overwrite a replacement pairing.
+        let key_matches =
+            matches!(ks.load(), Ok(Some((disk_key, _))) if *disk_key == *expected_key);
+        if !key_matches {
+            return Ok(());
         }
-        Ok(_) => Ok(()),
-        Err(_) => pairing.save(data_dir).map_err(|err| err.to_string()),
-    }
+        match PairingRecord::load(&dir) {
+            Ok(Some(existing))
+                if existing.gateway.id == updated.gateway.id
+                    && (existing.runner_id == updated.runner_id
+                        || existing.state == PairingState::PendingClaim) =>
+            {
+                updated.save(&dir).map_err(|err| err.to_string())
+            }
+            Ok(_) => Ok(()),
+            Err(_) => updated.save(&dir).map_err(|err| err.to_string()),
+        }
+    })
+    .await
+    .map_err(|_| "pairing save task panicked".to_owned())?
 }
 
 async fn apply_pairing_updated(
     data_dir: &Path,
+    key_store: &KeyStore,
+    active_secret: &RunnerSecretKey,
     pairing: &mut PairingRecord,
     status: &Arc<RwLock<LinkSnapshot>>,
     params: serde_json::Value,
@@ -1187,7 +1277,7 @@ async fn apply_pairing_updated(
     };
     if updated.state != pairing.state {
         pairing.state = updated.state;
-        if let Err(err) = save_pairing_locked(data_dir, pairing).await {
+        if let Err(err) = save_pairing_locked(data_dir, key_store, active_secret, pairing).await {
             let mut guard = status.write().await;
             guard.last_error = Some(err);
         }
@@ -1218,12 +1308,15 @@ fn spawn_frame_reader(recv: RecvStream) -> (mpsc::Receiver<FrameEvent>, JoinHand
 async fn classify_stream_disconnect(
     data_dir: &Path,
     key_store: &KeyStore,
+    active_secret: &RunnerSecretKey,
+    expected_gateway_id: &str,
     conn: &LinkConnection,
     was_connected: bool,
     fallback_error: String,
 ) -> SessionOutcome {
     if check_if_refused(conn).await {
-        return SessionOutcome::Unpaired(wipe_local_pairing(data_dir, key_store).await);
+        return wipe_if_current_session(data_dir, key_store, active_secret, expected_gateway_id)
+            .await;
     }
     SessionOutcome::Disconnected {
         was_connected,
@@ -1290,27 +1383,72 @@ async fn acquire_pairing_lock(data_dir: &Path) -> Result<std::fs::File, LinkClie
         .map_err(LinkClientError::Lock)
 }
 
-async fn wipe_local_pairing(data_dir: &Path, key_store: &KeyStore) -> Option<String> {
+async fn wipe_if_current_session(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    active_secret: &RunnerSecretKey,
+    expected_gateway_id: &str,
+) -> SessionOutcome {
+    match wipe_local_pairing(data_dir, key_store, active_secret, expected_gateway_id).await {
+        WipeResult::Wiped(cleanup_error) => SessionOutcome::Unpaired(cleanup_error),
+        WipeResult::StaleSession => SessionOutcome::Reload,
+    }
+}
+
+enum WipeResult {
+    Wiped(Option<String>),
+    StaleSession,
+}
+
+async fn wipe_local_pairing(
+    data_dir: &Path,
+    key_store: &KeyStore,
+    active_secret: &RunnerSecretKey,
+    expected_gateway_id: &str,
+) -> WipeResult {
     let _lock = match acquire_pairing_lock(data_dir).await {
         Ok(lock) => lock,
-        Err(err) => return Some(err.to_string()),
+        Err(err) => return WipeResult::Wiped(Some(err.to_string())),
     };
     let dir = data_dir.to_path_buf();
     let ks = key_store.clone();
+    let expected_key = active_secret.clone();
+    let expected_gw = expected_gateway_id.to_owned();
     match tokio::task::spawn_blocking(move || {
+        // Guard against a late revocation from an older session after unpair + re-pair: if the
+        // stored key or pairing gateway has already been replaced, leave the replacement intact.
+        match ks.load() {
+            Ok(Some((disk_key, _))) if *disk_key != *expected_key => {
+                return WipeResult::StaleSession;
+            }
+            Ok(None) => {
+                if let Ok(Some(existing)) = PairingRecord::load(&dir)
+                    && existing.gateway.id != expected_gw
+                {
+                    return WipeResult::StaleSession;
+                }
+            }
+            _ => {}
+        }
+        if let Ok(Some(existing)) = PairingRecord::load(&dir)
+            && existing.gateway.id != expected_gw
+        {
+            return WipeResult::StaleSession;
+        }
         let pairing_err = PairingRecord::remove(&dir).err();
         let key_err = ks.delete().err();
-        match (pairing_err, key_err) {
+        let err = match (pairing_err, key_err) {
             (None, None) => None,
             (Some(p), None) => Some(p.to_string()),
             (None, Some(k)) => Some(k.to_string()),
             (Some(p), Some(k)) => Some(format!("{p}; {k}")),
-        }
+        };
+        WipeResult::Wiped(err)
     })
     .await
     {
-        Ok(err) => err,
-        Err(_) => Some("pairing cleanup task panicked".to_owned()),
+        Ok(res) => res,
+        Err(_) => WipeResult::Wiped(Some("pairing cleanup task panicked".to_owned())),
     }
 }
 
