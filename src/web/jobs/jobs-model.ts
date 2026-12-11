@@ -238,6 +238,31 @@ export function canReviewRepoDrift(repo: JobRepositoryStatus): boolean {
     && repo.artifactBranch.reasonCode === 'EXTERNAL_COMMITS_DETECTED';
 }
 
+export function hasUnloadedDriftFiles(drift: ArtifactBranchDrift): boolean {
+  return drift.hasMore || (drift.truncated && drift.omittedCount > 0);
+}
+
+export function canAcknowledgeDrift(drift: ArtifactBranchDrift): boolean {
+  return drift.valid && !hasUnloadedDriftFiles(drift);
+}
+
+export function runPendingDraftCount(run: JobExecution): number {
+  return run.drafts.filter((draft) => draft.status === 'pending' || draft.status === 'publishing').length;
+}
+
+export function olderPendingRunsFor(executions: readonly JobExecution[], visibleCount = 10): JobExecution[] {
+  if (executions.length <= visibleCount) return [];
+  return executions
+    .slice(0, -visibleCount)
+    .filter((run) => run.outcome === 'needs_decision' || runPendingDraftCount(run) > 0);
+}
+
+export function olderPendingRunLabel(run: JobExecution): string {
+  const count = runPendingDraftCount(run);
+  if (count === 0) return `Older run #${run.number} · needs decision`;
+  return `Older run #${run.number} · ${count} ${count === 1 ? 'draft' : 'drafts'}`;
+}
+
 export function repoBranchTone(repo: JobRepositoryStatus): AttentionFamily {
   if (repo.provider !== 'github' || !repo.artifactBranch) return 'waiting';
   const { state } = repo.artifactBranch;

@@ -220,6 +220,7 @@ interface MockServerState {
   jobs: JobDto[];
   repositories: JobRepositoryStatusDto[];
   driftByConn?: Record<string, ArtifactBranchDriftResponse>;
+  onGetDrift?: (connId: string, offset: number, limit: number | null) => ArtifactBranchDriftResponse;
   nextError?: { pathMatch: string; method?: string; status: number; code: string; title: string } | undefined;
   onSync?: (body: Record<string, unknown> | null) => JobsSyncResponse;
   onBranchAction?: (
@@ -425,10 +426,25 @@ function installMockApi(state: MockServerState) {
       return Response.json(updated);
     }
 
-    const driftMatch = /^\/api\/connections\/([^/]+)\/artifacts\/branch\/drift$/.exec(url);
+    const driftMatch = /^\/api\/connections\/([^/]+)\/artifacts\/branch\/drift(?:\?(.*))?$/.exec(url);
     if (driftMatch && method === 'GET') {
       const connId = decodeURIComponent(driftMatch[1]!);
-      return Response.json(state.driftByConn?.[connId] ?? { baseSha: null, headSha: null, files: [], valid: true });
+      const params = new URLSearchParams(driftMatch[2] ?? '');
+      const offset = params.has('offset') ? Number(params.get('offset')) : 0;
+      const limit = params.has('limit') ? Number(params.get('limit')) : null;
+      if (state.onGetDrift) return Response.json(state.onGetDrift(connId, offset, limit));
+      return Response.json(state.driftByConn?.[connId] ?? {
+        baseSha: null,
+        headSha: null,
+        files: [],
+        valid: true,
+        totalFiles: 0,
+        offset: 0,
+        limit: 50,
+        hasMore: false,
+        truncated: false,
+        omittedCount: 0,
+      });
     }
 
     const branchActionMatch = /^\/api\/connections\/([^/]+)\/artifacts\/branch\/(initialize|recheck|acknowledge-drift)$/.exec(url);
@@ -1300,4 +1316,188 @@ it('renders a non-clickable Publishing… status chip for drafts currently being
   await expect.element(page.getByText('Publishing…')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Publish to GitHub' })).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Discard' })).not.toBeInTheDocument();
+});
+
+it('paginates drift review files and keeps Acknowledge drift disabled until all changed files are loaded', async () => {
+  const driftedRepo = makeRepo({
+    connectionId: 'conn-paged',
+    name: 'org/paged-drift-repo',
+    artifactBranch: {
+      connectionId: 'conn-paged',
+      branchName: 'software-factory-artifacts-owner',
+      ownerAlias: 'owner',
+      state: 'drifted',
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      rootCommitSha: 'a'.repeat(40),
+      lastFactoryCommitSha: 'b'.repeat(40),
+      observedHeadSha: 'c'.repeat(40),
+      lastVerifiedAt: '2026-12-10T09:00:00Z',
+    },
+  });
+
+  const page1: ArtifactBranchDriftResponse = {
+    baseSha: 'b'.repeat(40),
+    headSha: 'c'.repeat(40),
+    valid: true,
+    totalFiles: 2,
+    offset: 0,
+    limit: 1,
+    hasMore: true,
+    truncated: true,
+    omittedCount: 1,
+    files: [{
+      path: 'jobs/job-a/job.yaml',
+      status: 'modified',
+      patch: '-status: active\n+status: paused',
+      valid: true,
+      validationError: null,
+    }],
+  };
+  const page2: ArtifactBranchDriftResponse = {
+    baseSha: 'b'.repeat(40),
+    headSha: 'c'.repeat(40),
+    valid: true,
+    totalFiles: 2,
+    offset: 1,
+    limit: 1,
+    hasMore: false,
+    truncated: false,
+    omittedCount: 0,
+    files: [{
+      path: 'jobs/job-b/job.yaml',
+      status: 'added',
+      patch: '+name: job-b',
+      valid: true,
+      validationError: null,
+    }],
+  };
+
+  let truncatedFinal = false;
+  const state: MockServerState = {
+    jobs: [],
+    repositories: [driftedRepo],
+    onGetDrift: (_connId, offset) => {
+      if (truncatedFinal) {
+        return {
+          ...page2,
+          files: [page1.files[0]!, page2.files[0]!],
+          totalFiles: 5,
+          offset: 0,
+          hasMore: false,
+          truncated: true,
+          omittedCount: 3,
+        };
+      }
+      return offset === 0 ? page1 : page2;
+    },
+  };
+  const { calls } = installMockApi(state);
+
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText('org/paged-drift-repo')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await expect.element(page.getByText('Showing 1 of 2 changed files')).toBeVisible();
+  await expect.element(page.getByText('jobs/job-a/job.yaml')).toBeVisible();
+  await expect.element(page.getByText('Load all remaining changed files before acknowledging drift.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Load more files' }).click();
+  expect(calls.some((c) => c.method === 'GET' && c.url === '/api/connections/conn-paged/artifacts/branch/drift?offset=1')).toBe(true);
+  await expect.element(page.getByText('Showing 2 of 2 changed files')).toBeVisible();
+  await expect.element(page.getByText('jobs/job-a/job.yaml')).toBeVisible();
+  await expect.element(page.getByText('jobs/job-b/job.yaml')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Load more files' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeEnabled();
+
+  await page.getByRole('button', { name: 'Close' }).click();
+
+  // Fail closed when compare itself was truncated with omittedCount > 0 even when hasMore is false
+  truncatedFinal = true;
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await expect.element(page.getByText('Load all remaining changed files before acknowledging drift.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
+});
+
+it('surfaces older runs with pending drafts beyond the latest 10 tiles and opens their Run Output on click', async () => {
+  const base = makeSeededJobs()[0]!;
+  const executions: JobExecutionDto[] = [
+    makeExecution({
+      runKey: 'sched-20261201T0730Z',
+      number: 1,
+      trigger: 'schedule',
+      scheduledSlot: '2026-12-01T07:30:00Z',
+      startedAt: '2026-12-01T07:30:00Z',
+      outcome: 'needs_decision',
+      summary: 'Old run with pending draft.',
+      drafts: [
+        {
+          id: 'old-draft-1',
+          kind: 'issue',
+          title: 'Legacy regression from Run 1',
+          summary: 'Needs owner review.',
+          body: 'Detailed reproduction.',
+          labels: ['ci'],
+          status: 'pending',
+          publishedAt: null,
+          publishedUrl: null,
+          publishedNumber: null,
+        },
+      ],
+    }),
+    ...Array.from({ length: 11 }, (_, idx) => {
+      const num = idx + 2;
+      const day = String(num).padStart(2, '0');
+      return makeExecution({
+        runKey: `sched-202612${day}T0730Z`,
+        number: num,
+        trigger: 'schedule',
+        scheduledSlot: `2026-12-${day}T07:30:00Z`,
+        startedAt: `2026-12-${day}T07:30:00Z`,
+        outcome: 'succeeded',
+        summary: `Run #${num} succeeded.`,
+        drafts: [],
+      });
+    }),
+  ];
+
+  const jobWithOlderPending: JobDto = {
+    ...base,
+    executions,
+  };
+
+  installMockApi({ jobs: [jobWithOlderPending], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
+
+  const olderBtn = page.getByRole('button', { name: /Older run #1 · 1 draft/ });
+  await expect.element(olderBtn).toBeVisible();
+  await olderBtn.click();
+
+  await expect.element(page.getByText('Execution #1')).toBeVisible();
+  await expect.element(page.getByText('Legacy regression from Run 1')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Publish to GitHub' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Discard' })).toBeVisible();
+});
+
+it('displays lastScheduleProblem inline inside the health header and safely handles empty versions', async () => {
+  const base = makeSeededJobs()[0]!;
+  const problematicJob: JobDto = {
+    ...base,
+    id: 'sched-problem-job',
+    name: 'sched-problem-job',
+    versions: [],
+    executions: [],
+    lastScheduleProblem: {
+      code: 'CAPABILITY_UNAVAILABLE',
+      at: '2026-12-10T07:30:00Z',
+    },
+  };
+
+  installMockApi({ jobs: [problematicJob], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'sched-problem-job', level: 2 })).toBeVisible();
+  await expect.element(page.getByText(/Last scheduled slot skipped \(CAPABILITY_UNAVAILABLE · .*UTC\)/)).toBeVisible();
+  await expect.element(page.getByRole('tab', { name: 'Instructions (v0)' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Save as v1' })).toBeDisabled();
 });

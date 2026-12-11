@@ -28,6 +28,7 @@
   import {
     availableTimezones,
     buildTemplateCreateInput,
+    canAcknowledgeDrift,
     canInitializeRepoBranch,
     canRecheckRepoBranch,
     canReviewRepoDrift,
@@ -36,6 +37,7 @@
     formatDuration,
     formatShortDate,
     hasRunningExecution,
+    hasUnloadedDriftFiles,
     healthMetaText,
     isRepoReadyForJobs,
     jobAttention,
@@ -43,6 +45,8 @@
     jobMetricsText,
     loadFactoryCatalogs,
     nextScheduledRuns,
+    olderPendingRunLabel,
+    olderPendingRunsFor,
     outcomeLabel,
     outputPolicyLabels,
     pendingDraftCount,
@@ -51,6 +55,7 @@
     repoBranchTone,
     runAriaLabel,
     runNowTitle,
+    runPendingDraftCount,
     runSummaryHeading,
     runtimeLabels,
     runTileMetric,
@@ -200,11 +205,8 @@
     if (!selectedJob || selectedJob.executions.length === 0) return null;
     return selectedJob.executions.find((run) => run.number === selectedRunNumber) ?? selectedJob.executions.at(-1)!;
   });
-  const selectedRunPendingDrafts = $derived(
-    selectedRun
-      ? selectedRun.drafts.filter((draft) => draft.status === 'pending' || draft.status === 'publishing').length
-      : 0,
-  );
+  const selectedRunPendingDrafts = $derived(selectedRun ? runPendingDraftCount(selectedRun) : 0);
+  const olderPendingRuns = $derived(selectedJob ? olderPendingRunsFor(selectedJob.executions) : []);
   const anyRunning = $derived(hasRunningExecution(jobs));
 
   const cronState = $derived(draftContract ? describeCron(draftContract.cron) : { valid: false, text: '' });
@@ -261,12 +263,12 @@
   }
 
   function syncInstructionsFromJob(job: ScheduledJob) {
-    const latest = job.versions.at(-1)!;
-    inspectedVersion = latest.version;
+    const latest = job.versions.at(-1);
+    inspectedVersion = latest?.version ?? null;
     diffBaseVersion = job.versions.length >= 2 ? job.versions.at(-2)!.version : null;
-    draftInstructions = latest.instructions;
+    draftInstructions = latest?.instructions ?? '';
     changeNote = '';
-    syncedInstructions = latest.instructions;
+    syncedInstructions = latest?.instructions ?? '';
   }
 
   function syncDraftFromJob(job: ScheduledJob | null, preserveUnsaved = false) {
@@ -299,7 +301,7 @@
     if (!instructionsUnsaved) {
       syncInstructionsFromJob(job);
     } else {
-      syncedInstructions = job.versions.at(-1)!.instructions;
+      syncedInstructions = job.versions.at(-1)?.instructions ?? '';
     }
 
     if (!preserveUnsaved || !job.executions.some((run) => run.number === selectedRunNumber)) {
@@ -442,10 +444,12 @@
   }
 
   function selectVersion(job: ScheduledJob, version: number) {
-    const entry = job.versions.find((v) => v.version === version)!;
+    const entry = job.versions.find((v) => v.version === version);
+    if (!entry) return;
     inspectedVersion = version;
     draftInstructions = entry.instructions;
-    if (version < job.versions.at(-1)!.version) diffBaseVersion = version;
+    const latestVersion = job.versions.at(-1)?.version ?? 0;
+    if (version < latestVersion) diffBaseVersion = version;
   }
 
   function saveNewVersion(job: ScheduledJob, latestVersion: number) {
@@ -624,6 +628,19 @@
     });
   }
 
+  function handleLoadMoreDrift(review: DriftReviewState) {
+    return runAction(`Could not load more drift files for ${review.repoName}.`, async () => {
+      const nextPage = await getBranchDrift(review.connectionId, { offset: review.drift.files.length });
+      driftReview = {
+        ...review,
+        drift: {
+          ...nextPage,
+          files: [...review.drift.files, ...nextPage.files],
+        },
+      };
+    });
+  }
+
   function handleAcknowledgeDrift(review: DriftReviewState) {
     return runAction(`Could not acknowledge drift for ${review.repoName}.`, async () => {
       await acknowledgeBranchDrift(review.connectionId);
@@ -737,6 +754,8 @@
   {/if}
 
   {#if driftReview}
+    {@const driftCanAcknowledge = canAcknowledgeDrift(driftReview.drift)}
+    {@const driftHasUnloaded = hasUnloadedDriftFiles(driftReview.drift)}
     <section class="sheet drift-panel" aria-label="Artifact branch drift review">
       <div class="inspector-head">
         <div>
@@ -755,7 +774,7 @@
           <button
             type="button"
             class="primary"
-            disabled={!driftReview.drift.valid || busy}
+            disabled={!driftCanAcknowledge || busy}
             onclick={() => handleAcknowledgeDrift(driftReview!)}
           >
             Acknowledge drift
@@ -770,9 +789,24 @@
             One or more job YAML files on the drifted branch failed schema validation. Fix them on GitHub before acknowledging drift.
           </p>
         {/if}
-        {#if driftReview.drift.files.length === 0}
+        {#if driftHasUnloaded}
+          <p class="notice" role="status">
+            Load all remaining changed files before acknowledging drift.
+          </p>
+        {/if}
+        {#if driftReview.drift.files.length === 0 && !driftReview.drift.hasMore}
           <p class="muted">No changed job files found between base and head commits.</p>
         {:else}
+          <div class="drift-pagination">
+            <span class="muted" data-numeric>
+              {`Showing ${driftReview.drift.files.length} of ${driftReview.drift.totalFiles} changed files`}
+            </span>
+            {#if driftReview.drift.hasMore}
+              <button type="button" disabled={busy} onclick={() => handleLoadMoreDrift(driftReview!)}>
+                Load more files
+              </button>
+            {/if}
+          </div>
           <ul class="drift-file-list">
             {#each driftReview.drift.files as file (file.path)}
               <li class="drift-file">
@@ -891,7 +925,7 @@
                     <span>{`${runtimeLabels[job.contract.runtime]}${job.contract.model ? ` · ${job.contract.model}` : ''}`}</span>
                   </div>
                   <div class="row-meta">
-                    <span><span class="mono">{`v${job.currentVersion}`}</span>{` · ${job.targetRepo}`}</span>
+                    <span><span class="mono">{`v${job.versions.at(-1)?.version ?? 0}`}</span>{` · ${job.targetRepo}`}</span>
                     <span data-numeric>{jobMetricsText(job)}</span>
                   </div>
                 </button>
@@ -1162,17 +1196,19 @@
       {:else if selectedJob && draftContract}
         {@const job = selectedJob}
         {@const contract = draftContract}
-        {@const latest = job.versions.at(-1)!}
+        {@const latest = job.versions.at(-1) ?? null}
+        {@const latestVersion = latest?.version ?? 0}
+        {@const latestInstructions = latest?.instructions ?? ''}
         {@const latestExecutions = job.executions.slice(-10)}
         {@const selectedJobRepo = repositories.find((repo) => repo.connectionId === job.connectionId) ?? null}
         {@const selectedJobBranchReady = selectedJobRepo ? isRepoReadyForJobs(selectedJobRepo) : false}
         {@const selectedJobRunning = job.executions.some((run) => run.outcome === 'running')}
-        {@const instructionsDirty = inspectedVersion === latest.version && draftInstructions !== latest.instructions}
+        {@const instructionsDirty = latest !== null && inspectedVersion === latestVersion && draftInstructions !== latestInstructions}
         <div class="inspector-head">
           <div class="title-block">
             <div class="title-line">
               <h2>{job.name}</h2>
-              <span class="chip mono">{`v${latest.version}`}</span>
+              <span class="chip mono">{`v${latestVersion}`}</span>
               <StatusChip status={{ family: job.status === 'active' ? 'ready' : 'waiting', label: job.status === 'active' ? 'Active' : 'Paused' }} />
             </div>
             <p class="muted">{job.description}</p>
@@ -1204,6 +1240,12 @@
             <span class="health-meta" data-numeric>{healthMetaText(job, upcomingRuns[0])}</span>
           </div>
 
+          {#if job.lastScheduleProblem}
+            <p class="schedule-problem" role="status">
+              {`Last scheduled slot skipped (${job.lastScheduleProblem.code} · ${formatShortDate(job.lastScheduleProblem.at)})`}
+            </p>
+          {/if}
+
           {#if latestExecutions.length > 0}
             <div class="health-bars" role="group" aria-label="Execution runs">
               {#each latestExecutions as run (run.runKey)}
@@ -1222,6 +1264,22 @@
                 </button>
               {/each}
             </div>
+
+            {#if olderPendingRuns.length > 0}
+              <div class="older-pending-strip" role="group" aria-label="Older runs awaiting decision">
+                <span class="muted">Older pending:</span>
+                {#each olderPendingRuns as run (run.runKey)}
+                  <button
+                    type="button"
+                    class="older-pending-btn"
+                    class:selected={selectedRun?.number === run.number}
+                    onclick={() => { selectedRunNumber = run.number; studioTab = 'output'; }}
+                  >
+                    {olderPendingRunLabel(run)}
+                  </button>
+                {/each}
+              </div>
+            {/if}
 
             {@const activeRun = selectedRun!}
             <div
@@ -1440,7 +1498,7 @@
                 class:on={studioTab === 'instructions'}
                 onclick={() => { studioTab = 'instructions'; }}
               >
-                {`Instructions (v${latest.version})`}
+                {`Instructions (v${latestVersion})`}
               </button>
               <button
                 type="button"
@@ -1493,9 +1551,9 @@
                   <span class="muted char-count" data-numeric>{`${draftInstructions.length} chars`}</span>
                 </div>
 
-                {#if inspectedVersion !== null && inspectedVersion < latest.version}
+                {#if inspectedVersion !== null && inspectedVersion < latestVersion}
                   <p class="notice" role="status">
-                    {`Viewing historical version v${inspectedVersion}. Editing and saving will create v${latest.version + 1} from this text.`}
+                    {`Viewing historical version v${inspectedVersion}. Editing and saving will create v${latestVersion + 1} from this text.`}
                   </p>
                 {/if}
 
@@ -1517,15 +1575,15 @@
                   />
                   <div class="foot-actions">
                     {#if instructionsDirty}
-                      <button type="button" onclick={() => { draftInstructions = latest.instructions; changeNote = ''; }}>Discard</button>
+                      <button type="button" onclick={() => { draftInstructions = latestInstructions; changeNote = ''; }}>Discard</button>
                     {/if}
                     <button
                       type="button"
                       class="primary"
-                      disabled={busy || !draftInstructions.trim() || (inspectedVersion === latest.version && !instructionsDirty)}
-                      onclick={() => saveNewVersion(job, latest.version)}
+                      disabled={busy || latest === null || !draftInstructions.trim() || (inspectedVersion === latestVersion && !instructionsDirty)}
+                      onclick={() => saveNewVersion(job, latestVersion)}
                     >
-                      {`Save as v${latest.version + 1}`}
+                      {`Save as v${latestVersion + 1}`}
                     </button>
                   </div>
                 </div>
@@ -1724,6 +1782,14 @@
   .branch-guidance p { margin: 0; font-size: var(--text-label); }
   .drift-panel { display: flex; flex-direction: column; }
   .drift-body { padding: var(--space-4) var(--space-5); display: flex; flex-direction: column; gap: var(--space-3); }
+  .drift-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    font-size: var(--text-label);
+  }
   .drift-file-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-3); }
   .drift-file { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
   .drift-file-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
@@ -1910,6 +1976,36 @@
     font-size: var(--text-label);
   }
   .health-meta { color: var(--muted); }
+  .schedule-problem {
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius);
+    border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent);
+    background: var(--amber-fill);
+    color: var(--amber-ink);
+    font-size: var(--text-label);
+  }
+  .older-pending-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-label);
+  }
+  .older-pending-btn {
+    min-height: var(--target);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius);
+    border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent);
+    background: var(--amber-fill);
+    color: var(--amber-ink);
+    font-size: var(--text-label);
+    font-weight: 600;
+  }
+  .older-pending-btn.selected {
+    outline: 2px solid var(--action);
+    outline-offset: 1px;
+  }
   .health-bars {
     display: grid;
     grid-template-columns: repeat(10, minmax(0, 1fr));

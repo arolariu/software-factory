@@ -3,23 +3,29 @@ import * as jobsModel from './jobs-model.js';
 import {
   averageCredits,
   buildTemplateCreateInput,
+  canAcknowledgeDrift,
   canInitializeRepoBranch,
   canRecheckRepoBranch,
   canReviewRepoDrift,
   describeCron,
   formatDuration,
   hasRunningExecution,
+  hasUnloadedDriftFiles,
   isRepoReadyForJobs,
   jobAttention,
   nextAvailableJobSlug,
   nextScheduledRuns,
+  olderPendingRunLabel,
+  olderPendingRunsFor,
   parseCron,
   passRate,
   repoBranchLabel,
   repoBranchTone,
+  runPendingDraftCount,
   slugifyJobName,
   starterTemplates,
   validateTimezone,
+  type ArtifactBranchDrift,
   type JobExecution,
   type JobRepositoryStatus,
   type ScheduledJob,
@@ -439,5 +445,45 @@ describe('jobs-model', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('evaluates drift acknowledgement readiness and older pending runs helpers', () => {
+    const baseDrift: ArtifactBranchDrift = {
+      baseSha: 'a'.repeat(40),
+      headSha: 'b'.repeat(40),
+      files: [],
+      valid: true,
+      totalFiles: 2,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      truncated: false,
+      omittedCount: 0,
+    };
+    expect(hasUnloadedDriftFiles(baseDrift)).toBe(false);
+    expect(canAcknowledgeDrift(baseDrift)).toBe(true);
+    expect(canAcknowledgeDrift({ ...baseDrift, valid: false })).toBe(false);
+    expect(hasUnloadedDriftFiles({ ...baseDrift, hasMore: true })).toBe(true);
+    expect(canAcknowledgeDrift({ ...baseDrift, hasMore: true })).toBe(false);
+    expect(hasUnloadedDriftFiles({ ...baseDrift, truncated: true, omittedCount: 2 })).toBe(true);
+    expect(canAcknowledgeDrift({ ...baseDrift, truncated: true, omittedCount: 2 })).toBe(false);
+    expect(canAcknowledgeDrift({ ...baseDrift, truncated: true, omittedCount: 0 })).toBe(true);
+
+    const draft = {
+      id: 'd1', kind: 'issue' as const, title: 'T', summary: 'S', body: 'B', labels: [],
+      status: 'pending' as const, publishedAt: null, publishedUrl: null, publishedNumber: null,
+    };
+    const r1 = makeExecution({ number: 1, outcome: 'needs_decision', drafts: [draft, { ...draft, id: 'd2', status: 'publishing' }] });
+    const r2 = makeExecution({ number: 2, outcome: 'needs_decision', drafts: [] });
+    const r3 = makeExecution({ number: 3, outcome: 'succeeded', drafts: [draft] });
+    const newer = Array.from({ length: 10 }, (_, idx) => makeExecution({ number: idx + 4, outcome: 'succeeded', drafts: [] }));
+
+    expect(runPendingDraftCount(r1)).toBe(2);
+    expect(runPendingDraftCount(r2)).toBe(0);
+    expect(olderPendingRunsFor(newer)).toEqual([]);
+    expect(olderPendingRunsFor([r1, r2, r3, ...newer]).map((r) => r.number)).toEqual([1, 2, 3]);
+    expect(olderPendingRunLabel(r1)).toBe('Older run #1 · 2 drafts');
+    expect(olderPendingRunLabel(r2)).toBe('Older run #2 · needs decision');
+    expect(olderPendingRunLabel(r3)).toBe('Older run #3 · 1 draft');
   });
 });

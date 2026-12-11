@@ -194,11 +194,24 @@ export function discardJobDraft(
   );
 }
 
+export interface GetBranchDriftOptions {
+  offset?: number;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
 export function getBranchDrift(
   connectionId: string,
-  signal?: AbortSignal,
+  options?: GetBranchDriftOptions,
 ): Promise<ArtifactBranchDriftResponse> {
-  return readJson<ArtifactBranchDriftResponse>(`${connPath(connectionId)}/artifacts/branch/drift`, signal);
+  const params = new URLSearchParams();
+  if (options?.offset !== undefined) params.set('offset', String(options.offset));
+  if (options?.limit !== undefined) params.set('limit', String(options.limit));
+  const query = params.toString();
+  return readJson<ArtifactBranchDriftResponse>(
+    `${connPath(connectionId)}/artifacts/branch/drift${query ? `?${query}` : ''}`,
+    options?.signal,
+  );
 }
 
 export function initializeBranch(

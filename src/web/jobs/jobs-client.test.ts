@@ -127,20 +127,26 @@ function stubFetch(handler: (url: string, init?: RequestInit) => Response | Prom
 }
 
 describe('jobs-client', () => {
-  it('reads jobs and branch drift via GET without CSRF', async () => {
+  it('reads jobs and branch drift via GET without CSRF, forwarding offset and limit query params', async () => {
     const listBody: JobsListResponse = { items: [sampleJob], repositories: [] };
     const spy = stubFetch((url) => {
       if (url === '/api/jobs') return Response.json(listBody);
-      if (url === '/api/connections/conn%2F1/artifacts/branch/drift') return Response.json(sampleDrift);
+      if (url.startsWith('/api/connections/conn%2F1/artifacts/branch/drift')) return Response.json(sampleDrift);
       return new Response(null, { status: 404 });
     });
 
     const ac = new AbortController();
     expect(await listJobs(ac.signal)).toEqual(listBody);
-    expect(await getBranchDrift('conn/1', ac.signal)).toEqual(sampleDrift);
+    expect(await getBranchDrift('conn/1')).toEqual(sampleDrift);
+    expect(await getBranchDrift('conn/1', { signal: ac.signal })).toEqual(sampleDrift);
+    expect(await getBranchDrift('conn/1', { offset: 25, limit: 10, signal: ac.signal })).toEqual(sampleDrift);
+    expect(await getBranchDrift('conn/1', { offset: 0 })).toEqual(sampleDrift);
     expect(spy.mock.calls.map(([url]) => url)).toEqual([
       '/api/jobs',
       '/api/connections/conn%2F1/artifacts/branch/drift',
+      '/api/connections/conn%2F1/artifacts/branch/drift',
+      '/api/connections/conn%2F1/artifacts/branch/drift?offset=25&limit=10',
+      '/api/connections/conn%2F1/artifacts/branch/drift?offset=0',
     ]);
   });
 
