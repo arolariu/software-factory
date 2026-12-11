@@ -1151,3 +1151,250 @@ it('reconciles a pending run_takeover_intents record automatically when backgrou
   });
 });
 
+it('handles hydration-time takeover reconciliation edge cases (RUN_ALREADY_ACTIVE cleanup, blank ownerDeviceName fallback, invalid hydrate result, and unexpected error rethrow)', () => {
+  const { store } = fixture();
+  const baseRun = makeSnapshot({
+    runId: 'run-reconcile-collision',
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Colliding', issueUrl: 'https://github.com/org/repo/issues/42' },
+    ownership: {
+      deviceId: 'device-remote-b',
+      deviceName: 'MacBook-Pro',
+      epoch: 1,
+      claimedAt: '2026-12-10T10:00:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:05:00.000Z',
+    },
+    snapshotVersion: 2,
+  });
+  const baseText = JSON.stringify(baseRun);
+  const baseSha = shaOf(baseText);
+  expect(hydrateRunBlob({
+    rawText: baseText,
+    blobSha: baseSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+    identityId: 'identity-local',
+    now: () => 1_700_000_123_000,
+  })).toBe('inserted');
+
+  // Create an active locally-owned run on the SAME issue #42 so claimTakeover(intent: 'resume') throws RUN_ALREADY_ACTIVE.
+  const localActiveId = store.createRun({
+    requesterId: 'alice',
+    connectionId: 'conn-local',
+    repoId: 'repo-local',
+    identityId: 'identity-local',
+    connectionGeneration: 3,
+    copilotAccountId: 'copilot-local',
+    repoOwner: 'org',
+    repoName: 'repo',
+    providerRepoId: '777',
+    defaultBranch: 'main',
+    requesterLogin: 'alice',
+    requesterGithubId: '14',
+    workItemKey: '42',
+    parentIssueNumber: 42,
+    title: 'Active local run on 42',
+    issueUrl: 'https://github.com/org/repo/issues/42',
+    workMode: 'github_managed',
+    planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+    implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+    ownerDeviceId: 'device-local-a',
+    ownerDeviceName: 'Desktop-A',
+  });
+  expect(localActiveId).toBeTruthy();
+
+  const committed = makeSnapshot({
+    runId: 'run-reconcile-collision',
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Colliding', issueUrl: 'https://github.com/org/repo/issues/42' },
+    ownership: {
+      deviceId: 'device-local-a',
+      deviceName: '   ',
+      epoch: 2,
+      claimedAt: '2026-12-10T10:10:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:10:00.000Z',
+    },
+    snapshotVersion: 3,
+  });
+  const committedText = JSON.stringify(committed);
+  const committedSha = shaOf(committedText);
+
+  store.saveTakeoverIntent({
+    runId: 'run-reconcile-collision',
+    requesterId: 'alice',
+    requestId: 'req-collide-hydrate',
+    fingerprint: 'fp-collide-hydrate',
+    expectedEpoch: 1,
+    targetEpoch: 2,
+    expectedBlobSha: baseSha,
+    targetBlobSha: committedSha,
+    copilotAccountId: 'copilot-local',
+    connectionGeneration: 3,
+    intent: 'resume',
+    clearGuidance: false,
+    factoryManagedTransfer: false,
+  });
+
+  // RUN_ALREADY_ACTIVE deletes the stale takeover intent and keeps the hydrated run mirrored without failing hydration.
+  expect(hydrateRunBlob({
+    rawText: committedText,
+    blobSha: committedSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('updated');
+  expect(store.getTakeoverIntent('run-reconcile-collision')).toBeUndefined();
+  expect(store.run('run-reconcile-collision')).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+
+  // Blank ownerDeviceName falls back to 'This device' when claimTakeover succeeds (e.g. intent: 'stop').
+  const stopCommitted = makeSnapshot({
+    runId: 'run-reconcile-collision',
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Colliding', issueUrl: 'https://github.com/org/repo/issues/42' },
+    ownership: {
+      deviceId: 'device-local-a',
+      deviceName: '   ',
+      epoch: 3,
+      claimedAt: '2026-12-10T10:15:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:15:00.000Z',
+    },
+    snapshotVersion: 4,
+    status: { ...committed.status, state: 'stopping' },
+  });
+  const stopText = JSON.stringify(stopCommitted);
+  const stopSha = shaOf(stopText);
+  store.saveTakeoverIntent({
+    runId: 'run-reconcile-collision',
+    requesterId: 'alice',
+    requestId: 'req-stop-blank-name',
+    fingerprint: 'fp-stop-blank-name',
+    expectedEpoch: 2,
+    targetEpoch: 3,
+    expectedBlobSha: committedSha,
+    targetBlobSha: stopSha,
+    copilotAccountId: 'copilot-local',
+    connectionGeneration: 3,
+    intent: 'stop',
+    clearGuidance: false,
+    factoryManagedTransfer: false,
+  });
+  // If hydrateMirroredRun returns 'invalid' inside matchesPendingIntent, it propagates 'invalid'.
+  const hydrateSpy = vi.spyOn(store, 'hydrateMirroredRun').mockReturnValueOnce('invalid');
+  expect(hydrateRunBlob({
+    rawText: stopText,
+    blobSha: stopSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('invalid');
+  hydrateSpy.mockRestore();
+
+  // Non-RUN_ALREADY_ACTIVE error from claimTakeover is rethrown.
+  const claimSpy = vi.spyOn(store, 'claimTakeover').mockImplementationOnce(() => {
+    throw new Error('disk full during claim');
+  });
+  expect(() => hydrateRunBlob({
+    rawText: stopText,
+    blobSha: stopSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toThrow('disk full during claim');
+  claimSpy.mockRestore();
+
+  // Succeeding stop reconciliation uses 'This device' fallback for blank ownerDeviceName.
+  expect(hydrateRunBlob({
+    rawText: stopText,
+    blobSha: stopSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('updated');
+  expect(store.run('run-reconcile-collision')).toMatchObject({
+    syncMode: 'owned',
+    ownerDeviceName: 'This device',
+    ownershipEpoch: 3,
+    state: 'stopping',
+  });
+});
+
+it('rejects invalid timestamps, malformed snapshots passed directly to hydrateRunSnapshot, and handles optional ADO/piece/conflict fields', () => {
+  const { db, store } = fixture();
+  const base = makeSnapshot();
+  const validSha = shaOf('ts-check');
+  const check = (snap: RunBranchSnapshot) => hydrateRunSnapshot({
+    snapshot: snap,
+    blobSha: validSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  });
+
+  // Direct Value.Check failure & repositoryId mismatch on hydrateRunSnapshot
+  expect(check({ ...base, schemaVersion: 99 as unknown as 1 })).toBe('invalid');
+  expect(check({ ...base, repository: { ...base.repository, repositoryId: 'other-repo-id' } })).toBe('invalid');
+
+  // Invalid timestamps across all tables
+  expect(check({ ...base, createdAt: 'not-a-date' })).toBe('invalid');
+  expect(check({ ...base, revisions: [{ ...base.revisions[0]!, createdAt: 'not-a-date' }] })).toBe('invalid');
+  expect(check({ ...base, revisions: [{ ...base.revisions[0]!, decidedAt: 'not-a-date' }] })).toBe('invalid');
+  expect(check({ ...base, pieces: [{ ...base.pieces[0]!, assignedAt: 'not-a-date' }] })).toBe('invalid');
+  expect(check({ ...base, pieces: [{ ...base.pieces[0]!, updatedAt: 'not-a-date' }] })).toBe('invalid');
+  expect(check({ ...base, sessions: [{ ...base.sessions[0]!, observedAt: 'not-a-date' }, base.sessions[1]!] })).toBe('invalid');
+  expect(check({ ...base, reviewRounds: [{ ...base.reviewRounds[0]!, apiReviewRequestedAt: 'not-a-date' }] })).toBe('invalid');
+  expect(check({ ...base, costCheckpoints: [{ ...base.costCheckpoints[0]!, createdAt: 'not-a-date' }] })).toBe('invalid');
+  expect(check({ ...base, conflictStage: { ...base.conflictStage!, startedAt: 'not-a-date' } })).toBe('invalid');
+  expect(check({ ...base, conflictAttempts: [{ ...base.conflictAttempts[0]!, createdAt: 'not-a-date' }] })).toBe('invalid');
+  expect(check({
+    ...base,
+    conflictAttempts: [{ ...base.conflictAttempts[0]!, outcome: 'resolved', problemCode: null, problemNote: 'unexpected note' }],
+  })).toBe('invalid');
+  expect(check({ ...base, effects: [{ ...base.effects[0]!, reservedAt: 'not-a-date' }] })).toBe('invalid');
+  expect(check({ ...base, activity: [{ ...base.activity[0]!, occurredAt: 'not-a-date' }] })).toBe('invalid');
+
+  // Optional fields: Azure DevOps with null project, piece with prNumber but null prUrl, conflictStage with omitted manualRecheck
+  db.exec(`
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo-ado-null','azure_devops','dev.azure.com','org','ado-null','https://dev.azure.com/org/_git/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,generation,connected_at)
+      VALUES ('conn-ado-null','repo-ado-null','alice','identity-local',2,1);
+  `);
+  const adoNullProject: RunConnection = {
+    id: 'conn-ado-null',
+    repoId: 'repo-ado-null',
+    generation: 2,
+    grantId: 'grant-ado-null',
+    provider: 'azure_devops',
+    repositoryId: 'ado-null',
+    scope: 'org',
+    target: { host: 'dev.azure.com', scope: 'org', project: null, name: 'repo' },
+    identityId: 'identity-local',
+  };
+  const { manualRecheck: _omitManualRecheck, ...stageWithoutManualRecheck } = base.conflictStage!;
+  const optionalSnap: RunBranchSnapshot = {
+    ...base,
+    runId: 'run-optional-fields',
+    provider: 'azure_devops',
+    repository: { repositoryId: 'ado-null', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    pieces: [{ ...base.pieces[0]!, prUrl: null }],
+    conflictStage: stageWithoutManualRecheck as NonNullable<RunBranchSnapshot['conflictStage']>,
+  };
+  expect(hydrateRunSnapshot({
+    snapshot: optionalSnap,
+    blobSha: shaOf('optional-fields'),
+    connection: adoNullProject,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('inserted');
+  expect(store.run('run-optional-fields')?.issueUrl).toBe('https://dev.azure.com/org//_workitems/edit/42');
+  expect(store.pieces('run-optional-fields')[0]?.prUrl).toBeNull();
+  expect(store.conflictStage('run-optional-fields')?.manualRecheck).toBe(false);
+});
+

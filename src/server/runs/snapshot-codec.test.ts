@@ -896,4 +896,496 @@ describe('serializeRunSnapshot', () => {
     expect(snapshot.effects).toHaveLength(1);
     expect(snapshot.activity).toHaveLength(1);
   });
+
+  it('Stage 1 drops all activity when even 1 activity entry exceeds 512 KiB, and Stage 2 progresses through drop_criteria, clip_findings, and clear_all', () => {
+    const run = makeRun();
+
+    // Stage 1 with mid === 0: base with 0 activity is just under 512 KiB, adding even 1 activity entry crosses 512 KiB.
+    const almostFullSummary = 'S'.repeat(39_500);
+    const almostFullGoal = 'G'.repeat(39_500);
+    const makeBigRev = (revision: number, piecesCount: number, checkLen: number) => makeRevision({
+      revision,
+      decision: revision === 2 ? 'approve' : null,
+      decidedAt: revision === 2 ? 1_700_000_020_000 : null,
+      feedback: null,
+      plan: {
+        schemaVersion: 2,
+        issueNumber: 42,
+        summary: almostFullSummary,
+        goal: almostFullGoal,
+        pieces: Array.from({ length: piecesCount }, (_, i) => ({
+          id: `p${i + 1}`,
+          title: `Piece ${i + 1}`,
+          scope: 'C'.repeat(3_900),
+          acceptanceChecks: ['A'.repeat(checkLen)],
+          dependsOn: [],
+          visualEvidenceRequired: true,
+        })),
+      },
+    });
+    // Measure exact size of 2 big revisions and pad extra acceptanceChecks so 0 activity is ~80 bytes under 512 KiB.
+    const padRevChecks = (revs: RevisionRecord[]): RevisionRecord[] => {
+      const currentRevs = [revs[0]!, { ...revs[1]!, plan: { ...revs[1]!.plan, pieces: revs[1]!.plan.pieces.map((p) => ({ ...p, acceptanceChecks: [...p.acceptanceChecks] })) } }];
+      const measure = () => serializeRunSnapshot({
+        run,
+        revisions: currentRevs,
+        pieces: [],
+        sessions: [],
+        rounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [],
+        instance,
+        now: 1_700_000_200_000,
+      }).bytes.length;
+      let pieceIdx = 0;
+      while (RUN_SNAPSHOT_MAX_BYTES - measure() > 160) {
+        const rem = RUN_SNAPSHOT_MAX_BYTES - measure();
+        const chunkLen = Math.min(1_950, Math.max(1, rem - 100));
+        currentRevs[1]!.plan.pieces[pieceIdx % 20]!.acceptanceChecks.push('P'.repeat(chunkLen));
+        pieceIdx += 1;
+      }
+      return currentRevs;
+    };
+    const finePadRevs = padRevChecks([makeBigRev(1, 20, 1_900), makeBigRev(2, 20, 1_900)]);
+    const droppedAllActivity = serializeRunSnapshot({
+      run,
+      revisions: finePadRevs,
+      pieces: [],
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [
+        { id: 1, runId: run.id, pieceId: null, kind: 'note', label: 'X'.repeat(190), occurredAt: 1_700_000_001_000 },
+        { id: 2, runId: run.id, pieceId: null, kind: 'note', label: 'Y'.repeat(190), occurredAt: 1_700_000_002_000 },
+      ],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(droppedAllActivity.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(droppedAllActivity.snapshot.activity).toEqual([]);
+
+    // Stage 2a: Latest rounds have huge criteriaChecks + sibling null-verdict round -> drop_criteria succeeds and keeps findings.
+    const manyCriteria = Array.from({ length: 50 }, (_, i) => ({
+      index: i + 1,
+      status: 'pass' as const,
+      evidence: 'E'.repeat(1_900),
+    }));
+    const criteriaRounds: RoundRecord[] = [
+      ...Array.from({ length: 6 }, (_, idx) => makeRound({
+        pieceId: `p${idx + 1}`,
+        attempt: 1,
+        verdict: {
+          schemaVersion: 2,
+          pieceId: `p${idx + 1}`,
+          round: 1,
+          headSha: 'a'.repeat(40),
+          verdict: 'changes_requested',
+          criteriaChecks: manyCriteria,
+          findings: [{ severity: 'high', path: 'src/a.ts', summary: 'Keep finding', suggestion: 'Keep suggestion' }],
+        },
+      })),
+      makeRound({ pieceId: 'p7', attempt: 1, verdict: null }),
+    ];
+    const droppedCriteria = serializeRunSnapshot({
+      run,
+      revisions: [makeRevision()],
+      pieces: [],
+      sessions: [],
+      rounds: criteriaRounds,
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(droppedCriteria.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(droppedCriteria.snapshot.reviewRounds[0]?.verdict?.criteriaChecks).toBeUndefined();
+    expect(droppedCriteria.snapshot.reviewRounds[0]?.verdict?.findings).toEqual([
+      { severity: 'high', path: 'src/a.ts', summary: 'Keep finding', suggestion: 'Keep suggestion' },
+    ]);
+    expect(droppedCriteria.snapshot.reviewRounds.find((r) => r.pieceId === 'p7')?.verdict).toBeNull();
+
+    // Stage 2b: Latest rounds have huge finding summaries/suggestions (no criteriaChecks) -> clip_findings succeeds.
+    const longFindings = Array.from({ length: 40 }, (_, i) => ({
+      severity: 'medium' as const,
+      path: `src/f-${i}.ts`,
+      summary: 'M'.repeat(1_900),
+      suggestion: 'N'.repeat(1_900),
+    }));
+    const clipFindingsRounds: RoundRecord[] = Array.from({ length: 4 }, (_, idx) => makeRound({
+      pieceId: `p${idx + 1}`,
+      attempt: 1,
+      verdict: {
+        schemaVersion: 2,
+        pieceId: `p${idx + 1}`,
+        round: 1,
+        headSha: 'a'.repeat(40),
+        verdict: 'changes_requested',
+        findings: longFindings,
+      },
+    }));
+    const clippedFindings = serializeRunSnapshot({
+      run,
+      revisions: [makeRevision()],
+      pieces: [],
+      sessions: [],
+      rounds: clipFindingsRounds,
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(clippedFindings.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(clippedFindings.snapshot.reviewRounds[0]?.verdict?.findings).toHaveLength(40);
+    expect(clippedFindings.snapshot.reviewRounds[0]?.verdict?.findings[0]?.summary.length).toBe(200);
+
+    // Stage 2c: Even clipped findings exceed 512 KiB across 20 pieces -> clear_all clears findings on latest rounds.
+    const hugeFindings = Array.from({ length: 50 }, (_, i) => ({
+      severity: 'high' as const,
+      path: `src/${'dir/'.repeat(150)}file-${i}.ts`,
+      summary: 'M'.repeat(500),
+      suggestion: 'N'.repeat(500),
+    }));
+    const clearAllRounds: RoundRecord[] = Array.from({ length: 15 }, (_, idx) => makeRound({
+      pieceId: `p${idx + 1}`,
+      attempt: 1,
+      verdict: {
+        schemaVersion: 2,
+        pieceId: `p${idx + 1}`,
+        round: 1,
+        headSha: 'a'.repeat(40),
+        verdict: 'changes_requested',
+        findings: hugeFindings,
+      },
+    }));
+    const clearedAll = serializeRunSnapshot({
+      run,
+      revisions: [makeRevision()],
+      pieces: [],
+      sessions: [],
+      rounds: clearAllRounds,
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(clearedAll.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(clearedAll.snapshot.reviewRounds[0]?.verdict?.findings).toEqual([]);
+  });
+
+  it('Stages 3 and 4 progressively compact superseded revisions, older conflict attempts, preserved revisions, pieces with clipNonEmpty, extreme fallback, and throw if still > 512 KiB', () => {
+    const run = makeRun({
+      customInstructions: 'I'.repeat(3_800),
+      attentionNote: 'A'.repeat(3_800),
+      pendingFeedback: 'P'.repeat(3_800),
+    });
+
+    const makeHugePlan = (tag: string) => ({
+      schemaVersion: 2 as const,
+      issueNumber: 42,
+      summary: `${tag}-${'S'.repeat(38_000)}`,
+      goal: 'G'.repeat(38_000),
+      nonGoals: Array.from({ length: 20 }, () => 'N'.repeat(2_000)),
+      constraints: Array.from({ length: 20 }, () => 'C'.repeat(2_000)),
+      risks: Array.from({ length: 20 }, () => ({ risk: 'R'.repeat(1_000), mitigation: 'M'.repeat(1_000) })),
+      pieces: Array.from({ length: 20 }, (_, i) => ({
+        id: `p${i + 1}`,
+        title: `Piece ${i + 1}`,
+        scope: 'O'.repeat(3_800),
+        targetPaths: [`src/p${i + 1}.ts`],
+        acceptanceChecks: Array.from({ length: 6 }, () => 'K'.repeat(1_800)),
+        verification: ['npx vitest run'],
+        dependsOn: [],
+        visualEvidenceRequired: true,
+      })),
+    });
+
+    // Stage 3: Superseded revisions 1 & 2 are huge (> 512 KiB combined) while approved revision 3 is compact -> Stage 3 compacts revs 1 & 2 in place (retaining issueNumber & visualEvidenceRequired).
+    const stage3 = serializeRunSnapshot({
+      run,
+      revisions: [
+        makeRevision({ revision: 1, decision: 'request_changes', feedback: 'F'.repeat(1_000), plan: makeHugePlan('rev1') }),
+        makeRevision({ revision: 2, decision: 'request_changes', feedback: 'F'.repeat(1_000), plan: makeHugePlan('rev2') }),
+        makeRevision({ revision: 3, decision: 'approve', feedback: null }),
+      ],
+      pieces: [],
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(stage3.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(stage3.snapshot.revisions.map((r) => r.revision)).toEqual([1, 2, 3]);
+    expect(stage3.snapshot.revisions[0]?.plan.issueNumber).toBe(42);
+    expect(stage3.snapshot.revisions[0]?.plan.pieces[0]?.visualEvidenceRequired).toBe(true);
+    expect(stage3.snapshot.revisions[0]?.plan.summary.length).toBe(256);
+    expect(stage3.snapshot.revisions[0]?.feedback?.length).toBe(256);
+
+    // Stage 4.1: Older conflict attempts push total over 512 KiB -> nulls older attempts' guidance/problemNote while preserving latest attempt.
+    const manyConflictAttempts: ConflictAttemptRecord[] = Array.from({ length: 90 }, (_, idx) =>
+      makeConflictAttempt({
+        attempt: idx + 1,
+        guidance: `Attempt-${idx + 1}-${'G'.repeat(3_500)}`,
+        outcome: idx === 89 ? 'resolved' : 'failed',
+        problemCode: idx === 89 ? null : 'CONFLICT_CHECKS_FAILED',
+        problemNote: idx === 89 ? null : 'N'.repeat(3_500),
+      }),
+    );
+    const stage4Conflict = serializeRunSnapshot({
+      run,
+      revisions: [makeRevision({ revision: 1, decision: 'approve' })],
+      pieces: [],
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: makeConflictStage(),
+      conflictAttempts: manyConflictAttempts,
+      effects: [],
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(stage4Conflict.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(stage4Conflict.snapshot.conflictAttempts[0]?.guidance).toBeNull();
+    expect(stage4Conflict.snapshot.conflictAttempts[0]?.problemNote).toBeNull();
+    expect(stage4Conflict.snapshot.conflictAttempts.at(-1)?.guidance).toContain('Attempt-90-');
+
+    // Stage 4.3: Only preserved revisions (approved + latest) are huge -> compacts preserved revisions keeping clipped acceptanceChecks (256 chars).
+    const stage4Preserved = serializeRunSnapshot({
+      run,
+      revisions: [
+        makeRevision({ revision: 1, decision: 'approve', plan: makeHugePlan('approved') }),
+        makeRevision({ revision: 2, decision: null, decidedAt: null, feedback: 'F'.repeat(1_000), plan: makeHugePlan('latest') }),
+      ],
+      pieces: [],
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(stage4Preserved.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(stage4Preserved.snapshot.revisions[0]?.plan.summary.length).toBe(2_000);
+    expect(stage4Preserved.snapshot.revisions[0]?.plan.pieces[0]?.acceptanceChecks[0]?.length).toBe(256);
+
+    // Stage 4.4: Huge pieces (acceptanceChecks + retryGuidance + padded/blank scopes for clipNonEmpty) push past Stage 4.3 -> Stage 4.4 clears checks & clips scopes/config/status.
+    const hugePiecesList: SerializablePiece[] = Array.from({ length: 20 }, (_, i) => makePiece({
+      pieceId: `p${i + 1}`,
+      ordinal: i + 1,
+      scope: i === 0 ? `${' '.repeat(270)}kept-after-trim` : i === 1 ? '   ' : 'S'.repeat(1_900),
+      acceptanceChecks: Array.from({ length: 25 }, () => 'C'.repeat(1_500)),
+      retryGuidance: 'R'.repeat(3_500),
+    }));
+    const stage4Deep = serializeRunSnapshot({
+      run,
+      revisions: [makeRevision({ revision: 1, decision: 'approve', plan: makeHugePlan('deep') })],
+      pieces: hugePiecesList,
+      sessions: [],
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [makeConflictAttempt({ attempt: 1, guidance: 'G'.repeat(3_000) })],
+      effects: [],
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(stage4Deep.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(stage4Deep.snapshot.pieces[0]?.scope).toBe('kept-after-trim');
+    expect(stage4Deep.snapshot.pieces[1]?.scope).toBe('...');
+    expect(stage4Deep.snapshot.pieces[2]?.scope.length).toBe(256);
+    expect(stage4Deep.snapshot.pieces[0]?.acceptanceChecks).toEqual([]);
+    expect(stage4Deep.snapshot.pieces[0]?.retryGuidance).toBeNull();
+    expect(stage4Deep.snapshot.config.customInstructions?.length).toBe(256);
+    expect(stage4Deep.snapshot.status.attentionNote?.length).toBe(256);
+    expect(stage4Deep.snapshot.status.pendingFeedback?.length).toBe(256);
+    expect(stage4Deep.snapshot.conflictAttempts[0]?.guidance).toBeNull();
+
+    // Stage 4.5 (extreme size fallback): Non-compactable sessions/effects consume ~495 KiB so Stage 4.4 is ~527 KiB (> 512 KiB),
+    // and Stage 4.5 clips revision plans to 128/64 and piece scopes to 64 (~7 KiB savings) so the snapshot fits <= 512 KiB.
+    const makeExtremeSessions = (count: number): SessionRecord[] => Array.from({ length: count }, (_, i) => makeSession({
+      id: `sess-${String(i).padStart(4, '0')}`,
+      sessionId: `task-${'x'.repeat(200)}-${i}`,
+      sessionUrl: `https://github.com/arolariu/software-factory/copilot/tasks/${'y'.repeat(150)}-${i}`,
+    }));
+    const makeExtremeEffects = (count: number): EffectRecord[] => Array.from({ length: count }, (_, i) => makeEffect({
+      id: `eff-${String(i).padStart(4, '0')}`,
+      subject: `subject:${'z'.repeat(80)}:${i}`,
+      providerRef: `ref-${'r'.repeat(100)}-${i}`,
+    }));
+    const extremeRevs = [
+      makeRevision({ revision: 1, decision: 'approve', plan: makeHugePlan('extreme-1') }),
+      makeRevision({ revision: 2, decision: null, decidedAt: null, plan: makeHugePlan('extreme-2') }),
+    ];
+    const extremePieces = Array.from({ length: 20 }, (_, i) => makePiece({
+      pieceId: `p${i + 1}`,
+      ordinal: i + 1,
+      scope: 'S'.repeat(1_900),
+    }));
+    // Binary search effect count so Stage 4.4 barely exceeds 512 KiB while Stage 4.5 fits under 512 KiB.
+    const fillerSessions = makeExtremeSessions(250);
+    const probeBase = serializeRunSnapshot({
+      run,
+      revisions: extremeRevs,
+      pieces: extremePieces,
+      sessions: fillerSessions,
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: makeExtremeEffects(10),
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    const probePlusOne = serializeRunSnapshot({
+      run,
+      revisions: extremeRevs,
+      pieces: extremePieces,
+      sessions: fillerSessions,
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: makeExtremeEffects(11),
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    const bytesPerEffect = probePlusOne.bytes.length - probeBase.bytes.length;
+    // Note probeBase stopped at Stage 4.3/4.4; calculate target count so Stage 4.4 is ~526 KiB (which triggers Stage 4.5).
+    const clippedRunForStage44 = makeRun({
+      customInstructions: 'I'.repeat(256),
+      attentionNote: 'A'.repeat(256),
+      pendingFeedback: 'P'.repeat(256),
+    });
+    const probeStage44 = serializeRunSnapshot({
+      run: clippedRunForStage44,
+      revisions: extremeRevs.map((rev) => ({
+        ...rev,
+        plan: {
+          schemaVersion: 2 as const,
+          issueNumber: 42,
+          summary: 'S'.repeat(512),
+          pieces: rev.plan.pieces.map((p) => ({
+            id: p.id,
+            title: p.title,
+            scope: 'O'.repeat(128),
+            acceptanceChecks: [],
+            dependsOn: p.dependsOn,
+            ...(p.visualEvidenceRequired !== undefined && { visualEvidenceRequired: p.visualEvidenceRequired }),
+          })),
+        },
+        feedback: null,
+      })),
+      pieces: extremePieces.map((p) => ({ ...p, scope: 'S'.repeat(256), acceptanceChecks: [], retryGuidance: null })),
+      sessions: fillerSessions,
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: makeExtremeEffects(10),
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    const neededEffects = 10 + Math.ceil((RUN_SNAPSHOT_MAX_BYTES - probeStage44.bytes.length + 2_500) / bytesPerEffect);
+    const stage4Extreme = serializeRunSnapshot({
+      run,
+      revisions: extremeRevs,
+      pieces: extremePieces,
+      sessions: fillerSessions,
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: makeExtremeEffects(neededEffects),
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+    expect(stage4Extreme.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(stage4Extreme.snapshot.revisions[0]?.plan.summary.length).toBe(128);
+    expect(stage4Extreme.snapshot.pieces[0]?.scope.length).toBe(64);
+
+    // Hard 512 KiB overflow: 500 huge sessions + 1000 huge effects exceed 512 KiB even after all compaction stages -> throws.
+    const overflowSessions: SessionRecord[] = Array.from({ length: 500 }, (_, i) => makeSession({
+      id: `sess-${String(i).padStart(4, '0')}`,
+      sessionId: `task-${'x'.repeat(240)}-${i}`,
+      sessionUrl: `https://github.com/arolariu/software-factory/copilot/tasks/${'y'.repeat(500)}-${i}`,
+    }));
+    const overflowEffects: EffectRecord[] = Array.from({ length: 1_000 }, (_, i) => makeEffect({
+      id: `eff-${String(i).padStart(4, '0')}`,
+      subject: `subject:${'z'.repeat(120)}:${i}`,
+      providerRef: `ref-${'r'.repeat(180)}-${i}`,
+    }));
+    expect(() => serializeRunSnapshot({
+      run,
+      revisions: [],
+      pieces: [],
+      sessions: overflowSessions,
+      rounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: overflowEffects,
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    })).toThrow(/exceeds RUN_SNAPSHOT_MAX_BYTES/);
+  });
+
+  it('deterministically tie-breaks costCheckpoints by stage, source, and sourceId when marker, createdAt, and session match', () => {
+    const run = makeRun();
+    const shared = { observationMarker: 50, createdAt: 1_700_000_010_000, runSessionId: 'sess-1' };
+    const cp1 = makeCostCheckpoint({ ...shared, stage: 'implementation', source: 'sdk', sourceId: 'src-a' });
+    const cp2 = makeCostCheckpoint({ ...shared, stage: 'implementation', source: 'tasks_api', sourceId: 'src-a' });
+    const cp3 = makeCostCheckpoint({ ...shared, stage: 'implementation', source: 'tasks_api', sourceId: 'src-b' });
+    const cp4 = makeCostCheckpoint({ ...shared, stage: 'review', source: 'sdk', sourceId: 'src-a' });
+
+    const out = serializeRunSnapshot({
+      run,
+      revisions: [],
+      pieces: [],
+      sessions: [makeSession()],
+      rounds: [],
+      costCheckpoints: [cp4, cp3, cp2, cp1],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+
+    expect(out.snapshot.costCheckpoints.map((c) => `${c.stage}:${c.source}:${c.sourceId}`)).toEqual([
+      'implementation:sdk:src-a',
+      'implementation:tasks_api:src-a',
+      'implementation:tasks_api:src-b',
+      'review:sdk:src-a',
+    ]);
+  });
 });
