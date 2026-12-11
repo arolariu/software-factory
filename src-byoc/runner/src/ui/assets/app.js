@@ -1,6 +1,8 @@
 const POLL_INTERVAL_MS = 4000;
+const SESSION_STORAGE_KEY = "sf_runner_ui_session";
 
 const state = {
+  sessionToken: null,
   csrfToken: null,
   snapshot: null,
   doctorReport: null,
@@ -70,6 +72,9 @@ async function apiFetch(path, options) {
   const opts = options ? { ...options } : {};
   const method = (opts.method || "GET").toUpperCase();
   const headers = { ...(opts.headers || {}) };
+  if (state.sessionToken) {
+    headers["Authorization"] = `Bearer ${state.sessionToken}`;
+  }
   if (method !== "GET" && method !== "HEAD") {
     if (state.csrfToken) {
       headers["X-CSRF-Token"] = state.csrfToken;
@@ -82,7 +87,7 @@ async function apiFetch(path, options) {
     ...opts,
     method,
     headers,
-    credentials: "same-origin",
+    credentials: "omit",
   });
   let data = null;
   const text = await resp.text();
@@ -912,7 +917,36 @@ function wireEvents() {
   });
 }
 
+function bootstrapSessionToken() {
+  const meta = document.querySelector('meta[name="sf-runner-session"]');
+  if (meta) {
+    const token = (meta.getAttribute("content") || "").trim();
+    meta.remove();
+    if (token) {
+      state.sessionToken = token;
+      try {
+        window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+      } catch {
+        // Keep token in page memory if sessionStorage is restricted.
+      }
+    }
+    if (window.location.pathname !== "/" || window.location.search) {
+      window.history.replaceState(null, "", "/");
+    }
+    return;
+  }
+  try {
+    const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (stored) {
+      state.sessionToken = stored;
+    }
+  } catch {
+    // Unauthenticated shell; refreshState will display the restart banner.
+  }
+}
+
 async function boot() {
+  bootstrapSessionToken();
   wireEvents();
   await refreshState();
   if (state.csrfToken) {

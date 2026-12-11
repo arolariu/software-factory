@@ -224,6 +224,19 @@ async fn authenticate(ui: &RunningUi) -> (String, String) {
     authenticate_at(ui.addr, &ui.auth_url).await
 }
 
+fn extract_session_token_from_html(body: &str) -> String {
+    let marker = "<meta name=\"sf-runner-session\" content=\"";
+    let start = body
+        .find(marker)
+        .expect("auth HTML must contain sf-runner-session meta tag")
+        + marker.len();
+    let end = body[start..]
+        .find('"')
+        .expect("closing quote on session token meta")
+        + start;
+    body[start..end].to_owned()
+}
+
 async fn authenticate_at(addr: SocketAddr, auth_url: &str) -> (String, String) {
     let auth_path = auth_path_from_url(auth_url);
     let resp = send_raw(
@@ -231,20 +244,18 @@ async fn authenticate_at(addr: SocketAddr, auth_url: &str) -> (String, String) {
         &format!("GET {auth_path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
     )
     .await;
-    assert_eq!(resp.status, 303);
-    let set_cookie = resp
-        .header("set-cookie")
-        .expect("Set-Cookie header present");
-    let cookie_pair = set_cookie
-        .split(';')
-        .next()
-        .expect("cookie pair")
-        .to_owned();
+    assert_eq!(resp.status, 200);
+    assert!(
+        resp.header("set-cookie").is_none(),
+        "UI must not emit localhost cookies that cross port boundaries"
+    );
+    let session_token = extract_session_token_from_html(&resp.body);
+    assert_eq!(session_token.len(), 64);
 
     let state_resp = send_raw(
         addr,
         &format!(
-            "GET /api/state HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie_pair}\r\nConnection: close\r\n\r\n"
+            "GET /api/state HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {session_token}\r\nConnection: close\r\n\r\n"
         ),
     )
     .await;
@@ -253,7 +264,7 @@ async fn authenticate_at(addr: SocketAddr, auth_url: &str) -> (String, String) {
         .as_str()
         .expect("csrfToken string")
         .to_owned();
-    (cookie_pair, csrf)
+    (session_token, csrf)
 }
 
 fn assert_security_headers(resp: &RawResponse) {
@@ -356,7 +367,7 @@ async fn unauthenticated_api_returns_401_and_auth_token_is_single_use() {
     .await;
     assert_eq!(unauth_api.status, 401);
 
-    // Unauthenticated / -> 401 with restart hint.
+    // GET / returns the plain static HTML shell without any session token or cookie.
     let unauth_root = send_raw(
         ui.addr,
         &format!(
@@ -365,11 +376,9 @@ async fn unauthenticated_api_returns_401_and_auth_token_is_single_use() {
         ),
     )
     .await;
-    assert_eq!(unauth_root.status, 401);
-    assert!(
-        unauth_root.body.contains("factory-runner ui"),
-        "401 page should mention restarting `factory-runner ui`"
-    );
+    assert_eq!(unauth_root.status, 200);
+    assert!(unauth_root.header("set-cookie").is_none());
+    assert!(!unauth_root.body.contains("sf-runner-session"));
 
     // Wrong token must return 401 without burning the legitimate launch token.
     let bad_token_resp = send_raw(
@@ -382,7 +391,7 @@ async fn unauthenticated_api_returns_401_and_auth_token_is_single_use() {
     .await;
     assert_eq!(bad_token_resp.status, 401);
 
-    // First /auth?token=<t> -> 303 to / with strict HttpOnly cookie.
+    // First /auth?token=<t> -> 200 with origin-scoped session bearer meta tag and zero Set-Cookie.
     let auth_path = auth_path_from_url(&ui.auth_url);
     let auth_resp = send_raw(
         ui.addr,
@@ -392,35 +401,24 @@ async fn unauthenticated_api_returns_401_and_auth_token_is_single_use() {
         ),
     )
     .await;
-    assert_eq!(auth_resp.status, 303);
-    assert_eq!(auth_resp.header("location"), Some("/"));
-    let set_cookie = auth_resp
-        .header("set-cookie")
-        .expect("Set-Cookie header present");
-    let expected_prefix = format!("sf_runner_ui_{}=", ui.addr.port());
-    assert!(
-        set_cookie.starts_with(&expected_prefix),
-        "expected port-scoped cookie prefix {expected_prefix}, got {set_cookie}"
-    );
-    assert!(set_cookie.contains("HttpOnly"));
-    assert!(set_cookie.contains("SameSite=Strict"));
-    assert!(set_cookie.contains("Path=/"));
+    assert_eq!(auth_resp.status, 200);
+    assert!(auth_resp.header("set-cookie").is_none());
+    assert!(auth_resp.body.contains("Software Factory Runner"));
+    let session_token = extract_session_token_from_html(&auth_resp.body);
+    assert_eq!(session_token.len(), 64);
 
-    let cookie_pair = set_cookie.split(';').next().unwrap();
-
-    // Refreshing GET / with cookie -> 200.
-    let index_resp = send_raw(
+    // Bearer token authenticates /api/state cleanly.
+    let api_resp = send_raw(
         ui.addr,
         &format!(
-            "GET / HTTP/1.1\r\nHost: {}\r\nCookie: {cookie_pair}\r\nConnection: close\r\n\r\n",
+            "GET /api/state HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {session_token}\r\nConnection: close\r\n\r\n",
             ui.addr
         ),
     )
     .await;
-    assert_eq!(index_resp.status, 200);
-    assert!(index_resp.body.contains("Software Factory Runner"));
+    assert_eq!(api_resp.status, 200);
 
-    // Second GET /auth?token=<t> without cookie -> 401 (single-use burned).
+    // Second GET /auth?token=<t> -> 401 (single-use burned).
     let replay_resp = send_raw(
         ui.addr,
         &format!(
@@ -448,7 +446,7 @@ async fn mutating_routes_require_matching_origin_and_csrf_token() {
     let no_origin = send_raw(
         ui.addr,
         &format!(
-            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             ui.addr,
             body.len()
         ),
@@ -460,7 +458,7 @@ async fn mutating_routes_require_matching_origin_and_csrf_token() {
     let bad_origin = send_raw(
         ui.addr,
         &format!(
-            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: https://evil.example\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: https://evil.example\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             ui.addr,
             body.len()
         ),
@@ -472,7 +470,7 @@ async fn mutating_routes_require_matching_origin_and_csrf_token() {
     let bad_csrf = send_raw(
         ui.addr,
         &format!(
-            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: 0000000000000000000000000000000000000000000000000000000000000000\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: 0000000000000000000000000000000000000000000000000000000000000000\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             ui.addr,
             body.len()
         ),
@@ -484,7 +482,7 @@ async fn mutating_routes_require_matching_origin_and_csrf_token() {
     let ok = send_raw(
         ui.addr,
         &format!(
-            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             ui.addr,
             body.len()
         ),
@@ -506,7 +504,7 @@ async fn responses_carry_strict_csp_and_security_headers() {
         let resp = send_raw(
             ui.addr,
             &format!(
-                "GET {path} HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n",
+                "GET {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nConnection: close\r\n\r\n",
                 ui.addr
             ),
         )
@@ -518,7 +516,7 @@ async fn responses_carry_strict_csp_and_security_headers() {
     let missing = send_raw(
         ui.addr,
         &format!(
-            "GET /does-not-exist HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n",
+            "GET /does-not-exist HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nConnection: close\r\n\r\n",
             ui.addr
         ),
     )
@@ -542,7 +540,7 @@ async fn settings_put_validates_and_rejects_bad_values_with_400() {
     let bad = send_raw(
         ui.addr,
         &format!(
-            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_body}",
+            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_body}",
             ui.addr,
             bad_body.len()
         ),
@@ -563,7 +561,7 @@ async fn settings_put_validates_and_rejects_bad_values_with_400() {
     let good = send_raw(
         ui.addr,
         &format!(
-            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{good_body}",
+            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{good_body}",
             ui.addr,
             good_body.len()
         ),
@@ -575,7 +573,7 @@ async fn settings_put_validates_and_rejects_bad_values_with_400() {
     let state = send_raw(
         ui.addr,
         &format!(
-            "GET /api/state HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n",
+            "GET /api/state HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nConnection: close\r\n\r\n",
             ui.addr
         ),
     )
@@ -591,7 +589,7 @@ async fn settings_put_validates_and_rejects_bad_values_with_400() {
     let reset = send_raw(
         ui.addr,
         &format!(
-            "POST /api/settings/reset HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "POST /api/settings/reset HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             ui.addr
         ),
     )
@@ -638,7 +636,7 @@ async fn api_state_and_pair_errors_never_expose_secrets() {
     let state_resp = send_raw(
         ui.addr,
         &format!(
-            "GET /api/state HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n",
+            "GET /api/state HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nConnection: close\r\n\r\n",
             ui.addr
         ),
     )
@@ -664,7 +662,7 @@ async fn api_state_and_pair_errors_never_expose_secrets() {
     let pair_err = send_raw(
         ui.addr,
         &format!(
-            "POST /api/pair HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pair_body}",
+            "POST /api/pair HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pair_body}",
             ui.addr,
             pair_body.len()
         ),
@@ -691,7 +689,7 @@ async fn api_state_and_pair_errors_never_expose_secrets() {
     let pair_err2 = send_raw(
         ui.addr,
         &format!(
-            "POST /api/pair HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pair_body2}",
+            "POST /api/pair HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pair_body2}",
             ui.addr,
             pair_body2.len()
         ),
@@ -760,37 +758,44 @@ async fn private_launch_redirect_file_hides_token_from_path_and_cleans_up_on_aut
 }
 
 #[tokio::test]
-async fn concurrent_ui_instances_use_distinct_port_scoped_cookies() {
+async fn concurrent_ui_instances_use_isolated_origin_scoped_bearer_tokens() {
     let dir1 = tempfile::tempdir().unwrap();
     let dir2 = tempfile::tempdir().unwrap();
     let (ui1, _, _, _) = start_test_ui(dir1.path()).await;
     let (ui2, _, _, _) = start_test_ui(dir2.path()).await;
     assert_ne!(ui1.addr.port(), ui2.addr.port());
 
-    let (cookie1, _) = authenticate(&ui1).await;
-    let (cookie2, _) = authenticate(&ui2).await;
-    assert!(cookie1.starts_with(&format!("sf_runner_ui_{}=", ui1.addr.port())));
-    assert!(cookie2.starts_with(&format!("sf_runner_ui_{}=", ui2.addr.port())));
+    let (token1, _) = authenticate(&ui1).await;
+    let (token2, _) = authenticate(&ui2).await;
+    assert_ne!(token1, token2);
 
-    // A browser on 127.0.0.1 sends all host cookies together; both UIs remain authenticated.
-    let combined = format!("{cookie1}; {cookie2}");
+    // Each bearer token authenticates only its own UI instance and is rejected by the other.
     let r1 = send_raw(
         ui1.addr,
         &format!(
-            "GET /api/state HTTP/1.1\r\nHost: {}\r\nCookie: {combined}\r\nConnection: close\r\n\r\n",
+            "GET /api/state HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token1}\r\nConnection: close\r\n\r\n",
             ui1.addr
+        ),
+    )
+    .await;
+    let cross = send_raw(
+        ui2.addr,
+        &format!(
+            "GET /api/state HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token1}\r\nConnection: close\r\n\r\n",
+            ui2.addr
         ),
     )
     .await;
     let r2 = send_raw(
         ui2.addr,
         &format!(
-            "GET /api/state HTTP/1.1\r\nHost: {}\r\nCookie: {combined}\r\nConnection: close\r\n\r\n",
+            "GET /api/state HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token2}\r\nConnection: close\r\n\r\n",
             ui2.addr
         ),
     )
     .await;
     assert_eq!(r1.status, 200);
+    assert_eq!(cross.status, 401);
     assert_eq!(r2.status, 200);
 
     ui1.shutdown();
@@ -833,7 +838,7 @@ async fn post_shutdown_stops_ui_server_cleanly() {
     let resp = send_raw(
         addr,
         &format!(
-            "POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         ),
     )
     .await;
@@ -865,7 +870,7 @@ async fn post_shutdown_drains_response_and_bounds_stalled_sockets() {
     let (cookie, csrf) = authenticate(&ui).await;
     let origin = format!("http://{addr}");
     let shutdown_req = format!(
-        "POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "POST /api/shutdown HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
 
     let started = Instant::now();
@@ -937,7 +942,7 @@ async fn post_service_dispatches_actions_and_rejects_invalid_action() {
         let resp = send_raw(
             ui.addr,
             &format!(
-                "POST /api/service HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "POST /api/service HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 ui.addr,
                 body.len()
             ),
@@ -955,7 +960,7 @@ async fn post_service_dispatches_actions_and_rejects_invalid_action() {
     let bad = send_raw(
         ui.addr,
         &format!(
-            "POST /api/service HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_body}",
+            "POST /api/service HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_body}",
             ui.addr,
             bad_body.len()
         ),
@@ -993,7 +998,7 @@ async fn post_unpair_delegates_to_daemon_when_running_and_falls_back_when_stoppe
     let resp = send_raw(
         ui.addr,
         &format!(
-            "POST /api/unpair HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "POST /api/unpair HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             ui.addr
         ),
     )
@@ -1022,7 +1027,7 @@ async fn post_unpair_delegates_to_daemon_when_running_and_falls_back_when_stoppe
     let resp2 = send_raw(
         ui.addr,
         &format!(
-            "POST /api/unpair HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "POST /api/unpair HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             ui.addr
         ),
     )
@@ -1085,7 +1090,7 @@ async fn post_unpair_returns_500_without_local_fallback_on_daemon_error() {
     let resp = send_raw(
         ui.addr,
         &format!(
-            "POST /api/unpair HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "POST /api/unpair HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             ui.addr
         ),
     )
@@ -1138,7 +1143,7 @@ async fn rejects_oversized_request_body_with_413() {
     let resp = send_raw(
         ui.addr,
         &format!(
-            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{big_body}",
+            "PUT /api/settings HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {cookie}\r\nOrigin: {origin}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{big_body}",
             ui.addr,
             big_body.len()
         ),

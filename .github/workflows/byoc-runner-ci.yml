@@ -233,20 +233,33 @@ jobs:
             exit 1
           }
 
-          auth_code=$(curl -sS -c "$cookie_jar" -o /dev/null -w '%{http_code}' "$auth_url")
-          [[ $auth_code == 303 ]] || {
-            echo "Expected 303 for /auth launch token exchange, got $auth_code" >&2
+          auth_body="$RUNNER_TEMP/byoc-ui-auth.html"
+          auth_headers="$RUNNER_TEMP/byoc-ui-auth.headers"
+          auth_code=$(curl -sS -D "$auth_headers" -o "$auth_body" -w '%{http_code}' "$auth_url")
+          [[ $auth_code == 200 ]] || {
+            echo "Expected 200 for /auth launch token exchange, got $auth_code" >&2
+            exit 1
+          }
+          if grep -Eqi '^set-cookie:' "$auth_headers"; then
+            echo "Unexpected Set-Cookie header on /auth response" >&2
+            exit 1
+          fi
+          session_token=$(
+            sed -n 's/.*<meta name="sf-runner-session" content="\([^"]*\)".*/\1/p' "$auth_body" | head -n 1 | tr -d '\r'
+          )
+          [[ ${#session_token} -eq 64 ]] || {
+            echo "Expected 64-hex session bearer token in /auth HTML" >&2
             exit 1
           }
 
-          root_code=$(curl -sS -b "$cookie_jar" -o /dev/null -w '%{http_code}' "$base_url/")
+          root_code=$(curl -sS -o /dev/null -w '%{http_code}' "$base_url/")
           [[ $root_code == 200 ]] || {
             echo "Expected 200 for GET /, got $root_code" >&2
             exit 1
           }
 
           state_body="$RUNNER_TEMP/byoc-ui-state.json"
-          state_code=$(curl -sS -b "$cookie_jar" -o "$state_body" -w '%{http_code}' "$base_url/api/state")
+          state_code=$(curl -sS -H "Authorization: Bearer $session_token" -o "$state_body" -w '%{http_code}' "$base_url/api/state")
           [[ $state_code == 200 ]] || {
             echo "Expected 200 for GET /api/state, got $state_code" >&2
             exit 1
@@ -264,8 +277,9 @@ jobs:
 
           csrf_token=$(jq -r '.csrfToken' "$state_body" | tr -d '\r')
           shutdown_code=$(
-            curl -sS -b "$cookie_jar" \
+            curl -sS \
               -X POST \
+              -H "Authorization: Bearer $session_token" \
               -H "Origin: $base_url" \
               -H "X-CSRF-Token: $csrf_token" \
               -o /dev/null \

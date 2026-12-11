@@ -53,7 +53,6 @@ use crate::{
     settings::{Settings, SettingsError, SettingsPatch},
 };
 
-const COOKIE_NAME_PREFIX: &str = "sf_runner_ui";
 const TOKEN_BYTES: usize = 32;
 const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
 const SERVER_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -192,8 +191,7 @@ struct UiState {
     service: ServiceController,
     launch_token: StdMutex<Option<Zeroizing<String>>>,
     launch_redirect_file: Arc<StdMutex<Option<PathBuf>>>,
-    cookie_name: String,
-    session_id: Zeroizing<String>,
+    session_token: Zeroizing<String>,
     csrf_token: Zeroizing<String>,
     expected_ip_host: String,
     expected_localhost_host: String,
@@ -233,7 +231,7 @@ pub async fn start_ui(
     options: UiOptions,
 ) -> Result<RunningUi, UiError> {
     let launch_token = generate_random_hex()?;
-    let session_id = generate_random_hex()?;
+    let session_token = generate_random_hex()?;
     let csrf_token = generate_random_hex()?;
 
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, options.port)))
@@ -257,8 +255,7 @@ pub async fn start_ui(
         service,
         launch_token: StdMutex::new(Some(launch_token)),
         launch_redirect_file: Arc::clone(&launch_redirect_file),
-        cookie_name: format!("{COOKIE_NAME_PREFIX}_{}", addr.port()),
-        session_id,
+        session_token,
         csrf_token,
         expected_ip_host: format!("127.0.0.1:{}", addr.port()),
         expected_localhost_host: format!("localhost:{}", addr.port()),
@@ -533,29 +530,31 @@ fn handle_auth(req: Request<Incoming>, state: Arc<UiState>) -> Response<Full<Byt
         );
     }
 
-    let cookie_value = format!(
-        "{}={}; HttpOnly; SameSite=Strict; Path=/",
-        state.cookie_name,
-        state.session_id.as_str()
+    // Deliver the session bearer token via an origin-scoped HTML meta element rather than a
+    // localhost cookie (cookies ignore ports and would be sent to other local users' HTTP
+    // servers on `127.0.0.1`). `app.js` reads and removes the meta element immediately, stores it
+    // in origin-scoped `sessionStorage`, and rewrites the URL bar to `/`.
+    let meta_tag = format!(
+        "<meta name=\"sf-runner-session\" content=\"{}\">",
+        state.session_token.as_str()
     );
+    let html = Zeroizing::new(INDEX_HTML.replacen(
+        "<meta charset=\"utf-8\">",
+        &format!("<meta charset=\"utf-8\">\n  {meta_tag}"),
+        1,
+    ));
     let mut builder = Response::builder()
-        .status(StatusCode::SEE_OTHER)
-        .header(header::LOCATION, "/")
-        .header(header::SET_COOKIE, cookie_value);
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8");
     builder = with_security_headers(builder);
     builder
-        .body(Full::new(Bytes::new()))
-        .expect("static redirect headers are valid")
+        .body(Full::new(Bytes::from(html.as_bytes().to_vec())))
+        .expect("static response headers are valid")
 }
 
-fn handle_index(req: Request<Incoming>, state: Arc<UiState>) -> Response<Full<Bytes>> {
-    if !has_valid_session_cookie(req.headers(), &state.cookie_name, state.session_id.as_str()) {
-        return static_response(
-            StatusCode::UNAUTHORIZED,
-            "text/html; charset=utf-8",
-            UNAUTHENTICATED_HTML,
-        );
-    }
+fn handle_index(_req: Request<Incoming>, _state: Arc<UiState>) -> Response<Full<Bytes>> {
+    // Plain HTML shell with no embedded secrets; `app.js` uses the origin-scoped bearer token
+    // from `sessionStorage` to authenticate `/api/*` requests across tab reloads.
     static_response(StatusCode::OK, "text/html; charset=utf-8", INDEX_HTML)
 }
 
@@ -565,7 +564,7 @@ async fn handle_api(
     path: &str,
     state: Arc<UiState>,
 ) -> Response<Full<Bytes>> {
-    if !has_valid_session_cookie(req.headers(), &state.cookie_name, state.session_id.as_str()) {
+    if !has_valid_session_bearer(req.headers(), state.session_token.as_str()) {
         return json_error(StatusCode::UNAUTHORIZED, "unauthorized");
     }
 
@@ -1145,32 +1144,21 @@ fn has_valid_csrf_token(headers: &HeaderMap, expected_csrf: &str) -> bool {
     bool::from(provided.as_bytes().ct_eq(expected_csrf.as_bytes()))
 }
 
-fn has_valid_session_cookie(
-    headers: &HeaderMap,
-    cookie_name: &str,
-    expected_session_id: &str,
-) -> bool {
-    let mut found: Option<&str> = None;
-    for raw in headers.get_all(header::COOKIE) {
-        let Ok(text) = raw.to_str() else {
-            return false;
-        };
-        for pair in text.split(';') {
-            let trimmed = pair.trim();
-            if let Some((name, value)) = trimmed.split_once('=')
-                && name.trim() == cookie_name
-            {
-                if found.is_some() {
-                    return false;
-                }
-                found = Some(value.trim());
-            }
-        }
-    }
-    let Some(provided) = found else {
+fn has_valid_session_bearer(headers: &HeaderMap, expected_session_token: &str) -> bool {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let Some(first) = values.next() else {
         return false;
     };
-    bool::from(provided.as_bytes().ct_eq(expected_session_id.as_bytes()))
+    if values.next().is_some() {
+        return false;
+    }
+    let Ok(raw) = first.to_str() else {
+        return false;
+    };
+    let Some(provided) = raw.strip_prefix("Bearer ") else {
+        return false;
+    };
+    bool::from(provided.as_bytes().ct_eq(expected_session_token.as_bytes()))
 }
 
 fn generate_random_hex() -> Result<Zeroizing<String>, UiError> {
