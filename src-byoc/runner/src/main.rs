@@ -504,6 +504,12 @@ async fn run_ui(port: u16, no_open: bool) -> ExitCode {
         let _ = io::stdout().flush();
     } else {
         eprintln!("Runner UI listening on http://{}", running.addr);
+        if io::stderr().is_terminal() {
+            eprintln!(
+                "If your browser did not open (for example, Snap-confined Firefox), open this one-time link: {}",
+                running.auth_url
+            );
+        }
         eprintln!("Press Ctrl+C to stop.");
     }
 
