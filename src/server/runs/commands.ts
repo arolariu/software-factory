@@ -133,7 +133,7 @@ export function createRunCommands(deps: {
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified'; requestKey: Uint8Array;
   instance?: { get(): FactoryInstanceIdentity };
   takeover?: RunTakeoverPort;
-  onRunChanged?: (runId: string, change: { urgent: boolean; initial?: boolean; stateChanged?: boolean }) => void;
+  onRunChanged?: (runId: string, change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean }) => void;
   newId?: () => string; now?: () => number;
 }) {
   const { store, effects, capabilities, requestKey, newId = randomUUID, now = Date.now } = deps;
@@ -154,6 +154,7 @@ export function createRunCommands(deps: {
     apply: (run: RunRecord) => void): ApiDto<'operationAccepted'> {
     let applied = false;
     let stateChanged = false;
+    let versionBumped = false;
     const outcome = store.atomic(() => {
       const run = owned(requester, runId);
       if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
@@ -161,13 +162,16 @@ export function createRunCommands(deps: {
       const receipt = store.receipt(requester.id, input.requestId, kind, signed);
       if (receipt) return { operationId: receipt.operationId };
       const beforeState = run.state;
+      const beforeVersion = run.snapshotVersion;
       apply(run);
       applied = true;
-      stateChanged = store.run(runId)?.state !== beforeState;
+      const after = store.run(runId);
+      stateChanged = after?.state !== beforeState;
+      versionBumped = after?.snapshotVersion !== beforeVersion;
       store.schedule(runId, now());
       return { operationId: store.recordRequest(requester.id, input.requestId, kind, signed, runId).operationId };
     });
-    if (applied) deps.onRunChanged?.(runId, { urgent: true, stateChanged });
+    if (applied) deps.onRunChanged?.(runId, { urgent: true, stateChanged, versionBumped });
     return outcome;
   }
 
@@ -396,7 +400,7 @@ export function createRunCommands(deps: {
         const { operationId } = store.recordRequest(requester.id, `stop:${newId()}`, 'stop', fingerprint('stop', runId, {}), runId);
         return { operationId };
       });
-      deps.onRunChanged?.(runId, { urgent: true, stateChanged: true });
+      deps.onRunChanged?.(runId, { urgent: true, stateChanged: true, versionBumped: true });
       return outcome;
     },
     async takeoverPreview(requester: Requester, runId: string): Promise<ApiDto<'takeoverPreview'>> {

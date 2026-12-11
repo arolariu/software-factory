@@ -4626,3 +4626,81 @@ it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified b
   }
 }, 15_000);
 
+it('recovers and publishes a synced run mutated before crash via durable snapshot_version > synced_snapshot_version on startup backfill', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, connection, transport, principal: requester } = world;
+  try {
+    const runStore = createRunStore(data);
+    const runId = world.seed(405);
+    const initialSha = 'a'.repeat(40);
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+
+    // Mark the run as already synced at v1, then simulate a local state transition committed to SQLite
+    // right before process crash (before enqueueRunSnapshot ran -> zero outbox rows!).
+    runStore.markSnapshotSynced(runId, initialSha, 1);
+    runStore.transition(runId, ['planning'], 'awaiting_approval');
+    expect(runStore.run(runId)).toMatchObject({
+      state: 'awaiting_approval',
+      snapshotVersion: 2,
+      syncedSnapshotVersion: 1,
+      remoteBlobSha: initialSha,
+    });
+    expect(data.prepare('SELECT COUNT(*) AS n FROM artifact_metadata_outbox').get()).toEqual({ n: 0 });
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, head1, Date.now(), Date.now());
+
+    let committedSnapshot: Record<string, unknown> | null = null;
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: head1 } }, { headers: { etag: '"etag-1"' } });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body)) as {
+          variables?: { input?: { fileChanges?: { additions?: Array<{ path: string; contents: string }> } } };
+        };
+        const addition = parsed.variables?.input?.fileChanges?.additions?.find((f) => f.path === `runs/${runId}.json`);
+        if (addition) {
+          committedSnapshot = JSON.parse(Buffer.from(addition.contents, 'base64').toString('utf8')) as Record<string, unknown>;
+        }
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: head2 } } } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // Startup backfill detects snapshot_version (2) > synced_snapshot_version (1) and enqueues the dirty run
+    auth.start();
+    const outboxRow = data.prepare(
+      "SELECT target_version FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).get(connection.id, runId) as { target_version: number } | undefined;
+    expect(outboxRow).toEqual({ target_version: 2 });
+
+    // Force immediate due and flush -> commits v2 snapshot and advances synced_snapshot_version to 2
+    data.prepare('UPDATE artifact_metadata_outbox SET next_attempt_at = 0').run();
+    await auth.metadataSync.flushDueOutbox();
+
+    expect(committedSnapshot).toMatchObject({
+      runId,
+      snapshotVersion: 2,
+      status: { state: 'awaiting_approval' },
+    });
+    expect(runStore.run(runId)).toMatchObject({
+      snapshotVersion: 2,
+      syncedSnapshotVersion: 2,
+    });
+    expect(runStore.listRunsPendingBackfill()).toEqual([]);
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+

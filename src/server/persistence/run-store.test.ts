@@ -280,7 +280,8 @@ it('creates a run and replays its receipt', () => {
     ...newRun(), customInstructions: null, id: receipt.runId, state: 'planning', resumeState: null, attentionCode: null, attentionNote: null,
     conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
     pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
-    syncMode: 'owned', ownerDeviceId: null, ownerDeviceName: null, ownershipEpoch: 1, snapshotVersion: 1, remoteBlobSha: null,
+    syncMode: 'owned', ownerDeviceId: null, ownerDeviceName: null, ownershipEpoch: 1, snapshotVersion: 1,
+    syncedSnapshotVersion: 0, legacyFreeTextRedacted: false, remoteBlobSha: null,
   });
   expect(store.receipt('alice', 'start-1', 'start', 'fingerprint')).toEqual(receipt);
   expect(store.receipt('alice', 'start-2', 'start', 'fingerprint')).toBeUndefined();
@@ -1433,4 +1434,73 @@ it('hydrateMirroredRun and stepDownToMirrored reject run IDs owned by another re
 
   // Existing run was never modified or stepped down
   expect(store.run(existingId)).toEqual(before);
+});
+
+it('durably tracks dirty snapshot_version across owned mutations while ignoring poll-only schedule/advanceGeneration/observedAt updates', () => {
+  const { store, clock } = fixture();
+  const sha = remoteSha('a');
+
+  // 1. Newly created run starts unsynced (snapshotVersion=1, syncedSnapshotVersion=0, legacyFreeTextRedacted=false)
+  const runId = store.createRun(newRun(90));
+  expect(store.run(runId)).toMatchObject({
+    snapshotVersion: 1, syncedSnapshotVersion: 0, legacyFreeTextRedacted: false, remoteBlobSha: null,
+  });
+  expect(store.listRunsPendingBackfill().map((r) => r.id)).toEqual([runId]);
+
+  // 2. Marking synced clears it from listRunsPendingBackfill
+  store.markSnapshotSynced(runId, sha, 1);
+  expect(store.run(runId)).toMatchObject({ snapshotVersion: 1, syncedSnapshotVersion: 1, remoteBlobSha: sha });
+  expect(store.listRunsPendingBackfill()).toEqual([]);
+
+  // 3. No-op schedule() and advanceGeneration() do NOT bump snapshot_version or re-enter listRunsPendingBackfill
+  store.schedule(runId, clock.now + 30_000);
+  store.advanceGeneration(runId, 2);
+  expect(store.run(runId)).toMatchObject({ snapshotVersion: 1, syncedSnapshotVersion: 1 });
+  expect(store.listRunsPendingBackfill()).toEqual([]);
+
+  // 4. Meaningful mutations atomically bump snapshot_version so crash-before-outbox is recovered on restart
+  store.transition(runId, ['planning'], 'awaiting_approval');
+  expect(store.run(runId)).toMatchObject({ snapshotVersion: 2, syncedSnapshotVersion: 1 });
+  expect(store.listRunsPendingBackfill()).toEqual([
+    expect.objectContaining({ id: runId, snapshotVersion: 2 }),
+  ]);
+
+  // 5. Out-of-order / stale syncedVersion never regresses synced_snapshot_version and keeps dirty run pending
+  store.markSnapshotSynced(runId, sha, 1);
+  expect(store.run(runId)).toMatchObject({ snapshotVersion: 2, syncedSnapshotVersion: 1 });
+  expect(store.listRunsPendingBackfill().map((r) => r.id)).toEqual([runId]);
+
+  // 6. Syncing to v2 clears pending; observedAt-only session update is a no-op, while state/usage change bumps
+  store.createPieces(runId, plan);
+  const sess = store.addSession(implementer(runId, 'p1', 'sess-dirty-1'));
+  const syncedV = store.run(runId)!.snapshotVersion;
+  store.markSnapshotSynced(runId, sha, syncedV);
+  expect(store.listRunsPendingBackfill()).toEqual([]);
+
+  store.updateSession(sess.id, { observedAt: clock.now + 5_000 });
+  expect(store.run(runId)!.snapshotVersion).toBe(syncedV);
+  expect(store.listRunsPendingBackfill()).toEqual([]);
+
+  store.updateSession(sess.id, { providerState: 'in_progress', observedAt: clock.now + 6_000 });
+  expect(store.run(runId)!.snapshotVersion).toBe(syncedV + 1);
+  expect(store.listRunsPendingBackfill()).toEqual([
+    expect.objectContaining({ id: runId, snapshotVersion: syncedV + 1 }),
+  ]);
+
+  // 7. Hydrated mirrored run and claimed takeover both start clean (syncedSnapshotVersion === snapshotVersion)
+  expect(store.hydrateMirroredRun(makeHydratedBundle('mirrored-clean', {
+    workItemKey: '91', ownershipEpoch: 1, snapshotVersion: 4, includeChildren: false,
+  }))).toBe('inserted');
+  expect(store.run('mirrored-clean')).toMatchObject({
+    syncMode: 'mirrored', snapshotVersion: 4, syncedSnapshotVersion: 4, legacyFreeTextRedacted: false,
+  });
+  const claimed = store.claimTakeover('mirrored-clean', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2,
+    snapshotVersion: 5, copilotAccountId: 'copilot', connectionGeneration: 1, remoteBlobSha: remoteSha('b'),
+    intent: 'resume',
+  });
+  expect(claimed).toMatchObject({
+    syncMode: 'owned', snapshotVersion: 5, syncedSnapshotVersion: 5, legacyFreeTextRedacted: false,
+  });
+  expect(store.listRunsPendingBackfill().map((r) => r.id)).toEqual([runId]);
 });

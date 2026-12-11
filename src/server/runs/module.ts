@@ -75,13 +75,17 @@ export function createRuns(deps: {
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
 
+  let cancelInFlightRun = (_runId: string): void => {};
+
   function publishRunChange(
     runId: string,
-    change: { urgent: boolean; initial?: boolean; stateChanged?: boolean },
+    change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
   ): void {
     const run = store.run(runId);
     if (!run || run.syncMode !== 'owned') return;
-    const version = change.initial ? run.snapshotVersion : store.bumpSnapshotVersion(runId);
+    const needsBump = !change.initial
+      && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
+    const version = needsBump ? store.bumpSnapshotVersion(runId) : run.snapshotVersion;
     if (version <= 0) return;
     metadataSync?.enqueueRunSnapshot(run.connectionId, run.requesterId, run.id, version, {
       urgent: change.urgent,
@@ -206,7 +210,10 @@ export function createRuns(deps: {
       requesterId: input.requesterId,
       localInstanceId: factoryInstance.get().instanceId,
       store,
-      ...(input.onSteppedDown && { onSteppedDown: input.onSteppedDown }),
+      onSteppedDown: (runId) => {
+        cancelInFlightRun(runId);
+        input.onSteppedDown?.(runId);
+      },
       now,
     });
   }
@@ -366,6 +373,7 @@ export function createRuns(deps: {
       });
     },
   });
+  cancelInFlightRun = engine.cancelRun;
 
   const maxLiveFiles = 100;
   const maxLiveDocChars = 65_536;
@@ -559,6 +567,7 @@ export function createRuns(deps: {
   return {
     port,
     runNext: engine.runNext,
+    cancelRun: engine.cancelRun,
     recoverInterrupted: engine.recoverInterrupted,
     hydrateCosts: (signal: AbortSignal, signalScope: <T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>) =>
       hydrateCosts({
@@ -571,7 +580,8 @@ export function createRuns(deps: {
       }),
     serializeRunForBranch,
     enqueueStartupBackfill,
-    markSnapshotSynced: (runId: string, blobSha: string) => store.markSnapshotSynced(runId, blobSha),
+    markSnapshotSynced: (runId: string, blobSha: string, syncedVersion?: number) =>
+      store.markSnapshotSynced(runId, blobSha, syncedVersion),
     hydrateRunSnapshot: hydrateRemoteRunSnapshot,
     wouldStepDownOwnedRun,
     runSyncMode: (runId: string): RunSyncMode | null => store.run(runId)?.syncMode ?? null,

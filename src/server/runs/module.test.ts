@@ -1595,5 +1595,85 @@ it('hydrates remote metadata when readRemoteSnapshot detects headChanged or comm
   expect(store.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
 });
 
+it('enqueueStartupBackfill recovers already-synced runs mutated before outbox enqueue, skips schedule-only runs, and hydrateRunSnapshot cancels in-flight ticks on step-down', async () => {
+  const { db, runs, store, enqueued, clock, ports } = syncFixture();
+
+  // 1. Synced run that only gets schedule() is NOT returned by enqueueStartupBackfill()
+  const cleanId = seedRun(db, store, { parentIssueNumber: 81, workItemKey: '81' }).id;
+  store.markSnapshotSynced(cleanId, 'a'.repeat(40), store.run(cleanId)!.snapshotVersion);
+  store.schedule(cleanId, clock.now + 30_000);
+
+  // 2. Synced run that undergoes a state transition in SQLite without enqueuing an outbox row IS recovered by enqueueStartupBackfill()
+  const dirtyId = seedRun(db, store, { parentIssueNumber: 82, workItemKey: '82' }).id;
+  store.markSnapshotSynced(dirtyId, 'b'.repeat(40), store.run(dirtyId)!.snapshotVersion);
+  store.transition(dirtyId, ['planning'], 'awaiting_approval');
+  const dirtyVersion = store.run(dirtyId)!.snapshotVersion;
+  expect(dirtyVersion).toBeGreaterThan(store.run(dirtyId)!.syncedSnapshotVersion);
+
+  enqueued.length = 0;
+  expect(runs.enqueueStartupBackfill()).toBe(1);
+  expect(enqueued).toEqual([
+    { connectionId: 'conn', userId: 'alice', runId: dirtyId, snapshotVersion: dirtyVersion, urgent: false, at: clock.now },
+  ]);
+
+  // 3. hydrateRunSnapshot stepping down an owned run cancels its in-flight runNext() tick via cancelRun()
+  const openGate = Promise.withResolvers<void>();
+  let observedSignal: AbortSignal | undefined;
+  const stepDownRuns = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(7),
+    identity: {
+      repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+      readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: () => undefined,
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    access: {
+      open: async (_run, signal) => {
+        observedSignal = signal;
+        await openGate.promise;
+        return ports;
+      },
+      forRequester: async () => ports,
+    },
+    now: () => clock.now,
+  });
+
+  // Make cleanId due so runNext() picks it up
+  store.schedule(cleanId, clock.now);
+  const ticking = stepDownRuns.runNext();
+  await vi.waitFor(() => expect(observedSignal).toBeDefined());
+  expect(observedSignal!.aborted).toBe(false);
+
+  const remoteSnapshot = stepDownRuns.serializeRunForBranch(cleanId)!.snapshot;
+  const stepDownOutcome = stepDownRuns.hydrateRunSnapshot({
+    snapshot: {
+      ...remoteSnapshot,
+      ownership: {
+        ...remoteSnapshot.ownership,
+        deviceId: 'remote-device-99',
+        deviceName: 'Remote-Box',
+        epoch: remoteSnapshot.ownership.epoch + 1,
+      },
+      snapshotVersion: remoteSnapshot.snapshotVersion + 1,
+    },
+    blobSha: 'c'.repeat(40),
+    connection,
+    requesterId: 'alice',
+  });
+  expect(stepDownOutcome).toBe('stepped_down');
+  expect(observedSignal!.aborted).toBe(true);
+  openGate.resolve();
+  await ticking;
+  expect(store.run(cleanId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+});
+
 
 

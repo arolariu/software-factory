@@ -386,6 +386,7 @@ function serializeVerdict(verdict: Verdict): NonNullable<RunBranchSnapshot['revi
 
 export function serializeRunSnapshot(input: SerializeRunSnapshotInput): SerializedRunSnapshot {
   const { run, instance, now } = input;
+  const redactLegacyFreeText = run.legacyFreeTextRedacted === true;
   const deviceId = normalizeNonEmpty(run.ownerDeviceId, 128) ?? clipUtf16(instance.instanceId, 128);
   const deviceName = normalizeNonEmpty(run.ownerDeviceName, 64) ?? clipUtf16(instance.deviceLabel, 64);
 
@@ -398,7 +399,7 @@ export function serializeRunSnapshot(input: SerializeRunSnapshotInput): Serializ
       headSha: normalizeNonEmpty(rev.headSha, 200),
       outsideFiles: rev.outsideFiles,
       decision: rev.decision,
-      feedback: normalizeNonEmpty(rev.feedback, 4_000),
+      feedback: redactLegacyFreeText ? null : normalizeNonEmpty(rev.feedback, 4_000),
       decidedAt: toIsoOrNull(rev.decidedAt),
       createdAt: toIso(rev.createdAt),
     }));
@@ -432,7 +433,7 @@ export function serializeRunSnapshot(input: SerializeRunSnapshotInput): Serializ
         checksWaitStartedAt: toIsoOrNull(piece.checksWaitStartedAt),
         assignedAt: toIsoOrNull(piece.assignedAt),
         attempts: piece.attempts,
-        retryGuidance: normalizeNonEmpty(piece.retryGuidance, 4_000),
+        retryGuidance: redactLegacyFreeText ? null : normalizeNonEmpty(piece.retryGuidance, 4_000),
         closedPrs: closed.slice(0, 50).map(({ number, url }) => ({ number, url })),
         updatedAt: toIso(piece.updatedAt),
       };
@@ -542,7 +543,7 @@ export function serializeRunSnapshot(input: SerializeRunSnapshotInput): Serializ
     .map((attempt) => ({
       attempt: attempt.attempt,
       trigger: attempt.trigger,
-      guidance: normalizeNonEmpty(attempt.guidance, 4_000),
+      guidance: redactLegacyFreeText ? null : normalizeNonEmpty(attempt.guidance, 4_000),
       mergerModel: attempt.mergerModel,
       observedModel: normalizeNonEmpty(attempt.observedModel, 128),
       expectedBaseSha: normalizeNonEmpty(attempt.expectedBaseSha, 200),
@@ -615,7 +616,7 @@ export function serializeRunSnapshot(input: SerializeRunSnapshotInput): Serializ
     },
     config: {
       workMode: run.workMode,
-      customInstructions: normalizeNonEmpty(run.customInstructions, 4_000),
+      customInstructions: redactLegacyFreeText ? null : normalizeNonEmpty(run.customInstructions, 4_000),
       planner: {
         model: run.planner.model,
         reasoningEffort: normalizeNonEmpty(run.planner.reasoningEffort, 32),
@@ -643,7 +644,7 @@ export function serializeRunSnapshot(input: SerializeRunSnapshotInput): Serializ
       resumeState: run.resumeState,
       attentionCode: normalizeNonEmpty(run.attentionCode, 80),
       attentionNote: normalizeNonEmpty(run.attentionNote, 4_000),
-      pendingFeedback: normalizeNonEmpty(run.pendingFeedback, 4_000),
+      pendingFeedback: redactLegacyFreeText ? null : normalizeNonEmpty(run.pendingFeedback, 4_000),
       planCorrectionUsed: run.planCorrectionUsed,
       pull: run.pull === null
         ? null

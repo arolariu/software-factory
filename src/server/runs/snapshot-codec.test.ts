@@ -71,6 +71,8 @@ function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
     ownerDeviceName: 'Alex-Desktop',
     ownershipEpoch: 2,
     snapshotVersion: 7,
+    syncedSnapshotVersion: 6,
+    legacyFreeTextRedacted: false,
     remoteBlobSha: '0123456789abcdef0123456789abcdef01234567',
     ...overrides,
   };
@@ -806,5 +808,92 @@ describe('serializeRunSnapshot', () => {
         now: 1_700_000_200_000,
       }),
     ).toThrow(/schema validation/i);
+  });
+
+  it('redacts all 5 legacy free-text fields when legacyFreeTextRedacted is true while preserving structured metadata and cost checkpoints', () => {
+    const run = makeRun({
+      legacyFreeTextRedacted: true,
+      customInstructions: 'PRIVATE-LEGACY-INSTRUCTIONS',
+      pendingFeedback: 'PRIVATE-PENDING-FEEDBACK',
+    });
+    const rev = makeRevision({
+      decision: 'request_changes',
+      feedback: 'PRIVATE-REVISION-FEEDBACK',
+    });
+    const piece = makePiece({
+      retryGuidance: 'PRIVATE-PIECE-GUIDANCE',
+    });
+    const attempt = makeConflictAttempt({
+      guidance: 'PRIVATE-CONFLICT-GUIDANCE',
+      outcome: 'resolved',
+    });
+    const session = makeSession();
+    const round = makeRound({
+      verdict: {
+        schemaVersion: 2,
+        pieceId: 'p1',
+        round: 1,
+        headSha: 'deadbeef0123456789abcdef0123456789abcdef',
+        verdict: 'approve',
+        findings: [],
+      },
+    });
+    const checkpoint = makeCostCheckpoint();
+    const conflictStage = makeConflictStage();
+    const effect = makeEffect();
+    const activity: ActivityRecord[] = [{
+      id: 1,
+      runId: run.id,
+      pieceId: 'p1',
+      kind: 'state',
+      label: 'Working',
+      occurredAt: 1_700_000_010_000,
+    }];
+
+    const { snapshot, bytes } = serializeRunSnapshot({
+      run,
+      revisions: [rev],
+      pieces: [piece],
+      sessions: [session],
+      rounds: [round],
+      costCheckpoints: [checkpoint],
+      conflictStage,
+      conflictAttempts: [attempt],
+      effects: [effect],
+      activity,
+      instance,
+      now: 1_700_000_065_000,
+    });
+
+    // All 5 legacy free-text fields must be nulled and absent from serialized JSON
+    expect(snapshot.config.customInstructions).toBeNull();
+    expect(snapshot.status.pendingFeedback).toBeNull();
+    expect(snapshot.revisions[0]?.feedback).toBeNull();
+    expect(snapshot.pieces[0]?.retryGuidance).toBeNull();
+    expect(snapshot.conflictAttempts[0]?.guidance).toBeNull();
+    const jsonText = bytes.toString('utf8');
+    for (const secret of [
+      'PRIVATE-LEGACY-INSTRUCTIONS',
+      'PRIVATE-PENDING-FEEDBACK',
+      'PRIVATE-REVISION-FEEDBACK',
+      'PRIVATE-PIECE-GUIDANCE',
+      'PRIVATE-CONFLICT-GUIDANCE',
+    ]) {
+      expect(jsonText).not.toContain(secret);
+    }
+
+    // Structured state, plans, PRs, pieces, sessions, cost checkpoints, verdicts, conflict outcomes, effects, and activity stay intact
+    expect(snapshot.status.state).toBe('working');
+    expect(snapshot.status.pull).toEqual(run.pull);
+    expect(snapshot.revisions[0]?.plan.summary).toBe(rev.plan.summary);
+    expect(snapshot.pieces[0]?.prNumber).toBe(118);
+    expect(snapshot.sessions).toHaveLength(1);
+    expect(snapshot.costCheckpoints).toHaveLength(1);
+    expect(snapshot.costCheckpoints[0]?.usage).toEqual(checkpoint.usage);
+    expect(snapshot.reviewRounds[0]?.verdict?.verdict).toBe('approve');
+    expect(snapshot.conflictStage?.outcome).toBe(conflictStage.outcome);
+    expect(snapshot.conflictAttempts[0]?.outcome).toBe('resolved');
+    expect(snapshot.effects).toHaveLength(1);
+    expect(snapshot.activity).toHaveLength(1);
   });
 });

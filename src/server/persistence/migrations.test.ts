@@ -23,6 +23,8 @@ function rollbackMigration32(db: SQLite.Database) {
     ALTER TABLE runs DROP COLUMN owner_device_name;
     ALTER TABLE runs DROP COLUMN ownership_epoch;
     ALTER TABLE runs DROP COLUMN snapshot_version;
+    ALTER TABLE runs DROP COLUMN synced_snapshot_version;
+    ALTER TABLE runs DROP COLUMN legacy_free_text_redacted;
     ALTER TABLE runs DROP COLUMN remote_blob_sha;
     CREATE UNIQUE INDEX one_active_run_per_issue ON runs(repo_id, work_item_key)
       WHERE state NOT IN ('completed', 'rejected', 'stopped', 'failed');
@@ -330,9 +332,10 @@ it('migration 32 adds cross-device ownership columns, scopes active indexes, and
     expect(db.pragma('user_version', { simple: true })).toBe(32);
     expect(hasCurrentSchema(db)).toBe(true);
 
-    // Existing row gets ownership defaults and backfills local instance identity
+    // Existing row gets ownership defaults, backfills local instance identity, and marks legacy free-text redacted
     expect(db.prepare(`
-      SELECT sync_mode, owner_device_id, owner_device_name, ownership_epoch, snapshot_version, remote_blob_sha
+      SELECT sync_mode, owner_device_id, owner_device_name, ownership_epoch, snapshot_version,
+        synced_snapshot_version, legacy_free_text_redacted, remote_blob_sha
       FROM runs WHERE id = 'run-existing'
     `).get()).toEqual({
       sync_mode: 'owned',
@@ -340,6 +343,8 @@ it('migration 32 adds cross-device ownership columns, scopes active indexes, and
       owner_device_name: 'Alex-Desktop',
       ownership_epoch: 1,
       snapshot_version: 1,
+      synced_snapshot_version: 0,
+      legacy_free_text_redacted: 1,
       remote_blob_sha: null,
     });
 
@@ -358,9 +363,12 @@ it('migration 32 adds cross-device ownership columns, scopes active indexes, and
         'https://github.com/org/repo/issues/7','github_managed','gpt-5','auto','auto',0,?,?,1,1,1)
     `);
 
-    // Active mirrored alongside active owned (with empty copilot_account_id) succeeds
+    // Active mirrored alongside active owned (with empty copilot_account_id) succeeds, and new runs created post-upgrade default to legacy_free_text_redacted = 0
     insertRun.run('run-mirrored-1', '', 'working', 'mirrored');
     insertRun.run('run-mirrored-2', '', 'planning', 'mirrored');
+    expect(db.prepare(`
+      SELECT synced_snapshot_version, legacy_free_text_redacted FROM runs WHERE id = 'run-mirrored-1'
+    `).get()).toEqual({ synced_snapshot_version: 0, legacy_free_text_redacted: 0 });
 
     // Stopping owned alongside active owned succeeds
     insertRun.run('run-stopping-owned', 'cop-1', 'stopping', 'owned');
@@ -387,6 +395,8 @@ it('migration 32 adds cross-device ownership columns, scopes active indexes, and
     expect(() => db.exec("UPDATE runs SET sync_mode = 'invalid' WHERE id = 'run-existing'")).toThrow('CHECK');
     expect(() => db.exec("UPDATE runs SET ownership_epoch = 0 WHERE id = 'run-existing'")).toThrow('CHECK');
     expect(() => db.exec("UPDATE runs SET snapshot_version = 0 WHERE id = 'run-existing'")).toThrow('CHECK');
+    expect(() => db.exec("UPDATE runs SET synced_snapshot_version = -1 WHERE id = 'run-existing'")).toThrow('CHECK');
+    expect(() => db.exec("UPDATE runs SET legacy_free_text_redacted = 2 WHERE id = 'run-existing'")).toThrow('CHECK');
     expect(() => db.exec("UPDATE runs SET remote_blob_sha = 'not-a-sha' WHERE id = 'run-existing'")).toThrow('CHECK');
     db.exec(`UPDATE runs SET remote_blob_sha = '${'a'.repeat(40)}' WHERE id = 'run-existing'`);
   } finally { db.close(); }

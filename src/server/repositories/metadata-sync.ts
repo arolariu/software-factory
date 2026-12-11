@@ -93,7 +93,7 @@ export interface MetadataSyncOptions {
     userId: string,
     runId: string,
   ) => RunBranchSnapshot | null;
-  onRunSnapshotSynced?: (runId: string, blobSha: string) => void;
+  onRunSnapshotSynced?: (runId: string, blobSha: string, syncedVersion?: number) => void;
   runHydrator?: (
     requester: Requester,
     connection: RepositoryAccess,
@@ -557,6 +557,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       const batchFiles: PutMetadataFile[] = [];
       const batchItems: MetadataOutboxItem[] = [];
       const workItemUpdatedAt = new Map<string, number>();
+      const runSnapshotVersions = new Map<string, number>();
       let batchBytes = 0;
 
       for (const item of group.items) {
@@ -672,6 +673,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         }
         batchFiles.push({ repositoryPath: item.repositoryPath, bytes });
         batchItems.push(item);
+        runSnapshotVersions.set(item.repositoryPath, snapshot.snapshotVersion);
         batchBytes += bytes.length;
       }
 
@@ -725,16 +727,17 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
             dropped.push(item);
             continue;
           }
+          const flushedRunVersion = runSnapshotVersions.get(item.repositoryPath);
           published.push({
             entityKind: item.entityKind,
             entityKey: item.entityKey,
-            targetVersion: item.targetVersion,
+            targetVersion: flushedRunVersion ?? item.targetVersion,
           });
           const flushedUpdatedAt = workItemUpdatedAt.get(item.repositoryPath);
           if (flushedUpdatedAt !== undefined) {
             metadata.updateWorkItemRemoteBlobSha(group.connectionId, item.entityKey, blobSha, flushedUpdatedAt);
           } else if (item.entityKind === 'run') {
-            onRunSnapshotSynced?.(item.entityKey, blobSha);
+            onRunSnapshotSynced?.(item.entityKey, blobSha, flushedRunVersion ?? item.targetVersion);
           }
         }
         if (published.length > 0) {

@@ -96,7 +96,8 @@ export interface RunRecord {
   pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null; nextPollAt: number; createdAt: number;
   updatedAt: number;
   syncMode: RunSyncMode; ownerDeviceId: string | null; ownerDeviceName: string | null;
-  ownershipEpoch: number; snapshotVersion: number; remoteBlobSha: string | null;
+  ownershipEpoch: number; snapshotVersion: number; syncedSnapshotVersion: number;
+  legacyFreeTextRedacted: boolean; remoteBlobSha: string | null;
 }
 // A revision read from the run's pull request keeps the head commit it was read at and how many files outside the plan
 // documents the pull request changed then; a factory-managed revision has neither.

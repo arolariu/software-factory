@@ -149,8 +149,8 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         teamRuns?.listWorkItemRuns(connectionId, workItemKey) ?? [],
       runSerializer: (_connection, _userId, runId) =>
         teamRuns?.serializeRunForBranch(runId)?.snapshot ?? null,
-      onRunSnapshotSynced: (runId, blobSha) => {
-        teamRuns?.markSnapshotSynced(runId, blobSha);
+      onRunSnapshotSynced: (runId, blobSha, syncedVersion) => {
+        teamRuns?.markSnapshotSynced(runId, blobSha, syncedVersion);
       },
       runHydrator: async (requester, connection, snapshot, blobSha, headSha) => {
         if (!teamRuns) return 'ignored';
@@ -175,6 +175,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           connection: runConnection,
           requesterId: requester.id,
           onSteppedDown: (runId) => {
+            teamRuns?.cancelRun(runId);
             metadataStore.cancelOutbox(connection.id, 'run', runId);
           },
         });

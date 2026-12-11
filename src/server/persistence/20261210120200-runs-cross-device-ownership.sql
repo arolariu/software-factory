@@ -8,6 +8,10 @@ ALTER TABLE runs ADD COLUMN ownership_epoch INTEGER NOT NULL DEFAULT 1
   CHECK (ownership_epoch >= 1);
 ALTER TABLE runs ADD COLUMN snapshot_version INTEGER NOT NULL DEFAULT 1
   CHECK (snapshot_version >= 1);
+ALTER TABLE runs ADD COLUMN synced_snapshot_version INTEGER NOT NULL DEFAULT 0
+  CHECK (synced_snapshot_version >= 0);
+ALTER TABLE runs ADD COLUMN legacy_free_text_redacted INTEGER NOT NULL DEFAULT 0
+  CHECK (legacy_free_text_redacted IN (0, 1));
 ALTER TABLE runs ADD COLUMN remote_blob_sha TEXT
   CHECK (remote_blob_sha IS NULL OR (length(remote_blob_sha) BETWEEN 40 AND 64 AND remote_blob_sha NOT GLOB '*[^0-9a-f]*'));
 
@@ -15,6 +19,8 @@ UPDATE runs
 SET owner_device_id = (SELECT instance_id FROM factory_instance WHERE singleton = 1),
     owner_device_name = (SELECT device_label FROM factory_instance WHERE singleton = 1)
 WHERE sync_mode = 'owned' AND owner_device_id IS NULL;
+
+UPDATE runs SET legacy_free_text_redacted = 1;
 
 DROP INDEX IF EXISTS one_active_run_per_issue;
 CREATE UNIQUE INDEX one_active_run_per_issue ON runs(repo_id, work_item_key)

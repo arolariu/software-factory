@@ -14,7 +14,8 @@ export interface Receipt { runId: string; operationId: string }
 export interface ClosedPr { number: number; url: string }
 export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attentionCode' | 'attentionNote' | 'pendingFeedback'
   | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt' | 'customInstructions' | 'conflictLimits'
-  | 'syncMode' | 'ownerDeviceId' | 'ownerDeviceName' | 'ownershipEpoch' | 'snapshotVersion' | 'remoteBlobSha'> & {
+  | 'syncMode' | 'ownerDeviceId' | 'ownerDeviceName' | 'ownershipEpoch' | 'snapshotVersion' | 'syncedSnapshotVersion'
+  | 'legacyFreeTextRedacted' | 'remoteBlobSha'> & {
   customInstructions?: string | null;
   ownerDeviceId?: string | null;
   ownerDeviceName?: string | null;
@@ -26,7 +27,11 @@ export type HydratedEffect = Omit<EffectRecord, 'runId' | 'connectionGeneration'
 };
 export type HydratedActivity = Omit<ActivityRecord, 'id' | 'runId'> & { runId?: string };
 export interface HydratedRunBundle {
-  run: Omit<RunRecord, 'syncMode'> & { syncMode?: RunSyncMode };
+  run: Omit<RunRecord, 'syncMode' | 'syncedSnapshotVersion' | 'legacyFreeTextRedacted'> & {
+    syncMode?: RunSyncMode;
+    syncedSnapshotVersion?: number;
+    legacyFreeTextRedacted?: boolean;
+  };
   revisions: RevisionRecord[];
   pieces: HydratedPiece[];
   sessions: SessionRecord[];
@@ -79,7 +84,8 @@ type RunRow = {
   pending_feedback: string | null; plan_correction_used: number; pull_number: number | null; pull_url: string | null;
   pull_head_sha: string | null; pull_draft: number | null; next_poll_at: number; created_at: number; updated_at: number;
   sync_mode: RunSyncMode; owner_device_id: string | null; owner_device_name: string | null;
-  ownership_epoch: number; snapshot_version: number; remote_blob_sha: string | null;
+  ownership_epoch: number; snapshot_version: number; synced_snapshot_version: number;
+  legacy_free_text_redacted: number; remote_blob_sha: string | null;
 };
 type RevisionRow = {
   run_id: string; revision: number; plan_json: string; head_sha: string | null; outside_files: number | null;
@@ -202,7 +208,9 @@ const toRun = (row: RunRow): RunRecord => ({
   },
   nextPollAt: row.next_poll_at, createdAt: row.created_at, updatedAt: row.updated_at,
   syncMode: row.sync_mode, ownerDeviceId: row.owner_device_id, ownerDeviceName: row.owner_device_name,
-  ownershipEpoch: row.ownership_epoch, snapshotVersion: row.snapshot_version, remoteBlobSha: row.remote_blob_sha,
+  ownershipEpoch: row.ownership_epoch, snapshotVersion: row.snapshot_version,
+  syncedSnapshotVersion: row.synced_snapshot_version, legacyFreeTextRedacted: row.legacy_free_text_redacted === 1,
+  remoteBlobSha: row.remote_blob_sha,
 });
 const toRevision = (row: RevisionRow): RevisionRecord => ({
   runId: row.run_id, revision: row.revision, plan: JSON.parse(row.plan_json) as Plan, headSha: row.head_sha,
@@ -278,12 +286,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
       parent_issue_number,title,issue_url,work_mode,custom_instructions,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
       reviewer_effort,reviewer_same_family,merger_model,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at,
-      sync_mode,owner_device_id,owner_device_name,ownership_epoch,snapshot_version,remote_blob_sha)
+      sync_mode,owner_device_id,owner_device_name,ownership_epoch,snapshot_version,synced_snapshot_version,legacy_free_text_redacted,remote_blob_sha)
     VALUES (@id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,@repoOwner,@repoName,
       @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,
       @customInstructions,@plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,@mergerModel,
       @conflictMaxAttempts,@conflictStageMs,'planning',@at,@at,@at,
-      'owned',@ownerDeviceId,@ownerDeviceName,1,1,NULL)
+      'owned',@ownerDeviceId,@ownerDeviceName,1,1,0,0,NULL)
     ON CONFLICT DO NOTHING`);
   const runById = db.prepare<[string], RunRow>('SELECT * FROM runs WHERE id=?');
   const activeForIssue = db.prepare<[string, string], RunRow>(`SELECT * FROM runs WHERE repo_id=? AND work_item_key=? AND ${nonterminal}
@@ -315,12 +323,15 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const bumpSnapshotVersionStmt = db.prepare<[string], { snapshot_version: number }>(
     "UPDATE runs SET snapshot_version=snapshot_version+1 WHERE id=? AND sync_mode='owned' RETURNING snapshot_version",
   );
-  const markSnapshotSyncedStmt = db.prepare<[string, string]>(
-    "UPDATE runs SET remote_blob_sha=? WHERE id=? AND sync_mode='owned'",
+  const touchOwnedSnapshotVersion = db.prepare<[string]>(
+    "UPDATE runs SET snapshot_version=snapshot_version+1 WHERE id=? AND sync_mode='owned'",
+  );
+  const markSnapshotSyncedStmt = db.prepare<[string, number | null, string]>(
+    "UPDATE runs SET remote_blob_sha=?,synced_snapshot_version=MAX(synced_snapshot_version,COALESCE(?,snapshot_version)) WHERE id=? AND sync_mode='owned'",
   );
   const runsPendingBackfillStmt = db.prepare<[], {
     id: string; requester_id: string; connection_id: string; snapshot_version: number;
-  }>("SELECT id,requester_id,connection_id,snapshot_version FROM runs WHERE sync_mode='owned' AND remote_blob_sha IS NULL ORDER BY created_at ASC,id ASC");
+  }>("SELECT id,requester_id,connection_id,snapshot_version FROM runs WHERE sync_mode='owned' AND (remote_blob_sha IS NULL OR snapshot_version>synced_snapshot_version) ORDER BY created_at ASC,id ASC");
 
   const insertHydratedRun = db.prepare(`INSERT INTO runs (
       id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
@@ -329,7 +340,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,reviewer_effort,reviewer_same_family,
       merger_model,conflict_max_attempts,conflict_stage_ms,state,resume_state,attention_code,attention_note,
       pending_feedback,plan_correction_used,pull_number,pull_url,pull_head_sha,pull_draft,
-      next_poll_at,created_at,updated_at,sync_mode,owner_device_id,owner_device_name,ownership_epoch,snapshot_version,remote_blob_sha
+      next_poll_at,created_at,updated_at,sync_mode,owner_device_id,owner_device_name,ownership_epoch,
+      snapshot_version,synced_snapshot_version,legacy_free_text_redacted,remote_blob_sha
     ) VALUES (
       @id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,
       @repoOwner,@repoName,@providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,
@@ -337,7 +349,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       @plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,
       @mergerModel,@conflictMaxAttempts,@conflictStageMs,@state,@resumeState,@attentionCode,@attentionNote,
       @pendingFeedback,@planCorrectionUsed,@pullNumber,@pullUrl,@pullHeadSha,@pullDraft,
-      @nextPollAt,@createdAt,@updatedAt,'mirrored',@ownerDeviceId,@ownerDeviceName,@ownershipEpoch,@snapshotVersion,@remoteBlobSha
+      @nextPollAt,@createdAt,@updatedAt,'mirrored',@ownerDeviceId,@ownerDeviceName,@ownershipEpoch,
+      @snapshotVersion,@snapshotVersion,0,@remoteBlobSha
     )`);
   const updateHydratedRun = db.prepare(`UPDATE runs SET
       requester_id=@requesterId,connection_id=@connectionId,repo_id=@repoId,identity_id=@identityId,
@@ -354,7 +367,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       pull_number=@pullNumber,pull_url=@pullUrl,pull_head_sha=@pullHeadSha,pull_draft=@pullDraft,
       next_poll_at=@nextPollAt,created_at=@createdAt,updated_at=@updatedAt,
       sync_mode='mirrored',owner_device_id=@ownerDeviceId,owner_device_name=@ownerDeviceName,
-      ownership_epoch=@ownershipEpoch,snapshot_version=@snapshotVersion,remote_blob_sha=@remoteBlobSha
+      ownership_epoch=@ownershipEpoch,snapshot_version=@snapshotVersion,synced_snapshot_version=@snapshotVersion,
+      legacy_free_text_redacted=0,remote_blob_sha=@remoteBlobSha
     WHERE id=@id`);
   const clearRunActivity = db.prepare('DELETE FROM run_activity WHERE run_id=?');
   const clearRunEffects = db.prepare('DELETE FROM run_effects WHERE run_id=?');
@@ -391,6 +405,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
   const claimTakeoverRunStmt = db.prepare(`UPDATE runs SET
       sync_mode='owned',owner_device_id=?,owner_device_name=?,ownership_epoch=?,snapshot_version=?,
+      synced_snapshot_version=?,legacy_free_text_redacted=0,
       copilot_account_id=?,connection_generation=?,remote_blob_sha=?,
       state=?,resume_state=?,attention_code=?,attention_note=?,
       custom_instructions=?,pending_feedback=?,next_poll_at=?,updated_at=?
@@ -408,20 +423,31 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     "UPDATE run_sessions SET active=0,updated_at=? WHERE run_id=? AND work_mode='factory_managed' AND active=1",
   );
   const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,
-    plan_correction_used=?,updated_at=? WHERE id=?`);
+    plan_correction_used=?,updated_at=?,
+    snapshot_version=CASE WHEN sync_mode='owned' THEN snapshot_version+1 ELSE snapshot_version END
+    WHERE id=?`);
   const advance = db.prepare('UPDATE runs SET connection_generation=?,updated_at=? WHERE id=? AND connection_generation<?');
   const writePull = db.prepare(
-    'UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,pull_draft=?,updated_at=? WHERE id=?',
+    `UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,pull_draft=?,updated_at=?,
+      snapshot_version=CASE WHEN sync_mode='owned' AND (pull_number IS NOT ? OR pull_url IS NOT ? OR pull_head_sha IS NOT ? OR pull_draft IS NOT ?)
+        THEN snapshot_version+1 ELSE snapshot_version END
+      WHERE id=?`,
   );
   const writePullDraft = db.prepare(
-    `UPDATE runs SET pull_draft=?,updated_at=? WHERE id=? AND pull_number IS NOT NULL
+    `UPDATE runs SET pull_draft=?,updated_at=?,
+      snapshot_version=CASE WHEN sync_mode='owned' THEN snapshot_version+1 ELSE snapshot_version END
+      WHERE id=? AND pull_number IS NOT NULL
       AND (pull_draft IS NULL OR pull_draft<>?)`,
   );
   const revisionRows = db.prepare<[string], RevisionRow>('SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision');
   const lastRevision = db.prepare<[string], { last: number | null }>('SELECT max(revision) AS last FROM run_plan_revisions WHERE run_id=?');
   const insertRevision = db.prepare(`INSERT INTO run_plan_revisions (run_id,revision,plan_json,head_sha,outside_files,created_at)
     VALUES (?,?,?,?,?,?)`);
-  const clearPlanning = db.prepare('UPDATE runs SET pending_feedback=NULL,plan_correction_used=0,updated_at=? WHERE id=?');
+  const clearPlanning = db.prepare(
+    `UPDATE runs SET pending_feedback=NULL,plan_correction_used=0,updated_at=?,
+      snapshot_version=CASE WHEN sync_mode='owned' THEN snapshot_version+1 ELSE snapshot_version END
+      WHERE id=?`,
+  );
   const decide = db.prepare(`UPDATE run_plan_revisions SET decision=?,feedback=?,decided_at=?
     WHERE run_id=? AND revision=? AND decision IS NULL AND NOT EXISTS (SELECT 1 FROM run_plan_revisions approved
       WHERE approved.run_id=run_plan_revisions.run_id AND approved.decision='approve')`);
@@ -544,15 +570,19 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const row = runById.get(runId);
     return row && toRun(row);
   }
-  function addActivity(runId: string, kind: ActivityKind, label: string, pieceId: string | null = null): void {
+  function insertActivityRow(runId: string, kind: ActivityKind, label: string, pieceId: string | null = null): void {
     insertActivity.run(runId, pieceId, kind, clip(label, 200), now());
   }
+  const addActivity = db.transaction((runId: string, kind: ActivityKind, label: string, pieceId: string | null = null): void => {
+    insertActivityRow(runId, kind, label, pieceId);
+    touchOwnedSnapshotVersion.run(runId);
+  });
   function move(current: RunRecord, to: RunState, patch: RunPatch) {
     const next = { ...current, ...patch };
     const resumeState = !blocked.includes(to) ? null : blocked.includes(current.state) ? current.resumeState : current.state;
     writeRun.run(to, resumeState, next.attentionCode, next.attentionNote, next.pendingFeedback, Number(next.planCorrectionUsed),
       now(), current.id);
-    if (to !== current.state) addActivity(current.id, 'state', stateLabel(to));
+    if (to !== current.state) insertActivityRow(current.id, 'state', stateLabel(to));
   }
 
   const transition = db.transaction((runId: string, from: readonly RunState[], to: RunState, patch: RunPatch = {}) => {
@@ -581,43 +611,105 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     clearPlanning.run(at, runId);
     return revision;
   });
+  const decideRevisionTxn = db.transaction((runId: string, revision: number, decision: 'approve' | 'request_changes' | 'reject',
+    feedback: string | null): void => {
+    if (decide.run(decision, feedback, now(), runId, revision).changes === 0) throw new ApiFailure('PLAN_DECISION_CLOSED');
+    touchOwnedSnapshotVersion.run(runId);
+  });
   const createPieces = db.transaction((runId: string, plan: Plan) => {
     const at = now();
     plan.pieces.forEach((piece, index) => insertPiece.run(runId, piece.id, index + 1, piece.title, piece.scope,
       JSON.stringify(piece.acceptanceChecks), JSON.stringify(piece.dependsOn), at));
+    if (plan.pieces.length > 0) touchOwnedSnapshotVersion.run(runId);
   });
   const updatePiece = db.transaction((runId: string, pieceId: string, patch: PiecePatch, expected?: readonly PieceState[]) => {
     const row = pieceRow.get(runId, pieceId);
     if (!row || (expected && !expected.includes(row.state))) return false;
-    const next = { ...toPiece(row), ...patch };
+    const prev = toPiece(row);
+    const next = { ...prev, ...patch };
     writePiece.run(next.state, next.blocker, next.issueNumber, next.issueId, next.issueUrl, next.prNumber, next.prUrl, next.headSha,
       next.headRef, next.roundsUsed, next.openFindings, next.checks, next.checksPassed, next.checksTotal, next.checksWaitStartedAt,
       next.assignedAt, next.attempts, next.retryGuidance, now(), runId, pieceId);
+    const changed = next.state !== prev.state || next.blocker !== prev.blocker || next.issueNumber !== prev.issueNumber
+      || next.issueId !== prev.issueId || next.issueUrl !== prev.issueUrl || next.prNumber !== prev.prNumber
+      || next.prUrl !== prev.prUrl || next.headSha !== prev.headSha || next.headRef !== prev.headRef
+      || next.roundsUsed !== prev.roundsUsed || next.openFindings !== prev.openFindings || next.checks !== prev.checks
+      || next.checksPassed !== prev.checksPassed || next.checksTotal !== prev.checksTotal
+      || next.checksWaitStartedAt !== prev.checksWaitStartedAt || next.assignedAt !== prev.assignedAt
+      || next.attempts !== prev.attempts || next.retryGuidance !== prev.retryGuidance;
+    if (changed) touchOwnedSnapshotVersion.run(runId);
     return true;
+  });
+  const addSessionTxn = db.transaction((session: NewSession): SessionRecord => {
+    const at = now();
+    const row = insertSession.get(randomUUID(), session.runId, session.pieceId, session.role, session.workMode, session.model,
+      session.reasoningEffort, session.sessionId, session.headSha, session.pendingTurnId, session.modelSource ?? null, at, at);
+    if (!row) throw new ApiFailure('PIECE_BUSY');
+    touchOwnedSnapshotVersion.run(session.runId);
+    return toSession(row);
   });
   const updateSession = db.transaction((id: string, patch: SessionPatch) => {
     const row = sessionRow.get(id);
     if (!row) return;
-    const next = { ...toSession(row), ...patch };
+    const prev = toSession(row);
+    const next = { ...prev, ...patch };
     const usage = next.usage ?? { aiCredits: null, premiumRequests: null };
     writeSession.run(next.model, next.modelSource ?? null, next.sessionId, next.sessionUrl, next.pendingTurnId, next.providerState, next.observedAt, next.readMarker,
       next.turnEndedAt, Number(next.active), next.usageSource, usage.aiCredits, usage.premiumRequests, now(), id);
+    const prevUsage = prev.usage ?? { aiCredits: null, premiumRequests: null };
+    const changed = next.model !== prev.model || (next.modelSource ?? null) !== (prev.modelSource ?? null)
+      || next.sessionId !== prev.sessionId || next.sessionUrl !== prev.sessionUrl
+      || next.pendingTurnId !== prev.pendingTurnId || next.providerState !== prev.providerState
+      || next.readMarker !== prev.readMarker || next.turnEndedAt !== prev.turnEndedAt
+      || next.active !== prev.active || next.usageSource !== prev.usageSource
+      || usage.aiCredits !== prevUsage.aiCredits || usage.premiumRequests !== prevUsage.premiumRequests;
+    if (changed) touchOwnedSnapshotVersion.run(row.run_id);
+  });
+  const addRoundTxn = db.transaction((round: Pick<RoundRecord, 'runId' | 'pieceId' | 'headSha' | 'reviewerSession'>): RoundRecord => {
+    const { runId, pieceId, headSha, reviewerSession } = round;
+    const inserted = insertRound.get({ runId, pieceId, headSha, reviewerSession, at: now() }) as RoundRow;
+    touchOwnedSnapshotVersion.run(runId);
+    return toRound(inserted);
   });
   const updateRound = db.transaction((runId: string, pieceId: string, attempt: number, patch: RoundPatch) => {
     const row = roundRow.get(runId, pieceId, attempt);
     if (!row) return;
-    const next = { ...toRound(row), ...patch };
-    writeRound.run(next.state, Number(next.counted), next.verdict === null ? null : JSON.stringify(next.verdict), next.commentId,
+    const prev = toRound(row);
+    const next = { ...prev, ...patch };
+    const nextVerdictJson = next.verdict === null ? null : JSON.stringify(next.verdict);
+    writeRound.run(next.state, Number(next.counted), nextVerdictJson, next.commentId,
       next.followUpRef, next.apiReviewStatus, next.apiReviewHeadSha, next.apiReviewProviderRef, next.apiReviewRequestedAt,
       next.apiReviewCompletedAt, next.apiReviewReason, next.apiReviewFindingCount, now(), runId, pieceId, attempt);
+    const changed = next.state !== prev.state || next.counted !== prev.counted || nextVerdictJson !== row.verdict_json
+      || next.commentId !== prev.commentId || next.followUpRef !== prev.followUpRef
+      || next.apiReviewStatus !== prev.apiReviewStatus || next.apiReviewHeadSha !== prev.apiReviewHeadSha
+      || next.apiReviewProviderRef !== prev.apiReviewProviderRef || next.apiReviewRequestedAt !== prev.apiReviewRequestedAt
+      || next.apiReviewCompletedAt !== prev.apiReviewCompletedAt || next.apiReviewReason !== prev.apiReviewReason
+      || next.apiReviewFindingCount !== prev.apiReviewFindingCount;
+    if (changed) touchOwnedSnapshotVersion.run(runId);
+  });
+  const startConflictStageTxn = db.transaction((runId: string, expectedHeadSha: string): ConflictStageRecord => {
+    const at = now();
+    const run = load(runId) as RunRecord;
+    const inserted = insertConflictStage.run(runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
+      at, at + run.conflictLimits.timeoutMs, null, 0, at);
+    if (inserted.changes === 1) touchOwnedSnapshotVersion.run(runId);
+    return toConflictStage(conflictStageRow.get(runId) as ConflictStageRow);
   });
   const updateConflictStage = db.transaction((runId: string, patch: Partial<Omit<ConflictStageRecord, 'runId' | 'updatedAt'>>) => {
     const row = conflictStageRow.get(runId);
     if (!row) return;
-    const next = { ...toConflictStage(row), ...patch };
+    const prev = toConflictStage(row);
+    const next = { ...prev, ...patch };
     writeConflictStage.run(next.outcome, next.attempts, next.maxAttempts, next.expectedBaseSha, next.expectedHeadSha,
       next.testMergeBaseSha, next.testMergeSha, next.startedAt, next.deadlineAt, next.problemCode,
       Number(next.manualRecheck), now(), runId);
+    const changed = next.outcome !== prev.outcome || next.attempts !== prev.attempts || next.maxAttempts !== prev.maxAttempts
+      || next.expectedBaseSha !== prev.expectedBaseSha || next.expectedHeadSha !== prev.expectedHeadSha
+      || next.testMergeBaseSha !== prev.testMergeBaseSha || next.testMergeSha !== prev.testMergeSha
+      || next.startedAt !== prev.startedAt || next.deadlineAt !== prev.deadlineAt
+      || next.problemCode !== prev.problemCode || next.manualRecheck !== prev.manualRecheck;
+    if (changed) touchOwnedSnapshotVersion.run(runId);
   });
   const resetConflictStage = db.transaction((runId: string, expectedHeadSha: string, manualRecheck = true) => {
     const row = conflictStageRow.get(runId);
@@ -625,11 +717,13 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const run = load(runId) as RunRecord;
       insertConflictStage.run(runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
         now(), now() + run.conflictLimits.timeoutMs, null, Number(manualRecheck), now());
+      touchOwnedSnapshotVersion.run(runId);
       return;
     }
     const at = now();
     writeConflictStage.run('running', row.attempts, row.max_attempts, null, expectedHeadSha, null, null, at,
       at + (row.deadline_at - row.started_at), null, Number(manualRecheck), at, runId);
+    touchOwnedSnapshotVersion.run(runId);
   });
   const addConflictAttempt = db.transaction((input: NewConflictAttempt): ConflictAttemptRecord => {
     const run = load(input.runId);
@@ -640,14 +734,58 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       input.runId, attempt, input.trigger, input.guidance, input.mergerModel, null, input.expectedBaseSha,
       input.expectedHeadSha, 'requested', null, null, null, at, at,
     );
+    touchOwnedSnapshotVersion.run(input.runId);
     return toConflictAttempt(conflictAttemptRow.get(input.runId, attempt) as ConflictAttemptRow);
   });
   const updateConflictAttempt = db.transaction((runId: string, attempt: number, patch: ConflictAttemptPatch): void => {
     const row = conflictAttemptRow.get(runId, attempt);
     if (!row) return;
-    const next = { ...toConflictAttempt(row), ...patch };
+    const prev = toConflictAttempt(row);
+    const next = { ...prev, ...patch };
     writeConflictAttempt.run(next.observedModel, next.expectedBaseSha, next.expectedHeadSha, next.state, next.outcome,
       next.problemCode, next.problemNote, now(), runId, attempt);
+    const changed = next.observedModel !== prev.observedModel || next.expectedBaseSha !== prev.expectedBaseSha
+      || next.expectedHeadSha !== prev.expectedHeadSha || next.state !== prev.state || next.outcome !== prev.outcome
+      || next.problemCode !== prev.problemCode || next.problemNote !== prev.problemNote;
+    if (changed) touchOwnedSnapshotVersion.run(runId);
+  });
+  const upsertCostCheckpointTxn = db.transaction((checkpoint: NewRunCostCheckpoint): boolean => {
+    const marker = checkpoint.observationMarker;
+    if (!Number.isSafeInteger(marker) || marker < 0) throw new TypeError('INVALID_COST_OBSERVATION_MARKER');
+    for (const value of [
+      checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests,
+      checkpoint.sourceCoverage?.aiCredits, checkpoint.sourceCoverage?.premiumRequests,
+    ]) {
+      if (value !== null && value !== undefined && (!Number.isFinite(value) || value < 0)) {
+        throw new TypeError('INVALID_COST_USAGE');
+      }
+    }
+    if (!matchingRunSession.get(checkpoint.runSessionId, checkpoint.runId)) {
+      throw new TypeError('COST_CHECKPOINT_SESSION_MISMATCH');
+    }
+    const at = now();
+    const coverage = checkpoint.sourceCoverage;
+    const updated = upsertCostCheckpoint.run(
+      checkpoint.runId, checkpoint.stage, checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId,
+      checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests, coverage?.aiCredits ?? null,
+      coverage?.premiumRequests ?? null, marker, at, at,
+    ).changes === 1;
+    if (updated) touchOwnedSnapshotVersion.run(checkpoint.runId);
+    return updated;
+  });
+  const fillMissingCostCheckpointTxn = db.transaction((checkpoint: RunCostCheckpoint, usage: RunCostCheckpoint['usage']): boolean => {
+    for (const value of [usage.aiCredits, usage.premiumRequests]) {
+      if (value !== null && (!Number.isFinite(value) || value < 0)) throw new TypeError('INVALID_COST_USAGE');
+    }
+    const updated = fillCostCheckpoint.run(usage.aiCredits, usage.premiumRequests, now(), checkpoint.runId, checkpoint.stage,
+      checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId, checkpoint.observationMarker).changes === 1;
+    if (updated) touchOwnedSnapshotVersion.run(checkpoint.runId);
+    return updated;
+  });
+  const appendClosedPrTxn = db.transaction((runId: string, pieceId: string, pr: ClosedPr): void => {
+    if (appendClosed.run(JSON.stringify({ number: pr.number, url: pr.url }), now(), runId, pieceId, pr.number).changes > 0) {
+      touchOwnedSnapshotVersion.run(runId);
+    }
   });
 
   function writeHydratedBundle(bundle: HydratedRunBundle, existing: boolean): void {
@@ -807,7 +945,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     if (local.syncMode === 'owned') {
       if (input.run.ownershipEpoch > local.ownershipEpoch) {
         writeHydratedBundle(input, true);
-        addActivity(input.run.id, 'note', `Run taken over by ${input.run.ownerDeviceName ?? 'another device'}`);
+        insertActivityRow(input.run.id, 'note', `Run taken over by ${input.run.ownerDeviceName ?? 'another device'}`);
         return 'stepped_down';
       }
       return 'ignored';
@@ -863,6 +1001,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     try {
       const updated = claimTakeoverRunStmt.run(
         patch.ownerDeviceId, patch.ownerDeviceName, patch.ownershipEpoch, patch.snapshotVersion,
+        patch.snapshotVersion,
         patch.copilotAccountId, patch.connectionGeneration, patch.remoteBlobSha,
         nextState, nextResumeState, nextAttentionCode, nextAttentionNote,
         nextCustomInstructions, nextPendingFeedback, at, at, runId, patch.expectedEpoch,
@@ -881,8 +1020,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       clearPieceRetryGuidance.run(at, runId);
       clearConflictAttemptGuidance.run(at, runId);
     }
-    if (nextState !== current.state) addActivity(runId, 'state', stateLabel(nextState));
-    addActivity(runId, 'note', `Taken over by ${patch.ownerDeviceName} (epoch ${patch.ownershipEpoch})`);
+    if (nextState !== current.state) insertActivityRow(runId, 'state', stateLabel(nextState));
+    insertActivityRow(runId, 'note', `Taken over by ${patch.ownerDeviceName} (epoch ${patch.ownershipEpoch})`);
     return load(runId) as RunRecord;
   });
 
@@ -920,8 +1059,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     bumpSnapshotVersion(runId: string): number {
       return bumpSnapshotVersionStmt.get(runId)?.snapshot_version ?? 0;
     },
-    markSnapshotSynced(runId: string, remoteBlobSha: string): void {
-      markSnapshotSyncedStmt.run(remoteBlobSha, runId);
+    markSnapshotSynced(runId: string, remoteBlobSha: string, syncedVersion?: number): void {
+      markSnapshotSyncedStmt.run(remoteBlobSha, syncedVersion ?? null, runId);
     },
     listRunsPendingBackfill(): Array<Pick<RunRecord, 'id' | 'requesterId' | 'connectionId' | 'snapshotVersion'>> {
       return runsPendingBackfillStmt.all().map((row) => ({
@@ -957,44 +1096,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     addConflictAttempt: addConflictAttempt.immediate,
     updateConflictAttempt: updateConflictAttempt.immediate,
-    startConflictStage(runId: string, expectedHeadSha: string): ConflictStageRecord {
-      const at = now();
-      const run = load(runId) as RunRecord;
-      insertConflictStage.run(runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
-        at, at + run.conflictLimits.timeoutMs, null, 0, at);
-      return toConflictStage(conflictStageRow.get(runId) as ConflictStageRow);
-    },
+    startConflictStage: startConflictStageTxn.immediate,
     updateConflictStage: updateConflictStage.immediate,
     resetConflictStage: resetConflictStage.immediate,
-    upsertCostCheckpoint(checkpoint: NewRunCostCheckpoint): boolean {
-      const marker = checkpoint.observationMarker;
-      if (!Number.isSafeInteger(marker) || marker < 0) throw new TypeError('INVALID_COST_OBSERVATION_MARKER');
-      for (const value of [
-        checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests,
-        checkpoint.sourceCoverage?.aiCredits, checkpoint.sourceCoverage?.premiumRequests,
-      ]) {
-        if (value !== null && value !== undefined && (!Number.isFinite(value) || value < 0)) {
-          throw new TypeError('INVALID_COST_USAGE');
-        }
-      }
-      if (!matchingRunSession.get(checkpoint.runSessionId, checkpoint.runId)) {
-        throw new TypeError('COST_CHECKPOINT_SESSION_MISMATCH');
-      }
-      const at = now();
-      const coverage = checkpoint.sourceCoverage;
-      return upsertCostCheckpoint.run(
-        checkpoint.runId, checkpoint.stage, checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId,
-        checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests, coverage?.aiCredits ?? null,
-        coverage?.premiumRequests ?? null, marker, at, at,
-      ).changes === 1;
-    },
-    fillMissingCostCheckpoint(checkpoint: RunCostCheckpoint, usage: RunCostCheckpoint['usage']): boolean {
-      for (const value of [usage.aiCredits, usage.premiumRequests]) {
-        if (value !== null && (!Number.isFinite(value) || value < 0)) throw new TypeError('INVALID_COST_USAGE');
-      }
-      return fillCostCheckpoint.run(usage.aiCredits, usage.premiumRequests, now(), checkpoint.runId, checkpoint.stage,
-        checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId, checkpoint.observationMarker).changes === 1;
-    },
+    upsertCostCheckpoint: upsertCostCheckpointTxn.immediate,
+    fillMissingCostCheckpoint: fillMissingCostCheckpointTxn.immediate,
     costCheckpoints(runId: string): RunCostCheckpoint[] {
       return costCheckpointRows.all(runId).map(toCostCheckpoint);
     },
@@ -1058,7 +1164,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     resume: resume.immediate,
     advanceGeneration(runId: string, generation: number): void { advance.run(generation, now(), runId, generation); },
     setPull(runId: string, pull: PullRef): void {
-      writePull.run(pull.number, pull.url, pull.headSha, pull.draft === undefined ? null : Number(pull.draft), now(), runId);
+      const draft = pull.draft === undefined ? null : Number(pull.draft);
+      writePull.run(pull.number, pull.url, pull.headSha, draft, now(), pull.number, pull.url, pull.headSha, draft, runId);
     },
     setPullDraft(runId: string, draft: boolean): void {
       const value = Number(draft);
@@ -1066,9 +1173,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     revisions(runId: string): RevisionRecord[] { return revisionRows.all(runId).map(toRevision); },
     appendRevision: appendRevision.immediate,
-    decideRevision(runId: string, revision: number, decision: 'approve' | 'request_changes' | 'reject', feedback: string | null): void {
-      if (decide.run(decision, feedback, now(), runId, revision).changes === 0) throw new ApiFailure('PLAN_DECISION_CLOSED');
-    },
+    decideRevision: decideRevisionTxn.immediate,
     createPieces: createPieces.immediate,
     pieces(runId: string): PieceRecord[] { return pieceRows.all(runId).map(toPiece); },
     updatePiece: updatePiece.immediate,
@@ -1077,21 +1182,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const row = activeSessionRow.get(runId, role, pieceId);
       return row && toSession(row);
     },
-    addSession(session: NewSession): SessionRecord {
-      const at = now();
-      const row = insertSession.get(randomUUID(), session.runId, session.pieceId, session.role, session.workMode, session.model,
-        session.reasoningEffort, session.sessionId, session.headSha, session.pendingTurnId, session.modelSource ?? null, at, at);
-      if (!row) throw new ApiFailure('PIECE_BUSY');
-      return toSession(row);
-    },
+    addSession: addSessionTxn.immediate,
     updateSession: updateSession.immediate,
     rounds(runId: string, pieceId: string): RoundRecord[] { return roundRows.all(runId, pieceId).map(toRound); },
-    addRound(round: Pick<RoundRecord, 'runId' | 'pieceId' | 'headSha' | 'reviewerSession'>): RoundRecord {
-      const { runId, pieceId, headSha, reviewerSession } = round;
-      return toRound(insertRound.get({ runId, pieceId, headSha, reviewerSession, at: now() }) as RoundRow);
-    },
+    addRound: addRoundTxn.immediate,
     updateRound: updateRound.immediate,
-    addActivity,
+    addActivity: addActivity.immediate,
     activity(runId: string, limit: number): ActivityRecord[] { return activityRows.all(runId, limit).map(toActivity); },
     // The latest note recorded for each of the run's pieces, by piece ID.
     latestNotes(runId: string): Map<string, ActivityRecord> {
@@ -1122,9 +1218,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     // A pull request closed without merging stays in its piece's history, oldest first, and once: one the requester reopened and
     // closed again is already there.
-    appendClosedPr(runId: string, pieceId: string, pr: ClosedPr): void {
-      appendClosed.run(JSON.stringify({ number: pr.number, url: pr.url }), now(), runId, pieceId, pr.number);
-    },
+    appendClosedPr: appendClosedPrTxn.immediate,
     closedPrs(runId: string): Map<string, ClosedPr[]> {
       return new Map(closedPrRows.all(runId).map((row) => [row.piece_id, JSON.parse(row.closed_prs) as ClosedPr[]]));
     },

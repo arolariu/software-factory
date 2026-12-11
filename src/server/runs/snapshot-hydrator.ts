@@ -608,6 +608,8 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
       ownerDeviceName: sanitizeNullableNonEmpty(snapshot.ownership.deviceName, 64),
       ownershipEpoch: snapshot.ownership.epoch,
       snapshotVersion: snapshot.snapshotVersion,
+      syncedSnapshotVersion: snapshot.snapshotVersion,
+      legacyFreeTextRedacted: false,
       remoteBlobSha: blobSha,
     },
     revisions,
