@@ -362,7 +362,8 @@ where
         .ok_or_else(|| map_err(io::Error::new(io::ErrorKind::InvalidInput, "no file name")))?;
     let parent = match dest.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => {
-            fs::create_dir_all(parent).map_err(map_err)?;
+            create_private_install_dir(parent).map_err(map_err)?;
+            ensure_install_dir_not_group_or_world_writable(parent)?;
             parent
         }
         _ => Path::new("."),
@@ -394,6 +395,41 @@ where
     guard.disarm();
     crate::atomic::sync_parent_dir(parent).map_err(map_err)?;
     Ok(true)
+}
+
+fn create_private_install_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+#[cfg(unix)]
+fn ensure_install_dir_not_group_or_world_writable(dir: &Path) -> Result<(), ServiceError> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(dir)
+        .map_err(|source| {
+            ServiceError::InvalidPath(format!(
+                "could not inspect install directory {}: {source}",
+                dir.display()
+            ))
+        })?
+        .permissions()
+        .mode();
+    if mode & 0o022 != 0 {
+        return Err(ServiceError::InvalidPath(format!(
+            "install directory {} has mode {:04o} (group- or world-writable); use an owner-only directory (0700/0755)",
+            dir.display(),
+            mode & 0o777
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_install_dir_not_group_or_world_writable(_dir: &Path) -> Result<(), ServiceError> {
+    Ok(())
 }
 
 fn is_transient_lock_error(error: &io::Error) -> bool {
