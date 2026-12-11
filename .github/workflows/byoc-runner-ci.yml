@@ -1,0 +1,406 @@
+name: BYOC Runner
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['runner-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: byoc-runner-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    name: Test ${{ matrix.platform }} ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - platform: windows
+            arch: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.95.0
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --manifest-path src-byoc/Cargo.toml --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --locked --manifest-path src-byoc/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Run workspace tests
+        run: cargo test --locked --manifest-path src-byoc/Cargo.toml --workspace
+
+  package:
+    name: Package ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+          - platform: windows
+            arch: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            ext: zip
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            ext: tar.gz
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.95.0
+          targets: ${{ matrix.target }}
+      - name: Build native package
+        run: |
+          bash scripts/package-byoc-runner.sh \
+            "${{ matrix.target }}" \
+            "$RUNNER_TEMP/byoc-package"
+      - name: Smoke test packaged archive
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.ext }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+
+          version=$(
+            awk '
+              /^\[package\]/ { in_pkg = 1; next }
+              /^\[/ { in_pkg = 0 }
+              in_pkg && /^[[:space:]]*version[[:space:]]*=/ {
+                sub(/^[^"]*"/, "")
+                sub(/".*$/, "")
+                print
+                exit
+              }
+            ' src-byoc/runner/Cargo.toml | tr -d '\r'
+          )
+
+          pkg_dir="$RUNNER_TEMP/byoc-package"
+          archive="$pkg_dir/factory-runner-$version-$TARGET.$ARCHIVE_EXT"
+          [[ -f $archive ]] || { echo "Missing archive: $archive" >&2; exit 1; }
+          [[ -f $archive.sha256 ]] || { echo "Missing checksum: $archive.sha256" >&2; exit 1; }
+
+          (
+            cd "$pkg_dir"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -c "$(basename -- "$archive.sha256")"
+            else
+              shasum -a 256 -c "$(basename -- "$archive.sha256")"
+            fi
+          )
+
+          smoke_dir="$RUNNER_TEMP/byoc-smoke-extract"
+          smoke_home="$RUNNER_TEMP/smoke-home"
+          rm -rf -- "$smoke_dir" "$smoke_home"
+          mkdir -p -- "$smoke_dir" "$smoke_home"
+
+          if [[ $ARCHIVE_EXT == zip ]]; then
+            export FACTORY_RUNNER_HOME="$(cygpath -w "$smoke_home")"
+            win_tar="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe"
+            "$win_tar" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$smoke_dir")"
+            runner_bin="$smoke_dir/factory-runner.exe"
+            runnerw_bin="$smoke_dir/factory-runnerw.exe"
+            [[ -f $runnerw_bin ]] || { echo "Missing factory-runnerw.exe in archive" >&2; exit 1; }
+          else
+            export FACTORY_RUNNER_HOME="$smoke_home"
+            tar -xzf "$archive" -C "$smoke_dir"
+            runner_bin="$smoke_dir/factory-runner"
+          fi
+
+          [[ -f $runner_bin ]] || { echo "Missing runner binary: $runner_bin" >&2; exit 1; }
+          [[ -f $smoke_dir/README.txt ]] || { echo "Missing README.txt in archive" >&2; exit 1; }
+
+          # 1. Version check (and Windows silent launcher verification)
+          version_out=$("$runner_bin" --version | tr -d '\r')
+          [[ $version_out == "factory-runner $version" ]] || {
+            echo "Unexpected --version output: '$version_out' (expected 'factory-runner $version')" >&2
+            exit 1
+          }
+          if [[ $ARCHIVE_EXT == zip ]]; then
+            runnerw_out=$("$runnerw_bin" --version | tr -d '\r')
+            [[ $runnerw_out == "factory-runner $version" ]] || {
+              echo "Unexpected factory-runnerw.exe --version output: '$runnerw_out'" >&2
+              exit 1
+            }
+          fi
+
+          # 2. Config round-trip
+          "$runner_bin" config set --capacity 2 >/dev/null
+          config_json=$("$runner_bin" config show --json)
+          printf '%s\n' "$config_json" | jq -e '.overrides.capacity == 2 and .effective.capacity == 2' >/dev/null
+          "$runner_bin" config reset >/dev/null
+          reset_json=$("$runner_bin" config show --json)
+          printf '%s\n' "$reset_json" | jq -e '.overrides.capacity == null and .effective.capacity == null' >/dev/null
+
+          # 3. Doctor JSON check (exit 0 or 1 depending on host container engine availability)
+          set +e
+          doctor_json=$("$runner_bin" doctor --json)
+          doctor_status=$?
+          set -e
+          [[ $doctor_status -eq 0 || $doctor_status -eq 1 ]] || {
+            echo "Unexpected doctor exit status: $doctor_status" >&2
+            exit 1
+          }
+          printf '%s\n' "$doctor_json" | jq -e '
+            (.checks | map(.name)) as $names |
+            ["data", "settings", "engine", "limits", "git", "resources", "image", "network"]
+            | all(. as $expected | ($names | index($expected)) != null)
+          ' >/dev/null
+
+          # 4. Embedded loopback UI security & state smoke check
+          ui_out="$RUNNER_TEMP/byoc-ui.out"
+          ui_err="$RUNNER_TEMP/byoc-ui.err"
+          cookie_jar="$RUNNER_TEMP/byoc-ui.cookies"
+          rm -f -- "$ui_out" "$ui_err" "$cookie_jar"
+
+          ui_pid=
+          cleanup_ui() {
+            if [[ -n ${ui_pid:-} ]] && kill -0 "$ui_pid" 2>/dev/null; then
+              kill "$ui_pid" 2>/dev/null || true
+              wait "$ui_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_ui EXIT
+
+          "$runner_bin" ui --no-open >"$ui_out" 2>"$ui_err" &
+          ui_pid=$!
+
+          auth_url=
+          for _ in $(seq 1 100); do
+            if [[ -s $ui_out ]]; then
+              candidate=$(head -n 1 "$ui_out" | tr -d '\r')
+              if [[ $candidate =~ ^http://127\.0\.0\.1:[0-9]+/auth\?token=[0-9a-f]+$ ]]; then
+                auth_url=$candidate
+                break
+              fi
+            fi
+            kill -0 "$ui_pid" 2>/dev/null || {
+              echo "factory-runner ui exited unexpectedly:" >&2
+              cat "$ui_err" >&2 || true
+              exit 1
+            }
+            sleep 0.1
+          done
+          [[ -n $auth_url ]] || {
+            echo "Timed out waiting for factory-runner ui auth URL" >&2
+            cat "$ui_err" >&2 || true
+            exit 1
+          }
+
+          base_url=${auth_url%/auth*}
+          launch_token=${auth_url#*\?token=}
+
+          host_code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: evil.example:1' "$base_url/")
+          [[ $host_code == 403 ]] || {
+            echo "Expected 403 for foreign Host header, got $host_code" >&2
+            exit 1
+          }
+
+          auth_body="$RUNNER_TEMP/byoc-ui-auth.html"
+          auth_headers="$RUNNER_TEMP/byoc-ui-auth.headers"
+          auth_code=$(curl -sS -D "$auth_headers" -o "$auth_body" -w '%{http_code}' "$auth_url")
+          [[ $auth_code == 200 ]] || {
+            echo "Expected 200 for /auth launch token exchange, got $auth_code" >&2
+            exit 1
+          }
+          if grep -Eqi '^set-cookie:' "$auth_headers"; then
+            echo "Unexpected Set-Cookie header on /auth response" >&2
+            exit 1
+          fi
+          session_token=$(
+            sed -n 's/.*<meta name="sf-runner-session" content="\([^"]*\)".*/\1/p' "$auth_body" | head -n 1 | tr -d '\r'
+          )
+          [[ ${#session_token} -eq 64 ]] || {
+            echo "Expected 64-hex session bearer token in /auth HTML" >&2
+            exit 1
+          }
+
+          root_code=$(curl -sS -o /dev/null -w '%{http_code}' "$base_url/")
+          [[ $root_code == 200 ]] || {
+            echo "Expected 200 for GET /, got $root_code" >&2
+            exit 1
+          }
+
+          state_body="$RUNNER_TEMP/byoc-ui-state.json"
+          state_code=$(curl -sS -H "Authorization: Bearer $session_token" -o "$state_body" -w '%{http_code}' "$base_url/api/state")
+          [[ $state_code == 200 ]] || {
+            echo "Expected 200 for GET /api/state, got $state_code" >&2
+            exit 1
+          }
+
+          jq -e --arg ver "$version" '.version == $ver and (.csrfToken | length > 0)' "$state_body" >/dev/null
+          if grep -Fq "$launch_token" "$state_body"; then
+            echo "Launch token leaked into /api/state response" >&2
+            exit 1
+          fi
+          if jq -e 'has("privateKey") or has("secretKey") or has("controlToken") or has("secret")' "$state_body" >/dev/null; then
+            echo "Secret key material present in /api/state response" >&2
+            exit 1
+          fi
+
+          csrf_token=$(jq -r '.csrfToken' "$state_body" | tr -d '\r')
+          shutdown_code=$(
+            curl -sS \
+              -X POST \
+              -H "Authorization: Bearer $session_token" \
+              -H "Origin: $base_url" \
+              -H "X-CSRF-Token: $csrf_token" \
+              -o /dev/null \
+              -w '%{http_code}' \
+              "$base_url/api/shutdown"
+          )
+          [[ $shutdown_code == 200 ]] || {
+            echo "Expected 200 for POST /api/shutdown, got $shutdown_code" >&2
+            exit 1
+          }
+          wait "$ui_pid"
+          ui_pid=
+
+          # 5. Headless Linux check: zero GUI shared library dependencies
+          if [[ $RUNNER_OS == Linux ]]; then
+            ldd_out=$(ldd "$runner_bin")
+            printf '%s\n' "$ldd_out"
+            if printf '%s\n' "$ldd_out" | grep -Eqi 'libgtk|libwebkit|libX11|libwayland|libayatana|libappindicator'; then
+              echo "Linux binary unexpectedly links a GUI shared library" >&2
+              exit 1
+            fi
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: byoc-runner-${{ matrix.platform }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/byoc-package
+          if-no-files-found: error
+
+  release:
+    name: Publish draft release
+    if: startsWith(github.ref, 'refs/tags/runner-v')
+    needs: package
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify tag matches Cargo.toml version
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#runner-v}"
+          cargo_version=$(
+            awk '
+              /^\[package\]/ { in_pkg = 1; next }
+              /^\[/ { in_pkg = 0 }
+              in_pkg && /^[[:space:]]*version[[:space:]]*=/ {
+                sub(/^[^"]*"/, "")
+                sub(/".*$/, "")
+                print
+                exit
+              }
+            ' src-byoc/runner/Cargo.toml | tr -d '\r'
+          )
+          if [[ $tag_version != "$cargo_version" ]]; then
+            echo "Tag version ($tag_version) does not match src-byoc/runner/Cargo.toml ($cargo_version)" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: byoc-runner-*
+          path: ${{ runner.temp }}/release-artifacts
+          merge-multiple: true
+      - name: Combine checksums and create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+
+          tag="$GITHUB_REF_NAME"
+          version="${tag#runner-v}"
+          release_dir="$RUNNER_TEMP/release-artifacts"
+          cd "$release_dir"
+
+          expected=(
+            "factory-runner-$version-x86_64-unknown-linux-gnu.tar.gz"
+            "factory-runner-$version-x86_64-pc-windows-msvc.zip"
+            "factory-runner-$version-aarch64-apple-darwin.tar.gz"
+          )
+          for file in "${expected[@]}"; do
+            [[ -f $file ]] || { echo "Missing release archive: $file" >&2; exit 1; }
+            [[ -f $file.sha256 ]] || { echo "Missing checksum file: $file.sha256" >&2; exit 1; }
+          done
+
+          cat \
+            "factory-runner-$version-x86_64-unknown-linux-gnu.tar.gz.sha256" \
+            "factory-runner-$version-x86_64-pc-windows-msvc.zip.sha256" \
+            "factory-runner-$version-aarch64-apple-darwin.tar.gz.sha256" \
+            > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          cat > "$notes_file" <<EOF
+          ## Software Factory BYOC Runner \`$tag\`
+
+          Cross-platform \`factory-runner\` archives for Linux x64, Windows x64 (including the silent \`factory-runnerw.exe\` launcher), and macOS arm64.
+
+          ### Unsigned build notice
+
+          Windows and macOS archives are **unsigned development builds** until code-signing and notarization credentials are configured in GitHub Actions. Windows SmartScreen and macOS Gatekeeper may display a warning on first launch. Always verify the downloaded archive against \`SHA256SUMS.txt\`.
+
+          ### Assets
+
+          - \`factory-runner-$version-x86_64-unknown-linux-gnu.tar.gz\`
+          - \`factory-runner-$version-x86_64-pc-windows-msvc.zip\`
+          - \`factory-runner-$version-aarch64-apple-darwin.tar.gz\`
+          - \`SHA256SUMS.txt\` (and individual \`.sha256\` files)
+          EOF
+
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --title "BYOC Runner $tag" \
+            --notes-file "$notes_file" \
+            "factory-runner-$version-x86_64-unknown-linux-gnu.tar.gz" \
+            "factory-runner-$version-x86_64-unknown-linux-gnu.tar.gz.sha256" \
+            "factory-runner-$version-x86_64-pc-windows-msvc.zip" \
+            "factory-runner-$version-x86_64-pc-windows-msvc.zip.sha256" \
+            "factory-runner-$version-aarch64-apple-darwin.tar.gz" \
+            "factory-runner-$version-aarch64-apple-darwin.tar.gz.sha256" \
+            SHA256SUMS.txt

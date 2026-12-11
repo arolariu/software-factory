@@ -540,6 +540,8 @@ src-byoc/**
 !src-byoc/runner/**
 !src-byoc/proofs/
 !src-byoc/proofs/**
+!src-byoc/launcher/
+!src-byoc/launcher/**
 !scripts/
 scripts/**
 !scripts/build-artifacts.sh
