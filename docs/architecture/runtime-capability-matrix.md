@@ -43,7 +43,7 @@ What each runtime does, who does what, which limits apply, and how the portal ch
 | Choosing the loadout | — | — | Every enabled item pre-selected; deselect per run; pinned at start | D, ADR 0016 |
 | Plugin sources and updates | — | — | An uploaded archive, or a Git URL pinned to a commit; immutable, content-hashed versions; every update reviewed by the owner as a diff, never applied automatically | P, ADR 0016 |
 | Local (stdio) MCP servers | — | — | Run on the factory host as separate low-privilege processes in a process sandbox (P, ADR 0023), each with only its own secrets (D); they merge only after a proof of that isolation (P) | D and P, ADR 0017; P, ADR 0023 |
-| The repository's own customizations | GitHub applies them (instructions, `AGENTS.md`, repository settings) | Instructions apply (`.github/copilot-instructions.md`, `AGENTS.md`); the repository's MCP servers, hooks and custom agents are ignored | Instructions apply; the repository's MCP servers, hooks and custom agents are ignored, so a repository can't widen the loadout | S · P, ADR 0013 · S (BYOC spec) |
+| The repository's own customizations | GitHub applies them (instructions, `AGENTS.md`, repository settings) | Instructions apply (`.github/copilot-instructions.md`, `AGENTS.md`); the repository's MCP servers, hooks and custom agents are ignored | Instructions apply; the repository's MCP servers, hooks and custom agents are ignored, so a repository can't widen the loadout | S · P, ADR 0027 · S (BYOC spec) |
 
 ## 4. Talking to a running agent
 

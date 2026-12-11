@@ -329,6 +329,38 @@ describe('createPermissionGuard', () => {
       guard({
         kind: 'shell',
         fullCommandText: 'npm test',
+        resolvedWorkingDirectory: join(workspace, 'src'),
+        possiblePaths: ['./index.ts', '../a b/notes.txt'],
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat file.txt',
+        resolvedWorkingDirectory: join(workspace, 'src'),
+        possiblePaths: ['../.git/config'],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat file.txt',
+        resolvedWorkingDirectory: join(workspace, 'src'),
+        possiblePaths: ['../.github/workflows/ci.yml'],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat file.txt',
+        resolvedWorkingDirectory: join(workspace, 'src'),
+        possiblePaths: ['../../outside/secret.txt'],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'npm test',
         resolvedWorkingDirectory: outside,
       }),
     ).toEqual(denied);

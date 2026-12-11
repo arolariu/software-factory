@@ -30,10 +30,15 @@ export async function watchLocalPull(ctx: LocalPhaseContext): Promise<Watched> {
   if (pull?.merged === true && run.state !== 'stopping' && !isTerminal(run.state)) {
     const problem = await visualEvidenceProblem(phaseCtx, pull);
     if (problem !== null) {
+      let held = false;
       store.atomic(() => {
+        const latest = store.run(run.id);
+        if (!latest || latest.state === 'stopping' || isTerminal(latest.state)) return;
         for (const row of store.sessions(run.id).filter(({ active }) => active)) retireLocalSession(ctx, row);
-        holdVisualEvidence(phaseCtx, problem);
+        holdVisualEvidence(effectivePhaseCtx(ctx), problem);
+        held = true;
       });
+      if (!held) return { status: 'settled', merged: true };
       await ctx.supervisor.abortForRun(run.id);
       await retainOrCleanupWorkspace(ctx, 'retain');
       return { status: 'settled', merged: true };
@@ -74,7 +79,14 @@ export async function factoryWatch(ctx: LocalPhaseContext): Promise<void> {
   const phaseCtx = effectivePhaseCtx(ctx);
   const problem = await visualEvidenceProblem(phaseCtx, watched.pull);
   if (problem !== null) {
-    holdVisualEvidence(phaseCtx, problem);
+    let held = false;
+    ctx.store.atomic(() => {
+      const latest = ctx.store.run(run.id);
+      if (!latest || latest.state !== 'ready_for_review') return;
+      holdVisualEvidence(effectivePhaseCtx(ctx), problem);
+      held = true;
+    });
+    if (!held) return;
     await retainOrCleanupWorkspace(ctx, 'retain');
     return;
   }

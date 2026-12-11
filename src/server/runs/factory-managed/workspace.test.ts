@@ -685,6 +685,7 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     await expect(fixture.port.cleanup(fixture.workspacesRoot)).rejects.toThrow(/WORKSPACE_ESCAPE/);
     await expect(fixture.port.cleanup(fixture.root)).rejects.toThrow(/WORKSPACE_ESCAPE/);
     await expect(fixture.port.cleanup(join(fixture.workspacesRoot, '.empty-hooks'))).rejects.toThrow(/WORKSPACE_ESCAPE/);
+    await expect(fixture.port.cleanup(join(fixture.workspacesRoot, '.EMPTY-HOOKS'))).rejects.toThrow(/WORKSPACE_ESCAPE/);
     await expect(fixture.port.cleanup(join(workspacePath, 'src'))).rejects.toThrow(/WORKSPACE_ESCAPE/);
 
     await fixture.port.cleanup(workspacePath);

@@ -398,7 +398,7 @@
       {@const live = liveSessions(detail.sessions)}
       {#if live.length}
         <div class="part">
-          <h3 id={`${uid}-live`}>Live sessions on GitHub</h3>
+          <h3 id={`${uid}-live`}>{run.workMode === 'factory_managed' ? 'Active local SDK sessions' : 'Live sessions on GitHub'}</h3>
           <ul class="live" aria-labelledby={`${uid}-live`}>
             {#each live as { session, state } (session.id)}
               {@const name = sessionName(session, detail.pieces)}
@@ -436,7 +436,14 @@
     <div class="footer">
       <p>{sessionsText(detail.sessions)}</p>
       {#if confirming === 'stop'}
-        {@render confirmation('stop', 'Stop this run? Sessions already running on GitHub finish on their own.', 'Stop run', stop)}
+        {@render confirmation(
+          'stop',
+          run.workMode === 'factory_managed'
+            ? 'Stop this run? Active local SDK sessions will be aborted and the run workspace cleaned up.'
+            : 'Stop this run? Sessions already running on GitHub finish on their own.',
+          'Stop run',
+          stop,
+        )}
       {:else}
         <div class="buttons">
           {#if actions.retryPlanning.available}<button type="button" disabled={busy} onclick={() => act('retry_planning')}>Retry planning</button>{/if}

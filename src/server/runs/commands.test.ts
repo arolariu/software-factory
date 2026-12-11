@@ -280,6 +280,50 @@ it('supports retry_conflicts and retry_visual_evidence for factory_managed runs'
   });
 });
 
+it('increments factory_managed visual-evidence retry attempts 1, 2, 3 across retired local sessions', () => {
+  const { store, commands } = fixture();
+  const runId = store.createRun(newRun(42, {
+    workMode: 'factory_managed',
+    implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+  }));
+  const baseSha = 'a'.repeat(40);
+  store.setPull(runId, { number: 43, url: 'https://github.com/org/repo/pull/43', headSha: baseSha });
+  store.transition(runId, ['planning'], 'needs_attention', {
+    attentionCode: 'VISUAL_EVIDENCE_INVALID', attentionNote: 'Missing screenshots.',
+  });
+
+  // Unrelated retired conflict resolver session must NOT increment visual-evidence attempt count.
+  const conflictSession = store.addSession({
+    runId, pieceId: null, role: 'resolver', workMode: 'factory_managed',
+    model: 'gpt-5', reasoningEffort: null, sessionId: null, headSha: baseSha, pendingTurnId: 'resolve_conflicts',
+  });
+  store.addLocalTurn({ sessionRowId: conflictSession.id, runId, passKind: 'resolve_conflicts', baseSha });
+  store.updateSession(conflictSession.id, { active: false, pendingTurnId: null });
+
+  const runVisualAttempt = (requestId: string, expectedAttempt: number) => {
+    commands.act(alice, runId, { requestId, action: 'retry_visual_evidence' });
+    const queued = store.activeSession(runId, 'resolver', null)!;
+    expect(queued.pendingTurnId).toBe(`mention:visual-evidence:43:${expectedAttempt}`);
+    // Simulate factory-managed visual recovery replacing the queued retry with a local turn, then retiring it.
+    store.updateSession(queued.id, { active: false, pendingTurnId: null });
+    const launched = store.addSession({
+      runId, pieceId: null, role: 'resolver', workMode: 'factory_managed',
+      model: 'gpt-5', reasoningEffort: 'high', sessionId: null, headSha: baseSha, pendingTurnId: 'fix_visual_evidence',
+    });
+    store.addLocalTurn({ sessionRowId: launched.id, runId, passKind: 'fix_visual_evidence', baseSha });
+    store.updateSession(launched.id, { active: false, pendingTurnId: null });
+  };
+
+  runVisualAttempt('fm-ve-1', 1);
+  runVisualAttempt('fm-ve-2', 2);
+  runVisualAttempt('fm-ve-3', 3);
+
+  const labels = store.activity(runId, 10).map((row) => row.label);
+  expect(labels).toContain('Requested Copilot visual-evidence retry 1');
+  expect(labels).toContain('Requested Copilot visual-evidence retry 2');
+  expect(labels).toContain('Requested Copilot visual-evidence retry 3');
+});
+
 it('retries planning from scratch', () => {
   const { store, commands } = fixture();
   const runId = store.createRun(newRun(42));

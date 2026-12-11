@@ -915,8 +915,8 @@ describe('publishStagedVisualEvidence', () => {
     }
   });
 
-  it('handles deferred, uncertain, refused, and RunStopping outcomes from update_pull_body while always deleting staging dir', async () => {
-    // 1. Deferred (RATE_LIMITED) -> pending + scheduled
+  it('preserves staging dir on pending update_pull_body until retry publishes or fails, and cleans up on refused and RunStopping', async () => {
+    // 1. Deferred (RATE_LIMITED) -> pending + scheduled, staging preserved, then retry publishes and cleans up
     {
       const f = setupFixture();
       stageFiles(
@@ -930,11 +930,20 @@ describe('publishStagedVisualEvidence', () => {
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res).toEqual({ status: 'pending' });
-      expect(existsSync(f.stagingPath)).toBe(false);
+      expect(existsSync(f.stagingPath)).toBe(true);
       expect(f.store.run(f.run.id)?.nextPollAt).toBeGreaterThan(1_000_000);
+
+      // Next tick retries with preserved staging dir -> publishes and removes staging dir.
+      f.advanceClock(60_000);
+      const retryRes = await publishStagedVisualEvidence({
+        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
+      });
+      expect(retryRes.status).toBe('published');
+      expect(existsSync(f.stagingPath)).toBe(false);
     }
 
-    // 2. Uncertain (lost response) -> pending
+    // 2. Uncertain (lost response) -> pending + staging preserved, then retry failure cleans up
     {
       const f = setupFixture();
       stageFiles(
@@ -948,10 +957,22 @@ describe('publishStagedVisualEvidence', () => {
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res).toEqual({ status: 'pending' });
+      expect(existsSync(f.stagingPath)).toBe(true);
+
+      // Release the uncertain effect and fail the retry -> staging dir is cleaned up.
+      for (const eff of f.effectsStore.unsettled(f.run.id)) {
+        f.effectsStore.release(eff.id);
+      }
+      f.ports.fault('github.updatePull', 'refuse', 'ACCESS_DENIED');
+      const retryFail = await publishStagedVisualEvidence({
+        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
+      });
+      expect(retryFail.status).toBe('failed');
       expect(existsSync(f.stagingPath)).toBe(false);
     }
 
-    // 3. Refused (ACCESS_DENIED) -> failed
+    // 3. Refused (ACCESS_DENIED) -> failed and staging cleaned up
     {
       const f = setupFixture();
       stageFiles(

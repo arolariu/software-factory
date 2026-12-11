@@ -9,6 +9,7 @@ import { createFakePorts, fakeBaseMainSha, seedRun } from '../fake-ports.js';
 import type { PhaseContext, WorkModeStrategy } from '../phase.js';
 import type { Plan, PullInfo, RunPorts, RunState } from '../types.js';
 import {
+  effectivePhaseCtx,
   recordLocalHead,
   retainOrCleanupWorkspace,
   workspaceRetentionMs,
@@ -480,5 +481,44 @@ describe('factoryWatch', () => {
     await retainOrCleanupWorkspace(fCleaned.ctx(), 'retain');
     expect(fCleaned.cleanup).toHaveBeenCalledTimes(1);
     expect(fCleaned.store.workspace(fCleaned.run.id)?.state).toBe('cleaned');
+  });
+
+  it('aborts visual-evidence holds when run transitions to stopping during async check and forwards signal in effectivePhaseCtx', async () => {
+    // 1. effectivePhaseCtx forwards ctx.signal
+    const fSig = fixture();
+    const controller = new AbortController();
+    const phaseWithSignal = effectivePhaseCtx({ ...fSig.ctx(), signal: controller.signal });
+    expect(phaseWithSignal.signal).toBe(controller.signal);
+
+    // 2. watchLocalPull: run becomes stopping while visualEvidenceProblem awaits pull files
+    const f1 = fixture();
+    const pull1 = f1.open();
+    f1.fakePorts.state.issues[0]!.labels = ['frontend'];
+    f1.to('working');
+    pull1.state = 'closed';
+    pull1.merged = true;
+    const origPullFiles1 = f1.fakePorts.github.pullFiles;
+    f1.fakePorts.github.pullFiles = async (...args) => {
+      f1.store.transition(f1.run.id, ['working'], 'stopping');
+      return origPullFiles1(...args);
+    };
+    const res1 = await watchLocalPull(f1.ctx());
+    expect(res1).toEqual({ status: 'settled', merged: true });
+    expect(f1.store.run(f1.run.id)?.state).toBe('stopping');
+    expect(f1.store.workspace(f1.run.id)?.state).toBe('ready');
+
+    // 3. factoryWatch: run becomes stopping while visualEvidenceProblem awaits pull files
+    const f2 = fixture();
+    f2.open();
+    f2.fakePorts.state.issues[0]!.labels = ['frontend'];
+    f2.to('ready_for_review');
+    const origPullFiles2 = f2.fakePorts.github.pullFiles;
+    f2.fakePorts.github.pullFiles = async (...args) => {
+      f2.store.transition(f2.run.id, ['ready_for_review'], 'stopping');
+      return origPullFiles2(...args);
+    };
+    await factoryWatch(f2.ctx());
+    expect(f2.store.run(f2.run.id)?.state).toBe('stopping');
+    expect(f2.store.workspace(f2.run.id)?.state).toBe('ready');
   });
 });

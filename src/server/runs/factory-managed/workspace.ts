@@ -845,7 +845,7 @@ export function createGitWorkspacePort(options: {
     const parentDir = dirname(resolvedTarget);
     const childName = basename(resolvedTarget);
 
-    if (childName.length === 0 || childName === EMPTY_HOOKS_DIR_NAME || !existsSync(parentDir)) {
+    if (childName.length === 0 || childName.toLowerCase() === EMPTY_HOOKS_DIR_NAME || !existsSync(parentDir)) {
       throw new Error(`WORKSPACE_ESCAPE: Refusing to clean path "${workspacePath}" outside workspaces root.`);
     }
 

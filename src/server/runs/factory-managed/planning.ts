@@ -376,6 +376,7 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
       return;
     }
 
+    if (!isPlanning(ctx)) return;
     const committed = await ctx.workspace.commitAll({
       workspacePath: wsPath,
       message: plannerCommitMessage(turn.passKind, run.parentIssueNumber),

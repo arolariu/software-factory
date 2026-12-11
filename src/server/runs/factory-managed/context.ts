@@ -52,9 +52,11 @@ export function resolveWorkspacePath(
 export function effectivePhaseCtx(ctx: LocalPhaseContext): PhaseContext {
   const latestRun = ctx.store.run(ctx.run.id) as RunRecord;
   const visualEvidenceEnabled = ctx.visualEvidenceEnabled ?? ctx.phaseCtx.visualEvidenceEnabled;
+  const signal = ctx.signal ?? ctx.phaseCtx.signal;
   return {
     ...ctx.phaseCtx,
     run: latestRun,
+    signal,
     ...(visualEvidenceEnabled !== undefined && { visualEvidenceEnabled }),
   };
 }

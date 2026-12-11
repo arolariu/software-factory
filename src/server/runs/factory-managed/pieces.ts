@@ -480,6 +480,7 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
         uploader: ctx.visualUploader,
       });
       if (published.status === 'pending') return;
+      if (!isWorking(ctx)) return;
       if (published.status === 'failed') {
         ctx.store.addActivity(run.id, 'note', published.reason, piece.pieceId);
       }
@@ -891,6 +892,7 @@ async function actOnVerdict(
   }
 
   const checks = await readChecks(effectivePhaseCtx(ctx), piece, pull);
+  if (!isWorking(ctx)) return;
   const { verdict, findings } = round.verdict;
   const step = nextReviewStep({
     verdict,

@@ -245,8 +245,8 @@ function extractFilePaths(request: GuardPermissionRequest): unknown[] | null {
   return paths.length > 0 ? paths : null;
 }
 
-function isAllowedShellPath(candidate: unknown, canonicalRoot: string): boolean {
-  const canonical = resolveCanonicalTarget(candidate, canonicalRoot);
+function isAllowedShellPath(candidate: unknown, canonicalRoot: string, baseDir = canonicalRoot): boolean {
+  const canonical = resolveCanonicalTarget(candidate, baseDir);
   if (canonical === null) return false;
   const segments = relativeSegments(canonicalRoot, canonical);
   return segments !== null && !isGitPath(segments) && !isWorkflowsPath(segments);
@@ -274,14 +274,19 @@ function checkFileRequest(
 }
 
 function checkShellRequest(request: GuardPermissionRequest, canonicalRoot: string): GuardPermissionResult {
+  let shellBaseDir = canonicalRoot;
   if (request.resolvedWorkingDirectory !== undefined) {
-    if (!isAllowedShellPath(request.resolvedWorkingDirectory, canonicalRoot)) return DENIED;
+    const canonicalCwd = resolveCanonicalTarget(request.resolvedWorkingDirectory, canonicalRoot);
+    if (canonicalCwd === null) return DENIED;
+    const cwdSegments = relativeSegments(canonicalRoot, canonicalCwd);
+    if (cwdSegments === null || isGitPath(cwdSegments) || isWorkflowsPath(cwdSegments)) return DENIED;
+    shellBaseDir = canonicalCwd;
   }
 
   if (request.possiblePaths !== undefined) {
     if (!Array.isArray(request.possiblePaths)) return DENIED;
     for (const candidate of request.possiblePaths) {
-      if (!isAllowedShellPath(candidate, canonicalRoot)) return DENIED;
+      if (!isAllowedShellPath(candidate, canonicalRoot, shellBaseDir)) return DENIED;
     }
   }
 

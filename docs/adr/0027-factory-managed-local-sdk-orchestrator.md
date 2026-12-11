@@ -41,7 +41,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 
 8. Local SDK sessions MUST receive file and workspace shell tools so agents can run repository builds, linters, and test suites locally for 1:1 parity with GitHub-managed.
 9. Every local SDK session MUST run with:
-   - **Hard workspace containment** on file `read`/`write` permission requests (paths must resolve inside `<data>/workspaces/<run-id>/`, refusing symlink escapes, `.git/**`, and `.github/workflows/**`);
+   - **Hard workspace containment** on file `read`/`write` permission requests (paths must resolve inside `<data>/workspaces/<run-id>/`, refusing symlink escapes, `.git/**` on read and write, and `.github/workflows/**` on write);
    - **Unconditional denial** of `mcp` and `url` permission requests (`denied-by-rules`);
    - **Best-effort shell command filtering** blocking explicit `git push`, `git remote`, credential helpers, `GIT_ASKPASS`, and direct `.git/` or `.github/workflows/` mutations;
    - **Stripped child environment** containing only `{ PATH, SystemRoot, TEMP, TMP }` plus an ephemeral `HOME` directory—never `FACTORY_*`, vault keys, OAuth tokens, or git credentials;

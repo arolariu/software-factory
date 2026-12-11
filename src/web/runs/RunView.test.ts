@@ -461,7 +461,7 @@ it('names the closed pull requests a piece replaces', async () => {
 });
 
 it('confirms before stopping', async () => {
-  const { posts } = show([runDetail()]);
+  const { posts } = show([runDetail({}, { workMode: 'github_managed' })]);
   const stop = button('Stop run');
   await stop.click();
   const question = page.getByRole('group', { name: 'Stop this run? Sessions already running on GitHub finish on their own.' });
@@ -492,7 +492,7 @@ it('lists the live sessions of a stopping run and omits ended ones', async () =>
       session('implementer', null, { pieceId: 'p2', url: task('unobserved') }),
     ],
     actions: { ...settled, stop: unavailable('ALREADY_STOPPING') },
-  }, { state: 'stopping' })]);
+  }, { state: 'stopping', workMode: 'github_managed' })]);
   const live = page.getByRole('list', { name: 'Live sessions on GitHub' });
   await expect.element(live).toBeVisible();
   expect(lines(live.getByRole('listitem').elements())).toEqual([
@@ -858,4 +858,36 @@ it('renders conflict recovery, visual evidence retry, and planning retry identic
   expect(posts.map(({ body }) => (body as { action: string }).action)).toEqual([
     'retry_conflicts', 'retry_visual_evidence', 'retry_planning',
   ]);
+});
+
+it('shows factory_managed stop confirmation copy and Active local SDK sessions when stopping', async () => {
+  const workingRun = runDetail({
+    pieces: [piece('p1', 'Page cursor encoding', { state: 'implementing' })],
+    sessions: [session('implementer', 'in_progress', { id: 's-1', pieceId: 'p1', model: 'gpt-5', url: null })],
+  }, { state: 'working', workMode: 'factory_managed' });
+  const stoppingRun = runDetail({
+    pieces: [piece('p1', 'Page cursor encoding', { state: 'implementing' })],
+    sessions: [
+      session('planner', 'completed', { id: 's-0', model: 'claude-sonnet-4.5', url: null }),
+      session('implementer', 'in_progress', { id: 's-1', pieceId: 'p1', model: 'gpt-5', url: null }),
+    ],
+    actions: { ...settled, stop: unavailable('ALREADY_STOPPING') },
+  }, { state: 'stopping', workMode: 'factory_managed' });
+  const { posts } = show([workingRun, stoppingRun]);
+
+  await button('Stop run').click();
+  const question = page.getByRole('group', {
+    name: 'Stop this run? Active local SDK sessions will be aborted and the run workspace cleaned up.',
+  });
+  await expect.element(question).toBeVisible();
+  await question.getByRole('button', { name: 'Stop run' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ url: '/api/runs/run-1/stop', body: { confirmed: true } }]));
+
+  const live = page.getByRole('list', { name: 'Active local SDK sessions' });
+  await expect.element(live).toBeVisible();
+  expect(lines(live.getByRole('listitem').elements())).toEqual([
+    'Local SDK Implementer for Page cursor encoding gpt-5 In progress',
+  ]);
+  expect(live.getByRole('link').elements()).toHaveLength(0);
+  expect(target.textContent).not.toContain('Live sessions on GitHub');
 });

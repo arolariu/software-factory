@@ -256,7 +256,7 @@ Cross-module writes go through ports: Needs you items through `runs`, audit rows
 | Gapless event `seq` when written | UK `(run_id, seq)`, assigned in the change's transaction; compaction later removes `session.progress` rows | `run_events` | proposed |
 | Store names unique ignoring case; versions immutable | Unique index on `lower(name)`; `BEFORE UPDATE` triggers | `skills`, `mcp_servers`; `skill_versions`, `skill_files`, `mcp_server_versions` | PR #23 |
 | Drafts' versions and messages append-only | Triggers refuse UPDATE, and DELETE while the draft is `open` or `publishing`, so only the purge deletes | `draft_versions`, `draft_messages` | proposed |
-| One task-session slot | Partial UK WHERE `state IN ('cloning','in_session')` | `task_workspaces` | proposed |
+| One task-session slot | Partial UK WHERE `state IN ('cloning','in_session')` | `task_workspaces` | superseded by ADR 0027 |
 | One live owner grant, one live BYOC grant per runner, one organization grant per organization | Partial UKs (identity spec); on `organization` WHERE `state <> 'revoked'` (proposed here) | `delegated_grants`, `azure_devops_grants` | proposed |
 | One live lease per run session; one default runner | Partial UKs (proposed here) | `runner_leases`, `runners` | proposed |
 | Blobs named by their hash; one plugin version per tree; one loadout per run and role | `hash` PK; UK `(plugin_id, tree_hash)`; PK `(run_id, role)` | customizations | proposed |

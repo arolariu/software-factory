@@ -1118,6 +1118,10 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
 
     if (turn.status === 'queued' || turn.status === 'running') {
       if (ctx.supervisor.isLive(activeVisual.id)) return;
+      const ws = store.workspace(run.id);
+      if (ws !== undefined) {
+        await ctx.workspace.resetToHead(resolveWorkspacePath(ctx, ws.workspacePath), turn.baseSha, ctx.signal);
+      }
       store.atomic(() => {
         store.updateLocalTurn(activeVisual.id, {
           status: 'failed',

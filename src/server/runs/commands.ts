@@ -124,7 +124,8 @@ export function createRunCommands(deps: {
     const nextAttempt = run.workMode === 'factory_managed'
       ? store.sessions(run.id).filter((session) =>
         session.role === 'resolver' && session.pieceId === null
-        && (session.pendingTurnId === 'fix_visual_evidence' || (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false)),
+        && (store.localTurn(session.id)?.passKind === 'fix_visual_evidence'
+          || (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false)),
       ).length + 1
       : effects.countByPrefix(run.id, 'post_comment', prefix) + 1;
     store.addSession({

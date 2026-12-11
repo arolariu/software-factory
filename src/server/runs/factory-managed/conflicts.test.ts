@@ -1253,6 +1253,7 @@ describe('recoverFactoryVisual', () => {
     f2.liveSessions.delete(s2.id); // interrupted while queued
 
     await recoverFactoryVisual(f2.ctx());
+    expect(f2.workspace.resetToHead).toHaveBeenCalledWith(f2.wsFullPath, headSha1, undefined);
     expect(f2.store.localTurn(s2.id)?.errorCode).toBe('LOCAL_SESSION_INTERRUPTED');
     expect(f2.store.activeSession(f2.run.id, 'resolver', null)).toBeUndefined();
     expect(f2.store.run(f2.run.id)?.attentionCode).toBe(visualEvidenceAttention);

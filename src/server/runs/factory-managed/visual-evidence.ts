@@ -307,6 +307,7 @@ export async function publishStagedVisualEvidence(input: {
     return { status: 'none' };
   }
 
+  let preserveStaging = false;
   try {
     const parentLstat = await lstat(parentDir);
     if (parentLstat.isSymbolicLink() || !parentLstat.isDirectory()) {
@@ -436,11 +437,14 @@ export async function publishStagedVisualEvidence(input: {
 
     const confirmedRef = proceed(phaseCtx, effectResult);
     if (confirmedRef === null) {
+      preserveStaging = true;
       return { status: 'pending' };
     }
 
     return { status: 'published', body: nextBody };
   } finally {
-    await cleanupStagingDir(workspacePath, stagingPath);
+    if (!preserveStaging) {
+      await cleanupStagingDir(workspacePath, stagingPath);
+    }
   }
 }
