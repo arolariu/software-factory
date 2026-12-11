@@ -1,19 +1,21 @@
 use std::{
     net::{Ipv4Addr, SocketAddr},
     process::ExitCode,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use factory_link::{LinkAddr, LinkEndpoint, LinkError, RelayChoice, generate_secret};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex},
+    sync::oneshot,
     time::timeout,
 };
 
 use super::{
     Admit, BoundedLineReader, EVENT_QUEUE_CAPACITY, GatewayCommand, GatewayEvent, MAX_LINE_BYTES,
     MAX_STDOUT_EVENT_BYTES, MAX_UNAUTHENTICATED_CONNS, PolicyState, ReadLineError, RelaySetting,
-    WriteEventError, run_gateway, write_event,
+    WriteEventError, run_gateway, run_gateway_inner, write_event,
 };
 
 async fn within<T>(future: impl Future<Output = T>) -> T {
@@ -45,7 +47,7 @@ async fn next_event(reader: &mut BufReader<DuplexStream>) -> GatewayEvent {
     serde_json::from_str(&line).unwrap_or_else(|err| panic!("invalid event JSON {line:?}: {err}"))
 }
 
-async fn spawn_test_gateway(
+async fn spawn_test_gateway_with_policy(
     pairing_timeout: Duration,
     allowed_keys: Vec<String>,
     revoked_keys: Vec<String>,
@@ -55,15 +57,22 @@ async fn spawn_test_gateway(
     BufReader<DuplexStream>,
     tokio::task::JoinHandle<ExitCode>,
     LinkAddr,
+    Arc<Mutex<PolicyState>>,
 ) {
     let (mut cmd_tx, cmd_rx) = duplex(1 << 20);
     let (evt_tx, evt_rx) = duplex(1 << 20);
     let mut evt_reader = BufReader::new(evt_rx);
+    let (policy_tx, policy_rx) = oneshot::channel();
 
-    let handle =
-        tokio::spawn(
-            async move { run_gateway(BufReader::new(cmd_rx), evt_tx, pairing_timeout).await },
-        );
+    let handle = tokio::spawn(async move {
+        run_gateway_inner(
+            BufReader::new(cmd_rx),
+            evt_tx,
+            pairing_timeout,
+            Some(policy_tx),
+        )
+        .await
+    });
 
     let secret_hex = hex::encode(generate_secret());
     send_cmd(
@@ -89,6 +98,24 @@ async fn spawn_test_gateway(
         other => panic!("expected Ready event, got {other:?}"),
     };
 
+    let policy = within(policy_rx).await.expect("receives policy handle");
+    (cmd_tx, evt_reader, handle, addr, policy)
+}
+
+async fn spawn_test_gateway(
+    pairing_timeout: Duration,
+    allowed_keys: Vec<String>,
+    revoked_keys: Vec<String>,
+    allow_pairing: bool,
+) -> (
+    DuplexStream,
+    BufReader<DuplexStream>,
+    tokio::task::JoinHandle<ExitCode>,
+    LinkAddr,
+) {
+    let (cmd_tx, evt_reader, handle, addr, _policy) =
+        spawn_test_gateway_with_policy(pairing_timeout, allowed_keys, revoked_keys, allow_pairing)
+            .await;
     (cmd_tx, evt_reader, handle, addr)
 }
 
@@ -812,4 +839,200 @@ async fn write_event_bounds_serialized_size_and_allows_worst_case_1mib_frame() {
         blocked_out.is_empty(),
         "oversized event must write 0 bytes to stdout"
     );
+}
+
+#[tokio::test]
+async fn gateway_close_interrupts_stalled_quic_write() {
+    let runner = loopback_runner().await;
+    let (mut cmd_tx, mut evt_reader, handle, addr) = spawn_test_gateway(
+        Duration::from_secs(10),
+        vec![runner.id()],
+        Vec::new(),
+        false,
+    )
+    .await;
+
+    let conn = within(runner.dial(&addr)).await.unwrap();
+    let (mut send, _recv) = within(conn.open()).await.unwrap();
+    send.write_all(b"{\"m\":\"hello\"}\n").await.unwrap();
+    send.flush().await.unwrap();
+
+    let conn_id = match next_event(&mut evt_reader).await {
+        GatewayEvent::ConnOpened {
+            conn_id,
+            authenticated,
+            ..
+        } => {
+            assert!(authenticated);
+            conn_id
+        }
+        other => panic!("expected authenticated ConnOpened, got {other:?}"),
+    };
+    match next_event(&mut evt_reader).await {
+        GatewayEvent::Frame { conn_id: id, .. } => assert_eq!(id, conn_id),
+        other => panic!("expected hello Frame, got {other:?}"),
+    }
+
+    // Peer keeps `_recv` open without reading, so large outbound writes saturate QUIC stream
+    // flow control and stall `write_conn_line` while leaving extra Send commands queued behind it.
+    let mut send_line = serde_json::to_string(&GatewayCommand::Send {
+        conn_id: conn_id.clone(),
+        line: "x".repeat(512 * 1024),
+    })
+    .expect("serializes large send command");
+    send_line.push('\n');
+    for _ in 0..16 {
+        cmd_tx
+            .write_all(send_line.as_bytes())
+            .await
+            .expect("writes large send cmd");
+    }
+    cmd_tx.flush().await.expect("flushes large send cmds");
+
+    // Let the gateway fill QUIC flow control and block inside `write_conn_line`.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Prove the connection task is actually stalled inside `write_conn_line`: an inbound frame
+    // sent by the peer cannot be read while the outbound QUIC write is blocked on flow control.
+    send.write_all(b"{\"m\":\"probe\"}\n").await.unwrap();
+    send.flush().await.unwrap();
+    let probe_event = timeout(Duration::from_millis(100), next_event(&mut evt_reader)).await;
+    assert!(
+        probe_event.is_err(),
+        "expected outbound QUIC write to be stalled on flow control, but gateway processed {probe_event:?}"
+    );
+
+    let close_started = Instant::now();
+    send_cmd(
+        &mut cmd_tx,
+        &GatewayCommand::Close {
+            conn_id: conn_id.clone(),
+            refused: true,
+        },
+    )
+    .await;
+
+    let closed_event = timeout(Duration::from_secs(1), next_event(&mut evt_reader))
+        .await
+        .expect("Close must interrupt stalled QUIC write within 1 second");
+    assert!(
+        close_started.elapsed() < Duration::from_secs(1),
+        "Close must complete promptly"
+    );
+    match closed_event {
+        GatewayEvent::ConnClosed {
+            conn_id: closed_id,
+            reason,
+        } => {
+            assert_eq!(closed_id, conn_id);
+            assert_eq!(reason, "refused");
+        }
+        other => panic!("expected ConnClosed(refused), got {other:?}"),
+    }
+
+    let peer_closed = timeout(Duration::from_secs(1), conn.accept_stream())
+        .await
+        .expect("peer observes refused close promptly");
+    assert!(
+        matches!(peer_closed, Err(LinkError::Refused)),
+        "expected LinkError::Refused, got {peer_closed:?}"
+    );
+
+    send_cmd(&mut cmd_tx, &GatewayCommand::Shutdown).await;
+    assert_eq!(within(handle).await.unwrap(), ExitCode::SUCCESS);
+
+    drop(_recv);
+    drop(send);
+    drop(conn);
+    runner.close().await;
+}
+
+#[tokio::test]
+async fn gateway_pairing_deadline_interrupts_stalled_quic_write() {
+    let stranger = loopback_runner().await;
+    let pairing_timeout = Duration::from_millis(250);
+
+    let (mut cmd_tx, mut evt_reader, handle, addr, policy) =
+        spawn_test_gateway_with_policy(pairing_timeout, Vec::new(), Vec::new(), true).await;
+
+    let conn = within(stranger.dial(&addr)).await.unwrap();
+    let (mut send, _recv) = within(conn.open()).await.unwrap();
+    send.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"pair.claim\"}\n")
+        .await
+        .unwrap();
+    send.flush().await.unwrap();
+
+    let conn_id = match next_event(&mut evt_reader).await {
+        GatewayEvent::ConnOpened {
+            conn_id,
+            authenticated,
+            ..
+        } => {
+            assert!(!authenticated);
+            conn_id
+        }
+        other => panic!("expected unauthenticated ConnOpened, got {other:?}"),
+    };
+    match next_event(&mut evt_reader).await {
+        GatewayEvent::Frame { conn_id: id, .. } => assert_eq!(id, conn_id),
+        other => panic!("expected pair.claim Frame, got {other:?}"),
+    }
+    assert_eq!(policy.lock().unwrap().unauth_active(), 1);
+
+    // Peer keeps `_recv` open without reading while gateway writes saturate QUIC flow control.
+    let mut send_line = serde_json::to_string(&GatewayCommand::Send {
+        conn_id: conn_id.clone(),
+        line: "y".repeat(512 * 1024),
+    })
+    .expect("serializes large send command");
+    send_line.push('\n');
+    for _ in 0..16 {
+        cmd_tx
+            .write_all(send_line.as_bytes())
+            .await
+            .expect("writes large send cmd");
+    }
+    cmd_tx.flush().await.expect("flushes large send cmds");
+
+    // Send a probe frame from the peer after queueing the flood: because `handle_connection` is
+    // blocked inside `write_conn_line` on QUIC flow control, it will not read this frame or reset
+    // the pairing deadline, and the next event must be `ConnClosed(pairing_timeout)`.
+    let _ = send.write_all(b"{\"m\":\"probe\"}\n").await;
+    let _ = send.flush().await;
+
+    let closed_event = timeout(Duration::from_secs(2), next_event(&mut evt_reader))
+        .await
+        .expect("pairing deadline must interrupt stalled QUIC write");
+    match closed_event {
+        GatewayEvent::ConnClosed {
+            conn_id: closed_id,
+            reason,
+        } => {
+            assert_eq!(closed_id, conn_id);
+            assert_eq!(reason, "pairing_timeout");
+        }
+        other => panic!("expected ConnClosed(pairing_timeout), got {other:?}"),
+    }
+
+    assert_eq!(
+        policy.lock().unwrap().unauth_active(),
+        0,
+        "pairing slot must be released when stalled write times out"
+    );
+
+    let peer_closed = timeout(Duration::from_secs(1), conn.accept_stream())
+        .await
+        .expect("peer observes pairing timeout close");
+    assert!(
+        matches!(peer_closed, Err(LinkError::Connection(_))),
+        "expected graceful close on pairing timeout, got {peer_closed:?}"
+    );
+
+    send_cmd(&mut cmd_tx, &GatewayCommand::Shutdown).await;
+    assert_eq!(within(handle).await.unwrap(), ExitCode::SUCCESS);
+
+    drop(_recv);
+    drop(send);
+    drop(conn);
+    stranger.close().await;
 }

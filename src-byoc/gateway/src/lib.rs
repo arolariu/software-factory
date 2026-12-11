@@ -17,7 +17,7 @@ use factory_link::{
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
 };
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
@@ -350,12 +350,26 @@ impl<R: AsyncRead + Unpin> BoundedLineReader<R> {
     }
 }
 
-enum ConnCommand {
-    Send(String),
-    Close { refused: bool, reason: &'static str },
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CloseSignal {
+    refused: bool,
+    reason: &'static str,
 }
 
-type ConnectionMap = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ConnCommand>>>>;
+#[derive(Clone)]
+struct ConnectionHandle {
+    send_tx: mpsc::UnboundedSender<String>,
+    close_tx: watch::Sender<Option<CloseSignal>>,
+}
+
+impl ConnectionHandle {
+    fn close(&self, refused: bool, reason: &'static str) {
+        self.close_tx
+            .send_replace(Some(CloseSignal { refused, reason }));
+    }
+}
+
+type ConnectionMap = Arc<Mutex<HashMap<String, ConnectionHandle>>>;
 
 #[derive(Debug, PartialEq, Eq)]
 enum WriteEventError {
@@ -418,6 +432,35 @@ async fn wait_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
     let _ = shutdown_rx.wait_for(|&shutting_down| shutting_down).await;
 }
 
+async fn wait_close(close_rx: &mut watch::Receiver<Option<CloseSignal>>) -> CloseSignal {
+    if let Some(signal) = *close_rx.borrow() {
+        return signal;
+    }
+    match close_rx.wait_for(|signal| signal.is_some()).await {
+        Ok(guard) => guard.expect("wait_for guarantees Some"),
+        Err(_) => CloseSignal {
+            refused: false,
+            reason: "closed",
+        },
+    }
+}
+
+async fn wait_deadline(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+fn apply_close(conn: &LinkConnection, signal: CloseSignal) -> String {
+    if signal.refused {
+        conn.close_refused();
+    } else {
+        conn.close_graceful();
+    }
+    signal.reason.to_owned()
+}
+
 fn dispatch_command(
     mut raw_line: Vec<u8>,
     policy: &Arc<Mutex<PolicyState>>,
@@ -454,13 +497,13 @@ fn dispatch_command(
             false
         }
         Ok(GatewayCommand::Send { conn_id, line }) => {
-            let sender = connections
+            let handle = connections
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&conn_id)
                 .cloned();
-            match sender {
-                Some(tx) if tx.send(ConnCommand::Send(line)).is_ok() => {}
+            match handle {
+                Some(handle) if handle.send_tx.send(line).is_ok() => {}
                 _ => {
                     let _ = events.try_send(GatewayEvent::Error {
                         message: format!("unknown connection: {conn_id}"),
@@ -470,14 +513,14 @@ fn dispatch_command(
             false
         }
         Ok(GatewayCommand::Close { conn_id, refused }) => {
-            let sender = connections
+            let handle = connections
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&conn_id)
                 .cloned();
-            if let Some(tx) = sender {
+            if let Some(handle) = handle {
                 let reason = if refused { "refused" } else { "closed" };
-                let _ = tx.send(ConnCommand::Close { refused, reason });
+                handle.close(refused, reason);
             }
             false
         }
@@ -513,50 +556,51 @@ async fn write_conn_line(send_stream: &mut SendStream, line: &str) -> Result<(),
     Ok(())
 }
 
-async fn handle_conn_command(
-    cmd: Option<ConnCommand>,
+async fn handle_send(
+    line: Option<String>,
     conn: &LinkConnection,
     send_stream: &mut SendStream,
     shutdown_rx: &mut watch::Receiver<bool>,
+    close_rx: &mut watch::Receiver<Option<CloseSignal>>,
+    pairing_deadline: Option<tokio::time::Instant>,
 ) -> Result<(), String> {
-    match cmd {
-        Some(ConnCommand::Send(line)) => {
-            let write_res = tokio::select! {
-                biased;
-                _ = wait_shutdown(shutdown_rx) => {
-                    conn.close_graceful();
-                    return Err("shutdown".to_owned());
-                }
-                res = write_conn_line(send_stream, &line) => res,
-            };
-            if write_res.is_err() {
-                conn.close_graceful();
-                return Err("write_error".to_owned());
-            }
-            Ok(())
-        }
-        Some(ConnCommand::Close { refused, reason }) => {
-            if refused {
-                conn.close_refused();
-            } else {
-                conn.close_graceful();
-            }
-            Err(reason.to_owned())
-        }
-        None => {
+    let Some(line) = line else {
+        conn.close_graceful();
+        return Err("closed".to_owned());
+    };
+
+    let write_res = tokio::select! {
+        biased;
+        _ = wait_shutdown(shutdown_rx) => {
             conn.close_graceful();
-            Err("closed".to_owned())
+            return Err("shutdown".to_owned());
         }
+        signal = wait_close(close_rx) => {
+            return Err(apply_close(conn, signal));
+        }
+        _ = wait_deadline(pairing_deadline) => {
+            conn.close_graceful();
+            return Err("pairing_timeout".to_owned());
+        }
+        res = write_conn_line(send_stream, &line) => res,
+    };
+    if write_res.is_err() {
+        conn.close_graceful();
+        return Err("write_error".to_owned());
     }
+    Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_conn_event(
     event: GatewayEvent,
     conn: &LinkConnection,
     send_stream: &mut SendStream,
-    cmd_rx: &mut mpsc::UnboundedReceiver<ConnCommand>,
+    send_rx: &mut mpsc::UnboundedReceiver<String>,
+    close_rx: &mut watch::Receiver<Option<CloseSignal>>,
     events: &mpsc::Sender<GatewayEvent>,
     shutdown_rx: &mut watch::Receiver<bool>,
+    pairing_deadline: Option<tokio::time::Instant>,
 ) -> Result<(), String> {
     let mut pending = Some(event);
     loop {
@@ -566,8 +610,12 @@ async fn send_conn_event(
                 conn.close_graceful();
                 return Err("shutdown".to_owned());
             }
-            cmd = cmd_rx.recv() => {
-                handle_conn_command(cmd, conn, send_stream, shutdown_rx).await?;
+            signal = wait_close(close_rx) => {
+                return Err(apply_close(conn, signal));
+            }
+            _ = wait_deadline(pairing_deadline) => {
+                conn.close_graceful();
+                return Err("pairing_timeout".to_owned());
             }
             permit = events.reserve() => {
                 match permit {
@@ -582,6 +630,17 @@ async fn send_conn_event(
                         return Err("shutdown".to_owned());
                     }
                 }
+            }
+            maybe_line = send_rx.recv() => {
+                handle_send(
+                    maybe_line,
+                    conn,
+                    send_stream,
+                    shutdown_rx,
+                    close_rx,
+                    pairing_deadline,
+                )
+                .await?;
             }
         }
     }
@@ -632,11 +691,15 @@ async fn handle_connection(
         }
     };
 
-    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ConnCommand>();
+    let (send_tx, mut send_rx) = mpsc::unbounded_channel::<String>();
+    let (close_tx, mut close_rx) = watch::channel::<Option<CloseSignal>>(None);
     connections
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(conn_id.clone(), cmd_tx);
+        .insert(conn_id.clone(), ConnectionHandle { send_tx, close_tx });
+
+    let mut pairing_deadline =
+        (!authenticated).then(|| tokio::time::Instant::now() + pairing_timeout);
 
     if send_conn_event(
         GatewayEvent::ConnOpened {
@@ -647,9 +710,11 @@ async fn handle_connection(
         },
         &conn,
         &mut send_stream,
-        &mut cmd_rx,
+        &mut send_rx,
+        &mut close_rx,
         &events,
         &mut shutdown_rx,
+        pairing_deadline,
     )
     .await
     .is_err()
@@ -663,44 +728,40 @@ async fn handle_connection(
     }
 
     let mut line_reader = BoundedLineReader::new(recv_stream, MAX_LINE_BYTES);
-    let mut idle_deadline = tokio::time::Instant::now() + pairing_timeout;
 
     let reason = loop {
-        let deadline_sleep = async {
-            if authenticated {
-                std::future::pending::<()>().await;
-            } else {
-                tokio::time::sleep_until(idle_deadline).await;
-            }
-        };
-
         tokio::select! {
             biased;
             _ = wait_shutdown(&mut shutdown_rx) => {
                 conn.close_graceful();
                 break "shutdown".to_owned();
             }
-            cmd = cmd_rx.recv() => {
-                if let Err(close_reason) = handle_conn_command(
-                    cmd,
+            signal = wait_close(&mut close_rx) => {
+                break apply_close(&conn, signal);
+            }
+            _ = wait_deadline(pairing_deadline) => {
+                conn.close_graceful();
+                break "pairing_timeout".to_owned();
+            }
+            maybe_line = send_rx.recv() => {
+                if let Err(close_reason) = handle_send(
+                    maybe_line,
                     &conn,
                     &mut send_stream,
                     &mut shutdown_rx,
+                    &mut close_rx,
+                    pairing_deadline,
                 )
                 .await
                 {
                     break close_reason;
                 }
             }
-            _ = deadline_sleep => {
-                conn.close_graceful();
-                break "pairing_timeout".to_owned();
-            }
             next = line_reader.next_line() => {
                 match next {
                     Ok(Some(line)) => {
                         if !authenticated {
-                            idle_deadline = tokio::time::Instant::now() + pairing_timeout;
+                            pairing_deadline = Some(tokio::time::Instant::now() + pairing_timeout);
                         }
                         if let Err(close_reason) = send_conn_event(
                             GatewayEvent::Frame {
@@ -709,9 +770,11 @@ async fn handle_connection(
                             },
                             &conn,
                             &mut send_stream,
-                            &mut cmd_rx,
+                            &mut send_rx,
+                            &mut close_rx,
                             &events,
                             &mut shutdown_rx,
+                            pairing_deadline,
                         )
                         .await
                         {
@@ -754,7 +817,20 @@ async fn handle_connection(
     };
 }
 
-pub async fn run_gateway<R, W>(mut reader: R, mut writer: W, pairing_timeout: Duration) -> ExitCode
+pub async fn run_gateway<R, W>(reader: R, writer: W, pairing_timeout: Duration) -> ExitCode
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    run_gateway_inner(reader, writer, pairing_timeout, None).await
+}
+
+async fn run_gateway_inner<R, W>(
+    mut reader: R,
+    mut writer: W,
+    pairing_timeout: Duration,
+    policy_observer: Option<oneshot::Sender<Arc<Mutex<PolicyState>>>>,
+) -> ExitCode
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -856,6 +932,9 @@ where
         revoked_keys,
         allow_pairing,
     )));
+    if let Some(observer) = policy_observer {
+        let _ = observer.send(Arc::clone(&policy));
+    }
     let connections: ConnectionMap = Arc::new(Mutex::new(HashMap::new()));
     let (event_tx, mut event_rx) = mpsc::channel::<GatewayEvent>(EVENT_QUEUE_CAPACITY);
     let (shutdown_tx, mut accept_shutdown_rx) = watch::channel(false);
@@ -954,16 +1033,13 @@ where
                     Ok(()) => {}
                     Err(WriteEventError::Oversized) => {
                         if let GatewayEvent::Frame { conn_id, .. } = &event {
-                            let sender = connections
+                            let handle = connections
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .get(conn_id)
                                 .cloned();
-                            if let Some(tx) = sender {
-                                let _ = tx.send(ConnCommand::Close {
-                                    refused: false,
-                                    reason: "frame_too_large",
-                                });
+                            if let Some(handle) = handle {
+                                handle.close(false, "frame_too_large");
                             }
                         }
                     }
