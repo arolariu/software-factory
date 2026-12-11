@@ -40,6 +40,12 @@ const BASIC_AUTH_PATTERN = /Authorization:\s*Basic\s+[A-Za-z0-9+/=]+/gi;
 
 let cachedProbe: { expiresAt: number; result: GitProbeResult } | null = null;
 
+export function getNullHooksPath(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? 'NUL' : '/dev/null';
+}
+
+export const nullHooksPath = getNullHooksPath();
+
 function buildGitEnv(extraEnv?: Record<string, string>, auth?: GitAuth): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of ALLOWED_PARENT_ENV_KEYS) {
@@ -57,7 +63,7 @@ function buildGitEnv(extraEnv?: Record<string, string>, auth?: GitAuth): NodeJS.
   // Enforce non-interactive, isolated git configuration regardless of parent or caller env.
   env['GIT_TERMINAL_PROMPT'] = '0';
   env['GIT_CONFIG_NOSYSTEM'] = '1';
-  env['GIT_CONFIG_GLOBAL'] = process.platform === 'win32' ? 'NUL' : '/dev/null';
+  env['GIT_CONFIG_GLOBAL'] = nullHooksPath;
 
   if (auth !== undefined) {
     const encoded = Buffer.from(`${auth.username}:${auth.token}`, 'utf8').toString('base64');
@@ -173,7 +179,7 @@ export async function runGit(
   args: readonly string[],
   options: {
     cwd: string;
-    emptyHooksDir: string;
+    hooksPath?: string;
     auth?: GitAuth;
     env?: Record<string, string>;
     timeoutMs?: number;
@@ -182,9 +188,10 @@ export async function runGit(
   },
 ): Promise<{ stdout: string; stderr: string }> {
   const runner = options.exec ?? defaultGitRunner;
+  const hooksPath = options.hooksPath ?? nullHooksPath;
   const fullArgs: readonly string[] = [
     '-c',
-    `core.hooksPath=${options.emptyHooksDir}`,
+    `core.hooksPath=${hooksPath}`,
     '-c',
     'submodule.recurse=false',
     ...args,

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -441,6 +441,66 @@ describe('createPermissionGuard', () => {
         kind: 'shell',
         fullCommandText: 'npm test',
         resolvedPaths: { a: 42 as unknown as string },
+      }),
+    ).toEqual(denied);
+  });
+
+  it('does not trim trailing spaces on paths and blocks trailing-space/dot protected segments', () => {
+    const parent = makeTempDir('factory-guard-trailing-');
+    const workspace = join(parent, 'workspace');
+    const outside = join(parent, 'outside');
+    mkdirSync(join(workspace, 'src'), { recursive: true });
+    mkdirSync(join(workspace, '.git'), { recursive: true });
+    mkdirSync(join(workspace, '.github', 'workflows'), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    const outsideSecret = join(outside, 'secret.txt');
+    writeFileSync(outsideSecret, 'top-secret', 'utf8');
+    writeFileSync(join(workspace, 'safe'), 'benign', 'utf8');
+
+    const guard = createPermissionGuard(workspace);
+    const approved = { kind: 'approved' };
+    const denied = { kind: 'denied-by-rules', rules: [] };
+
+    // On POSIX (where NTFS trailing-space stripping does not apply), a distinct trailing-space
+    // symlink 'safe ' pointing outside workspace must be resolved as 'safe ' and denied even though 'safe' is benign.
+    if (process.platform !== 'win32') {
+      const trailingLink = join(workspace, 'safe ');
+      if (createLink(outsideSecret, trailingLink, false) && lstatSync(trailingLink).isSymbolicLink()) {
+        expect(guard({ kind: 'read', path: 'safe' })).toEqual(approved);
+        expect(guard({ kind: 'read', path: 'safe ' })).toEqual(denied);
+        expect(guard({ kind: 'write', fileName: 'safe ' })).toEqual(denied);
+      }
+      const trailingDirLink = join(workspace, 'dir ');
+      if (createLink(outside, trailingDirLink, true) && lstatSync(trailingDirLink).isSymbolicLink()) {
+        expect(guard({ kind: 'read', path: 'dir /secret.txt' })).toEqual(denied);
+        expect(guard({ kind: 'write', fileName: 'dir /pwned.txt' })).toEqual(denied);
+      }
+    }
+
+    // Trailing spaces on parent traversal and Windows trailing space/dot protected path variants must always be denied
+    expect(guard({ kind: 'read', path: '../outside/secret.txt ' })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: '../outside/secret.txt ' })).toEqual(denied);
+    expect(guard({ kind: 'read', path: '.git /config' })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: '.git /config' })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: '.git./config' })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: '.git ' })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: '.github /workflows/ci.yml' })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: '.github/workflows /ci.yml' })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: '.github/workflows./ci.yml' })).toEqual(denied);
+    expect(guard({ kind: 'write', fileName: '.github./workflows./ci.yml' })).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat file.txt',
+        possiblePaths: ['.git /config'],
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cat file.txt',
+        possiblePaths: ['.github/workflows /ci.yml'],
       }),
     ).toEqual(denied);
   });

@@ -157,10 +157,9 @@ function hasDeniedGitCommand(text: string, depth = 0): boolean {
 
 function resolveCanonicalTarget(inputPath: unknown, canonicalRoot: string, depth = 0): string | null {
   if (typeof inputPath !== 'string' || depth > MAX_SYMLINK_DEPTH) return null;
-  const trimmed = inputPath.trim();
-  if (trimmed.length === 0 || trimmed.includes('\0')) return null;
+  if (inputPath.trim().length === 0 || inputPath.includes('\0')) return null;
 
-  const absolute = resolve(canonicalRoot, trimmed);
+  const absolute = resolve(canonicalRoot, inputPath);
   const tail: string[] = [];
   let current = absolute;
 
@@ -200,15 +199,19 @@ function relativeSegments(canonicalRoot: string, canonicalTarget: string): strin
   return segments[0] === '..' ? null : segments;
 }
 
+function normalizeProtectedSegment(segment: string): string {
+  return segment.replace(/[. ]+$/, '').toLowerCase();
+}
+
 function isGitPath(segments: readonly string[]): boolean {
-  return segments.some((segment) => segment.toLowerCase() === '.git');
+  return segments.some((segment) => normalizeProtectedSegment(segment) === '.git');
 }
 
 function isWorkflowsPath(segments: readonly string[]): boolean {
   return (
     segments.length >= 2 &&
-    segments[0]!.toLowerCase() === '.github' &&
-    segments[1]!.toLowerCase() === 'workflows'
+    normalizeProtectedSegment(segments[0]!) === '.github' &&
+    normalizeProtectedSegment(segments[1]!) === 'workflows'
   );
 }
 

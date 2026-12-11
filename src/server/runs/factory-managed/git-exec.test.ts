@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getNullHooksPath,
   GitExecError,
+  nullHooksPath,
   probeGit,
   runGit,
   type GitRunner,
@@ -103,8 +105,17 @@ describe('probeGit', () => {
   });
 });
 
+describe('nullHooksPath', () => {
+  it('returns NUL on win32 and /dev/null on POSIX platforms', () => {
+    expect(getNullHooksPath('win32')).toBe('NUL');
+    expect(getNullHooksPath('linux')).toBe('/dev/null');
+    expect(getNullHooksPath('darwin')).toBe('/dev/null');
+    expect(nullHooksPath).toBe(getNullHooksPath(process.platform));
+  });
+});
+
 describe('runGit', () => {
-  it('injects hooksPath, submodule.recurse=false, strips sensitive parent env, and passes auth only in GIT_CONFIG_* env', async () => {
+  it('defaults core.hooksPath to nullHooksPath, disables submodules, strips sensitive parent env, and passes auth only in GIT_CONFIG_* env', async () => {
     const prevSecret = process.env['FACTORY_VAULT_SECRET'];
     const prevGhToken = process.env['GITHUB_TOKEN'];
     process.env['FACTORY_VAULT_SECRET'] = 'top-secret-vault-key';
@@ -118,12 +129,10 @@ describe('runGit', () => {
       };
 
       const token = 'ghs_superSecretToken_12345';
-      const emptyHooksDir = makeTempDir('factory-empty-hooks-');
       const cwd = makeTempDir('factory-cwd-');
 
       const result = await runGit(['fetch', 'origin', 'main'], {
         cwd,
-        emptyHooksDir,
         auth: { username: 'x-access-token', token },
         env: {
           GIT_AUTHOR_NAME: 'Ada Lovelace',
@@ -140,7 +149,7 @@ describe('runGit', () => {
       // Hooks & submodules disabled in argv; auth NEVER in argv
       expect(call.args).toEqual([
         '-c',
-        `core.hooksPath=${emptyHooksDir}`,
+        `core.hooksPath=${nullHooksPath}`,
         '-c',
         'submodule.recurse=false',
         'fetch',
@@ -150,13 +159,23 @@ describe('runGit', () => {
       expect(call.args.join(' ')).not.toContain(token);
       expect(call.args.join(' ')).not.toContain('Authorization');
 
+      // Explicit hooksPath override is honored when provided
+      await runGit(['status'], { cwd, hooksPath: '/custom/hooks', exec });
+      expect(captured[1]!.args).toEqual([
+        '-c',
+        'core.hooksPath=/custom/hooks',
+        '-c',
+        'submodule.recurse=false',
+        'status',
+      ]);
+
       // Sensitive parent env stripped; safe git isolation env enforced
       const childEnv = call.options.env!;
       expect(childEnv['FACTORY_VAULT_SECRET']).toBeUndefined();
       expect(childEnv['GITHUB_TOKEN']).toBeUndefined();
       expect(childEnv['GIT_TERMINAL_PROMPT']).toBe('0');
       expect(childEnv['GIT_CONFIG_NOSYSTEM']).toBe('1');
-      expect(childEnv['GIT_CONFIG_GLOBAL']).toBe(process.platform === 'win32' ? 'NUL' : '/dev/null');
+      expect(childEnv['GIT_CONFIG_GLOBAL']).toBe(nullHooksPath);
       expect(childEnv['GIT_AUTHOR_NAME']).toBe('Ada Lovelace');
 
       // Auth passed via GIT_CONFIG_* in child env
@@ -177,7 +196,6 @@ describe('runGit', () => {
   it('redacts raw token and base64 Basic credential from thrown error message, stdout, and stderr', async () => {
     const token = 'ghs_RedactionTestToken_987654321';
     const encoded = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
-    const emptyHooksDir = makeTempDir('factory-empty-hooks-');
     const cwd = makeTempDir('factory-cwd-');
 
     const failingExec: GitRunner = async () => {
@@ -196,7 +214,6 @@ describe('runGit', () => {
     try {
       await runGit(['push', 'origin', 'HEAD'], {
         cwd,
-        emptyHooksDir,
         auth: { username: 'x-access-token', token },
         exec: failingExec,
       });
@@ -219,7 +236,6 @@ describe('runGit', () => {
     await expect(
       runGit(['status'], {
         cwd,
-        emptyHooksDir,
         auth: { username: 'x-access-token', token },
         exec: async () => {
           throw `raw string failure leaking ${token}`;
@@ -232,7 +248,6 @@ describe('runGit', () => {
     await expect(
       runGit(['status'], {
         cwd,
-        emptyHooksDir,
         auth: { username: 'x-access-token', token: '' },
         exec: async () => {
           throw new Error('plain error without metadata');
@@ -241,17 +256,14 @@ describe('runGit', () => {
     ).rejects.toMatchObject({ code: null, stdout: '', stderr: '' });
   });
 
-  it('executes real git commands without writing credentials into .git/config and respects AbortSignal', async () => {
+  it('executes real git commands with nullHooksPath ignoring planted hooks, never writes credentials to .git/config, and respects AbortSignal', async () => {
     const root = makeTempDir('factory-real-git-');
-    const emptyHooksDir = join(root, '.empty-hooks');
-    mkdirSync(emptyHooksDir, { recursive: true });
     const repoDir = join(root, 'repo');
     mkdirSync(repoDir, { recursive: true });
 
     const token = 'ghs_NeverOnDisk_55555';
-    await runGit(['init'], {
+    await runGit(['init', '--initial-branch', 'main'], {
       cwd: repoDir,
-      emptyHooksDir,
       auth: { username: 'x-access-token', token },
     });
 
@@ -261,11 +273,26 @@ describe('runGit', () => {
     expect(configContent).not.toContain(token);
     expect(configContent).not.toContain('extraHeader');
 
+    // A planted pre-commit hook in .git/hooks must NOT execute when core.hooksPath is nullHooksPath
+    const hooksDir = join(repoDir, '.git', 'hooks');
+    mkdirSync(hooksDir, { recursive: true });
+    writeFileSync(join(hooksDir, 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(repoDir, 'file.txt'), 'hello\n', 'utf8');
+    await runGit(['add', '-A'], { cwd: repoDir });
+    await runGit(['commit', '-m', 'Initial commit'], {
+      cwd: repoDir,
+      env: {
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.test',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.test',
+      },
+    });
+
     // Real non-zero exit throws GitExecError
     await expect(
       runGit(['rev-parse', '--verify', 'refs/heads/does-not-exist'], {
         cwd: repoDir,
-        emptyHooksDir,
       }),
     ).rejects.toBeInstanceOf(GitExecError);
 
@@ -275,7 +302,6 @@ describe('runGit', () => {
     await expect(
       runGit(['status'], {
         cwd: repoDir,
-        emptyHooksDir,
         signal: controller.signal,
       }),
     ).rejects.toThrow();

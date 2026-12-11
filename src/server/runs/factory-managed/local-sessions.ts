@@ -210,6 +210,15 @@ async function raceWithSignal<T>(pending: Promise<T>, signal: AbortSignal, timeo
   }
 }
 
+async function readBestEffortUsage(session: LocalSdkSession, timeoutMs: number): Promise<SessionUsage | null> {
+  const controller = new AbortController();
+  try {
+    return toSessionUsage(await raceWithSignal(session.rpc.usage.getMetrics(), controller.signal, timeoutMs));
+  } catch {
+    return null;
+  }
+}
+
 async function boundedIgnore(work: () => Promise<void>, timeoutMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -270,6 +279,24 @@ export function createLocalSessionSupervisor(deps: {
     });
   }
 
+  function recordSdkUsage(
+    sessionRowId: string,
+    runId: string,
+    sessionId: string,
+    usage: SessionUsage,
+    observedAt: number,
+  ): void {
+    const updatedRow = store.sessions(runId).find((row) => row.id === sessionRowId)!;
+    captureCost(
+      store,
+      updatedRow,
+      'sdk',
+      sessionId,
+      usage,
+      costObservationMarker(store, runId, observedAt),
+    );
+  }
+
   function startTurn(input: LocalTurnLaunch): void {
     const controller = new AbortController();
     const entry: RunningTurn = {
@@ -290,6 +317,8 @@ export function createLocalSessionSupervisor(deps: {
       let ephemeralHome: ReturnType<typeof mkdtempDisposableSync> | null = null;
       let unsubscribe: (() => void) | null = null;
       let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      let metricsAttempted = false;
+      let capturedUsage: SessionUsage | null = null;
 
       const startedAt = now();
       let lastHeartbeatAt = startedAt;
@@ -304,6 +333,11 @@ export function createLocalSessionSupervisor(deps: {
           observedAt: startedAt,
         });
       });
+
+      timeoutTimer = setTimeout(() => {
+        entry.timedOut = true;
+        controller.abort(new DOMException('Local Copilot session timed out.', 'TimeoutError'));
+      }, timeoutLimitMs);
 
       try {
         const token = await raceWithSignal(input.copilotToken(), controller.signal);
@@ -406,24 +440,19 @@ export function createLocalSessionSupervisor(deps: {
           }
         });
 
-        timeoutTimer = setTimeout(() => {
-          entry.timedOut = true;
-          controller.abort(new DOMException('Local Copilot session timed out.', 'TimeoutError'));
-        }, timeoutLimitMs);
-
         await raceWithSignal(session.sendAndWait({ prompt: input.prompt }, timeoutLimitMs), controller.signal);
         clearTimeout(timeoutTimer);
         timeoutTimer = undefined;
 
         controller.signal.throwIfAborted();
 
-        let usage: SessionUsage | null = null;
+        metricsAttempted = true;
         try {
-          usage = toSessionUsage(
+          capturedUsage = toSessionUsage(
             await raceWithSignal(session.rpc.usage.getMetrics(), controller.signal, metricsLimitMs),
           );
         } catch {
-          usage = null;
+          capturedUsage = null;
         }
 
         controller.signal.throwIfAborted();
@@ -442,18 +471,10 @@ export function createLocalSessionSupervisor(deps: {
             providerState: 'completed',
             observedAt: completedAt,
             turnEndedAt: completedAt,
-            ...(usage !== null && { usageSource: 'sdk', usage }),
+            ...(capturedUsage !== null && { usageSource: 'sdk', usage: capturedUsage }),
           });
-          if (usage !== null) {
-            const updatedRow = store.sessions(input.runId).find((row) => row.id === input.sessionRowId)!;
-            captureCost(
-              store,
-              updatedRow,
-              'sdk',
-              session.sessionId,
-              usage,
-              costObservationMarker(store, input.runId, completedAt),
-            );
+          if (capturedUsage !== null) {
+            recordSdkUsage(input.sessionRowId, input.runId, session.sessionId, capturedUsage, completedAt);
           }
           store.updateLocalTurn(input.sessionRowId, {
             status: 'completed',
@@ -462,11 +483,22 @@ export function createLocalSessionSupervisor(deps: {
           });
         });
       } catch (error) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+
+        const isTimedOut = !entry.aborted && (entry.timedOut || isTimeoutError(error));
+        if ((entry.aborted || isTimedOut) && entry.session) {
+          await boundedIgnore(() => entry.session!.abort(), CLEANUP_TIMEOUT_MS);
+        }
+
+        const usage =
+          capturedUsage ??
+          (!metricsAttempted && entry.session && entry.session.sessionId.length > 0
+            ? await readBestEffortUsage(entry.session, metricsLimitMs)
+            : null);
+
         const endedAt = now();
         if (entry.aborted) {
-          if (entry.session) {
-            await boundedIgnore(() => entry.session!.abort(), CLEANUP_TIMEOUT_MS);
-          }
           store.atomic(() => {
             store.updateLocalTurn(input.sessionRowId, {
               status: 'aborted',
@@ -478,12 +510,13 @@ export function createLocalSessionSupervisor(deps: {
               active: false,
               observedAt: endedAt,
               turnEndedAt: endedAt,
+              ...(usage !== null && { usageSource: 'sdk', usage }),
             });
+            if (usage !== null && entry.session) {
+              recordSdkUsage(input.sessionRowId, input.runId, entry.session.sessionId, usage, endedAt);
+            }
           });
-        } else if (entry.timedOut || isTimeoutError(error)) {
-          if (entry.session) {
-            await boundedIgnore(() => entry.session!.abort(), CLEANUP_TIMEOUT_MS);
-          }
+        } else if (isTimedOut) {
           store.atomic(() => {
             store.updateLocalTurn(input.sessionRowId, {
               status: 'timed_out',
@@ -496,7 +529,11 @@ export function createLocalSessionSupervisor(deps: {
               providerState: 'timed_out',
               observedAt: endedAt,
               turnEndedAt: endedAt,
+              ...(usage !== null && { usageSource: 'sdk', usage }),
             });
+            if (usage !== null && entry.session) {
+              recordSdkUsage(input.sessionRowId, input.runId, entry.session.sessionId, usage, endedAt);
+            }
           });
         } else {
           const { code, note } = classifyLocalError(error);
@@ -512,7 +549,11 @@ export function createLocalSessionSupervisor(deps: {
               providerState: 'failed',
               observedAt: endedAt,
               turnEndedAt: endedAt,
+              ...(usage !== null && { usageSource: 'sdk', usage }),
             });
+            if (usage !== null && entry.session) {
+              recordSdkUsage(input.sessionRowId, input.runId, entry.session.sessionId, usage, endedAt);
+            }
           });
         }
       } finally {
@@ -551,6 +592,10 @@ export function createLocalSessionSupervisor(deps: {
 
   function enqueue(input: LocalTurnLaunch): void {
     if (isLive(input.sessionRowId)) return;
+    store.updateSession(input.sessionRowId, {
+      providerState: 'queued',
+      observedAt: now(),
+    });
     queue.push(input);
     queuedIds.add(input.sessionRowId);
     pump();

@@ -1078,4 +1078,177 @@ describe('createLocalSessionSupervisor', () => {
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('enforces the turn deadline during bootstrap (copilotToken and client.start) and frees the concurrency slot for queued turns', async () => {
+    const { store, clock } = createTestStore();
+    const neverToken = Promise.withResolvers<string>();
+    const neverStart = Promise.withResolvers<void>();
+    let clientCalls = 0;
+
+    const { factory: normalFactory, handles } = createFakeClientFactory({ autoComplete: true });
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      maxConcurrent: 1,
+      turnTimeoutMs: 40,
+      now: () => (clock.now += 10),
+      createClient: async (opts) => {
+        clientCalls += 1;
+        if (clientCalls === 1) {
+          return {
+            start: () => neverStart.promise,
+            async forceStop() {},
+            async createSession() {
+              throw new Error('should not createSession');
+            },
+          };
+        }
+        return normalFactory(opts);
+      },
+    });
+
+    // 1. Stalled copilotToken() times out within turnTimeoutMs and releases the slot to the queued turn
+    const stalledTokenTurn = seedTurn(store, 910, { copilotToken: () => neverToken.promise });
+    const stalledStartTurn = seedTurn(store, 911);
+    const queuedHealthyTurn = seedTurn(store, 912);
+
+    supervisor.enqueue(stalledTokenTurn);
+    supervisor.enqueue(stalledStartTurn);
+    supervisor.enqueue(queuedHealthyTurn);
+
+    await waitFor(
+      () =>
+        !supervisor.isLive(stalledTokenTurn.sessionRowId) &&
+        !supervisor.isLive(stalledStartTurn.sessionRowId) &&
+        !supervisor.isLive(queuedHealthyTurn.sessionRowId),
+    );
+
+    expect(store.localTurn(stalledTokenTurn.sessionRowId)!.status).toBe('timed_out');
+    expect(store.localTurn(stalledTokenTurn.sessionRowId)!.errorCode).toBe('LOCAL_SESSION_TIMEOUT');
+    expect(store.sessions(stalledTokenTurn.runId)[0]!.providerState).toBe('timed_out');
+
+    expect(store.localTurn(stalledStartTurn.sessionRowId)!.status).toBe('timed_out');
+    expect(store.localTurn(stalledStartTurn.sessionRowId)!.errorCode).toBe('LOCAL_SESSION_TIMEOUT');
+    expect(store.sessions(stalledStartTurn.runId)[0]!.providerState).toBe('timed_out');
+
+    // 3rd queued turn ran once the stalled bootstrap slots freed up
+    expect(store.localTurn(queuedHealthyTurn.sessionRowId)!.status).toBe('completed');
+    expect(handles).toHaveLength(1);
+  });
+
+  it('captures best-effort SDK usage and cost checkpoints on failed, timed-out, and owner-aborted sessions without stalling on wedged teardown metrics', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory({
+      metrics: {
+        aiCreditsStatus: 'complete',
+        totalNanoAiu: 1_500_000_000,
+        totalPremiumRequestCost: 2,
+      },
+    });
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      maxConcurrent: 3,
+      turnTimeoutMs: 50,
+      metricsTimeoutMs: 40,
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Failed turn after session creation
+    const failedTurn = seedTurn(store, 920);
+    supervisor.enqueue(failedTurn);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    handles[0]!.fail(new Error('model crashed mid-turn'));
+    await waitFor(() => !supervisor.isLive(failedTurn.sessionRowId));
+
+    expect(store.localTurn(failedTurn.sessionRowId)!.status).toBe('failed');
+    expect(store.sessions(failedTurn.runId)[0]!.usageSource).toBe('sdk');
+    expect(store.sessions(failedTurn.runId)[0]!.usage).toEqual({ aiCredits: 1.5, premiumRequests: 2 });
+    expect(store.costCheckpoints(failedTurn.runId)).toHaveLength(1);
+    expect(store.costCheckpoints(failedTurn.runId)[0]!.usage).toEqual({ aiCredits: 1.5, premiumRequests: 2 });
+
+    // 2. Timed-out turn after session creation
+    const timedOutTurn = seedTurn(store, 921);
+    supervisor.enqueue(timedOutTurn);
+    await waitFor(() => !supervisor.isLive(timedOutTurn.sessionRowId));
+
+    expect(store.localTurn(timedOutTurn.sessionRowId)!.status).toBe('timed_out');
+    expect(store.sessions(timedOutTurn.runId)[0]!.usageSource).toBe('sdk');
+    expect(store.sessions(timedOutTurn.runId)[0]!.usage).toEqual({ aiCredits: 1.5, premiumRequests: 2 });
+    expect(store.costCheckpoints(timedOutTurn.runId)).toHaveLength(1);
+
+    // 3. Owner-aborted turn after session creation
+    const abortSupervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      turnTimeoutMs: 60_000,
+      metricsTimeoutMs: 40,
+      now: () => (clock.now += 10),
+    });
+    const abortedTurn = seedTurn(store, 922);
+    abortSupervisor.enqueue(abortedTurn);
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    await abortSupervisor.abortForRun(abortedTurn.runId);
+
+    expect(store.localTurn(abortedTurn.sessionRowId)!.status).toBe('aborted');
+    expect(store.sessions(abortedTurn.runId)[0]!.providerState).toBe('cancelled');
+    expect(store.sessions(abortedTurn.runId)[0]!.usageSource).toBe('sdk');
+    expect(store.sessions(abortedTurn.runId)[0]!.usage).toEqual({ aiCredits: 1.5, premiumRequests: 2 });
+    expect(store.costCheckpoints(abortedTurn.runId)).toHaveLength(1);
+
+    // 4. Hanging getMetrics() during abort teardown bounds cleanly via metricsTimeoutMs without stalling shutdown
+    const wedgedTeardown = Promise.withResolvers<unknown>();
+    const { factory: wedgedFactory, handles: wedgedHandles } = createFakeClientFactory({
+      metrics: () => wedgedTeardown.promise,
+    });
+    const wedgedSupervisor = createLocalSessionSupervisor({
+      store,
+      createClient: wedgedFactory,
+      turnTimeoutMs: 60_000,
+      metricsTimeoutMs: 30,
+      now: () => (clock.now += 10),
+    });
+    const wedgedTurn = seedTurn(store, 923);
+    wedgedSupervisor.enqueue(wedgedTurn);
+    await waitFor(() => wedgedHandles.length === 1 && wedgedHandles[0]!.sendPrompt !== null);
+    await wedgedSupervisor.abortForRun(wedgedTurn.runId);
+
+    expect(store.localTurn(wedgedTurn.sessionRowId)!.status).toBe('aborted');
+    expect(store.sessions(wedgedTurn.runId)[0]!.usageSource).toBeNull();
+    expect(store.costCheckpoints(wedgedTurn.runId)).toHaveLength(0);
+    wedgedTeardown.reject(new Error('late teardown metrics error'));
+  });
+
+  it('marks enqueued local sessions as providerState queued while waiting for a concurrency slot, then in_progress when started', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      maxConcurrent: 2,
+      now: () => (clock.now += 10),
+    });
+
+    const turn1 = seedTurn(store, 930);
+    const turn2 = seedTurn(store, 931);
+    const turn3 = seedTurn(store, 932);
+
+    supervisor.enqueue(turn1);
+    supervisor.enqueue(turn2);
+    supervisor.enqueue(turn3);
+
+    await waitFor(() => handles.length === 2 && handles.every((h) => h.sendPrompt !== null));
+
+    expect(store.sessions(turn1.runId)[0]!.providerState).toBe('in_progress');
+    expect(store.sessions(turn2.runId)[0]!.providerState).toBe('in_progress');
+    expect(store.sessions(turn3.runId)[0]!.providerState).toBe('queued');
+
+    // Free slot 1 -> turn3 transitions from 'queued' to 'in_progress'
+    handles[0]!.finish();
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    expect(store.sessions(turn3.runId)[0]!.providerState).toBe('in_progress');
+
+    handles[1]!.finish();
+    handles[2]!.finish();
+    await waitFor(() => !supervisor.isLive(turn2.sessionRowId) && !supervisor.isLive(turn3.sessionRowId));
+  });
 });

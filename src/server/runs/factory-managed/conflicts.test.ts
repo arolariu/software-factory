@@ -487,6 +487,14 @@ describe('factoryConflicts', () => {
     // Tick 1: starts conflict merge, creates resolver session + local turn, enqueues
     await factoryConflicts(f.ctx());
 
+    expect(f.workspace.startConflictMerge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspacePath: f.wsFullPath,
+        defaultBranch: 'main',
+        author: { name: 'Software Factory', email: 'factory@example.test' },
+      }),
+    );
+
     const resolver = f.store.activeSession(f.run.id, 'resolver', null);
     expect(resolver).toBeDefined();
     expect(resolver?.workMode).toBe('factory_managed');
@@ -525,6 +533,15 @@ describe('factoryConflicts', () => {
     await factoryConflicts(f.ctx());
 
     expect(pushOrder).toEqual(['commitAll', 'push']);
+    expect(f.workspace.validateChanges).toHaveBeenCalledWith(f.wsFullPath, undefined, {
+      allowInheritedFromMergeHead: true,
+    });
+    expect(f.workspace.commitAll).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspacePath: f.wsFullPath,
+        allowInheritedFromMergeHead: true,
+      }),
+    );
     expect(f.workspace.scanConflictMarkers).toHaveBeenCalledWith(f.wsFullPath, headSha1, resolvedSha1, undefined);
     expect(f.workspace.isAncestor).toHaveBeenCalledWith(f.wsFullPath, baseSha2, resolvedSha1, undefined);
     expect(f.store.activeSession(f.run.id, 'resolver', null)).toBeUndefined();

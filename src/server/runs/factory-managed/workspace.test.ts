@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { runGit, type GitAuth } from './git-exec.js';
+import { nullHooksPath, runGit, type GitAuth, type GitRunner } from './git-exec.js';
 import {
   assertValidRemoteUrl,
   createGitWorkspacePort,
@@ -55,24 +55,22 @@ let repoTemplate: RepoTemplate | null = null;
 beforeAll(async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-workspace-template-'));
   const bareRemote = join(root, 'remote.git');
-  const emptyHooksDir = join(root, 'empty-hooks');
   const seedDir = join(root, 'seed');
 
   mkdirSync(bareRemote, { recursive: true });
-  mkdirSync(emptyHooksDir, { recursive: true });
   mkdirSync(seedDir, { recursive: true });
 
-  await runGit(['init', '--bare', '--initial-branch', 'main'], { cwd: bareRemote, emptyHooksDir });
-  await runGit(['init', '--initial-branch', 'main'], { cwd: seedDir, emptyHooksDir });
+  await runGit(['init', '--bare', '--initial-branch', 'main'], { cwd: bareRemote });
+  await runGit(['init', '--initial-branch', 'main'], { cwd: seedDir });
 
   writeFileSync(join(seedDir, 'README.md'), '# Sample Repo\n\nLine 1\nLine 2\n', 'utf8');
   mkdirSync(join(seedDir, 'src'), { recursive: true });
   writeFileSync(join(seedDir, 'src', 'app.ts'), 'export const value = 1;\n', 'utf8');
 
-  await runGit(['add', '-A'], { cwd: seedDir, emptyHooksDir });
-  await runGit(['commit', '-m', 'Initial commit'], { cwd: seedDir, emptyHooksDir, env: authorEnv });
-  await runGit(['push', bareRemote, 'HEAD:refs/heads/main'], { cwd: seedDir, emptyHooksDir });
-  const initialSha = (await runGit(['rev-parse', 'HEAD'], { cwd: seedDir, emptyHooksDir })).stdout.trim();
+  await runGit(['add', '-A'], { cwd: seedDir });
+  await runGit(['commit', '-m', 'Initial commit'], { cwd: seedDir, env: authorEnv });
+  await runGit(['push', bareRemote, 'HEAD:refs/heads/main'], { cwd: seedDir });
+  const initialSha = (await runGit(['rev-parse', 'HEAD'], { cwd: seedDir })).stdout.trim();
 
   repoTemplate = { root, bareRemote, seedDir, initialSha };
 });
@@ -88,7 +86,6 @@ interface TestFixture {
   root: string;
   bareRemote: string;
   workspacesRoot: string;
-  emptyHooksDir: string;
   seedDir: string;
   initialSha: string;
   port: GitWorkspacePort;
@@ -101,44 +98,43 @@ function createRepoFixture(): TestFixture {
   const root = makeTempDir('factory-workspace-fixture-');
   const bareRemote = join(root, 'remote.git');
   const workspacesRoot = join(root, 'workspaces');
-  const emptyHooksDir = join(root, 'empty-hooks');
   const seedDir = join(root, 'seed');
 
   mkdirSync(workspacesRoot, { recursive: true });
-  mkdirSync(emptyHooksDir, { recursive: true });
   cpSync(repoTemplate.bareRemote, bareRemote, { recursive: true });
   cpSync(repoTemplate.seedDir, seedDir, { recursive: true });
 
   const port = createGitWorkspacePort({ workspacesRoot, allowLocalRemotes: true });
-  return { root, bareRemote, workspacesRoot, emptyHooksDir, seedDir, initialSha: repoTemplate.initialSha, port };
+  return { root, bareRemote, workspacesRoot, seedDir, initialSha: repoTemplate.initialSha, port };
 }
 
 async function pushRemoteCommit(
   fixture: TestFixture,
   branch: string,
-  files: Record<string, string>,
+  files: Record<string, string | null>,
   message: string,
 ): Promise<string> {
   const remoteBranchRef = join(fixture.bareRemote, 'refs', 'heads', ...branch.split('/'));
   const fetchBranch = existsSync(remoteBranchRef) ? branch : 'main';
   await runGit(['fetch', fixture.bareRemote, fetchBranch], {
     cwd: fixture.seedDir,
-    emptyHooksDir: fixture.emptyHooksDir,
   });
   await runGit(['checkout', '-B', branch, 'FETCH_HEAD'], {
     cwd: fixture.seedDir,
-    emptyHooksDir: fixture.emptyHooksDir,
   });
   for (const [relPath, content] of Object.entries(files)) {
     const abs = join(fixture.seedDir, relPath);
-    mkdirSync(join(abs, '..'), { recursive: true });
-    writeFileSync(abs, content, 'utf8');
+    if (content === null) {
+      rmSync(abs, { force: true });
+    } else {
+      mkdirSync(join(abs, '..'), { recursive: true });
+      writeFileSync(abs, content, 'utf8');
+    }
   }
-  await runGit(['add', '-A'], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir });
-  await runGit(['commit', '-m', message], { cwd: fixture.seedDir, emptyHooksDir: fixture.emptyHooksDir, env: authorEnv });
+  await runGit(['add', '-A'], { cwd: fixture.seedDir });
+  await runGit(['commit', '-m', message], { cwd: fixture.seedDir, env: authorEnv });
   await runGit(['push', fixture.bareRemote, `HEAD:refs/heads/${branch}`], {
     cwd: fixture.seedDir,
-    emptyHooksDir: fixture.emptyHooksDir,
   });
   return readFileSync(remoteBranchRef, 'utf8').trim();
 }
@@ -203,24 +199,21 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     expect(ensured.baseSha).toBe(fixture.initialSha);
     expect(ensured.headSha).toBe(fixture.initialSha);
     expect(ensured.diverged).toBe(false);
-    expect(existsSync(join(fixture.workspacesRoot, '.empty-hooks'))).toBe(true);
+    expect(existsSync(join(fixture.workspacesRoot, '.empty-hooks'))).toBe(false);
 
     // Verify local git branch, disabled hooks, disabled submodules, and zero creds in .git/config
     const branchOut = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], {
       cwd: ensured.workspacePath,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
     expect(branchOut.stdout.trim()).toBe(branchName);
 
     const hooksOut = await runGit(['config', '--local', '--get', 'core.hooksPath'], {
       cwd: ensured.workspacePath,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
-    expect(hooksOut.stdout.trim()).toContain('.empty-hooks');
+    expect(hooksOut.stdout.trim()).toBe(nullHooksPath);
 
     const subOut = await runGit(['config', '--local', '--get', 'submodule.recurse'], {
       cwd: ensured.workspacePath,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
     expect(subOut.stdout.trim()).toBe('false');
 
@@ -281,7 +274,6 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     // 3. Embedded nested git repo (sub/.git) and .git/hooks planting rejected with FORBIDDEN_PATH_MODIFIED
     await runGit(['init', join(workspacePath, 'sub')], {
       cwd: workspacePath,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
     const nestedGitValidation = await fixture.port.validateChanges(workspacePath);
     expect(nestedGitValidation).toEqual({
@@ -399,7 +391,6 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
 
     const logMeta = await runGit(['show', '-s', '--format=%an|%ae|%cn|%ce|%B', committed!.sha], {
       cwd: workspacePath,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
     expect(logMeta.stdout).toContain('Grace Hopper|grace@example.test|Grace Hopper|grace@example.test|');
     expect(logMeta.stdout).toContain('Implement piece 1');
@@ -506,7 +497,6 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     // Verify remote branch still points at remoteShaD (not overwritten!)
     const remoteHead = await runGit(['ls-remote', '--heads', fixture.bareRemote, `refs/heads/${branchName}`], {
       cwd: fixture.root,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
     expect(remoteHead.stdout).toContain(remoteShaD);
   });
@@ -684,8 +674,6 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
 
     await expect(fixture.port.cleanup(fixture.workspacesRoot)).rejects.toThrow(/WORKSPACE_ESCAPE/);
     await expect(fixture.port.cleanup(fixture.root)).rejects.toThrow(/WORKSPACE_ESCAPE/);
-    await expect(fixture.port.cleanup(join(fixture.workspacesRoot, '.empty-hooks'))).rejects.toThrow(/WORKSPACE_ESCAPE/);
-    await expect(fixture.port.cleanup(join(fixture.workspacesRoot, '.EMPTY-HOOKS'))).rejects.toThrow(/WORKSPACE_ESCAPE/);
     await expect(fixture.port.cleanup(join(workspacePath, 'src'))).rejects.toThrow(/WORKSPACE_ESCAPE/);
 
     await fixture.port.cleanup(workspacePath);
@@ -815,7 +803,6 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     // Tampered core.hooksPath value
     await runGit(['config', '--local', 'core.hooksPath', '.git/hooks'], {
       cwd: ensured.workspacePath,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
     expect(await coldPort.validateChanges(ensured.workspacePath)).toEqual({
       ok: false,
@@ -826,7 +813,6 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     // Unset core.hooksPath key (git config --local --get exits 1)
     await runGit(['config', '--local', '--unset', 'core.hooksPath'], {
       cwd: ensured.workspacePath,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
     expect(await coldPort.validateChanges(ensured.workspacePath)).toEqual({
       ok: false,
@@ -845,7 +831,6 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     });
     await runGit(['config', '--local', '--unset', 'submodule.recurse'], {
       cwd: ensured.workspacePath,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
     expect(await coldPort.validateChanges(ensured.workspacePath)).toEqual({
       ok: false,
@@ -896,7 +881,6 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     // Staged rename
     await runGit(['mv', 'src/app.ts', 'src/app-moved.ts'], {
       cwd: ensured.workspacePath,
-      emptyHooksDir: fixture.emptyHooksDir,
     });
     expect(await fixture.port.validateChanges(ensured.workspacePath)).toEqual({
       ok: true,
@@ -956,7 +940,6 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
     const body = (
       await runGit(['show', '-s', '--format=%B', c1!.sha], {
         cwd: ensured.workspacePath,
-        emptyHooksDir: fixture.emptyHooksDir,
       })
     ).stdout;
     expect(body.match(new RegExp(`Software-Factory-Run: ${runId}`, 'g'))?.length).toBe(1);
@@ -1170,5 +1153,340 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
         signal: aborted.signal,
       }),
     ).rejects.toThrow();
+  });
+
+  it('passes author and committer identity env vars to git merge in startConflictMerge so it succeeds without global/local git user config', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_merge_author_env_1';
+    const branchName = runBranchName(84, runId);
+
+    const { workspacePath } = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
+
+    // Verify local repo has no user.name or user.email configured
+    await expect(runGit(['config', '--local', '--get', 'user.name'], { cwd: workspacePath })).rejects.toThrow();
+    await expect(runGit(['config', '--local', '--get', 'user.email'], { cwd: workspacePath })).rejects.toThrow();
+
+    writeFileSync(join(workspacePath, 'src', 'app.ts'), 'export const value = 10;\n', 'utf8');
+    const branchCommit = await fixture.port.commitAll({
+      workspacePath,
+      message: 'Branch edit',
+      authorName: 'Owner',
+      authorEmail: 'owner@example.test',
+      runId,
+    });
+    expect(branchCommit).not.toBeNull();
+
+    await pushRemoteCommit(fixture, 'main', { 'src/app.ts': 'export const value = 20;\n' }, 'Main edit');
+
+    const mergeEnvs: (NodeJS.ProcessEnv | undefined)[] = [];
+    const spyExec: GitRunner = async (args, options) => {
+      if (args.includes('merge') && args.includes('--no-commit')) {
+        mergeEnvs.push(options.env);
+        return { stdout: '', stderr: '' };
+      }
+      if (args.includes('rev-parse')) {
+        return { stdout: `${fixture.initialSha}\n`, stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
+    const spyPort = createGitWorkspacePort({
+      workspacesRoot: fixture.workspacesRoot,
+      allowLocalRemotes: true,
+      exec: spyExec,
+    });
+
+    // 1. Default author when author is omitted
+    await spyPort.startConflictMerge({
+      workspacePath,
+      defaultBranch: 'main',
+      auth: testAuth,
+    });
+    expect(mergeEnvs[0]).toMatchObject({
+      GIT_AUTHOR_NAME: 'Software Factory',
+      GIT_AUTHOR_EMAIL: 'software-factory@users.noreply.github.com',
+      GIT_COMMITTER_NAME: 'Software Factory',
+      GIT_COMMITTER_EMAIL: 'software-factory@users.noreply.github.com',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: nullHooksPath,
+    });
+
+    // 2. Explicit author forwarded to all four identity env vars
+    await spyPort.startConflictMerge({
+      workspacePath,
+      defaultBranch: 'main',
+      auth: testAuth,
+      author: { name: 'Ada Lovelace', email: 'ada@example.test' },
+    });
+    expect(mergeEnvs[1]).toMatchObject({
+      GIT_AUTHOR_NAME: 'Ada Lovelace',
+      GIT_AUTHOR_EMAIL: 'ada@example.test',
+      GIT_COMMITTER_NAME: 'Ada Lovelace',
+      GIT_COMMITTER_EMAIL: 'ada@example.test',
+    });
+
+    // 3. Real git merge --no-commit --no-ff succeeds with explicit author and zero local/global git user config
+    const realStarted = await fixture.port.startConflictMerge({
+      workspacePath,
+      defaultBranch: 'main',
+      auth: testAuth,
+      author: { name: 'Ada Lovelace', email: 'ada@example.test' },
+    });
+    expect(realStarted.conflictedFiles).toEqual(['src/app.ts']);
+  });
+
+  it('allows unchanged inherited .github/workflows/** from MERGE_HEAD during conflict validation and commitAll', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_inherit_workflows1';
+    const branchName = runBranchName(85, runId);
+
+    // Seed initial workflows on main before creating the run branch
+    await pushRemoteCommit(
+      fixture,
+      'main',
+      {
+        '.github/workflows/ci.yml': 'name: CI\non: push\n',
+        '.github/workflows/legacy.yml': 'name: Legacy\n',
+        '.github/workflows/rename-old.yml': 'name: Rename Me\njobs:\n  test:\n    runs-on: ubuntu-latest\n',
+      },
+      'Seed workflows on main',
+    );
+
+    const { workspacePath } = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
+
+    // Run branch edits src/app.ts only
+    writeFileSync(join(workspacePath, 'src', 'app.ts'), 'export const value = 101;\n', 'utf8');
+    const branchCommit = await fixture.port.commitAll({
+      workspacePath,
+      message: 'Branch source change',
+      authorName: 'Owner',
+      authorEmail: 'owner@example.test',
+      runId,
+    });
+    expect(branchCommit).not.toBeNull();
+
+    // Base branch modifies ci.yml, adds deploy.yml, deletes legacy.yml, renames rename-old.yml -> rename-new.yml, and conflicts on src/app.ts
+    await pushRemoteCommit(
+      fixture,
+      'main',
+      {
+        '.github/workflows/ci.yml': 'name: CI v2\non: [push, pull_request]\n',
+        '.github/workflows/deploy.yml': 'name: Deploy\n',
+        '.github/workflows/legacy.yml': null,
+        '.github/workflows/rename-old.yml': null,
+        '.github/workflows/rename-new.yml': 'name: Rename Me\njobs:\n  test:\n    runs-on: ubuntu-latest\n',
+        'src/app.ts': 'export const value = 202;\n',
+      },
+      'Main updates workflows and src/app.ts',
+    );
+
+    const started = await fixture.port.startConflictMerge({
+      workspacePath,
+      defaultBranch: 'main',
+      auth: testAuth,
+    });
+    expect(started.conflictedFiles).toEqual(['src/app.ts']);
+
+    // Resolver resolves ONLY src/app.ts
+    writeFileSync(join(workspacePath, 'src', 'app.ts'), 'export const value = 303;\n', 'utf8');
+
+    // Strict default validateChanges STILL rejects .github/workflows/**
+    const strictResult = await fixture.port.validateChanges(workspacePath);
+    expect(strictResult.ok).toBe(false);
+    if (!strictResult.ok) {
+      expect(strictResult.code).toBe('FORBIDDEN_PATH_MODIFIED');
+      expect(strictResult.paths).toEqual(
+        expect.arrayContaining(['.github/workflows/ci.yml', '.github/workflows/deploy.yml']),
+      );
+    }
+
+    // Conflict validation and commitAll with allowInheritedFromMergeHead: true PASS when workflows match MERGE_HEAD unchanged
+    const inheritedResult = await fixture.port.validateChanges(workspacePath, undefined, {
+      allowInheritedFromMergeHead: true,
+    });
+    expect(inheritedResult.ok).toBe(true);
+
+    const merged = await fixture.port.commitAll({
+      workspacePath,
+      message: 'Resolve src/app.ts keeping inherited workflows',
+      authorName: 'Owner',
+      authorEmail: 'owner@example.test',
+      runId,
+      allowInheritedFromMergeHead: true,
+    });
+    expect(merged).not.toBeNull();
+    expect(await fixture.port.readFile(workspacePath, '.github/workflows/ci.yml')).toBe(
+      'name: CI v2\non: [push, pull_request]\n',
+    );
+    expect(await fixture.port.readFile(workspacePath, '.github/workflows/legacy.yml')).toBeNull();
+
+    // Outside an active merge (no MERGE_HEAD), allowInheritedFromMergeHead: true still rejects workflow edits
+    writeFileSync(join(workspacePath, '.github', 'workflows', 'ci.yml'), 'name: Post-merge tamper\n', 'utf8');
+    expect(
+      await fixture.port.validateChanges(workspacePath, undefined, { allowInheritedFromMergeHead: true }),
+    ).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.github/workflows/ci.yml'],
+    });
+  });
+
+  it('rejects resolver edits to workflows, created workflows, and .git/** during conflict resolution even with allowInheritedFromMergeHead', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_reject_wf_tamper1';
+    const branchName = runBranchName(87, runId);
+
+    await pushRemoteCommit(fixture, 'main', { '.github/workflows/ci.yml': 'name: CI\n' }, 'Seed workflow');
+
+    const { workspacePath } = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
+
+    writeFileSync(join(workspacePath, 'src', 'app.ts'), 'export const value = 101;\n', 'utf8');
+    await fixture.port.commitAll({
+      workspacePath,
+      message: 'Branch source change',
+      authorName: 'Owner',
+      authorEmail: 'owner@example.test',
+      runId,
+    });
+
+    await pushRemoteCommit(
+      fixture,
+      'main',
+      { '.github/workflows/ci.yml': 'name: CI v2\n', 'src/app.ts': 'export const value = 202;\n' },
+      'Main updates ci.yml and src/app.ts',
+    );
+
+    await fixture.port.startConflictMerge({
+      workspacePath,
+      defaultBranch: 'main',
+      auth: testAuth,
+    });
+    writeFileSync(join(workspacePath, 'src', 'app.ts'), 'export const value = 303;\n', 'utf8');
+
+    // 1. Resolver editing inherited ci.yml (unstaged) is REJECTED
+    const originalInheritedCi = readFileSync(join(workspacePath, '.github', 'workflows', 'ci.yml'), 'utf8');
+    writeFileSync(join(workspacePath, '.github', 'workflows', 'ci.yml'), 'name: Tampered\n', 'utf8');
+    expect(
+      await fixture.port.validateChanges(workspacePath, undefined, { allowInheritedFromMergeHead: true }),
+    ).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.github/workflows/ci.yml'],
+    });
+
+    // 2. Resolver staging tampered ci.yml via git add is STILL REJECTED
+    await runGit(['add', '.github/workflows/ci.yml'], { cwd: workspacePath });
+    expect(
+      await fixture.port.validateChanges(workspacePath, undefined, { allowInheritedFromMergeHead: true }),
+    ).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.github/workflows/ci.yml'],
+    });
+
+    // Restore inherited ci.yml
+    writeFileSync(join(workspacePath, '.github', 'workflows', 'ci.yml'), originalInheritedCi, 'utf8');
+    await runGit(['add', '.github/workflows/ci.yml'], { cwd: workspacePath });
+
+    // 3. Resolver creating a new workflow or symlink under .github/workflows is REJECTED
+    writeFileSync(join(workspacePath, '.github', 'workflows', 'evil.yml'), 'name: Evil\n', 'utf8');
+    expect(
+      await fixture.port.validateChanges(workspacePath, undefined, { allowInheritedFromMergeHead: true }),
+    ).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.github/workflows/evil.yml'],
+    });
+    rmSync(join(workspacePath, '.github', 'workflows', 'evil.yml'));
+
+    const outsideDir = join(fixture.root, 'outside-wf');
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(join(outsideDir, 'evil.yml'), 'name: Escape\n', 'utf8');
+    const wfLink = join(workspacePath, '.github', 'workflows', 'linked-dir');
+    symlinkSync(outsideDir, wfLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const linkValidation = await fixture.port.validateChanges(workspacePath, undefined, {
+      allowInheritedFromMergeHead: true,
+    });
+    expect(linkValidation.ok).toBe(false);
+    if (!linkValidation.ok) {
+      expect(linkValidation.code).toBe('FORBIDDEN_PATH_MODIFIED');
+      expect(linkValidation.paths[0]).toMatch(/^\.github\/workflows\/linked-dir/);
+    }
+    rmSync(wfLink, { recursive: true, force: true });
+
+    // 4. Nested git repo under .github/workflows/ and .git/hooks planting are ALWAYS rejected
+    await runGit(['init', join(workspacePath, '.github', 'workflows', 'nested')], { cwd: workspacePath });
+    expect(
+      await fixture.port.validateChanges(workspacePath, undefined, { allowInheritedFromMergeHead: true }),
+    ).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.github/workflows/nested/', '.github/workflows/nested/.git'],
+    });
+    rmSync(join(workspacePath, '.github', 'workflows', 'nested'), { recursive: true, force: true });
+
+    const hookFile = join(workspacePath, '.git', 'hooks', 'pre-commit');
+    mkdirSync(join(workspacePath, '.git', 'hooks'), { recursive: true });
+    writeFileSync(hookFile, '#!/bin/sh\nexit 0\n', 'utf8');
+    expect(
+      await fixture.port.validateChanges(workspacePath, undefined, { allowInheritedFromMergeHead: true }),
+    ).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.git/hooks/pre-commit'],
+    });
+    rmSync(hookFile);
+  });
+
+  it('rejects unmerged workflow conflicts even when allowInheritedFromMergeHead is true', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_unmerged_workflow1';
+    const branchName = runBranchName(86, runId);
+
+    await pushRemoteCommit(fixture, 'main', { '.github/workflows/ci.yml': 'name: Base\n' }, 'Seed workflow');
+    // Push conflicting branch commit directly to remote branch so branch already has a workflow change
+    await pushRemoteCommit(fixture, branchName, { '.github/workflows/ci.yml': 'name: Branch\n' }, 'Branch workflow');
+    await pushRemoteCommit(fixture, 'main', { '.github/workflows/ci.yml': 'name: Main\n' }, 'Main workflow');
+
+    const { workspacePath } = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
+
+    const started = await fixture.port.startConflictMerge({
+      workspacePath,
+      defaultBranch: 'main',
+      auth: testAuth,
+    });
+    expect(started.conflictedFiles).toEqual(['.github/workflows/ci.yml']);
+
+    // Unmerged workflow conflict MUST be rejected even with allowInheritedFromMergeHead: true
+    expect(
+      await fixture.port.validateChanges(workspacePath, undefined, { allowInheritedFromMergeHead: true }),
+    ).toEqual({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: ['.github/workflows/ci.yml'],
+    });
   });
 });

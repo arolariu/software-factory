@@ -518,7 +518,7 @@ async function handleActiveResolver(
 
   // Subcase B1: Validate, commit, verify markers and base ancestry, and persist resultSha BEFORE pushing.
   if (resultSha === null) {
-    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
+    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal, { allowInheritedFromMergeHead: true });
     if (!valid.ok) {
       await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, true);
       await retryOrFail(ctx, pull, codes.failed, `${valid.code}: ${valid.paths.join(', ')}`);
@@ -531,6 +531,7 @@ async function handleActiveResolver(
       authorName: ctx.author.name,
       authorEmail: ctx.author.email,
       runId: run.id,
+      allowInheritedFromMergeHead: true,
       ...signalOpt(ctx.signal),
     });
     if (committed === null) {
@@ -817,6 +818,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     workspacePath: ensured.workspacePath,
     defaultBranch: currentRun.defaultBranch,
     auth: await ctx.gitAuth(),
+    author: ctx.author,
     ...signalOpt(ctx.signal),
   });
 

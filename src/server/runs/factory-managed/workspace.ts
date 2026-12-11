@@ -12,14 +12,17 @@ import {
 import { rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { PullFile } from '../types.js';
-import { GitExecError, runGit, type GitAuth } from './git-exec.js';
+import { GitExecError, nullHooksPath, runGit, type GitAuth, type GitRunner } from './git-exec.js';
 
 const RUN_ID_PATTERN = /^[a-zA-Z0-9_-]{8,128}$/;
 const SAFE_SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
 const CONFLICT_MARKER_PATTERN = /^(?:<{7,}|\|{7,}|>{7,})(?:[ \t][^\r\n]*)?\r?$/m;
 const WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:[\\/]/;
 const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-const EMPTY_HOOKS_DIR_NAME = '.empty-hooks';
+const DEFAULT_MERGE_AUTHOR = {
+  name: 'Software Factory',
+  email: 'software-factory@users.noreply.github.com',
+} as const;
 
 export function runBranchName(parentIssueNumber: number, runId: string): string {
   return `factory/issue-${parentIssueNumber}-${runId.slice(0, 8)}`;
@@ -54,7 +57,11 @@ export interface GitWorkspacePort {
     diverged: boolean;
   }>;
   resetToHead(workspacePath: string, expectedSha: string, signal?: AbortSignal): Promise<void>;
-  validateChanges(workspacePath: string, signal?: AbortSignal): Promise<WorkspaceValidation>;
+  validateChanges(
+    workspacePath: string,
+    signal?: AbortSignal,
+    options?: { allowInheritedFromMergeHead?: boolean },
+  ): Promise<WorkspaceValidation>;
   diffFiles(workspacePath: string, baseSha: string, headSha: string, signal?: AbortSignal): Promise<PullFile[]>;
   readFile(workspacePath: string, relativePath: string, ref?: string, signal?: AbortSignal): Promise<string | null>;
   commitAll(input: {
@@ -63,6 +70,7 @@ export interface GitWorkspacePort {
     authorName: string;
     authorEmail: string;
     runId: string;
+    allowInheritedFromMergeHead?: boolean;
     signal?: AbortSignal;
   }): Promise<{ sha: string; files: PullFile[] } | null>;
   push(input: {
@@ -83,6 +91,7 @@ export interface GitWorkspacePort {
     workspacePath: string;
     defaultBranch: string;
     auth: GitAuth;
+    author?: { name: string; email: string };
     signal?: AbortSignal;
   }): Promise<{ baseSha: string; conflictedFiles: string[] }>;
   abortMergeIfActive(workspacePath: string, signal?: AbortSignal): Promise<void>;
@@ -115,12 +124,14 @@ function normalizeGitPath(rawPath: string): string {
   return rawPath.replaceAll('\\', '/').replace(/^\.\//, '');
 }
 
-function isForbiddenGitPath(rawPath: string): boolean {
+function isGitMetadataPath(rawPath: string): boolean {
   const normalized = normalizeGitPath(rawPath).replace(/\/+$/, '').toLowerCase();
-  if (normalized === '.github/workflows' || normalized.startsWith('.github/workflows/')) {
-    return true;
-  }
   return normalized.split('/').includes('.git');
+}
+
+function isWorkflowPath(rawPath: string): boolean {
+  const normalized = normalizeGitPath(rawPath).replace(/\/+$/, '').toLowerCase();
+  return normalized === '.github/workflows' || normalized.startsWith('.github/workflows/');
 }
 
 function assertValidRunId(runId: string): void {
@@ -329,16 +340,14 @@ function hashFileOrNull(filePath: string): string | null {
 export function createGitWorkspacePort(options: {
   workspacesRoot: string;
   allowLocalRemotes?: boolean;
+  exec?: GitRunner;
 }): GitWorkspacePort {
   const allowLocalRemotes = options.allowLocalRemotes ?? false;
   const gitConfigHashes = new Map<string, string>();
 
-  function ensureRootDirs(): { rootCanonical: string; emptyHooksDir: string } {
+  function ensureRootDir(): string {
     mkdirSync(options.workspacesRoot, { recursive: true });
-    const rootCanonical = realpathSync(options.workspacesRoot);
-    const emptyHooksDir = join(rootCanonical, EMPTY_HOOKS_DIR_NAME);
-    mkdirSync(emptyHooksDir, { recursive: true, mode: 0o700 });
-    return { rootCanonical, emptyHooksDir };
+    return realpathSync(options.workspacesRoot);
   }
 
   function git(
@@ -346,13 +355,11 @@ export function createGitWorkspacePort(options: {
     args: readonly string[],
     opts: { auth?: GitAuth; env?: Record<string, string>; signal?: AbortSignal | undefined } = {},
   ): Promise<{ stdout: string; stderr: string }> {
-    const runOpts: Parameters<typeof runGit>[1] = {
-      cwd,
-      emptyHooksDir: ensureRootDirs().emptyHooksDir,
-    };
+    const runOpts: Parameters<typeof runGit>[1] = { cwd };
     if (opts.auth !== undefined) runOpts.auth = opts.auth;
     if (opts.env !== undefined) runOpts.env = opts.env;
     if (opts.signal !== undefined) runOpts.signal = opts.signal;
+    if (options.exec !== undefined) runOpts.exec = options.exec;
     return runGit(args, runOpts);
   }
 
@@ -363,8 +370,7 @@ export function createGitWorkspacePort(options: {
   }
 
   async function configureWorkspaceGit(workspacePath: string, signal?: AbortSignal): Promise<void> {
-    const { emptyHooksDir } = ensureRootDirs();
-    await git(workspacePath, ['config', '--local', 'core.hooksPath', emptyHooksDir], { signal });
+    await git(workspacePath, ['config', '--local', 'core.hooksPath', nullHooksPath], { signal });
     await git(workspacePath, ['config', '--local', 'submodule.recurse', 'false'], { signal });
     snapshotGitConfig(workspacePath);
   }
@@ -453,7 +459,7 @@ export function createGitWorkspacePort(options: {
       assertSafeSha(expectedHeadSha, 'expectedHeadSha');
     }
 
-    const { rootCanonical } = ensureRootDirs();
+    const rootCanonical = ensureRootDir();
     const relativePath = input.runId;
     const workspacePath = join(rootCanonical, relativePath);
     const hasGitDir = existsSync(join(workspacePath, '.git'));
@@ -567,7 +573,80 @@ export function createGitWorkspacePort(options: {
     }
   }
 
-  async function validateChanges(workspacePath: string, signal?: AbortSignal): Promise<WorkspaceValidation> {
+  async function readGitObjectOid(
+    workspacePath: string,
+    spec: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    try {
+      const { stdout } = await git(workspacePath, ['rev-parse', '--verify', '--quiet', spec], { signal });
+      return stdout.trim();
+    } catch (error) {
+      if (error instanceof GitExecError && (error.code === 1 || error.code === 128)) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async function readWorktreeBlobOid(
+    wsCanonical: string,
+    workspacePath: string,
+    gitPath: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; oid: string | null } | { ok: false }> {
+    const segments = parseSafeRelativeSegments(gitPath);
+    if (segments === null || checkSegmentsEscape(wsCanonical, segments).escaped) {
+      return { ok: false };
+    }
+    const targetPath = join(wsCanonical, ...segments);
+    let stat: ReturnType<typeof lstatSync>;
+    try {
+      stat = lstatSync(targetPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { ok: true, oid: null };
+      }
+      throw error;
+    }
+    if (!stat.isFile()) {
+      return { ok: false };
+    }
+    const { stdout } = await git(workspacePath, ['hash-object', '--', gitPath], { signal });
+    return { ok: true, oid: stdout.trim() };
+  }
+
+  async function isInheritedFromMerge(
+    wsCanonical: string,
+    workspacePath: string,
+    gitPath: string,
+    unmergedPaths: ReadonlySet<string>,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (unmergedPaths.has(gitPath)) {
+      return false;
+    }
+    const worktree = await readWorktreeBlobOid(wsCanonical, workspacePath, gitPath, signal);
+    if (!worktree.ok) {
+      return false;
+    }
+    const indexOid = await readGitObjectOid(workspacePath, `:0:${gitPath}`, signal);
+    if (indexOid !== worktree.oid) {
+      return false;
+    }
+    const mergeHeadOid = await readGitObjectOid(workspacePath, `MERGE_HEAD:${gitPath}`, signal);
+    if (indexOid === mergeHeadOid) {
+      return true;
+    }
+    const headOid = await readGitObjectOid(workspacePath, `HEAD:${gitPath}`, signal);
+    return indexOid === headOid;
+  }
+
+  async function validateChanges(
+    workspacePath: string,
+    signal?: AbortSignal,
+    validateOptions?: { allowInheritedFromMergeHead?: boolean },
+  ): Promise<WorkspaceValidation> {
     const wsCanonical = realpathSync(workspacePath);
     const forbiddenPaths: string[] = [];
     const escapePaths: string[] = [];
@@ -583,14 +662,9 @@ export function createGitWorkspacePort(options: {
         forbiddenPaths.push('.git/config');
       }
     } else {
-      const { emptyHooksDir } = ensureRootDirs();
       const hooksPath = await readLocalGitConfigValue(workspacePath, 'core.hooksPath', signal);
       const subRecurse = await readLocalGitConfigValue(workspacePath, 'submodule.recurse', signal);
-      if (
-        hooksPath === null ||
-        normalizeForCompare(hooksPath) !== normalizeForCompare(emptyHooksDir) ||
-        subRecurse !== 'false'
-      ) {
+      if (hooksPath !== nullHooksPath || subRecurse !== 'false') {
         forbiddenPaths.push('.git/config');
       }
     }
@@ -607,14 +681,44 @@ export function createGitWorkspacePort(options: {
     const { stdout } = await git(workspacePath, ['status', '--porcelain=v1', '-z', '-uall'], { signal });
     const files = parseStatusPorcelainZ(stdout);
 
+    const allowInherited =
+      validateOptions?.allowInheritedFromMergeHead === true && existsSync(join(wsCanonical, '.git', 'MERGE_HEAD'));
+    let unmergedPaths: Set<string> | null = null;
+    async function getUnmergedPaths(): Promise<Set<string>> {
+      if (unmergedPaths === null) {
+        const { stdout: unmergedStdout } = await git(workspacePath, ['diff', '--name-only', '--diff-filter=U', '-z'], {
+          signal,
+        });
+        unmergedPaths = new Set(
+          unmergedStdout
+            .split('\0')
+            .filter((entry) => entry.length > 0)
+            .map(normalizeGitPath),
+        );
+      }
+      return unmergedPaths;
+    }
+
+    async function checkProtectedPath(rawPath: string): Promise<void> {
+      if (isGitMetadataPath(rawPath)) {
+        forbiddenPaths.push(rawPath);
+      } else if (isWorkflowPath(rawPath)) {
+        if (
+          !allowInherited ||
+          !(await isInheritedFromMerge(wsCanonical, workspacePath, rawPath, await getUnmergedPaths(), signal))
+        ) {
+          forbiddenPaths.push(rawPath);
+        }
+      }
+    }
+
     for (const file of files) {
-      if (isForbiddenGitPath(file.path)) {
-        forbiddenPaths.push(file.path);
-      } else if (file.path.endsWith('/') && existsSync(join(wsCanonical, file.path, '.git'))) {
+      await checkProtectedPath(file.path);
+      if (file.path.endsWith('/') && existsSync(join(wsCanonical, file.path, '.git'))) {
         forbiddenPaths.push(`${file.path}.git`);
       }
-      if (file.previousPath !== null && isForbiddenGitPath(file.previousPath)) {
-        forbiddenPaths.push(file.previousPath);
+      if (file.previousPath !== null) {
+        await checkProtectedPath(file.previousPath);
       }
     }
 
@@ -693,9 +797,14 @@ export function createGitWorkspacePort(options: {
     authorName: string;
     authorEmail: string;
     runId: string;
+    allowInheritedFromMergeHead?: boolean;
     signal?: AbortSignal;
   }): Promise<{ sha: string; files: PullFile[] } | null> {
-    const validation = await validateChanges(input.workspacePath, input.signal);
+    const validation = await validateChanges(
+      input.workspacePath,
+      input.signal,
+      input.allowInheritedFromMergeHead ? { allowInheritedFromMergeHead: true } : undefined,
+    );
     if (!validation.ok) {
       throw new Error(`${validation.code}: ${validation.paths.join(', ')}`);
     }
@@ -789,6 +898,7 @@ export function createGitWorkspacePort(options: {
     workspacePath: string;
     defaultBranch: string;
     auth: GitAuth;
+    author?: { name: string; email: string };
     signal?: AbortSignal;
   }): Promise<{ baseSha: string; conflictedFiles: string[] }> {
     assertSafeRefName(input.defaultBranch, 'defaultBranch');
@@ -801,9 +911,18 @@ export function createGitWorkspacePort(options: {
 
     const baseRef = `refs/remotes/origin/${input.defaultBranch}`;
     const baseSha = (await git(input.workspacePath, ['rev-parse', baseRef], { signal: input.signal })).stdout.trim();
+    const author = input.author ?? DEFAULT_MERGE_AUTHOR;
 
     try {
-      await git(input.workspacePath, ['merge', '--no-commit', '--no-ff', baseRef], { signal: input.signal });
+      await git(input.workspacePath, ['merge', '--no-commit', '--no-ff', baseRef], {
+        env: {
+          GIT_AUTHOR_NAME: author.name,
+          GIT_AUTHOR_EMAIL: author.email,
+          GIT_COMMITTER_NAME: author.name,
+          GIT_COMMITTER_EMAIL: author.email,
+        },
+        signal: input.signal,
+      });
     } catch (error) {
       if (!(error instanceof GitExecError && error.code === 1)) {
         throw error;
@@ -845,7 +964,7 @@ export function createGitWorkspacePort(options: {
     const parentDir = dirname(resolvedTarget);
     const childName = basename(resolvedTarget);
 
-    if (childName.length === 0 || childName.toLowerCase() === EMPTY_HOOKS_DIR_NAME || !existsSync(parentDir)) {
+    if (childName.length === 0 || !existsSync(parentDir)) {
       throw new Error(`WORKSPACE_ESCAPE: Refusing to clean path "${workspacePath}" outside workspaces root.`);
     }
 
