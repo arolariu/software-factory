@@ -103,15 +103,26 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   storage.
 - Cross-device ownership and lazy takeover provenance: hydrated active runs
   from other devices remain read-only (`sync_mode = 'mirrored'`) and never
-  execute automatically. Before an owned run makes an external GitHub mutation
-  (`engine.runNext()` or `mergeRun()`), a pre-write conditional `If-None-Match`
-  ETag check on `GET /git/ref/heads/<branch>` detects any remote takeover or
-  remote stop (zero primary quota on `304 Not Modified`), fast-forwards and
-  steps the local device down to `mirrored` before issuing any write (failing
-  open locally if the branch is unavailable or drifted). Clicking **Take over
-  on this device** calls `GET /api/runs/:id/takeover-preview`, which lazily
-  inspects the latest commit touching `runs/<run-id>.json` at the exact reviewed
-  commit SHA
+  execute automatically. Hydration rejects any remote snapshot whose `runId`
+  already belongs to a different local repository or requester, and before a
+  higher-epoch remote snapshot can step down a locally owned run, the hydrator
+  verifies a GitHub-signed owner commit (`verified === true`,
+  `author.id === ownerGithubId`, and `committer.id === ownerGithubId` or
+  `committer.login === 'web-flow'`) at the hydrated commit SHA—preserving local
+  state and flagging `drifted` (`EXTERNAL_COMMITS_DETECTED`) if unverified.
+  Pre-upgrade legacy runs (`legacy_free_text_redacted = 1`) omit private
+  free-text guidance during automatic historical backfill. Before an owned run
+  makes an external GitHub mutation (`engine.runNext()`, `refreshRun()`, or
+  `mergeRun()`), a pre-write conditional `If-None-Match` ETag check on
+  `GET /git/ref/heads/<branch>` (also waiting for incomplete hydration whenever
+  `last_hydrated_commit_sha !== last_factory_commit_sha`) detects any remote
+  takeover or remote stop (zero primary quota on `304 Not Modified`), cancels
+  in-flight run contexts, and re-checks live ownership/epoch at every
+  external-effect boundary (`effects-runner.ts` and `executeMerge`) before
+  issuing any write (failing open locally if the branch is unavailable or
+  drifted). Clicking **Take over on this device** calls
+  `GET /api/runs/:id/takeover-preview`, which lazily inspects the latest commit
+  touching `runs/<run-id>.json` at the exact reviewed commit SHA
   (`GET /repos/{owner}/{repo}/commits?sha=<headSha>&path=runs/<run-id>.json&per_page=1`)
   after verifying the target repository identity, verifying
   `commit.verification.verified === true`, `String(author.id) === ownerGithubId`,

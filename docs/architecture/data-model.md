@@ -89,8 +89,11 @@ identity (`identities.login`), tracking `state` (`pending`, `provisioning`,
 `RULESET_BLOCKED`, `PLATFORM_UNSUPPORTED`, `EXTERNAL_COMMITS_DETECTED`,
 `FOREIGN_BRANCH_CONTENT`, `BRANCH_DELETED`, `OWNER_ALIAS_UNAVAILABLE`,
 `PROVISIONING_UNCERTAIN`), commit SHAs (`root_commit_sha`,
-`last_factory_commit_sha`, `observed_head_sha`) and conditional-read `etag`
-(ADR 0020).
+`last_factory_commit_sha`, `observed_head_sha`, `last_hydrated_commit_sha`)
+and conditional-read `etag` (ADR 0020). `last_hydrated_commit_sha` advances
+only after all tree/blob reads succeed for that commit so transient hydration
+failures are retried on subsequent unchanged-ref polls and pre-write ownership
+checks.
 
 For `artifact_effects`, `operation` is `init_branch` (`namespace = 'manifest'`,
 `repository_path = 'manifest.json'`) or `put_artifact` (`namespace` in
@@ -144,8 +147,9 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 
 | Table | Holds | Key columns | Source | Status | Retention |
 |---|---|---|---|---|---|
-| `runs` | One run: one work item, one runtime; GitHub runs retain the last observed pull-request draft state independently of run readiness; cross-device sync tracks ownership, mirror mode and snapshot versioning | `id` PK, `user_id`, `connection_id`, `work_item_key`, `runtime`, `state`, `resume_state`, `phase`, `runner_id`, `limits_json`, `next_advance_at`, `pull_draft`, nullable `custom_instructions` (at most 4,000 characters), `sync_mode` (`owned` or `mirrored`), `owner_device_id`, `owner_device_name`, `ownership_epoch`, `snapshot_version`, `remote_blob_sha`; UK `(user_id, start_request_id)` | PR #22, PR #65, run engine spec, `20261204184200`, `20261210120200-runs-cross-device-ownership` | PR #22; re-cut; cross-device built | Kept |
+| `runs` | One run: one work item, one runtime; GitHub runs retain the last observed pull-request draft state independently of run readiness; cross-device sync tracks ownership, mirror mode, dirty/synced snapshot versions and legacy backfill redaction | `id` PK, `user_id`, `connection_id`, `work_item_key`, `runtime`, `state`, `resume_state`, `phase`, `runner_id`, `limits_json`, `next_advance_at`, `pull_draft`, nullable `custom_instructions` (at most 4,000 characters), `sync_mode` (`owned` or `mirrored`), `owner_device_id`, `owner_device_name`, `ownership_epoch`, `snapshot_version`, `synced_snapshot_version`, `legacy_free_text_redacted`, `remote_blob_sha`; UK `(user_id, start_request_id)` | PR #22, PR #65, run engine spec, `20261204184200`, `20261210120200-runs-cross-device-ownership` | PR #22; re-cut; cross-device built | Kept |
 | `run_requests` | Receipts of owner operations (`start`, `plan_decision`, `action`, `stop`, `takeover`) | PK `(requester_id, request_id)` (proposed UK `(run_id, request_id)`), `kind` (`start`, `plan_decision`, `action`, `stop`, `takeover`), `fingerprint`, `run_id`, `operation_id`, `created_at` | PR #22, run engine spec, `20261210120200-runs-cross-device-ownership` | PR #22; re-cut; `takeover` built | Run |
+| `run_takeover_intents` | Pre-dispatch durable takeover intent persisted before committing `runs/<run-id>.json` so lost responses or crashes reconcile to local ownership without a second epoch bump | `run_id` PK, `requester_id`, `request_id`, `fingerprint`, `expected_epoch`, `target_epoch`, `expected_blob_sha`, `target_blob_sha`, `copilot_account_id`, `connection_generation`, `intent`, `clear_guidance`, `factory_managed_transfer` | `20261210120200-runs-cross-device-ownership` | built | Deleted when reconciled or superseded |
 | `run_messages` | Questions, answers, steer, plan feedback; bounded | `id`, `run_id`, `kind`, `question_id`, `text` | Run engine spec | proposed | Run |
 | `run_events` | The run's event stream; append-only | `id`, UK `(run_id, seq)`, `kind`, `phase`, `session_id`, `source`, `data_json` | Contract spec, ADR 0020 | proposed | Run; `session.progress` compacted 30 days after it ends |
 | `run_effects` | The effect ledger, for runs and drafts | `id` PK, `run_id` or `draft_id`; UK `(run_id, kind, subject)`, `(draft_id, kind, subject)`; `state` (six, `abandoned` among them), `platform_ref` (PR #22's `provider_ref`) | PR #22, run engine spec | PR #22; re-cut | Run, or draft |
