@@ -32,7 +32,7 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
 it('upgrades existing sessions without inventing model provenance', () => {
   const db = migrated();
   try {
-    db.exec('DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
+    db.exec('ALTER TABLE runs DROP COLUMN merger_effort; DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.exec('ALTER TABLE identities DROP COLUMN login');
     db.exec('DROP INDEX runs_insights_scope; DROP INDEX run_sessions_insights_scope; DROP INDEX run_sessions_insights_order');
     db.exec('DROP INDEX run_sessions_insights_window; DROP INDEX run_cost_checkpoints_by_session');
@@ -54,7 +54,7 @@ it('upgrades existing sessions without inventing model provenance', () => {
 it('upgrades the prior runs schema with the Insights window index', () => {
   const db = migrated();
   try {
-    db.exec('DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
+    db.exec('ALTER TABLE runs DROP COLUMN merger_effort; DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.exec('ALTER TABLE identities DROP COLUMN login');
     db.exec('DROP INDEX runs_insights_scope; DROP INDEX run_sessions_insights_scope; DROP INDEX run_sessions_insights_order');
     db.exec('DROP INDEX run_sessions_insights_window; DROP INDEX run_cost_checkpoints_by_session');
@@ -71,7 +71,7 @@ it('upgrades the prior runs schema with the Insights window index', () => {
 it('upgrades the Insights indexes for scoped streaming reads', () => {
   const db = migrated();
   try {
-    db.exec('DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
+    db.exec('ALTER TABLE runs DROP COLUMN merger_effort; DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.exec('ALTER TABLE identities DROP COLUMN login');
     db.exec('DROP INDEX runs_insights_scope; DROP INDEX run_sessions_insights_scope; DROP INDEX run_sessions_insights_order');
     db.pragma('user_version = 26');
@@ -92,7 +92,7 @@ it('migration 28 adds nullable login column to identities without altering exist
   try {
     db.exec("INSERT INTO users VALUES ('u1')");
     db.exec("INSERT INTO identities (id,user_id,provider,issuer,subject,display_name) VALUES ('i1','u1','github','portal:github.com','42','Alex Olariu')");
-    db.exec('DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
+    db.exec('ALTER TABLE runs DROP COLUMN merger_effort; DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.exec('ALTER TABLE identities DROP COLUMN login');
     db.pragma('user_version = 27');
     migrate(db);
@@ -108,7 +108,7 @@ it('migration 28 adds nullable login column to identities without altering exist
 it('migration 29 creates artifact_branches, artifact_effects, and the unsettled index', () => {
   const db = migrated();
   try {
-    db.exec('DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
+    db.exec('ALTER TABLE runs DROP COLUMN merger_effort; DROP TABLE run_local_turns; DROP TABLE run_workspaces; DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
     db.pragma('user_version = 28');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
@@ -119,7 +119,7 @@ it('migration 29 creates artifact_branches, artifact_effects, and the unsettled 
   } finally { db.close(); }
 });
 
-it('migration 30 creates run_workspaces, run_local_turns, active turn index, and extends run_effects kinds', () => {
+it('migration 30 creates run_workspaces, run_local_turns, active turn index, merger_effort, and extends run_effects kinds', () => {
   expect(schemaVersion).toBe(30);
   const db = migrated();
   try {
@@ -138,12 +138,17 @@ it('migration 30 creates run_workspaces, run_local_turns, active turn index, and
       INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
         VALUES ('eff-existing','run-1',NULL,'merge_pull','merge:1:abc','confirmed','merged',1,1,1,1);
     `);
-    db.exec('DROP TABLE run_local_turns; DROP TABLE run_workspaces;');
+    db.exec('ALTER TABLE runs DROP COLUMN merger_effort; DROP TABLE run_local_turns; DROP TABLE run_workspaces;');
     db.pragma('user_version = 29');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(30);
     expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.prepare("SELECT merger_effort FROM runs WHERE id='run-1'").get()).toEqual({ merger_effort: null });
+    db.exec("UPDATE runs SET merger_effort='high' WHERE id='run-1'");
+    expect(db.prepare("SELECT merger_effort FROM runs WHERE id='run-1'").get()).toEqual({ merger_effort: 'high' });
+    expect(() => db.exec("UPDATE runs SET merger_effort='' WHERE id='run-1'")).toThrow('CHECK');
+    expect(() => db.prepare("UPDATE runs SET merger_effort=? WHERE id='run-1'").run('x'.repeat(33))).toThrow('CHECK');
     expect(db.prepare("SELECT id, kind FROM run_effects WHERE id='eff-existing'").get())
       .toEqual({ id: 'eff-existing', kind: 'merge_pull' });
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('run_workspaces','run_local_turns','run_local_turns_active','run_effects_unsettled') ORDER BY name").all())

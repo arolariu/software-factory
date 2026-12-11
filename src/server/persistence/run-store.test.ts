@@ -798,10 +798,19 @@ it('saves run defaults per user', () => {
   expect(createRunStore(db).runDefaults('alice')).toEqual(store.runDefaults('alice'));
 });
 
-it('reads historical runs with no merger as using their pinned implementer', () => {
+it('reads historical runs with no merger as using their pinned implementer and persists merger reasoningEffort', () => {
   const { db, store } = fixture();
-  const runId = store.createRun(newRun());
-  db.prepare("UPDATE runs SET merger_model=NULL,implementer_model='historical-implementer' WHERE id=?").run(runId);
+  const runId = store.createRun(newRun(42, {
+    merger: { model: 'claude-sonnet-4', reasoningEffort: 'high' },
+  }));
+  expect(store.run(runId)?.merger).toEqual({ model: 'claude-sonnet-4', reasoningEffort: 'high' });
+
+  const defaultEffortRun = store.createRun(newRun(43, {
+    merger: { model: 'claude-sonnet-4', reasoningEffort: null },
+  }));
+  expect(store.run(defaultEffortRun)?.merger).toEqual({ model: 'claude-sonnet-4', reasoningEffort: null });
+
+  db.prepare("UPDATE runs SET merger_model=NULL,merger_effort=NULL,implementer_model='historical-implementer' WHERE id=?").run(runId);
   expect(store.run(runId)?.merger).toEqual({ model: 'historical-implementer', reasoningEffort: null });
 });
 
@@ -993,6 +1002,11 @@ it('persists run workspaces, supports upsert/update, and finds expired retained 
   });
   expect(store.workspace(run1)).toMatchObject({ state: 'cleaned', retainUntil: null, updatedAt: 6_000 });
   expect(store.expiredWorkspaces(10_000).map((w) => w.runId)).toEqual([run2]);
+
+  // provisioningWorkspaces returns only workspaces in state 'provisioning'
+  expect(store.provisioningWorkspaces()).toEqual([]);
+  store.updateWorkspace(run4, { state: 'provisioning', retainUntil: null });
+  expect(store.provisioningWorkspaces().map((w) => w.runId)).toEqual([run4]);
 });
 
 it('persists local turns, returns active turns in FIFO order, and cascades deletes with runs', () => {

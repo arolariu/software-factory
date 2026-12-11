@@ -727,6 +727,25 @@ it('reports comparison ancestry separately from changed files', async () => {
   await expect(port.compareAncestry('gone', 'head')).resolves.toBeNull();
 });
 
+it('checks whether a commit SHA exists on GitHub (200 -> true, 404/422 -> false, 500 -> throws)', async () => {
+  const { fetcher, port } = github(
+    Response.json({ sha: 'abc123' }),
+    new Response('', { status: 404 }),
+    new Response('', { status: 422 }),
+    new Response('', { status: 500 }),
+  );
+  await expect(port.hasCommit('abc123')).resolves.toBe(true);
+  await expect(port.hasCommit('missing')).resolves.toBe(false);
+  await expect(port.hasCommit('invalid')).resolves.toBe(false);
+  await expect(port.hasCommit('err500')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/git/commits/abc123` },
+    { method: 'GET', url: `${repo}/git/commits/missing` },
+    { method: 'GET', url: `${repo}/git/commits/invalid` },
+    { method: 'GET', url: `${repo}/git/commits/err500` },
+  ]);
+});
+
 it('reads a comparison without a file list as incomplete', async () => {
   const { fetcher, port } = github(Response.json({ status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, commits: [] }));
   expect(await port.compare('abc', 'def')).toEqual({ files: [], complete: false });

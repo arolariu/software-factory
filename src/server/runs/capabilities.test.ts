@@ -49,7 +49,7 @@ function world() {
     portsError: undefined as Error | undefined,
     permissions: { ...granted } as Record<string, string> | null,
     repository: { id: '7', defaultBranch: 'main', canPush: true },
-    assignable: true,
+    assignable: true as boolean | Error,
     issue: issue as IssueInfo | null,
     defaults: undefined as RunDefaults | undefined,
     pieces: [] as ActivePiece[],
@@ -70,6 +70,7 @@ function world() {
     },
     async copilotAssignable() {
       state.calls.push('copilotAssignable');
+      if (state.assignable instanceof Error) throw state.assignable;
       return state.assignable;
     },
     async viewer() {
@@ -202,9 +203,9 @@ it('uses the Copilot account named by the query, or the default one', async () =
 });
 
 it('requires the shared run permissions and probes mode-specific permissions independently', async () => {
-  // Missing any shared permission (contents: write, pull_requests: write, issues: read, checks: read, statuses: read) closes both modes.
+  // Missing any shared permission (contents: write, pull_requests: write, issues: read, actions: read, checks: read, statuses: read) closes both modes.
   const sharedShort = [
-    ['contents', 'read'], ['pull_requests', 'read'], ['issues', null], ['checks', null], ['statuses', null],
+    ['contents', 'read'], ['pull_requests', 'read'], ['issues', null], ['actions', null], ['checks', null], ['statuses', null],
   ] as const;
   for (const [name, level] of sharedShort) {
     const { state, capabilities } = world();
@@ -262,6 +263,31 @@ it('keeps factory_managed available when Copilot is not assignable, and refuses 
   expect(await bothDown.capabilities.options(requester, 'conn', {})).toMatchObject({
     start: unassignable,
     workModes: { github_managed: unassignable, factory_managed: gitUnavailable },
+  });
+});
+
+it('keeps factory_managed available when the GitHub copilotAssignable probe throws, without caching the failure', async () => {
+  const { state, capabilities } = world();
+  state.assignable = new ApiFailure('PROVIDER_ERROR');
+  const options = await capabilities.options(requester, 'conn', {});
+  expect(options).toMatchObject({
+    start: { available: true },
+    workModes: {
+      github_managed: { available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' },
+      factory_managed: { available: true },
+    },
+    defaults: { workMode: 'factory_managed', merger: { model: 'gpt-5' } },
+  });
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'github_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' }))).resolves.toMatchObject({
+    workMode: 'factory_managed',
+  });
+
+  // Once the transient GraphQL probe recovers, the next options() call sees github_managed available again.
+  state.assignable = true;
+  expect(await capabilities.options(requester, 'conn', {})).toMatchObject({
+    start: { available: true },
+    workModes: { github_managed: { available: true }, factory_managed: { available: true } },
   });
 });
 

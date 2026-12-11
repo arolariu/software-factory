@@ -618,6 +618,35 @@ describe('factoryPlanning', () => {
     });
   });
 
+  it('bounds persisted attentionNote when 200 long forbidden paths are modified during planning', async () => {
+    const { clock, store, run, mockWs, mockSup, tick, current, planner } = fixture();
+    await tick();
+    const active = planner()!;
+    mockSup.liveIds.delete(active.id);
+    const manyLongPaths = Array.from(
+      { length: 200 },
+      (_, idx) => `.github/workflows/${'nested-'.repeat(35)}file-${idx}.yml`,
+    );
+    mockWs.setValidationOverride({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: manyLongPaths,
+    });
+    store.updateLocalTurn(active.id, { status: 'completed', endedAt: clock.now });
+
+    await tick();
+    expect(current()).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'PLANNING_FAILED',
+    });
+    const note = current().attentionNote ?? '';
+    expect(note).toContain('FORBIDDEN_PATH_MODIFIED');
+    expect(note).toContain('(+190 more)');
+    expect(Array.from(note).length).toBeLessThanOrEqual(1_500);
+    expect(planner()).toBeUndefined();
+    expect(store.workspace(run.id)?.state).toBe('retained');
+  });
+
   it('holds PLAN_UNCHANGED when commitAll returns null', async () => {
     const { clock, store, run, mockWs, mockSup, tick, current, planner } = fixture();
     await tick();
@@ -947,10 +976,12 @@ describe('factoryPlanning', () => {
     expect(f8.current().state).toBe('awaiting_approval');
   });
 
-  it('does not create a session, mark workspace busy, or enqueue when run transitions to stopping during ensureWorkspace', async () => {
+  it('persists provisioning workspace before ensureWorkspace and leaves it tracked when run transitions to stopping during clone', async () => {
     const { store, run, mockWs, mockSup, tick, current } = fixture();
     const origEnsure = mockWs.workspace.ensureWorkspace;
+    let stateBeforeResolve: string | undefined;
     vi.spyOn(mockWs.workspace, 'ensureWorkspace').mockImplementationOnce(async (input) => {
+      stateBeforeResolve = store.workspace(run.id)?.state;
       const result = await origEnsure(input);
       store.transition(run.id, ['planning'], 'stopping', {});
       return result;
@@ -958,15 +989,28 @@ describe('factoryPlanning', () => {
 
     await tick();
 
+    expect(stateBeforeResolve).toBe('provisioning');
     expect(current().state).toBe('stopping');
     expect(store.sessions(run.id)).toHaveLength(0);
-    expect(store.workspace(run.id)).toBeUndefined();
+    expect(store.workspace(run.id)).toMatchObject({
+      runId: run.id,
+      workspacePath: run.id,
+      state: 'provisioning',
+      retainUntil: null,
+    });
     expect(mockWs.workspace.resetToHead).not.toHaveBeenCalled();
     expect(mockSup.supervisor.enqueue).not.toHaveBeenCalled();
+
+    // If the run is already stopping before startPlanningTurn begins, it never reserves a workspace or clones.
+    const fAlreadyStopped = fixture();
+    fAlreadyStopped.store.transition(fAlreadyStopped.run.id, ['planning'], 'stopping', {});
+    await fAlreadyStopped.tick();
+    expect(fAlreadyStopped.store.workspace(fAlreadyStopped.run.id)).toBeUndefined();
+    expect(fAlreadyStopped.mockWs.workspace.ensureWorkspace).not.toHaveBeenCalled();
   });
 
   it('does not create a session, mark workspace busy, or enqueue when run transitions to stopping during host.issue', async () => {
-    // 1. host.issue returns issue while Stop lands concurrently -> launchPlannerTurn aborts atomically.
+    // 1. host.issue returns issue while Stop lands concurrently -> launchPlannerTurn aborts atomically, leaving tracked provisioning row.
     const f1 = fixture();
     const origIssue1 = f1.fakePorts.github.issue;
     vi.spyOn(f1.fakePorts.github, 'issue').mockImplementationOnce(async (issueNumber) => {
@@ -979,10 +1023,10 @@ describe('factoryPlanning', () => {
 
     expect(f1.current().state).toBe('stopping');
     expect(f1.store.sessions(f1.run.id)).toHaveLength(0);
-    expect(f1.store.workspace(f1.run.id)).toBeUndefined();
+    expect(f1.store.workspace(f1.run.id)?.state).toBe('provisioning');
     expect(f1.mockSup.supervisor.enqueue).not.toHaveBeenCalled();
 
-    // 2. host.issue returns null while Stop lands concurrently -> holdStartFailure leaves workspace untouched.
+    // 2. host.issue returns null while Stop lands concurrently -> holdStartFailure leaves provisioning workspace untouched.
     const f2 = fixture();
     vi.spyOn(f2.fakePorts.github, 'issue').mockImplementationOnce(async () => {
       f2.store.transition(f2.run.id, ['planning'], 'stopping', {});
@@ -993,7 +1037,7 @@ describe('factoryPlanning', () => {
 
     expect(f2.current().state).toBe('stopping');
     expect(f2.store.sessions(f2.run.id)).toHaveLength(0);
-    expect(f2.store.workspace(f2.run.id)).toBeUndefined();
+    expect(f2.store.workspace(f2.run.id)?.state).toBe('provisioning');
     expect(f2.mockSup.supervisor.enqueue).not.toHaveBeenCalled();
   });
 

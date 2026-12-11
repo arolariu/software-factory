@@ -2926,3 +2926,32 @@ it('persists terminal state and retries cleanup on sweep when workspace.cleanup 
     expect(cleanedPaths).toContain(`C:\\workspaces-root\\${id}`);
   }
 });
+
+it('sweeps orphaned provisioning workspaces on recoverInterrupted and cleans up a provisioning workspace on stopLocal', async () => {
+  const { db, clock, store, ports, cleanedPaths, engine, run } = localFixture();
+
+  // 1. Orphaned provisioning workspace (e.g. crash during initial clone) is marked retained <= now() and swept on recoverInterrupted().
+  store.upsertWorkspace({
+    runId: run.id, branchName: `factory/issue-42-${run.id.slice(0, 8)}`, workspacePath: run.id,
+    state: 'provisioning', retainUntil: null,
+  });
+
+  engine.recoverInterrupted();
+
+  await vi.waitFor(() => expect(store.workspace(run.id)?.state).toBe('cleaned'));
+  expect(cleanedPaths).toContain(`C:\\workspaces-root\\${run.id}`);
+
+  // 2. Stop during clone leaves a provisioning workspace row that stopLocal cleans up cleanly.
+  ports.state.issues.push({ ...ports.state.issues[0]!, number: 46, id: '100046', url: 'https://github.com/org/repo/issues/46' });
+  const run2 = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 46, workItemKey: '46' });
+  store.upsertWorkspace({
+    runId: run2.id, branchName: `factory/issue-46-${run2.id.slice(0, 8)}`, workspacePath: run2.id,
+    state: 'provisioning', retainUntil: null,
+  });
+  store.transition(run2.id, ['planning'], 'stopping');
+  store.schedule(run2.id, clock.now);
+  await engine.runNext();
+  expect(store.run(run2.id)?.state).toBe('stopped');
+  expect(store.workspace(run2.id)?.state).toBe('cleaned');
+  expect(cleanedPaths).toContain(`C:\\workspaces-root\\${run2.id}`);
+});

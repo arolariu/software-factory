@@ -173,6 +173,10 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       const ancestry = await github.compareAncestry(commitSha, remote.sha);
       if (ancestry === 'ahead' || ancestry === 'identical') return commitSha;
       if (ancestry === 'behind' || ancestry === 'diverged') return null;
+      if (typeof github.hasCommit === 'function') {
+        const exists = await github.hasCommit(commitSha);
+        if (!exists) return null;
+      }
       throw new ApiFailure('PROVIDER_ERROR');
     }
     case 'create_pull': {

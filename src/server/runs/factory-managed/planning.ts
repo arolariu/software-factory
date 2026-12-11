@@ -5,8 +5,10 @@ import { classifyChanges, documentPaths } from '../github-managed/documents.js';
 import { marker, neutralizeGitHubText } from '../instructions.js';
 import type { LocalPassKind, PullInfo, RunRecord, RunState, SessionRecord } from '../types.js';
 import {
+  clipNote,
   commitSubject,
   effectivePhaseCtx,
+  formatForbiddenPathsNote,
   pullMarkerSubject,
   pullSubject,
   recordLocalHead,
@@ -32,9 +34,10 @@ const signalOpt = (signal: AbortSignal | undefined): { signal?: AbortSignal } =>
   signal === undefined ? {} : { signal };
 
 function hold(ctx: LocalPhaseContext, code: string, note: string | null): void {
+  const bounded = note === null ? null : clipNote(note);
   const run = ctx.store.run(ctx.run.id) as RunRecord;
-  if (run.state === 'needs_attention' && run.attentionCode === code && run.attentionNote === note) return;
-  ctx.store.transition(run.id, planningStates, 'needs_attention', { attentionCode: code, attentionNote: note });
+  if (run.state === 'needs_attention' && run.attentionCode === code && run.attentionNote === bounded) return;
+  ctx.store.transition(run.id, planningStates, 'needs_attention', { attentionCode: code, attentionNote: bounded });
 }
 
 function giveUp(ctx: LocalPhaseContext, row: SessionRecord, code: string, note: string | null): void {
@@ -177,6 +180,21 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const branchName = runBranchName(run.parentIssueNumber, run.id);
   const existingWs = ctx.store.workspace(run.id);
+
+  if (existingWs === undefined || existingWs.state === 'cleaned') {
+    const reserved = ctx.store.atomic(() => {
+      if (!isPlanning(ctx)) return false;
+      ctx.store.upsertWorkspace({
+        runId: run.id,
+        branchName,
+        workspacePath: run.id,
+        state: 'provisioning',
+        retainUntil: null,
+      });
+      return true;
+    });
+    if (!reserved) return;
+  }
 
   const ensured = await ctx.workspace.ensureWorkspace({
     runId: run.id,
@@ -325,7 +343,7 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
     if (!valid.ok) {
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      giveUp(ctx, planner, 'PLANNING_FAILED', `${valid.code}: ${valid.paths.join(', ')}`);
+      giveUp(ctx, planner, 'PLANNING_FAILED', formatForbiddenPathsNote(valid.code, valid.paths));
       await retainOrCleanupWorkspace(ctx, 'retain');
       return;
     }

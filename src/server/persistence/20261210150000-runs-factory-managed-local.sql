@@ -58,3 +58,5 @@ CREATE TABLE run_local_turns (
 ) STRICT;
 
 CREATE INDEX run_local_turns_active ON run_local_turns(run_id) WHERE status IN ('queued', 'running');
+
+ALTER TABLE runs ADD COLUMN merger_effort TEXT CHECK (merger_effort IS NULL OR length(merger_effort) BETWEEN 1 AND 32);

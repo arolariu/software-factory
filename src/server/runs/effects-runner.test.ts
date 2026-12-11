@@ -816,10 +816,28 @@ it('reconciles push_branch across exact, ahead, identical, behind, diverged, mis
   await expect(runner.reconcile(ctx, divergedEffect)).resolves.toBe('absent');
   expect(find('push_branch', `push:${branch}:sha-diverged`)).toMatchObject({ state: 'reserved', attempts: 1 });
 
+  // When compareAncestry returns null: absent commit (hasCommit -> false) releases the effect;
+  // existing commit (hasCommit -> true) or failing hasCommit stays unknown.
+  const hasCommitSpy = vi.spyOn(ports.github, 'hasCommit');
   compareSpy.mockResolvedValueOnce(null);
+  hasCommitSpy.mockResolvedValueOnce(false);
+  const absentCommit = makeUncertain(`push:${branch}:sha-not-uploaded`);
+  await expect(runner.reconcile(ctx, absentCommit)).resolves.toBe('absent');
+  expect(hasCommitSpy).toHaveBeenLastCalledWith('sha-not-uploaded');
+  expect(find('push_branch', `push:${branch}:sha-not-uploaded`)).toMatchObject({ state: 'reserved', attempts: 1 });
+
+  compareSpy.mockResolvedValueOnce(null);
+  hasCommitSpy.mockResolvedValueOnce(true);
   const unknownAncestry = makeUncertain(`push:${branch}:sha-null`);
   await expect(runner.reconcile(ctx, unknownAncestry)).resolves.toBe('unknown');
+  expect(hasCommitSpy).toHaveBeenLastCalledWith('sha-null');
   expect(find('push_branch', `push:${branch}:sha-null`)).toMatchObject({ state: 'uncertain' });
+
+  compareSpy.mockResolvedValueOnce(null);
+  hasCommitSpy.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  const probeFailed = makeUncertain(`push:${branch}:sha-probe-error`);
+  await expect(runner.reconcile(ctx, probeFailed)).resolves.toBe('unknown');
+  expect(find('push_branch', `push:${branch}:sha-probe-error`)).toMatchObject({ state: 'uncertain' });
 
   // 4. Invalid subjects -> unknown
   for (const badSubject of ['wrong:branch:sha', 'push::sha', `push:${branch}:`, `push:${branch}:sha:extra`]) {

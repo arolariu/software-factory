@@ -6,6 +6,7 @@ export type PullRequestHostPort = Pick<
   | 'requesterComments'
   | 'branch'
   | 'compareAncestry'
+  | 'hasCommit'
   | 'createPull'
   | 'updatePull'
   | 'findPullByHead'
@@ -25,6 +26,7 @@ export function toPullRequestHostPort(github: GitHubPort): PullRequestHostPort {
     requesterComments: (issueNumber, login) => github.requesterComments(issueNumber, login),
     branch: (ref) => github.branch(ref),
     compareAncestry: (base, head) => github.compareAncestry(base, head),
+    hasCommit: (sha) => github.hasCommit(sha),
     createPull: (input) => github.createPull(input),
     updatePull: (pullNumber, input) => github.updatePull(pullNumber, input),
     findPullByHead: (input) => github.findPullByHead(input),

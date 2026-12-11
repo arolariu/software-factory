@@ -605,7 +605,7 @@ describe('factoryConflicts', () => {
 
     expect(f.launched).toHaveLength(1);
     expect(f.launched[0]?.model).toBe('claude-sonnet-4.5');
-    expect(f.launched[0]?.reasoningEffort).toBe('high');
+    expect(f.launched[0]?.reasoningEffort).toBe('medium');
   });
 
   it('resumes crash after resultSha persisted by pushing directly without re-running resolver LLM', async () => {
@@ -2003,6 +2003,84 @@ describe('factoryConflicts additional validation & edge cases', () => {
     fFailNoWs.store.updateLocalTurn(sFNW.id, { status: 'failed', endedAt: fFailNoWs.clock.now });
     await recoverFactoryVisual(fFailNoWs.ctx());
     expect(fFailNoWs.store.run(fFailNoWs.run.id)?.state).toBe('working');
+  });
+
+  it('applies model-aware merger reasoningEffort fallback (preserves explicit null/effort, inherits implementer effort only for auto)', async () => {
+    const launchWith = async (merger: { model: string; reasoningEffort: string | null }) => {
+      const f = fixture({
+        runOverrides: {
+          implementer: { model: 'gpt-5', reasoningEffort: 'high' },
+          merger,
+        },
+      });
+      f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+      const pull = f.seedPull({ mergeable: false, mergeableState: 'dirty' });
+      f.store.startConflictStage(f.run.id, pull.headSha);
+      vi.mocked(f.workspace.syncBaseAndTestMerge).mockResolvedValue({
+        baseSha: baseSha2, headSha: headSha1, behindCount: 1, hasConflicts: true, conflictedFiles: ['src/app.ts'],
+      });
+      await factoryConflicts(f.ctx());
+      return { launched: f.launched[0]!, session: f.store.activeSession(f.run.id, 'resolver', null)! };
+    };
+
+    // Explicit merger model with default (null) effort does NOT inherit implementer's 'high' effort.
+    const explicitNull = await launchWith({ model: 'claude-sonnet-4', reasoningEffort: null });
+    expect(explicitNull.launched).toMatchObject({ model: 'claude-sonnet-4', reasoningEffort: null });
+    expect(explicitNull.session).toMatchObject({ model: 'claude-sonnet-4', reasoningEffort: null });
+
+    // Explicit merger model with persisted effort 'high' sends 'high'.
+    const explicitHigh = await launchWith({ model: 'claude-sonnet-4', reasoningEffort: 'high' });
+    expect(explicitHigh.launched).toMatchObject({ model: 'claude-sonnet-4', reasoningEffort: 'high' });
+    expect(explicitHigh.session).toMatchObject({ model: 'claude-sonnet-4', reasoningEffort: 'high' });
+
+    // 'auto' merger inherits both implementer.model and implementer.reasoningEffort.
+    const autoFallback = await launchWith({ model: 'auto', reasoningEffort: null });
+    expect(autoFallback.launched).toMatchObject({ model: 'gpt-5', reasoningEffort: 'high' });
+    expect(autoFallback.session).toMatchObject({ model: 'gpt-5', reasoningEffort: 'high' });
+  });
+
+  it('bounds persisted problemNote and attentionNote when 200 long forbidden paths fail conflict validation', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    const pull = f.seedPull({ mergeable: false, mergeableState: 'dirty' });
+    f.store.startConflictStage(f.run.id, pull.headSha);
+    f.store.updateConflictStage(f.run.id, { attempts: 1, maxAttempts: 1, expectedBaseSha: baseSha2 });
+    const attempt = f.store.addConflictAttempt({
+      runId: f.run.id, trigger: 'automatic', guidance: null, mergerModel: 'gpt-5',
+      expectedBaseSha: baseSha2, expectedHeadSha: pull.headSha,
+    });
+    f.store.updateConflictAttempt(f.run.id, attempt.attempt, { state: 'running' });
+    const session = f.store.addSession({
+      runId: f.run.id, pieceId: null, role: 'resolver', workMode: 'factory_managed',
+      model: 'gpt-5', modelSource: 'configured', reasoningEffort: 'high',
+      sessionId: null, headSha: headSha1, pendingTurnId: 'resolve_conflicts',
+    });
+    f.store.addLocalTurn({
+      sessionRowId: session.id, runId: f.run.id, passKind: 'resolve_conflicts', baseSha: headSha1,
+    });
+    f.store.updateLocalTurn(session.id, { status: 'completed', endedAt: f.clock.now });
+    const manyLongPaths = Array.from(
+      { length: 200 },
+      (_, idx) => `.github/workflows/${'nested-'.repeat(35)}conflict-${idx}.yml`,
+    );
+    vi.mocked(f.workspace.validateChanges).mockResolvedValueOnce({
+      ok: false,
+      code: 'FORBIDDEN_PATH_MODIFIED',
+      paths: manyLongPaths,
+    });
+
+    await factoryConflicts(f.ctx());
+
+    expect(f.store.run(f.run.id)).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: 'CONFLICT_RESOLUTION_FAILED',
+    });
+    const attentionNote = f.store.run(f.run.id)?.attentionNote ?? '';
+    const problemNote = f.store.conflictAttempts(f.run.id)[0]?.problemNote ?? '';
+    expect(attentionNote).toContain('FORBIDDEN_PATH_MODIFIED');
+    expect(attentionNote).toContain('(+190 more)');
+    expect(Array.from(attentionNote).length).toBeLessThanOrEqual(1_500);
+    expect(problemNote).toBe(attentionNote);
   });
 });
 

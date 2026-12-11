@@ -35,7 +35,7 @@ type Options = ApiDto<'runOptions'>;
 type Availability = Options['start'];
 type Model = Options['models']['items'][number];
 // The probe's verdict: a shared refusal reason, or independent refusal reasons for each work mode.
-interface Probe { start: string | null; githubManaged: string | null; factoryManaged: string | null }
+interface Probe { start: string | null; githubManaged: string | null; factoryManaged: string | null; transient?: boolean }
 // Everything a start needs once shared checks have passed.
 interface Offer {
   connection: RunConnection; accountId: string; githubManaged: string | null; factoryManaged: string | null;
@@ -45,7 +45,7 @@ type Refusal = { accountId: string | null; reason: string };
 
 const probeLifetime = 60_000;
 const factoryPermissions = [
-  ['contents', 'write'], ['pull_requests', 'write'], ['issues', 'read'], ['checks', 'read'], ['statuses', 'read'],
+  ['contents', 'write'], ['pull_requests', 'write'], ['issues', 'read'], ['actions', 'read'], ['checks', 'read'], ['statuses', 'read'],
 ] as const;
 const githubExtraPermissions = [
   ['issues', 'write'], ['actions', 'write'],
@@ -114,17 +114,23 @@ async function inspect(
   if (!factoryPermissions.every(([name, level]) => granted(permissions, name, level))) return refused('PERMISSIONS_MISSING');
 
   let githubManaged: string | null;
+  let transient = false;
   if (!githubManagedEnabled) {
     githubManaged = 'MODE_DISABLED';
   } else if (!githubExtraPermissions.every(([name, level]) => granted(permissions, name, level))) {
     githubManaged = 'PERMISSIONS_MISSING';
   } else {
-    githubManaged = (await github.copilotAssignable()) ? null : 'COPILOT_NOT_ASSIGNABLE';
+    try {
+      githubManaged = (await github.copilotAssignable()) ? null : 'COPILOT_NOT_ASSIGNABLE';
+    } catch {
+      githubManaged = 'COPILOT_NOT_ASSIGNABLE';
+      transient = true;
+    }
   }
 
   const git = await gitProbe();
   const factoryManaged = git.available ? null : 'GIT_UNAVAILABLE';
-  return { start: null, githubManaged, factoryManaged };
+  return { start: null, githubManaged, factoryManaged, ...(transient && { transient }) };
 }
 
 export function createRunCapabilities(deps: CapabilityDeps) {
@@ -150,7 +156,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (typeof ports === 'string') return { start: ports, githubManaged: ports, factoryManaged: ports };
     const found = await inspect(ports.github, githubManaged, probeGit);
     for (const [stale, entry] of probes) if (entry.expiresAt <= at) probes.delete(stale);
-    probes.set(key, { probe: found, expiresAt: at + probeLifetime });
+    if (!found.transient) probes.set(key, { probe: found, expiresAt: at + probeLifetime });
     return found;
   }
 

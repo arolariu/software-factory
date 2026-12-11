@@ -306,6 +306,8 @@ export function createFakePorts(): FakePorts {
       if (base === head) return 'identical';
       return state.ancestry.get(head)?.has(base) === true ? 'ahead' : 'diverged';
     }),
+    hasCommit: (sha) => call('github.hasCommit', () =>
+      state.files.has(sha) || [...state.branchHeads.values()].includes(sha)),
     checkRuns: (sha) => call('github.checkRuns', () => structuredClone(state.checkRuns.get(sha) ?? [])),
     statuses: (sha) => call('github.statuses', () => structuredClone(state.statuses.get(sha) ?? [])),
     workflowRuns: (sha) => call('github.workflowRuns', () =>

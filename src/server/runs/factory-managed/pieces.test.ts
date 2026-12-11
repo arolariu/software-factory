@@ -800,10 +800,14 @@ describe('factoryPieces — implementing/revising -> follow implementer', () => 
     await f.tick();
     const session = f.store.activeSession(f.run.id, 'implementer', 'stream-rows')!;
     f.store.updateLocalTurn(session.id, { status: 'completed', endedAt: f.clock.now });
+    const manyLongPaths = Array.from(
+      { length: 200 },
+      (_, idx) => `.github/workflows/${'nested-'.repeat(35)}ci-${idx}.yml`,
+    );
     f.mockWs.setValidationOverride({
       ok: false,
       code: 'FORBIDDEN_PATH_MODIFIED',
-      paths: ['.github/workflows/ci.yml'],
+      paths: manyLongPaths,
     });
 
     await f.tick();
@@ -812,7 +816,9 @@ describe('factoryPieces — implementing/revising -> follow implementer', () => 
     expect(f.mockWs.commitCalls).toHaveLength(0);
     expect(f.mockWs.pushCalls).toHaveLength(0);
     expect(f.piece().blocker).toBe('implementer_failed');
-    expect(f.store.activity(f.run.id, 50).some((a) => a.label.includes('FORBIDDEN_PATH_MODIFIED'))).toBe(true);
+    const note = f.store.activity(f.run.id, 50).find((a) => a.label.includes('FORBIDDEN_PATH_MODIFIED'));
+    expect(note).toBeDefined();
+    expect(Array.from(note!.label).length).toBeLessThanOrEqual(200);
     expect(f.store.workspace(f.run.id)?.state).toBe('retained');
   });
 

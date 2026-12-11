@@ -249,6 +249,27 @@ describe('watchLocalPull', () => {
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
+  it('completes the run and keeps the workspace eligible for expired-workspace sweep when cleanup throws on external merge', async () => {
+    const { clock, ctx, run, store, open, to, addActiveSession, cleanup, abortForRun } = fixture();
+    const pull = open();
+    to('working');
+    const row = addActiveSession();
+    Object.assign(pull, { state: 'closed', merged: true });
+    cleanup.mockRejectedValueOnce(new Error('EBUSY: file locked'));
+
+    expect(await watchLocalPull(ctx())).toEqual({ status: 'settled', merged: true });
+    expect(store.run(run.id)).toMatchObject({
+      state: 'completed',
+      resumeState: null,
+      attentionCode: null,
+      attentionNote: null,
+    });
+    expect(store.sessions(run.id)).toEqual([{ ...row, active: false, pendingTurnId: null }]);
+    expect(abortForRun).toHaveBeenCalledWith(run.id);
+    expect(store.workspace(run.id)).toMatchObject({ state: 'retained', retainUntil: clock.now });
+    expect(store.expiredWorkspaces(clock.now).map((w) => w.runId)).toContain(run.id);
+  });
+
   it('holds a merged frontend pull with invalid visual evidence, retaining workspace until fixed', async () => {
     const { clock, ctx, fakePorts, run, store, open, to, addActiveSession, cleanup, abortForRun, workspacesRoot } = fixture();
     const pull = open();

@@ -277,6 +277,7 @@ export interface GitHubPort {
   // one given when GitHub can't compare the commits or leaves the file list out.
   compare(base: string, head: string): Promise<{ files: PullFile[]; complete: boolean }>;
   compareAncestry(base: string, head: string): Promise<'identical' | 'ahead' | 'behind' | 'diverged' | null>;
+  hasCommit(sha: string): Promise<boolean>;
   checkRuns(sha: string): Promise<CheckRun[]>;
   statuses(sha: string): Promise<CommitStatus[]>;
   workflowRuns(sha: string): Promise<WorkflowRunInfo[]>;

@@ -24,6 +24,7 @@ import {
 import {
   commitSubject,
   effectivePhaseCtx,
+  formatForbiddenPathsNote,
   recordLocalHead,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
@@ -489,7 +490,7 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
     if (!valid.ok) {
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      await failImplementer(`${valid.code}: ${valid.paths.join(', ')}`);
+      await failImplementer(formatForbiddenPathsNote(valid.code, valid.paths));
       return;
     }
 
@@ -710,7 +711,7 @@ async function followReviewer(
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
     if (!valid.ok) {
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      await failReview(`${valid.code}: ${valid.paths.join(', ')}`);
+      await failReview(formatForbiddenPathsNote(valid.code, valid.paths));
       return;
     }
 

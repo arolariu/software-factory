@@ -954,6 +954,12 @@ export function createRunEngine(deps: {
             store.schedule(run.id, now());
           }
         }
+        for (const ws of store.provisioningWorkspaces()) {
+          const hasLiveTurn = store.activeLocalTurns(ws.runId).some((turn) => local.supervisor.isLive(turn.sessionRowId));
+          if (!hasLiveTurn) {
+            store.updateWorkspace(ws.runId, { state: 'retained', retainUntil: now() });
+          }
+        }
         void sweepExpiredWorkspaces();
       }
       for (const run of store.incompatiblePlanRuns()) {

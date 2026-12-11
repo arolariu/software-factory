@@ -17,8 +17,10 @@ import type {
   SessionRecord,
 } from '../types.js';
 import {
+  clipNote,
   commitSubject,
   effectivePhaseCtx,
+  formatForbiddenPathsNote,
   recordLocalHead,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
@@ -97,7 +99,7 @@ function concludeAttempt(
     state: 'completed',
     outcome,
     problemCode,
-    problemNote,
+    problemNote: problemNote === null ? null : clipNote(problemNote),
   });
 }
 
@@ -131,9 +133,10 @@ async function failConflict(
   code: string,
   note: string,
 ): Promise<void> {
+  const bounded = clipNote(note);
   ctx.store.atomic(() => {
     if (isStoppingOrTerminal(ctx.store.run(ctx.run.id))) return;
-    concludeAttempt(ctx, 'failed', code, note);
+    concludeAttempt(ctx, 'failed', code, bounded);
     const resolver = resolverSession(ctx);
     if (resolver) retireLocalSession(ctx, resolver);
     const stage = ctx.store.startConflictStage(ctx.run.id, pull.headSha);
@@ -146,9 +149,9 @@ async function failConflict(
       ctx.run.id,
       ['working', 'needs_attention', 'resolving_conflicts'],
       'needs_attention',
-      { attentionCode: code, attentionNote: note },
+      { attentionCode: code, attentionNote: bounded },
     );
-    ctx.store.addActivity(ctx.run.id, 'note', note);
+    ctx.store.addActivity(ctx.run.id, 'note', bounded);
   });
   await retainOrCleanupWorkspace(ctx, 'retain');
 }
@@ -521,7 +524,7 @@ async function handleActiveResolver(
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal, { allowInheritedFromMergeHead: true });
     if (!valid.ok) {
       await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, true);
-      await retryOrFail(ctx, pull, codes.failed, `${valid.code}: ${valid.paths.join(', ')}`);
+      await retryOrFail(ctx, pull, codes.failed, formatForbiddenPathsNote(valid.code, valid.paths));
       return;
     }
 
@@ -829,8 +832,11 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     return;
   }
 
-  const model = currentRun.merger.model === 'auto' ? currentRun.implementer.model : currentRun.merger.model;
-  const reasoningEffort = currentRun.merger.reasoningEffort ?? currentRun.implementer.reasoningEffort;
+  const usingImplementerFallback = currentRun.merger.model === 'auto';
+  const model = usingImplementerFallback ? currentRun.implementer.model : currentRun.merger.model;
+  const reasoningEffort = usingImplementerFallback
+    ? currentRun.implementer.reasoningEffort
+    : currentRun.merger.reasoningEffort;
   const latestFailed = store.conflictAttempts(currentRun.id)
     .findLast(({ state, outcome }) => state === 'completed' && outcome === 'failed');
   const failureGuidance = conflictFailureGuidance(latestFailed?.problemCode ?? null)?.guidance ?? null;

@@ -549,6 +549,14 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         `${base}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`));
       return data?.status ?? null;
     },
+    async hasCommit(sha) {
+      const response = await rest.request('GET', `${base}/git/commits/${encodeURIComponent(sha)}`, {
+        acceptedStatuses: [200, 404, 422],
+      });
+      if (response.status === 200) return true;
+      if (response.status === 404 || response.status === 422) return false;
+      throw new ApiFailure('PROVIDER_ERROR');
+    },
     async checkRuns(sha) {
       const { items } = await list(checkRun, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 3,
         { query: { filter: 'latest' }, key: 'check_runs' });

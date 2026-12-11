@@ -10,6 +10,29 @@ import type { VisualEvidenceUploader } from './visual-evidence.js';
 import type { GitWorkspacePort } from './workspace.js';
 
 export const workspaceRetentionMs = 86_400_000;
+const maxPersistedNoteChars = 4_000;
+const maxForbiddenPathsShown = 10;
+const maxForbiddenPathChars = 200;
+const maxForbiddenPathsNoteChars = 1_500;
+
+export function clipNote(text: string, maxChars = maxPersistedNoteChars): string {
+  const codePoints = Array.from(text);
+  if (codePoints.length <= maxChars) return text;
+  if (maxChars <= 1) return codePoints.slice(0, maxChars).join('');
+  return `${codePoints.slice(0, maxChars - 1).join('')}…`;
+}
+
+export function formatForbiddenPathsNote(code: string, paths: readonly string[]): string {
+  const shown = paths.slice(0, maxForbiddenPathsShown).map((path) => clipNote(path, maxForbiddenPathChars));
+  const remaining = paths.length - shown.length;
+  const suffix = remaining > 0 ? ` (+${remaining} more)` : '';
+  const body = `${code}: ${shown.join(', ')}${suffix}`;
+  if (Array.from(body).length <= maxForbiddenPathsNoteChars) return body;
+  const prefix = `${code}: `;
+  const available = maxForbiddenPathsNoteChars - Array.from(prefix).length - Array.from(suffix).length;
+  if (available <= 0) return clipNote(body, maxForbiddenPathsNoteChars);
+  return `${prefix}${clipNote(shown.join(', '), available)}${suffix}`;
+}
 
 export interface LocalAuthor {
   name: string;
@@ -68,8 +91,14 @@ export async function retainOrCleanupWorkspace(
   const ws = ctx.store.workspace(ctx.run.id);
   if (ws === undefined || ws.state === 'cleaned') return;
   if (mode === 'cleanup') {
-    await ctx.workspace.cleanup(resolveWorkspacePath(ctx, ws.workspacePath));
-    ctx.store.updateWorkspace(ctx.run.id, { state: 'cleaned', retainUntil: null });
+    const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
+    ctx.store.updateWorkspace(ctx.run.id, { state: 'retained', retainUntil: ctx.now() });
+    try {
+      await ctx.workspace.cleanup(wsPath);
+      ctx.store.updateWorkspace(ctx.run.id, { state: 'cleaned', retainUntil: null });
+    } catch {
+      // Leave the workspace retained with retainUntil <= now() so expiredWorkspaces() retries cleanup.
+    }
     return;
   }
   ctx.store.updateWorkspace(ctx.run.id, {

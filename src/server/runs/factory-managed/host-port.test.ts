@@ -9,6 +9,7 @@ const allowedMethods: readonly (keyof PullRequestHostPort)[] = [
   'compareAncestry',
   'createPull',
   'findPullByHead',
+  'hasCommit',
   'issue',
   'markReadyForReview',
   'mergePull',
@@ -43,12 +44,12 @@ const forbiddenMethods = [
   'installationPermissions',
 ] as const;
 
-it('exposes strictly the 15 platform-neutral pull request host methods and hides Copilot/comment/issue write methods', () => {
+it('exposes strictly the 16 platform-neutral pull request host methods and hides Copilot/comment/issue write methods', () => {
   const { github } = createFakePorts();
   const host = toPullRequestHostPort(github);
 
   expect(Object.keys(host).sort()).toEqual([...allowedMethods]);
-  expect(Object.keys(host)).toHaveLength(15);
+  expect(Object.keys(host)).toHaveLength(16);
 
   const raw = host as Record<string, unknown>;
   for (const forbidden of forbiddenMethods) {
@@ -57,7 +58,7 @@ it('exposes strictly the 15 platform-neutral pull request host methods and hides
   }
 });
 
-it('forwards all 15 methods to the underlying GitHubPort', async () => {
+it('forwards all 16 methods to the underlying GitHubPort', async () => {
   const { github, state, calls } = createFakePorts();
   const host = toPullRequestHostPort(github);
   const headSha = 'deadbeef00000000000000000000000000000001';
@@ -75,6 +76,7 @@ it('forwards all 15 methods to the underlying GitHubPort', async () => {
   await expect(host.requesterComments(42, 'alice')).resolves.toEqual(['Need paging']);
   await expect(host.branch('factory/issue-42-abcd')).resolves.toEqual({ sha: headSha });
   await expect(host.compareAncestry(fakeBaseMainSha, headSha)).resolves.toBe('ahead');
+  await expect(host.hasCommit(headSha)).resolves.toBe(true);
 
   const created = await host.createPull({
     title: 'Fix pagination', body: 'Initial', head: 'factory/issue-42-abcd', base: 'main', draft: true,
@@ -98,7 +100,7 @@ it('forwards all 15 methods to the underlying GitHubPort', async () => {
   await expect(host.mergePull(created.number, { method: 'squash', sha: headSha })).resolves.toEqual({ sha: `merged-${headSha}` });
 
   expect(new Set(calls)).toEqual(new Set([
-    'github.issue', 'github.requesterComments', 'github.branch', 'github.compareAncestry',
+    'github.issue', 'github.requesterComments', 'github.branch', 'github.compareAncestry', 'github.hasCommit',
     'github.createPull', 'github.findPullByHead', 'github.updatePull', 'github.pull', 'github.pullFiles',
     'github.checkRuns', 'github.statuses', 'github.workflowRuns', 'github.approveWorkflowRun',
     'github.markReadyForReview', 'github.mergePull',
