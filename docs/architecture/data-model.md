@@ -21,7 +21,7 @@ Every table the factory has or plans, by owner module, with its key columns, sou
 | `desktop-vault.key.dpapi` (Windows) | DPAPI-protected 32-byte desktop vault key | `identity.vault-key` | Separately, with the desktop data directory |
 | `management-vault.key` (hosted) | The vault key (desktop: Secret Service, DPAPI, or Keychain) | `identity` | Separately, escrowed (ADR 0004) |
 | `backups/<YYYYMMDDHHMMSS>/` | Pre-migration pairs, the last 3; never the key | `persistence` | It is one |
-| `workspaces/<run-id>/` | Factory-managed clones (ADR 0013, proposed) | `runtimes.factory-managed` | No |
+| `workspaces/<run-id>/` | Factory-managed local Git clones ([ADR 0027](../adr/0027-factory-managed-local-sdk-orchestrator.md), supersedes ADR 0013) | `runs` (`factory-managed`) | No |
 | Local MCP server directories | One per server process (ADR 0017 rule 10, proposed); the path is ADR 0023's | `mcp-gateway` | No |
 
 On Unix desktop, the data directory is created with mode `0700` and the supervisor sets umask `077` in the child before exec'ing Node, so databases, WAL files and publication locks are owner-only. The lock files are process coordination records and are not data backups.
@@ -133,7 +133,9 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 | `run_requests` | Receipts of owner operations | UK `(run_id, request_id)`, `operation`, `fingerprint`, `receipt_json`, `applied_at` | PR #22, run engine spec | PR #22; re-cut | Run |
 | `run_messages` | Questions, answers, steer, plan feedback; bounded | `id`, `run_id`, `kind`, `question_id`, `text` | Run engine spec | proposed | Run |
 | `run_events` | The run's event stream; append-only | `id`, UK `(run_id, seq)`, `kind`, `phase`, `session_id`, `source`, `data_json` | Contract spec, ADR 0020 | proposed | Run; `session.progress` compacted 30 days after it ends |
-| `run_effects` | The effect ledger, for runs and drafts | `id` PK, `run_id` or `draft_id`; UK `(run_id, kind, subject)`, `(draft_id, kind, subject)`; `state` (six, `abandoned` among them), `platform_ref` (PR #22's `provider_ref`) | PR #22, run engine spec | PR #22; re-cut | Run, or draft |
+| `run_effects` | The effect ledger, for runs and drafts; `kind` includes `push_branch`, `create_pull` and `update_pull_body` for Factory-managed git/PR writes (`20261210150000-runs-factory-managed-local.sql`) | `id` PK, `run_id` or `draft_id`; UK `(run_id, kind, subject)`, `(draft_id, kind, subject)`; `state`, `provider_ref` (`platform_ref` in re-cut) | PR #22, run engine spec, `20261210150000-runs-factory-managed-local.sql` (ADR 0027) | built; re-cut proposed | Run, or draft |
+| `run_workspaces` | Per-run Factory-managed local Git workspace binding (`factory/issue-<N>-<8-char-runId>`), SHAs, lifecycle state (`provisioning`, `ready`, `busy`, `retained`, `cleaned`) and 24-hour retention expiry | `run_id` PK (FK `runs`), `branch_name`, `workspace_path`, `base_sha`, `head_sha`, `pushed_sha`, `state`, `retain_until`, `created_at`, `updated_at` | `20261210150000-runs-factory-managed-local.sql`, [ADR 0027](../adr/0027-factory-managed-local-sdk-orchestrator.md) | built | Run; directory deleted immediately on `completed`/`rejected`/`stopped`, kept 24 h on `failed`/`needs_attention` |
+| `run_local_turns` | Per-session local Copilot SDK pass tracking (`planner_initial`, `planner_revise`, `planner_fix`, `planner_replan`, `implement_piece`, `review_piece`, `fix_piece`, `resolve_conflicts`, `fix_visual_evidence`), commit SHAs, status (`queued`, `running`, `completed`, `failed`, `aborted`, `timed_out`) and heartbeat | `session_row_id` PK (FK `run_sessions`), `run_id` (FK `runs`), `pass_kind`, `base_sha`, `result_sha`, `status`, `error_code`, `error_note`, `started_at`, `ended_at`, `heartbeat_at` | `20261210150000-runs-factory-managed-local.sql`, [ADR 0027](../adr/0027-factory-managed-local-sdk-orchestrator.md) | built | Run; cascades with its session |
 | `run_sessions` | Sessions per role and piece, with cumulative usage and nullable resolver model provenance (`configured` or `provider`) | `id` PK, `run_id`, `piece_id`, `role`, `upstream_ref`, `state`, `usage_source` | PR #22, run engine spec | PR #22; re-cut | Run |
 | `run_cost_checkpoints` | Normalized AI credits and premium requests per stage and pass, cumulative source coverage and observation order; null is unmeasured | PK `(run_id, stage, run_session_id, source, source_id)`; composite FK `(run_id, run_session_id)` to `run_sessions`; `observation_marker` | Tasks API and Copilot SDK observations; `20261205230210-runs-cost-checkpoints.sql` | PR #70 | Run; also deleted with its session |
 | `run_plan_revisions` | Plan revisions and the owner's decisions | PK `(run_id, revision)` | PR #22 | PR #22 | Run |
@@ -150,14 +152,21 @@ The Insights projection uses `run_sessions_insights_window` on the observation/u
 `run_cost_checkpoints_by_session` on `(run_id, run_session_id)` to select in-window runs and read their complete
 session histories. Both indexes are runs-owned (`20261208140000-runs-insights-window.sql`); no usage data is duplicated.
 
+For Factory-managed runs (`20261210150000-runs-factory-managed-local.sql`, migration v30, [ADR 0027](../adr/0027-factory-managed-local-sdk-orchestrator.md)),
+`run_local_turns_active` indexes `run_local_turns(run_id) WHERE status IN ('queued', 'running')` so startup recovery
+and slot tracking find active local passes in O(1), and the three new `run_effects` kinds reconcile deterministically:
+`push_branch` (`subject = 'push:<branchName>:<commitSha>'`) against the remote branch head/ancestry,
+`create_pull` (`subject = 'pull:<branchName>'`) against `findPullByHead`, and
+`update_pull_body` (`subject = 'pull-body:<pullNumber>:<contentHash>'`) against the deterministic run marker in `pull.body`.
+
 ### `runtimes.github-managed` and `runtimes.factory-managed`
 
 | Table | Holds | Key columns | Source | Status | Retention |
 |---|---|---|---|---|---|
 | `github_managed_runs` | Per run: issue, base branch, model, review topics, plan path, linked pull request, head, counters | `run_id` PK, `pull_number`, `head_sha` | [GitHub-managed spec](../superpowers/specs/2026-11-29-github-managed-runtime-design.md) | proposed | Run |
 | `github_managed_passes` | One row per pass: effect, outcome | `id`, `run_id`, `kind`, `ordinal`, `effect_id`, `session_id` | GitHub-managed spec | proposed | Run |
-| `task_workspaces` | The task workspace and the task-session slot | `run_id` PK, `state`, `keep_until` | [Factory-managed spec](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) | proposed | Run; the directory as ADR 0013 rule 17 says |
-| `factory_managed_runs` | ADR 0013's run fields `instructions`, `result_summary`, `changed_paths` | `run_id` PK | This page (off `runs`, ADR 0021 rule 12) | proposed | Run |
+| `task_workspaces` | ADR 0013's single-session workspace table; superseded by `runs`-owned `run_workspaces` (ADR 0027) | `run_id` PK, `state`, `keep_until` | [Factory-managed spec](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) | superseded by ADR 0027 | — |
+| `factory_managed_runs` | ADR 0013's single-session run fields; superseded by `runs`-owned `run_workspaces` and `run_local_turns` (ADR 0027) | `run_id` PK | This page (off `runs`, ADR 0021 rule 12) | superseded by ADR 0027 | — |
 
 ### `byoc`
 
@@ -242,7 +251,8 @@ Cross-module writes go through ports: Needs you items through `runs`, audit rows
 | Unique accounts, repositories, grants; singletons | UKs; `CHECK (singleton = 1)` | `identities`, `repositories`, `delegated_grants`; `management_*` | built |
 | One non-terminal run per work item; idempotent starts | Partial UK on `(repo_id, work_item_key)`, PR #22's `one_active_run_per_issue`; UK `(user_id, start_request_id)` | `runs` | PR #22; ADR 0018 |
 | One approved plan revision; one active session per role slot | `one_approved_revision`; `one_active_planner`, `one_active_implementer`, `one_active_reviewer`, `run_session_ids` | `run_plan_revisions`, `run_sessions` | PR #22 |
-| One effect per run (or draft), kind and subject; confirmed only with a reference | UK `(run_id, kind, subject)`; `CHECK` on `state` and the reference | `run_effects` | PR #22; drafts proposed |
+| One workspace per Factory-managed run; active local turns indexed for recovery | `run_id` PK (`STRICT`, state `CHECK`); `session_row_id` PK + `run_local_turns_active` partial index WHERE `status IN ('queued', 'running')` | `run_workspaces`, `run_local_turns` | built (`20261210150000`) |
+| One effect per run (or draft), kind and subject; confirmed only with a reference (including `push_branch`, `create_pull`, `update_pull_body`) | UK `(run_id, kind, subject)`; `CHECK` on `kind`, `state` and `provider_ref` | `run_effects` | built (`20261210150000`); drafts proposed |
 | Gapless event `seq` when written | UK `(run_id, seq)`, assigned in the change's transaction; compaction later removes `session.progress` rows | `run_events` | proposed |
 | Store names unique ignoring case; versions immutable | Unique index on `lower(name)`; `BEFORE UPDATE` triggers | `skills`, `mcp_servers`; `skill_versions`, `skill_files`, `mcp_server_versions` | PR #23 |
 | Drafts' versions and messages append-only | Triggers refuse UPDATE, and DELETE while the draft is `open` or `publishing`, so only the purge deletes | `draft_versions`, `draft_messages` | proposed |
@@ -326,7 +336,7 @@ What `main` does, kept for new tables (ADR 0021 rule 15):
 
 ## References
 
-- ADRs: [0004](../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md) · [0011](../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [0013](../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [0014](../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md); 0018, 0021 and 0022 above
-- Specs: [runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [storage and container](../superpowers/specs/2026-11-26-storage-and-container-design.md) · [GitHub team runs](../superpowers/specs/2026-11-28-github-team-runs-design.md) · [skill and MCP server stores](../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md) · [BYOC runner](../superpowers/specs/2026-11-29-byoc-runner-design.md)
+- ADRs: [0004](../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md) · [0011](../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [0013](../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [0014](../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) · [0027](../adr/0027-factory-managed-local-sdk-orchestrator.md); 0018, 0021 and 0022 above
+- Specs: [runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [factory-managed runtime parity](../superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md) · [storage and container](../superpowers/specs/2026-11-26-storage-and-container-design.md) · [GitHub team runs](../superpowers/specs/2026-11-28-github-team-runs-design.md) · [skill and MCP server stores](../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md) · [BYOC runner](../superpowers/specs/2026-11-29-byoc-runner-design.md)
 - Diagrams: [E1 · Data model](diagrams/e1-data-model.md) · [C3a · Factory server components](diagrams/c3a-factory-server-components.md) · [S11 · Stop and recovery](diagrams/s11-stop-and-recovery.md) · [Architecture overview](README.md), section 6 · [Glossary](../../GLOSSARY.md)
 - SQLite, checked 29 November 2026: [online backup API](https://www.sqlite.org/backup.html); [better-sqlite3 API](https://github.com/WiseLibs/better-sqlite3/blob/master/docs/api.md).
