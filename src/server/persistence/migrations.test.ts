@@ -16,6 +16,7 @@ function migrated() {
 
 function rollbackMigration32(db: SQLite.Database) {
   db.exec(`
+    DROP TABLE run_takeover_intents;
     DROP INDEX one_active_run_per_issue;
     DROP INDEX runs_due;
     ALTER TABLE runs DROP COLUMN sync_mode;
@@ -399,6 +400,38 @@ it('migration 32 adds cross-device ownership columns, scopes active indexes, and
     expect(() => db.exec("UPDATE runs SET legacy_free_text_redacted = 2 WHERE id = 'run-existing'")).toThrow('CHECK');
     expect(() => db.exec("UPDATE runs SET remote_blob_sha = 'not-a-sha' WHERE id = 'run-existing'")).toThrow('CHECK');
     db.exec(`UPDATE runs SET remote_blob_sha = '${'a'.repeat(40)}' WHERE id = 'run-existing'`);
+
+    // run_takeover_intents enforces epoch progression, SHA hex format, and cascades on run deletion
+    db.exec(`
+      INSERT INTO run_takeover_intents (
+        run_id, requester_id, request_id, fingerprint, expected_epoch, target_epoch,
+        expected_blob_sha, target_blob_sha, copilot_account_id, connection_generation,
+        intent, clear_guidance, factory_managed_transfer, created_at, updated_at
+      ) VALUES (
+        'run-mirrored-1', 'u1', 'req-intent-1', 'fp-intent-1', 1, 2,
+        '${'a'.repeat(40)}', '${'b'.repeat(40)}', 'cop-1', 1, 'resume', 0, 1, 10, 10
+      )
+    `);
+    expect(() => db.exec(`
+      INSERT INTO run_takeover_intents (
+        run_id, requester_id, request_id, fingerprint, expected_epoch, target_epoch,
+        expected_blob_sha, target_blob_sha, copilot_account_id, connection_generation,
+        intent, clear_guidance, factory_managed_transfer, created_at, updated_at
+      ) VALUES (
+        'run-mirrored-2', 'u1', 'req-bad-epoch', 'fp-bad', 1, 3,
+        NULL, '${'b'.repeat(40)}', 'cop-1', 1, 'stop', 0, 0, 10, 10
+      )
+    `)).toThrow('CHECK');
+    expect(() => db.exec(`
+      INSERT INTO run_takeover_intents (
+        run_id, requester_id, request_id, fingerprint, expected_epoch, target_epoch,
+        expected_blob_sha, target_blob_sha, copilot_account_id, connection_generation,
+        intent, clear_guidance, factory_managed_transfer, created_at, updated_at
+      ) VALUES (
+        'run-mirrored-2', 'u1', 'req-bad-sha', 'fp-bad', 1, 2,
+        NULL, 'not-a-sha', 'cop-1', 1, 'stop', 0, 0, 10, 10
+      )
+    `)).toThrow('CHECK');
   } finally { db.close(); }
 });
 

@@ -1069,3 +1069,85 @@ it('rejects snapshots reusing an existing runId from a different repository or r
   expect(store.run(existingId)).toEqual(originalRun);
 });
 
+it('reconciles a pending run_takeover_intents record automatically when background hydration observes the committed snapshot', () => {
+  const { store } = fixture();
+  const initial = makeSnapshot({
+    runId: 'run-reconcile-hydrate',
+    ownership: {
+      deviceId: 'device-remote-b',
+      deviceName: 'MacBook-Pro',
+      epoch: 1,
+      claimedAt: '2026-12-10T10:00:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:05:00.000Z',
+    },
+    snapshotVersion: 2,
+  });
+  const initialText = JSON.stringify(initial);
+  const initialSha = shaOf(initialText);
+  expect(hydrateRunBlob({
+    rawText: initialText,
+    blobSha: initialSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('inserted');
+
+  // Committed snapshot landed on GitHub at epoch 2 owned by device-local-a, before process crashed
+  const committed = makeSnapshot({
+    runId: 'run-reconcile-hydrate',
+    ownership: {
+      deviceId: 'device-local-a',
+      deviceName: 'Desktop-A',
+      epoch: 2,
+      claimedAt: '2026-12-10T10:10:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:10:00.000Z',
+    },
+    snapshotVersion: 3,
+    activity: [{ pieceId: null, kind: 'note', label: 'Taken over by Desktop-A (epoch 2)', occurredAt: '2026-12-10T10:10:00.000Z' }],
+  });
+  const committedText = JSON.stringify(committed);
+  const committedSha = shaOf(committedText);
+
+  store.saveTakeoverIntent({
+    runId: 'run-reconcile-hydrate',
+    requesterId: 'alice',
+    requestId: 'req-crashed-takeover',
+    fingerprint: 'fp-crashed-takeover',
+    expectedEpoch: 1,
+    targetEpoch: 2,
+    expectedBlobSha: initialSha,
+    targetBlobSha: committedSha,
+    copilotAccountId: 'copilot-local',
+    connectionGeneration: 3,
+    intent: 'resume',
+    clearGuidance: false,
+    factoryManagedTransfer: false,
+  });
+
+  // Background poll hydrates the committed blob -> finishes claiming local ownership atomically with zero extra epoch bump!
+  expect(hydrateRunBlob({
+    rawText: committedText,
+    blobSha: committedSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('updated');
+
+  expect(store.run('run-reconcile-hydrate')).toMatchObject({
+    syncMode: 'owned',
+    ownerDeviceId: 'device-local-a',
+    ownerDeviceName: 'Desktop-A',
+    ownershipEpoch: 2,
+    snapshotVersion: 3,
+    syncedSnapshotVersion: 3,
+    copilotAccountId: 'copilot-local',
+    remoteBlobSha: committedSha,
+  });
+  expect(store.getTakeoverIntent('run-reconcile-hydrate')).toBeUndefined();
+  expect(store.receipt('alice', 'req-crashed-takeover', 'takeover', 'fp-crashed-takeover')).toMatchObject({
+    runId: 'run-reconcile-hydrate',
+  });
+});
+

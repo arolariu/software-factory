@@ -312,3 +312,21 @@ it('says when a prerequisite PR was closed without merging', () => {
   expect(pieceLabel(dependent, [piece('p1', { state: 'closed', issueNumber: 57, prNumber: 61 }), dependent]))
     .toBe('A prerequisite PR was closed without merging');
 });
+
+it('offers retryPlanning or recheck after a factory_managed LOCAL_SESSION_TRANSFERRED takeover', () => {
+  const duringPlanning = runActions({
+    run: run({ state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', resumeState: 'planning' }),
+    revisions: [], pieces: [],
+  });
+  expect(duringPlanning.retryPlanning).toEqual({ available: true });
+  expect(duringPlanning.recheck).toEqual({ available: false, reasonCode: 'NOTHING_TO_RECHECK' });
+
+  for (const resumeState of ['awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review'] as const) {
+    const actions = runActions({
+      run: run({ state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', resumeState }),
+      revisions: [], pieces: [],
+    });
+    expect(actions.retryPlanning, resumeState).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+    expect(actions.recheck, resumeState).toEqual({ available: true });
+  }
+});

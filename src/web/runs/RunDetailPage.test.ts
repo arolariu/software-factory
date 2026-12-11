@@ -1144,7 +1144,8 @@ it('offers Take over on this device on an active mirrored run and collision reso
     if (url === '/api/runs/run-43/takeover-preview') {
       return Response.json({
         runId: 'run-43', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
-        epoch: 2, liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+        epoch: 2, snapshotBlobSha: 'a'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
+        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
         models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
         customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
       });
@@ -1172,7 +1173,7 @@ it('offers Take over on this device on an active mirrored run and collision reso
   // Take over on this device opens TakeoverDialog and posts takeover
   await page.getByRole('button', { name: 'Take over on this device' }).click();
   await page.getByRole('button', { name: 'Take over run' }).click();
-  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/takeover' && (p.body as { intent?: string }).intent === 'resume')).toBe(true));
+  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/takeover' && (p.body as { intent?: string; expectedBlobSha?: string }).intent === 'resume' && (p.body as { expectedBlobSha?: string }).expectedBlobSha === 'a'.repeat(40))).toBe(true));
 });
 
 it('offers remote-stop controls for both runs when two mirrored runs collide instead of calling /stop', async () => {
@@ -1201,7 +1202,8 @@ it('offers remote-stop controls for both runs when two mirrored runs collide ins
     if (url === '/api/runs/run-43/takeover-preview') {
       return Response.json({
         runId: 'run-43', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
-        epoch: 2, liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+        epoch: 2, snapshotBlobSha: 'b'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
+        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
         models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
         customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
       });
@@ -1209,7 +1211,8 @@ it('offers remote-stop controls for both runs when two mirrored runs collide ins
     if (url === '/api/runs/run-remote-other/takeover-preview') {
       return Response.json({
         runId: 'run-remote-other', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Linux-Box',
-        epoch: 4, liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+        epoch: 4, snapshotBlobSha: 'c'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
+        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
         models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
         customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
       });

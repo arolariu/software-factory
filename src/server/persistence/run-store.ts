@@ -55,6 +55,24 @@ export interface ClaimTakeoverPatch {
   intent: 'resume' | 'stop';
   clearGuidance?: boolean;
   factoryManagedTransfer?: boolean;
+  reconciled?: boolean;
+}
+export interface RunTakeoverIntent {
+  runId: string;
+  requesterId: string;
+  requestId: string;
+  fingerprint: string;
+  expectedEpoch: number;
+  targetEpoch: number;
+  expectedBlobSha: string | null;
+  targetBlobSha: string;
+  copilotAccountId: string;
+  connectionGeneration: number;
+  intent: 'resume' | 'stop';
+  clearGuidance: boolean;
+  factoryManagedTransfer: boolean;
+  createdAt: number;
+  updatedAt: number;
 }
 export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
@@ -132,6 +150,12 @@ type ConflictAttemptRow = {
   observed_model: string | null; expected_base_sha: string | null; expected_head_sha: string;
   state: ConflictAttemptRecord['state']; outcome: ConflictAttemptRecord['outcome']; problem_code: string | null;
   problem_note: string | null; created_at: number; updated_at: number;
+};
+type TakeoverIntentRow = {
+  run_id: string; requester_id: string; request_id: string; fingerprint: string;
+  expected_epoch: number; target_epoch: number; expected_blob_sha: string | null; target_blob_sha: string;
+  copilot_account_id: string; connection_generation: number; intent: 'resume' | 'stop';
+  clear_guidance: number; factory_managed_transfer: number; created_at: number; updated_at: number;
 };
 type ListQuery = { requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number };
 
@@ -258,6 +282,14 @@ const toConflictAttempt = (row: ConflictAttemptRow): ConflictAttemptRecord => ({
   runId: row.run_id, attempt: row.attempt, trigger: row.trigger, guidance: row.guidance, mergerModel: row.merger_model,
   observedModel: row.observed_model, expectedBaseSha: row.expected_base_sha, expectedHeadSha: row.expected_head_sha,
   state: row.state, outcome: row.outcome, problemCode: row.problem_code, problemNote: row.problem_note,
+  createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toTakeoverIntent = (row: TakeoverIntentRow): RunTakeoverIntent => ({
+  runId: row.run_id, requesterId: row.requester_id, requestId: row.request_id, fingerprint: row.fingerprint,
+  expectedEpoch: row.expected_epoch, targetEpoch: row.target_epoch, expectedBlobSha: row.expected_blob_sha,
+  targetBlobSha: row.target_blob_sha, copilotAccountId: row.copilot_account_id,
+  connectionGeneration: row.connection_generation, intent: row.intent,
+  clearGuidance: row.clear_guidance === 1, factoryManagedTransfer: row.factory_managed_transfer === 1,
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
 const toCostCheckpoint = (row: CostCheckpointRow): RunCostCheckpoint => ({
@@ -410,6 +442,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       state=?,resume_state=?,attention_code=?,attention_note=?,
       custom_instructions=?,pending_feedback=?,next_poll_at=?,updated_at=?
     WHERE id=? AND sync_mode='mirrored' AND ownership_epoch=?`);
+  const claimTakeoverReconciledStmt = db.prepare(`UPDATE runs SET
+      sync_mode='owned',owner_device_id=?,owner_device_name=?,ownership_epoch=?,snapshot_version=?,
+      synced_snapshot_version=?,legacy_free_text_redacted=0,
+      copilot_account_id=?,connection_generation=?,remote_blob_sha=?,
+      next_poll_at=?,updated_at=?
+    WHERE id=? AND sync_mode='mirrored' AND ownership_epoch=?`);
   const markRunInFlightEffectsUncertain = db.prepare(
     "UPDATE run_effects SET state='uncertain',updated_at=? WHERE run_id=? AND state='in_flight'",
   );
@@ -422,6 +460,27 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const deactivateFactoryManagedSessions = db.prepare(
     "UPDATE run_sessions SET active=0,updated_at=? WHERE run_id=? AND work_mode='factory_managed' AND active=1",
   );
+  const setPieceBlockerStmt = db.prepare(
+    'UPDATE run_pieces SET blocker=?,updated_at=? WHERE run_id=? AND piece_id=?',
+  );
+  const takeoverIntentRow = db.prepare<[string], TakeoverIntentRow>(
+    'SELECT * FROM run_takeover_intents WHERE run_id=?',
+  );
+  const takeoverIntentRows = db.prepare<[], TakeoverIntentRow>(
+    'SELECT * FROM run_takeover_intents ORDER BY created_at,run_id',
+  );
+  const upsertTakeoverIntentStmt = db.prepare(`INSERT INTO run_takeover_intents
+    (run_id,requester_id,request_id,fingerprint,expected_epoch,target_epoch,expected_blob_sha,target_blob_sha,
+      copilot_account_id,connection_generation,intent,clear_guidance,factory_managed_transfer,created_at,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(run_id) DO UPDATE SET
+      requester_id=excluded.requester_id,request_id=excluded.request_id,fingerprint=excluded.fingerprint,
+      expected_epoch=excluded.expected_epoch,target_epoch=excluded.target_epoch,
+      expected_blob_sha=excluded.expected_blob_sha,target_blob_sha=excluded.target_blob_sha,
+      copilot_account_id=excluded.copilot_account_id,connection_generation=excluded.connection_generation,
+      intent=excluded.intent,clear_guidance=excluded.clear_guidance,
+      factory_managed_transfer=excluded.factory_managed_transfer,updated_at=excluded.updated_at`);
+  const deleteTakeoverIntentStmt = db.prepare('DELETE FROM run_takeover_intents WHERE run_id=?');
   const writeRun = db.prepare(`UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,
     plan_correction_used=?,updated_at=?,
     snapshot_version=CASE WHEN sync_mode='owned' THEN snapshot_version+1 ELSE snapshot_version END
@@ -972,16 +1031,49 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const claimTakeoverTxn = db.transaction((runId: string, patch: ClaimTakeoverPatch): RunRecord => {
     const current = load(runId);
     if (!current) throw new ApiFailure('NOT_FOUND');
+    const at = now();
+    if (patch.reconciled) {
+      if (current.syncMode !== 'mirrored' || current.ownershipEpoch !== patch.ownershipEpoch) {
+        throw new ApiFailure('RUN_STATE_CHANGED');
+      }
+      try {
+        const updated = claimTakeoverReconciledStmt.run(
+          patch.ownerDeviceId, patch.ownerDeviceName, patch.ownershipEpoch, patch.snapshotVersion,
+          patch.snapshotVersion,
+          patch.copilotAccountId, patch.connectionGeneration, patch.remoteBlobSha,
+          at, at, runId, patch.ownershipEpoch,
+        );
+        if (updated.changes !== 1) throw new ApiFailure('RUN_STATE_CHANGED');
+      } catch (error) {
+        if (error instanceof ApiFailure) throw error;
+        if (error instanceof Error && (error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
+          throw new ApiFailure('RUN_ALREADY_ACTIVE');
+        }
+        throw error;
+      }
+      deleteTakeoverIntentStmt.run(runId);
+      return load(runId) as RunRecord;
+    }
+
     if (current.syncMode !== 'mirrored' || current.ownershipEpoch !== patch.expectedEpoch) {
       throw new ApiFailure('RUN_STATE_CHANGED');
     }
-    const at = now();
     let nextState: RunState = current.state;
     let nextResumeState: RunState | null = current.resumeState;
     let nextAttentionCode: string | null = current.attentionCode;
     let nextAttentionNote: string | null = current.attentionNote;
 
+    const deactivatedImplementerPieces = new Set<string>();
+    const deactivatedReviewerPieces = new Set<string>();
     if (current.workMode === 'factory_managed') {
+      if (patch.factoryManagedTransfer) {
+        for (const session of sessionRows.all(runId)) {
+          if (session.work_mode === 'factory_managed' && session.active === 1 && session.piece_id !== null) {
+            if (session.role === 'implementer') deactivatedImplementerPieces.add(session.piece_id);
+            else if (session.role === 'reviewer') deactivatedReviewerPieces.add(session.piece_id);
+          }
+        }
+      }
       deactivateFactoryManagedSessions.run(at, runId);
     }
 
@@ -1015,11 +1107,41 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       throw error;
     }
 
+    if (patch.factoryManagedTransfer) {
+      const remaining = sessionRows.all(runId);
+      const remainingActiveImplementer = new Set(
+        remaining.filter((s) => s.active === 1 && s.role === 'implementer' && s.piece_id !== null).map((s) => s.piece_id as string),
+      );
+      const remainingActiveReviewer = new Set(
+        remaining.filter((s) => s.active === 1 && s.role === 'reviewer' && s.piece_id !== null).map((s) => s.piece_id as string),
+      );
+      for (const piece of pieceRows.all(runId)) {
+        if (piece.blocker !== null && piece.blocker !== 'agent_waiting') continue;
+        let nextBlocker: PieceRecord['blocker'] = null;
+        if (piece.state === 'in_review' && (deactivatedReviewerPieces.has(piece.piece_id) || !remainingActiveReviewer.has(piece.piece_id))) {
+          nextBlocker = 'reviewer_failed';
+        } else if (
+          (piece.state === 'implementing' || piece.state === 'revising')
+          && (deactivatedImplementerPieces.has(piece.piece_id) || !remainingActiveImplementer.has(piece.piece_id))
+        ) {
+          nextBlocker = 'implementer_failed';
+        } else if (deactivatedImplementerPieces.has(piece.piece_id)) {
+          nextBlocker = 'implementer_failed';
+        } else if (deactivatedReviewerPieces.has(piece.piece_id)) {
+          nextBlocker = 'reviewer_failed';
+        }
+        if (nextBlocker !== null) {
+          setPieceBlockerStmt.run(nextBlocker, at, runId, piece.piece_id);
+        }
+      }
+    }
+
     markRunInFlightEffectsUncertain.run(at, runId);
     if (patch.clearGuidance) {
       clearPieceRetryGuidance.run(at, runId);
       clearConflictAttemptGuidance.run(at, runId);
     }
+    deleteTakeoverIntentStmt.run(runId);
     if (nextState !== current.state) insertActivityRow(runId, 'state', stateLabel(nextState));
     insertActivityRow(runId, 'note', `Taken over by ${patch.ownerDeviceName} (epoch ${patch.ownershipEpoch})`);
     return load(runId) as RunRecord;
@@ -1069,6 +1191,26 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     hydrateMirroredRun: hydrateMirroredRunTxn.immediate,
     claimTakeover: claimTakeoverTxn.immediate,
+    getTakeoverIntent(runId: string): RunTakeoverIntent | undefined {
+      const row = takeoverIntentRow.get(runId);
+      return row && toTakeoverIntent(row);
+    },
+    saveTakeoverIntent(intent: Omit<RunTakeoverIntent, 'createdAt' | 'updatedAt'>): RunTakeoverIntent {
+      const at = now();
+      upsertTakeoverIntentStmt.run(
+        intent.runId, intent.requesterId, intent.requestId, intent.fingerprint,
+        intent.expectedEpoch, intent.targetEpoch, intent.expectedBlobSha, intent.targetBlobSha,
+        intent.copilotAccountId, intent.connectionGeneration, intent.intent,
+        Number(intent.clearGuidance), Number(intent.factoryManagedTransfer), at, at,
+      );
+      return toTakeoverIntent(takeoverIntentRow.get(intent.runId) as TakeoverIntentRow);
+    },
+    deleteTakeoverIntent(runId: string): void {
+      deleteTakeoverIntentStmt.run(runId);
+    },
+    listTakeoverIntents(): RunTakeoverIntent[] {
+      return takeoverIntentRows.all().map(toTakeoverIntent);
+    },
     stepDownToMirrored: stepDownToMirroredTxn.immediate,
     collidingActiveRun(repoId: string, workItemKey: string, excludeRunId: string): RunRecord | undefined {
       const row = collidingActive.get(repoId, workItemKey, excludeRunId);

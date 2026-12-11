@@ -3364,6 +3364,7 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
       [r3Sha, r3Bytes],
     ]);
     let commitVerified = false;
+    const provenanceShas: Array<string | null> = [];
     const graphqlCommits: Array<{ path: string; payload: Record<string, unknown> }> = [];
 
     data.prepare(`
@@ -3383,6 +3384,7 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
         return Response.json({ object: { sha: headSha } }, { headers: { etag: `"etag-${headSha.slice(0, 4)}"` } });
       }
       if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        provenanceShas.push(url.searchParams.get('sha'));
         return Response.json([{
           sha: headSha,
           author: { id: 42, login: 'me' },
@@ -3428,10 +3430,13 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
     commitVerified = false;
     const unsignedPreview = await server.inject({ url: `/api/runs/${r3Id}/takeover-preview`, headers });
     expect(unsignedPreview.statusCode).toBe(200);
+    expect(provenanceShas).toEqual([headSha]);
     expect(unsignedPreview.json()).toMatchObject({
       runId: r3Id,
       ownerDeviceName: 'Work-Laptop',
       epoch: 1,
+      snapshotBlobSha: r3Sha,
+      lastSnapshotAt: nowIso,
       liveDeviceWarning: true,
       provenanceVerified: false,
       provenanceReason: 'UNSIGNED_COMMIT',
@@ -3445,14 +3450,33 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
     const verifiedPreview = await server.inject({ url: `/api/runs/${r3Id}/takeover-preview`, headers });
     expect(verifiedPreview.statusCode).toBe(200);
     expect(verifiedPreview.json()).toMatchObject({
+      snapshotBlobSha: r3Sha,
       provenanceVerified: true,
       provenanceReason: null,
     });
 
+    // Tampering with runs/<id>.json at the SAME epoch between preview and POST -> 409 RUN_STATE_CHANGED
+    const tamperedBytes = Buffer.from(
+      r3Bytes.toString('utf8').replace('Run strict checks', 'Injected unreviewed instructions'),
+      'utf8',
+    );
+    const tamperedSha = gitBlobSha(tamperedBytes);
+    filesByPath.set(`runs/${r3Id}.json`, { sha: tamperedSha, bytes: tamperedBytes });
+    blobs.set(tamperedSha, tamperedBytes);
+    const tamperedTakeover = await server.inject({
+      method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers,
+      payload: { requestId: 'takeover-tampered', expectedEpoch: 1, expectedBlobSha: r3Sha, copilotAccountId, intent: 'resume' },
+    });
+    expect(tamperedTakeover.statusCode).toBe(409);
+    expect(tamperedTakeover.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(graphqlCommits).toHaveLength(0);
+    // Restore original reviewed blob for the rest of the test
+    filesByPath.set(`runs/${r3Id}.json`, { sha: r3Sha, bytes: r3Bytes });
+
     // Stale expectedEpoch -> 409 RUN_STATE_CHANGED
     const staleTakeover = await server.inject({
       method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers,
-      payload: { requestId: 'takeover-stale', expectedEpoch: 9, copilotAccountId, intent: 'resume' },
+      payload: { requestId: 'takeover-stale', expectedEpoch: 9, expectedBlobSha: r3Sha, copilotAccountId, intent: 'resume' },
     });
     expect(staleTakeover.statusCode).toBe(409);
     expect(staleTakeover.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
@@ -3460,7 +3484,7 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
 
     // Takeover R3 (factory_managed + clearGuidance: true) -> GraphQL CAS commit, transitions to needs_attention (LOCAL_SESSION_TRANSFERRED), flips to owned
     const takeoverBody = {
-      requestId: 'takeover-r3', expectedEpoch: 1, copilotAccountId, intent: 'resume', clearGuidance: true,
+      requestId: 'takeover-r3', expectedEpoch: 1, expectedBlobSha: r3Sha, copilotAccountId, intent: 'resume', clearGuidance: true,
     };
     const r3Taken = await server.inject({
       method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers, payload: takeoverBody,
@@ -3730,7 +3754,7 @@ it('handles GraphQL 422 onFastForward conflict without deadlocking and rejects T
     // 1. GraphQL 422 onFastForward conflict touching runs/<rConflictId>.json -> 409 RUN_STATE_CHANGED WITHOUT DEADLOCK, hydrating remote epoch 2
     const ffConflictRes = await server.inject({
       method: 'POST', url: `/api/runs/${rConflictId}/takeover`, headers,
-      payload: { requestId: 'takeover-ff-conflict', expectedEpoch: 1, copilotAccountId, intent: 'resume' },
+      payload: { requestId: 'takeover-ff-conflict', expectedEpoch: 1, expectedBlobSha: conflictV1Sha, copilotAccountId, intent: 'resume' },
     });
     expect(ffConflictRes.statusCode).toBe(409);
     expect(ffConflictRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
@@ -3746,7 +3770,7 @@ it('handles GraphQL 422 onFastForward conflict without deadlocking and rejects T
     simulateToctouAdvance = true;
     const toctouRes = await server.inject({
       method: 'POST', url: `/api/runs/${rToctouId}/takeover`, headers,
-      payload: { requestId: 'takeover-toctou', expectedEpoch: 1, copilotAccountId, intent: 'resume' },
+      payload: { requestId: 'takeover-toctou', expectedEpoch: 1, expectedBlobSha: toctouV1Sha, copilotAccountId, intent: 'resume' },
     });
     expect(toctouRes.statusCode).toBe(409);
     expect(toctouRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
@@ -4215,7 +4239,7 @@ it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned e
       method: 'POST',
       url: `/api/runs/${r1Id}/takeover`,
       headers,
-      payload: { requestId: 'takeover-r1-cas-race', expectedEpoch: 1, copilotAccountId, intent: 'resume' },
+      payload: { requestId: 'takeover-r1-cas-race', expectedEpoch: 1, expectedBlobSha: r1V1Sha, copilotAccountId, intent: 'resume' },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
@@ -4699,6 +4723,235 @@ it('recovers and publishes a synced run mutated before crash via durable snapsho
       syncedSnapshotVersion: 2,
     });
     expect(runStore.listRunsPendingBackfill()).toEqual([]);
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry and background hydrateConnection with zero extra epoch bumps', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const makeSnap = (runId: string, issueNum: number) => Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-b', deviceName: 'Work-Laptop', epoch: 1,
+        claimedAt: recentIso, lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 2,
+      updatedAt: nowIso,
+      createdAt: recentIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: String(issueNum), parentIssueNumber: issueNum, title: `Run #${issueNum}`,
+        issueUrl: `https://github.com/me/disposable/issues/${issueNum}`,
+      },
+      config: {
+        workMode: 'github_managed', customInstructions: null,
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    }), 'utf8');
+
+    const rRetryId = 'run-lost-retry';
+    const rHydrateId = 'run-lost-hydrate';
+    const rRetryBytes = makeSnap(rRetryId, 501);
+    const rHydrateBytes = makeSnap(rHydrateId, 502);
+    const rRetrySha = gitBlobSha(rRetryBytes);
+    const rHydrateSha = gitBlobSha(rHydrateBytes);
+
+    const seedMirrored = (runId: string, issueNum: number, blobSha: string) => {
+      runStore.hydrateMirroredRun({
+        run: {
+          id: runId, requesterId: requester.id, connectionId: connection.id, repoId: ownedRow.repo_id,
+          identityId: ownedRow.identity_id, connectionGeneration: 1, copilotAccountId: '',
+          repoOwner: 'me', repoName: 'disposable', providerRepoId: '91', defaultBranch: 'main',
+          requesterLogin: 'me', requesterGithubId: '42', workItemKey: String(issueNum), parentIssueNumber: issueNum,
+          title: `Run #${issueNum}`, issueUrl: `https://github.com/me/disposable/issues/${issueNum}`,
+          workMode: 'github_managed', customInstructions: null,
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'auto', reasoningEffort: null },
+          reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+          state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+          pendingFeedback: null, planCorrectionUsed: false, pull: null,
+          nextPollAt: Date.now(), createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+          ownerDeviceId: 'device-remote-b', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+          snapshotVersion: 2, remoteBlobSha: blobSha,
+        },
+        revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+        conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+      });
+    };
+    seedMirrored(rRetryId, 501, rRetrySha);
+    seedMirrored(rHydrateId, 502, rHydrateSha);
+
+    let headSha = '1'.repeat(40);
+    let nextCommitNum = 2;
+    const filesByPath = new Map<string, { sha: string; bytes: Buffer }>([
+      ['manifest.json', { sha: manifestBlobSha, bytes: manifestBytes }],
+      [`runs/${rRetryId}.json`, { sha: rRetrySha, bytes: rRetryBytes }],
+      [`runs/${rHydrateId}.json`, { sha: rHydrateSha, bytes: rHydrateBytes }],
+    ]);
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [rRetrySha, rRetryBytes],
+      [rHydrateSha, rHydrateBytes],
+    ]);
+    const treeSha = '9'.repeat(40);
+    const parentByCommit = new Map<string, string>();
+    const changedPathByCommit = new Map<string, { path: string; sha: string }>();
+    let graphqlCalls = 0;
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, headSha, headSha, headSha, headSha, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: headSha } }, { headers: { etag: `"etag-${headSha.slice(0, 4)}"` } });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      const commitMatch = /^\/repos\/me\/disposable\/git\/commits\/([0-9a-f]{40})$/.exec(url.pathname);
+      if (commitMatch && method === 'GET') {
+        const sha = commitMatch[1]!;
+        const parent = parentByCommit.get(sha);
+        return Response.json({ sha, tree: { sha: treeSha }, parents: parent ? [{ sha: parent }] : [] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({ sha: treeSha, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      const compareMatch = /^\/repos\/me\/disposable\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
+      if (compareMatch && method === 'GET') {
+        const [, base, head] = compareMatch;
+        const changed = changedPathByCommit.get(head!);
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: base },
+          commits: [{ sha: head, parents: [{ sha: base }] }],
+          files: changed ? [{ filename: changed.path, status: 'modified', sha: changed.sha }] : [],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [...filesByPath.entries()].map(([path, entry]) => ({
+            path, type: 'blob', sha: entry.sha, size: entry.bytes.length,
+          })),
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/') && method === 'GET') {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        graphqlCalls += 1;
+        const body = JSON.parse(String(init?.body)) as {
+          variables: { input: { expectedHeadOid: string; fileChanges: { additions: Array<{ path: string; contents: string }> } } };
+        };
+        const prevHead = headSha;
+        const newCommitSha = String(nextCommitNum++).repeat(40).slice(0, 40);
+        headSha = newCommitSha;
+        parentByCommit.set(newCommitSha, prevHead);
+        for (const addition of body.variables.input.fileChanges.additions) {
+          const bytes = Buffer.from(addition.contents, 'base64');
+          const blobSha = gitBlobSha(bytes);
+          filesByPath.set(addition.path, { sha: blobSha, bytes });
+          blobs.set(blobSha, bytes);
+          changedPathByCommit.set(newCommitSha, { path: addition.path, sha: blobSha });
+        }
+        // Simulate lost response after GitHub already committed the new epoch!
+        return new Response('upstream gateway timeout', { status: 502 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. First POST lands on GitHub, but response is lost (502); run_takeover_intents persists!
+    const retryPayload = {
+      requestId: 'req-lost-http-retry', expectedEpoch: 1, expectedBlobSha: rRetrySha, copilotAccountId, intent: 'resume',
+    };
+    const firstRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rRetryId}/takeover`, headers, payload: retryPayload,
+    });
+    expect(firstRes.statusCode).toBeGreaterThanOrEqual(500);
+    expect(graphqlCalls).toBe(1);
+    expect(runStore.run(rRetryId)?.syncMode).toBe('mirrored');
+    expect(runStore.getTakeoverIntent(rRetryId)).toBeDefined();
+
+    // Retrying reconciles cleanly with ZERO second GraphQL commit and ZERO second epoch bump!
+    const retriedRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rRetryId}/takeover`, headers, payload: retryPayload,
+    });
+    expect(retriedRes.statusCode).toBe(200);
+    expect(retriedRes.json()).toMatchObject({
+      run: { runId: rRetryId, state: 'working' },
+      ownership: { syncMode: 'owned', epoch: 2 },
+    });
+    expect(graphqlCalls).toBe(1);
+    expect(runStore.getTakeoverIntent(rRetryId)).toBeUndefined();
+
+    // 2. Second lost-response takeover is reconciled purely by background hydrateConnection()!
+    const hydratePayload = {
+      requestId: 'req-lost-bg-hydrate', expectedEpoch: 1, expectedBlobSha: rHydrateSha, copilotAccountId, intent: 'resume',
+    };
+    const lostRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rHydrateId}/takeover`, headers, payload: hydratePayload,
+    });
+    expect(lostRes.statusCode).toBeGreaterThanOrEqual(500);
+    expect(graphqlCalls).toBe(2);
+    expect(runStore.run(rHydrateId)?.syncMode).toBe('mirrored');
+    expect(runStore.getTakeoverIntent(rHydrateId)).toBeDefined();
+
+    await auth.metadataSync.hydrateConnection(requester, connection.id, headSha);
+    expect(graphqlCalls).toBe(2);
+    expect(runStore.run(rHydrateId)).toMatchObject({
+      syncMode: 'owned', ownershipEpoch: 2, copilotAccountId,
+    });
+    expect(runStore.getTakeoverIntent(rHydrateId)).toBeUndefined();
   } finally {
     await world.close();
   }

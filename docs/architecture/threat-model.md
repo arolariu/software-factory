@@ -110,15 +110,20 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   steps the local device down to `mirrored` before issuing any write (failing
   open locally if the branch is unavailable or drifted). Clicking **Take over
   on this device** calls `GET /api/runs/:id/takeover-preview`, which lazily
-  inspects the latest commit touching `runs/<run-id>.json`
-  (`GET /repos/{owner}/{repo}/commits?sha=<branch>&path=runs/<run-id>.json&per_page=1`)
+  inspects the latest commit touching `runs/<run-id>.json` at the exact reviewed
+  commit SHA
+  (`GET /repos/{owner}/{repo}/commits?sha=<headSha>&path=runs/<run-id>.json&per_page=1`)
   after verifying the target repository identity, verifying
   `commit.verification.verified === true`, `String(author.id) === ownerGithubId`,
   and that `committer` matches either `String(committer.id) === ownerGithubId`
   or GitHub's signing identity (`committer.login === 'web-flow'`), warns on unsigned commits, foreign
-  authors or a live-device heartbeat (< 5 min), and displays all pending
-  instructions/feedback with an explicit option to clear them before the owner
-  confirms `POST /api/runs/:id/takeover`.
+  authors or recent snapshot publication (< 5 min, distinguishing snapshot publication time from device liveness),
+  and displays all pending instructions/feedback with an explicit option to clear them before the owner
+  confirms `POST /api/runs/:id/takeover` bound to the reviewed `expectedBlobSha` (for `resume`), with a durable
+  `run_takeover_intents` record persisted before dispatch so lost responses or crashes reconcile cleanly without
+  a second epoch bump. Factory-managed takeovers deactivate remote local sessions, mark affected in-progress
+  pieces with `implementer_failed` / `reviewer_failed` blockers, and expose `retryPlanning` or `recheck` so the
+  owner can recover without stranding the run.
 - Screenshot preview (`GET /api/connections/:id/attachments/:key/preview`)
   accepts only an owned confirmed `artifact_effects.id`
   (`namespace = 'attachments'`) for the current connection, reads the exact
@@ -187,7 +192,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B6.11 | S | Device-code phishing: the owner approves a code someone else started | Only codes the portal shows; GitHub and Entra name the App | [ADR 0022][a0022] | Proposed |
 | B6.12 | T, I, D | A screenshot or artifact upload targets another repository, carries malformed bytes, or repeats blindly after an unknown write | Owner connection and CSRF checks; decoded image and batch limits (10 MiB / 10 images); POSIX path and namespace checks (`attachments/<uuid>.<ext>`); `artifact_effects` ledger and evidence-based reconciliation, never a blind retry | [Issue #91 decision](../plans/issue-91/adr.md) | Proposed |
 | B6.13 | T, I, E | External commits or foreign files on the artifact branch steer factory state, artifact commits trigger CI workflows, or secrets leak onto a contributor-readable branch | Orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`); non-secret payload allowlist (`additionalProperties: false`); 64 KiB `manifest.json`/`work-items/` and 512 KiB `runs/` schema-checked caps; strict drift halt (`drifted`) on any `jobs/`/`workers/`, attachment edit/delete, unknown path or non-linear history while allowing linear safe-namespace fast-forward; never force-push or auto-execute branch metadata | [Issue #91 decision](../plans/issue-91/adr.md); [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); [branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md) | Built |
-| B6.14 | S, T, I | A collaborator tampers with `runs/<run-id>.json` instructions/feedback, two online devices split-brain an active run, or public-repo run instructions expose private context | GraphQL `createCommitOnBranch` GitHub-signed commits (`verification.verified === true`); mirrored runs stay read-only until explicit owner Take over; lazy commit-provenance check (`GET /api/runs/:id/takeover-preview`) warns on unsigned/foreign commits or live-device heartbeats and exposes `customInstructions`/feedback with a clear-on-takeover option; pre-write conditional ETag ref guard steps down superseded devices before external mutations; UI warns on public repos that instructions/feedback publish to the artifact branch | [Branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md); ADR 0023 | Built |
+| B6.14 | S, T, I | A collaborator tampers with `runs/<run-id>.json` instructions/feedback, two online devices split-brain an active run, or public-repo run instructions expose private context | GraphQL `createCommitOnBranch` GitHub-signed commits (`verification.verified === true`); mirrored runs stay read-only until explicit owner Take over; lazy commit-provenance check (`GET /api/runs/:id/takeover-preview`) queries the exact reviewed commit SHA (`sha=<headSha>`), warns on unsigned/foreign commits or recent snapshot publication (< 5 min), and exposes `customInstructions`/feedback with a clear-on-takeover option; `POST /api/runs/:id/takeover` binds `resume` to the reviewed `expectedBlobSha` and persists durable `run_takeover_intents` before dispatch for lost-response reconciliation; pre-write conditional ETag ref guard steps down superseded devices before external mutations; UI warns on public repos that instructions/feedback publish to the artifact branch | [Branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md); ADR 0023 | Built |
 | B7.1 | S | A stranger's runner pairs | A single-use ticket valid 10 minutes; both keys verified | [ADR 0008][a0008] | Proposed |
 | B7.2 | S, E | A stolen runner key asks for tokens | Only for a lease held at its epoch in a live run; unpairing refuses the key and rotates its grant | [ADR 0009][a0009] | Proposed |
 | B7.3 | E | A runner asks for a push token for another branch | The push names branch and head; the broker checks the lease and reserves `push_branch` | [ADR 0015][a0015] rule 15 | Proposed |

@@ -47,3 +47,21 @@ FROM run_requests;
 
 DROP TABLE run_requests;
 ALTER TABLE run_requests_next RENAME TO run_requests;
+
+CREATE TABLE run_takeover_intents (
+  run_id TEXT NOT NULL PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  requester_id TEXT NOT NULL REFERENCES users(id),
+  request_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  expected_epoch INTEGER NOT NULL CHECK (expected_epoch >= 1),
+  target_epoch INTEGER NOT NULL CHECK (target_epoch = expected_epoch + 1),
+  expected_blob_sha TEXT CHECK (expected_blob_sha IS NULL OR (length(expected_blob_sha) BETWEEN 40 AND 64 AND expected_blob_sha NOT GLOB '*[^0-9a-f]*')),
+  target_blob_sha TEXT NOT NULL CHECK (length(target_blob_sha) BETWEEN 40 AND 64 AND target_blob_sha NOT GLOB '*[^0-9a-f]*'),
+  copilot_account_id TEXT NOT NULL,
+  connection_generation INTEGER NOT NULL CHECK (connection_generation > 0),
+  intent TEXT NOT NULL CHECK (intent IN ('resume', 'stop')),
+  clear_guidance INTEGER NOT NULL CHECK (clear_guidance IN (0, 1)),
+  factory_managed_transfer INTEGER NOT NULL CHECK (factory_managed_transfer IN (0, 1)),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;

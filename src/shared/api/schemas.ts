@@ -682,6 +682,8 @@ export const ApiSchemas = {
     workMode,
     ownerDeviceName: nullable(Type.String({ minLength: 1, maxLength: 64 })),
     epoch: Type.Integer({ minimum: 1 }),
+    snapshotBlobSha: gitSha,
+    lastSnapshotAt: at,
     liveDeviceWarning: Type.Boolean(),
     provenanceVerified: Type.Boolean(),
     provenanceReason: nullable(reasonCode),
@@ -703,6 +705,7 @@ export const ApiSchemas = {
   takeoverRun: object({
     requestId: id,
     expectedEpoch: Type.Integer({ minimum: 1 }),
+    expectedBlobSha: Type.Optional(gitSha),
     copilotAccountId: id,
     intent: Type.Optional(names('resume', 'stop')),
     clearGuidance: Type.Optional(Type.Boolean()),

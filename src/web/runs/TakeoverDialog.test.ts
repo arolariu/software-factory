@@ -25,6 +25,8 @@ const samplePreview: ApiDto<'takeoverPreview'> = {
   workMode: 'factory_managed',
   ownerDeviceName: 'Work-Laptop',
   epoch: 2,
+  snapshotBlobSha: 'a'.repeat(40),
+  lastSnapshotAt: '2026-12-10T11:58:00.000Z',
   liveDeviceWarning: true,
   provenanceVerified: false,
   provenanceReason: 'UNSIGNED_COMMIT',
@@ -74,7 +76,8 @@ it('displays liveDeviceWarning, unverified provenance warning, guidance review, 
 
   await expect.element(page.getByText('Work-Laptop (epoch 2)')).toBeVisible();
   await expect.element(page.getByText(/claude-sonnet-5/)).toBeVisible();
-  await expect.element(page.getByText(/sent a heartbeat within the last 5 minutes/i)).toBeVisible();
+  await expect.element(page.getByText(/Recent activity warning:/i)).toBeVisible();
+  await expect.element(page.getByText(/published a run update within the last 5 minutes/i)).toBeVisible();
   await expect.element(page.getByText(/unsigned commit|could not be verified/i)).toBeVisible();
   await expect.element(page.getByText('Keep public APIs backwards compatible.')).toBeVisible();
   await expect.element(page.getByText('Break piece 2 into smaller tests.')).toBeVisible();
@@ -89,6 +92,7 @@ it('displays liveDeviceWarning, unverified provenance warning, guidance review, 
   await vi.waitFor(() => expect(onTakenOver).toHaveBeenCalledOnce());
   expect(takeoverBody).toMatchObject({
     expectedEpoch: 2,
+    expectedBlobSha: 'a'.repeat(40),
     copilotAccountId: 'acc-2',
     intent: 'resume',
     clearGuidance: true,
@@ -96,12 +100,13 @@ it('displays liveDeviceWarning, unverified provenance warning, guidance review, 
   expect(typeof takeoverBody?.['requestId']).toBe('string');
 });
 
-it('omits warnings when provenance is verified and heartbeat is stale', async () => {
+it('shows calm last-synced note when snapshot is older than 5 minutes and omits warnings when provenance is verified', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/runs/run-43/takeover-preview') {
       return Response.json({
         ...samplePreview,
         workMode: 'github_managed',
+        lastSnapshotAt: '2026-12-10T11:30:00.000Z',
         liveDeviceWarning: false,
         provenanceVerified: true,
         provenanceReason: null,
@@ -122,7 +127,9 @@ it('omits warnings when provenance is verified and heartbeat is stale', async ()
   });
 
   await expect.element(page.getByRole('button', { name: 'Take over run' })).toBeEnabled();
-  await expect.element(page.getByText(/sent a heartbeat within the last 5 minutes/i)).not.toBeInTheDocument();
+  await expect.element(page.getByText(/Recent activity warning:/i)).not.toBeInTheDocument();
+  await expect.element(page.getByText(/Last synced snapshot from Work-Laptop was/i)).toBeVisible();
+  await expect.element(page.getByText(/may still be online if the run has been waiting without state changes/i)).toBeVisible();
   await expect.element(page.getByText(/unsigned commit|could not be verified/i)).not.toBeInTheDocument();
   await expect.element(page.getByLabelText('Clear instructions and feedback on takeover')).not.toBeInTheDocument();
 });

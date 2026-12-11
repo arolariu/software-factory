@@ -51,7 +51,7 @@ const requiredTables = [
   'management_flows', 'management_flow_admission', 'management_settings', 'management_audit', 'factory_instance',
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
-  'run_review_rounds', 'run_effects', 'run_requests', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
+  'run_review_rounds', 'run_effects', 'run_requests', 'run_takeover_intents', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
   'run_cost_checkpoints',
   'repository_issue_updates',
   'artifact_branches', 'artifact_effects', 'attachment_batches',

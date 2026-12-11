@@ -1420,7 +1420,7 @@ it('fails closed when connection.subject is missing on takeoverPreview and hydra
   // 2. onFastForward conflict MUST exit putMetadataBatch (releasing lock) BEFORE calling hydrateConnection
   putMode = 'fast_forward_conflict';
   await expect(runs.port.takeover!(alice, runId, {
-    requestId: 'req-ff-order', expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'resume',
+    requestId: 'req-ff-order', expectedEpoch: 1, expectedBlobSha: blobSha, copilotAccountId: 'copilot', intent: 'resume',
   })).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
   expect(events).toEqual([`put:enter:${head1}`, 'put:exit', `hydrate:${head2}`]);
 
@@ -1428,7 +1428,7 @@ it('fails closed when connection.subject is missing on takeoverPreview and hydra
   events.length = 0;
   putMode = 'toctou_mismatch';
   await expect(runs.port.takeover!(alice, runId, {
-    requestId: 'req-toctou-order', expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'resume',
+    requestId: 'req-toctou-order', expectedEpoch: 1, expectedBlobSha: blobSha, copilotAccountId: 'copilot', intent: 'resume',
   })).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
   expect(events).toEqual([`put:enter:${head1}`, 'put:exit', `hydrate:${head3}`]);
 });
@@ -1567,8 +1567,11 @@ it('hydrates remote metadata when readRemoteSnapshot detects headChanged or comm
         return [{ repositoryPath: `runs/${runId}.json`, blobSha, size: snapBytes.length }];
       },
       readBlobBySha: async () => snapBytes,
-      inspectFileCommitProvenance: async () => ({
-        verified: true, reason: 'verified_owner', commitSha: inspectedHead, authorLogin: 'alice',
+      inspectFileCommitProvenance: vi.fn(async (_req, _connId, _path, _owner, atCommitSha) => {
+        events.push(`provenance:${atCommitSha ?? 'branch'}`);
+        return {
+          verified: true, reason: 'verified_owner' as const, commitSha: atCommitSha ?? inspectedHead, authorLogin: 'alice',
+        };
       }),
       putMetadataBatch,
     },
@@ -1581,15 +1584,16 @@ it('hydrates remote metadata when readRemoteSnapshot detects headChanged or comm
     now: () => clock.now,
   });
 
-  // 2a: takeoverPreview triggers readRemoteSnapshot; headChanged === true hydrates head2 before listing tree
-  await runs.port.takeoverPreview!(alice, runId);
-  expect(events).toEqual([`hydrate:${head2}`, `list:${head2}`]);
+  // 2a: takeoverPreview triggers readRemoteSnapshot; headChanged === true hydrates head2 before listing tree and queries provenance at exact head2
+  const preview = await runs.port.takeoverPreview!(alice, runId);
+  expect(preview).toMatchObject({ snapshotBlobSha: blobSha, lastSnapshotAt: nowIso });
+  expect(events).toEqual([`hydrate:${head2}`, `list:${head2}`, `provenance:${head2}`]);
 
   // 2b: takeover with unrelated fast-forward during putMetadataBatch succeeds AND hydrates pre-commit head3 (NOT committed head4) AFTER putMetadataBatch exits
   events.length = 0;
   headChanged = false;
   await runs.port.takeover!(alice, runId, {
-    requestId: 'req-unrelated-ff', expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'resume',
+    requestId: 'req-unrelated-ff', expectedEpoch: 1, expectedBlobSha: blobSha, copilotAccountId: 'copilot', intent: 'resume',
   });
   expect(events).toEqual([`list:${head2}`, `put:enter:${head2}`, 'put:exit', `hydrate:${head3}`]);
   expect(store.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });

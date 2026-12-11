@@ -253,7 +253,7 @@ export function createRuns(deps: {
       if (!snapshot) return null;
       return { snapshot, blobSha: entry.blobSha, headSha: delta.headSha };
     },
-    async inspectProvenance(requester, run) {
+    async inspectProvenance(requester, run, commitSha) {
       const connection = identity.repositoryContext(run.connectionId, requester);
       if (!connection?.subject) {
         return { verified: false, reason: 'provider_error' };
@@ -263,6 +263,7 @@ export function createRuns(deps: {
         run.connectionId,
         runSnapshotPath(run.id),
         connection.subject,
+        commitSha,
       );
       return { verified: result.verified, reason: result.reason };
     },

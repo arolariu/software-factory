@@ -64,11 +64,20 @@ export function runActions(input: {
   const conflictRecheck = run.attentionCode?.startsWith('CONFLICT_') === true ||
     (run.attentionCode === 'PULL_HEAD_INVALID' && run.pull !== null) || run.attentionCode === 'VISUAL_EVIDENCE_INVALID';
   const conflictRetry = run.attentionCode?.startsWith('CONFLICT_') === true;
+  const transferredPlanning = run.state === 'needs_attention'
+    && run.attentionCode === 'LOCAL_SESSION_TRANSFERRED'
+    && run.resumeState === 'planning';
+  const transferredRecheck = run.state === 'needs_attention'
+    && run.attentionCode === 'LOCAL_SESSION_TRANSFERRED'
+    && run.resumeState !== 'planning';
   return {
     approve: availability(ended, mirrored, awaiting),
     requestChanges: availability(ended, mirrored, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),
     reject: availability(ended, mirrored, awaiting),
-    retryPlanning: availability(halted, mirrored, check(run.state === 'needs_attention' && planningAttention.has(run.attentionCode), 'NOT_NEEDED')),
+    retryPlanning: availability(halted, mirrored, check(
+      run.state === 'needs_attention' && (planningAttention.has(run.attentionCode) || transferredPlanning),
+      'NOT_NEEDED',
+    )),
     retryConflicts: availability(halted, mirrored, pullClosedReason(run),
       check(run.workMode === 'github_managed', 'NOT_NEEDED'),
       check(!resolverActive, 'SESSION_ACTIVE'),
@@ -80,7 +89,9 @@ export function runActions(input: {
       check(run.state === 'needs_attention' && run.attentionCode === 'VISUAL_EVIDENCE_INVALID', 'NOT_NEEDED'),
       check(run.pull !== null, 'NO_PULL_REQUEST')),
     recheck: availability(halted, mirrored, pullClosedReason(run), check(
-      run.state === 'needs_recovery' || uncertain || (run.state === 'needs_attention' && conflictRecheck), 'NOTHING_TO_RECHECK')),
+      run.state === 'needs_recovery' || uncertain || (run.state === 'needs_attention' && (conflictRecheck || transferredRecheck)),
+      'NOTHING_TO_RECHECK',
+    )),
     merge: availability(halted, mirrored, check(run.state === 'ready_for_review', 'NOT_READY_FOR_MERGE'), check(run.pull !== null, 'NO_PULL_REQUEST')),
     stop: availability(halted, mirrored),
   };

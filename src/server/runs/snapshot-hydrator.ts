@@ -4,6 +4,7 @@ import {
   RUN_SNAPSHOT_MAX_BYTES,
   RunBranchSnapshot,
 } from '../../shared/branch-metadata.js';
+import { ApiFailure } from '../http/problems.js';
 import type {
   HydratedActivity,
   HydratedEffect,
@@ -643,9 +644,61 @@ export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBl
     return 'ignored';
   }
 
+  const pendingIntent = local?.syncMode === 'mirrored'
+    ? input.store.getTakeoverIntent(bundle.run.id)
+    : undefined;
+  const matchesPendingIntent = pendingIntent !== undefined
+    && bundle.run.ownerDeviceId === input.localInstanceId
+    && bundle.run.ownershipEpoch === pendingIntent.targetEpoch
+    && bundle.run.remoteBlobSha === pendingIntent.targetBlobSha;
+
   let outcome: HydrateRunResult;
   try {
-    outcome = input.store.hydrateMirroredRun(bundle);
+    if (matchesPendingIntent) {
+      outcome = input.store.atomic(() => {
+        const hydrated = input.store.hydrateMirroredRun(bundle);
+        if (hydrated === 'invalid') return hydrated;
+        try {
+          input.store.claimTakeover(bundle.run.id, {
+            ownerDeviceId: bundle.run.ownerDeviceId ?? input.localInstanceId,
+            ownerDeviceName: bundle.run.ownerDeviceName ?? 'This device',
+            expectedEpoch: pendingIntent.expectedEpoch,
+            ownershipEpoch: pendingIntent.targetEpoch,
+            snapshotVersion: bundle.run.snapshotVersion,
+            copilotAccountId: pendingIntent.copilotAccountId,
+            connectionGeneration: pendingIntent.connectionGeneration,
+            remoteBlobSha: pendingIntent.targetBlobSha,
+            intent: pendingIntent.intent,
+            clearGuidance: pendingIntent.clearGuidance,
+            factoryManagedTransfer: pendingIntent.factoryManagedTransfer,
+            reconciled: true,
+          });
+          if (!input.store.receipt(
+            pendingIntent.requesterId,
+            pendingIntent.requestId,
+            'takeover',
+            pendingIntent.fingerprint,
+          )) {
+            input.store.recordRequest(
+              pendingIntent.requesterId,
+              pendingIntent.requestId,
+              'takeover',
+              pendingIntent.fingerprint,
+              bundle.run.id,
+            );
+          }
+        } catch (error) {
+          if (error instanceof ApiFailure && error.code === 'RUN_ALREADY_ACTIVE') {
+            input.store.deleteTakeoverIntent(bundle.run.id);
+            return hydrated;
+          }
+          throw error;
+        }
+        return 'updated';
+      });
+    } else {
+      outcome = input.store.hydrateMirroredRun(bundle);
+    }
   } catch (error) {
     if (isSqliteConstraintError(error)) return 'invalid';
     throw error;

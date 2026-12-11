@@ -1504,3 +1504,100 @@ it('durably tracks dirty snapshot_version across owned mutations while ignoring 
   });
   expect(store.listRunsPendingBackfill().map((r) => r.id)).toEqual([runId]);
 });
+
+it('persists, lists, deletes, and auto-clears run_takeover_intents and marks factory_managed piece blockers on takeover', () => {
+  const { store, clock } = fixture();
+  const bundle = makeHydratedBundle('takeover-fm-pieces', {
+    workItemKey: '95', workMode: 'factory_managed', state: 'working', ownershipEpoch: 1, snapshotVersion: 2,
+  });
+  bundle.pieces = [
+    {
+      ...bundle.pieces[0]!,
+      pieceId: 'p1', ordinal: 1, state: 'implementing', blocker: null,
+      issueNumber: 101, prNumber: 102, headSha: 'head-p1', headRef: 'feat/p1',
+    },
+    {
+      ...bundle.pieces[0]!,
+      pieceId: 'p2', ordinal: 2, state: 'in_review', blocker: null,
+      issueNumber: 103, prNumber: 104, headSha: 'head-p2', headRef: 'feat/p2',
+    },
+    {
+      ...bundle.pieces[0]!,
+      pieceId: 'p3', ordinal: 3, state: 'ready', blocker: null,
+      issueNumber: 105, prNumber: 106, headSha: 'head-p3', headRef: 'feat/p3',
+    },
+  ];
+  bundle.sessions = [
+    {
+      ...bundle.sessions[1]!,
+      id: 'fm-impl-1', sessionId: 'fm-sdk-impl-1', pieceId: 'p1', role: 'implementer', workMode: 'factory_managed', active: true,
+    },
+    {
+      ...bundle.sessions[1]!,
+      id: 'fm-rev-2', sessionId: 'fm-sdk-rev-2', pieceId: 'p2', role: 'reviewer', workMode: 'factory_managed', active: true,
+    },
+  ];
+  bundle.reviewRounds = [];
+  bundle.costCheckpoints = [];
+  expect(store.hydrateMirroredRun(bundle)).toBe('inserted');
+
+  // Save, read, upsert, list, and auto-clear takeover intent inside claimTakeover
+  clock.now = 10_000;
+  const saved = store.saveTakeoverIntent({
+    runId: 'takeover-fm-pieces',
+    requesterId: 'alice',
+    requestId: 'req-intent-1',
+    fingerprint: 'fp-1',
+    expectedEpoch: 1,
+    targetEpoch: 2,
+    expectedBlobSha: remoteSha('b'),
+    targetBlobSha: remoteSha('c'),
+    copilotAccountId: 'copilot-local',
+    connectionGeneration: 2,
+    intent: 'resume',
+    clearGuidance: false,
+    factoryManagedTransfer: true,
+  });
+  expect(saved).toMatchObject({ runId: 'takeover-fm-pieces', targetEpoch: 2, targetBlobSha: remoteSha('c'), createdAt: 10_000 });
+  expect(store.getTakeoverIntent('takeover-fm-pieces')).toEqual(saved);
+  expect(store.listTakeoverIntents()).toEqual([saved]);
+
+  // Claiming takeover deactivates factory_managed sessions, sets implementer_failed / reviewer_failed preserving PR/issue/head refs, and clears intent
+  clock.now = 11_000;
+  store.claimTakeover('takeover-fm-pieces', {
+    ownerDeviceId: 'dev-local',
+    ownerDeviceName: 'Alex-Desktop',
+    expectedEpoch: 1,
+    ownershipEpoch: 2,
+    snapshotVersion: 3,
+    copilotAccountId: 'copilot-local',
+    connectionGeneration: 2,
+    remoteBlobSha: remoteSha('c'),
+    intent: 'resume',
+    factoryManagedTransfer: true,
+  });
+  expect(store.getTakeoverIntent('takeover-fm-pieces')).toBeUndefined();
+  expect(store.sessions('takeover-fm-pieces').every((s) => !s.active)).toBe(true);
+  const pieces = store.pieces('takeover-fm-pieces');
+  expect(pieces[0]).toMatchObject({
+    pieceId: 'p1', state: 'implementing', blocker: 'implementer_failed',
+    issueNumber: 101, prNumber: 102, headSha: 'head-p1', headRef: 'feat/p1',
+  });
+  expect(pieces[1]).toMatchObject({
+    pieceId: 'p2', state: 'in_review', blocker: 'reviewer_failed',
+    issueNumber: 103, prNumber: 104, headSha: 'head-p2', headRef: 'feat/p2',
+  });
+  expect(pieces[2]).toMatchObject({ pieceId: 'p3', state: 'ready', blocker: null });
+
+  // deleteTakeoverIntent removes an explicit intent
+  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-delete-intent', {
+    workItemKey: '96', ownershipEpoch: 1, snapshotVersion: 1, includeChildren: false,
+  }))).toBe('inserted');
+  store.saveTakeoverIntent({
+    runId: 'takeover-delete-intent', requesterId: 'alice', requestId: 'req-del', fingerprint: 'fp-del',
+    expectedEpoch: 1, targetEpoch: 2, expectedBlobSha: null, targetBlobSha: remoteSha('d'),
+    copilotAccountId: 'copilot-local', connectionGeneration: 1, intent: 'stop', clearGuidance: false, factoryManagedTransfer: false,
+  });
+  store.deleteTakeoverIntent('takeover-delete-intent');
+  expect(store.getTakeoverIntent('takeover-delete-intent')).toBeUndefined();
+});

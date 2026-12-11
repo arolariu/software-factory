@@ -1447,6 +1447,8 @@ it('serves GET /api/runs/:id/takeover-preview and POST /api/runs/:id/takeover wi
     workMode: 'github_managed',
     ownerDeviceName: 'Work-Laptop',
     epoch: 2,
+    snapshotBlobSha: 'a'.repeat(40),
+    lastSnapshotAt: '2026-12-10T11:58:00.000Z',
     liveDeviceWarning: true,
     provenanceVerified: false,
     provenanceReason: 'UNSIGNED_COMMIT',

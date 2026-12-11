@@ -28,7 +28,14 @@
   let submitError = $state('');
   let previousFocus: HTMLElement | null = null;
   let loadSerial = 0;
-  let pendingAttempt: { requestId: string; expectedEpoch: number; copilotAccountId: string; clearGuidance: boolean; uncertain: boolean } | null = null;
+  let pendingAttempt: {
+    requestId: string;
+    expectedEpoch: number;
+    expectedBlobSha: string;
+    copilotAccountId: string;
+    clearGuidance: boolean;
+    uncertain: boolean;
+  } | null = null;
 
   const connectedAccounts = $derived(accounts.filter((item) => item.state === 'connected'));
   const hasGuidance = $derived(Boolean(
@@ -39,6 +46,12 @@
       || preview.conflictGuidance
     ),
   ));
+
+  function formatSnapshotTime(iso: string): string {
+    const parsed = Date.parse(iso);
+    if (!Number.isFinite(parsed)) return iso;
+    return new Date(parsed).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  }
 
   function provenanceMessage(reason: string | null): string {
     if (reason === 'UNSIGNED_COMMIT') {
@@ -109,6 +122,7 @@
     submitError = '';
     const canReuse = pendingAttempt
       && pendingAttempt.expectedEpoch === preview.epoch
+      && pendingAttempt.expectedBlobSha === preview.snapshotBlobSha
       && pendingAttempt.copilotAccountId === selectedAccountId
       && pendingAttempt.clearGuidance === clearGuidance;
     const attempt = canReuse
@@ -116,6 +130,7 @@
       : {
         requestId: crypto.randomUUID(),
         expectedEpoch: preview.epoch,
+        expectedBlobSha: preview.snapshotBlobSha,
         copilotAccountId: selectedAccountId,
         clearGuidance,
         uncertain: false,
@@ -125,6 +140,7 @@
       const detail = await takeoverRun(runId, {
         requestId: attempt.requestId,
         expectedEpoch: attempt.expectedEpoch,
+        expectedBlobSha: attempt.expectedBlobSha,
         copilotAccountId: attempt.copilotAccountId,
         intent: 'resume',
         clearGuidance: attempt.clearGuidance,
@@ -162,8 +178,12 @@
     {:else if preview}
       {#if preview.liveDeviceWarning}
         <div class="banner warn" role="alert">
-          <strong>Active device warning:</strong>
-          <span>{` ${preview.ownerDeviceName ?? 'Another device'} sent a heartbeat within the last 5 minutes and may still be running. Taking over will cause that device to step down on its next check.`}</span>
+          <strong>Recent activity warning:</strong>
+          <span>{` ${preview.ownerDeviceName ?? 'Another device'} published a run update within the last 5 minutes (${formatSnapshotTime(preview.lastSnapshotAt)}) and may still be actively driving this run. Taking over will cause that device to step down on its next check.`}</span>
+        </div>
+      {:else}
+        <div class="banner info" role="note">
+          <span>{`Last synced snapshot from ${preview.ownerDeviceName ?? 'Another device'} was ${formatSnapshotTime(preview.lastSnapshotAt)}. That device may still be online if the run has been waiting without state changes — taking over will cause it to step down on its next check.`}</span>
         </div>
       {/if}
 

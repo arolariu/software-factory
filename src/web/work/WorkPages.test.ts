@@ -3356,7 +3356,8 @@ it('displays a duplicate-run collision banner offering Stop local run and Stop r
     if (url === '/api/runs/run-remote-1/takeover-preview') {
       return Response.json({
         runId: 'run-remote-1', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
-        epoch: 2, liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+        epoch: 2, snapshotBlobSha: 'd'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
+        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
         models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
         customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
       });

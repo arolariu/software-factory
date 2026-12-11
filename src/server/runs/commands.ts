@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import {
   parseRunBranchSnapshot,
@@ -10,12 +10,12 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { FactoryInstanceIdentity } from '../management/instance.js';
 import type { RunEffects } from '../persistence/run-effects.js';
-import type { Receipt, RequestKind, RunStore } from '../persistence/run-store.js';
+import type { Receipt, RequestKind, RunStore, RunTakeoverIntent } from '../persistence/run-store.js';
 import type { FileCommitProvenanceReason } from '../repositories/artifact-github.js';
 import type { RunCapabilities } from './capabilities.js';
 import { neutralizeGitHubText } from './instructions.js';
 import {
-  isTerminal, isVisualEvidenceSession, pieceActions, runActions, visualEvidencePrefix, visualEvidenceSubjectPrefix,
+  deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, runActions, visualEvidencePrefix, visualEvidenceSubjectPrefix,
   type Availability,
 } from './states.js';
 import { runStates, type PieceRecord, type RunRecord, type RunState } from './types.js';
@@ -31,6 +31,7 @@ export interface RunTakeoverPort {
   inspectProvenance(
     requester: Requester,
     run: RunRecord,
+    commitSha: string,
   ): Promise<{ verified: boolean; reason: FileCommitProvenanceReason }>;
   commitSnapshot(
     requester: Requester,
@@ -122,7 +123,8 @@ const accepted = ({ runId }: Receipt): ApiDto<'runAccepted'> => ({ runId, state:
 const approved = ({ workMode }: RunRecord) => workMode === 'github_managed' ? 'working' : 'filing';
 // The engine parks a run once every remaining piece needs the requester. Acting on a piece lets the engine look again, and the
 // engine parks the run again if it is still stuck.
-const parked = (run: RunRecord) => run.state === 'needs_attention' && run.attentionCode === 'PIECES_BLOCKED';
+const parked = (run: RunRecord) => run.state === 'needs_attention'
+  && (run.attentionCode === 'PIECES_BLOCKED' || run.attentionCode === 'LOCAL_SESSION_TRANSFERRED');
 
 function ensure(availability: Availability): void {
   if (!availability.available) throw new ApiFailure(availability.reasonCode === 'SESSION_ACTIVE' ? 'PIECE_BUSY' : 'ACTION_UNAVAILABLE');
@@ -200,6 +202,49 @@ export function createRunCommands(deps: {
       }
       store.transition(run.id, ['needs_attention'], 'resolving_conflicts', { attentionCode: null, attentionNote: null });
       store.addActivity(run.id, 'state', 'Conflict resolution recheck');
+      return;
+    }
+    if (run.state === 'needs_attention' && run.attentionCode === 'LOCAL_SESSION_TRANSFERRED') {
+      if (run.resumeState === 'awaiting_approval' || run.resumeState === 'filing') {
+        store.resume(run.id);
+        return;
+      }
+      if (
+        pieces.length > 0
+        && (run.resumeState === 'working' || run.resumeState === 'waiting_for_merge' || run.resumeState === 'ready_for_review')
+      ) {
+        const derived = deriveWorkingState(pieces);
+        if (derived === 'needs_attention') {
+          store.transition(run.id, ['needs_attention'], 'needs_attention', {
+            attentionCode: 'PIECES_BLOCKED',
+            attentionNote: null,
+          });
+        } else {
+          store.transition(run.id, ['needs_attention'], derived, {
+            attentionCode: null,
+            attentionNote: null,
+          });
+        }
+        return;
+      }
+      if (run.resumeState !== null) {
+        store.resume(run.id);
+        return;
+      }
+      if (pieces.length > 0) {
+        const derived = deriveWorkingState(pieces);
+        if (derived === 'needs_attention') {
+          store.transition(run.id, ['needs_attention'], 'needs_attention', {
+            attentionCode: 'PIECES_BLOCKED',
+            attentionNote: null,
+          });
+        } else {
+          store.transition(run.id, ['needs_attention'], derived, {
+            attentionCode: null,
+            attentionNote: null,
+          });
+        }
+      }
       return;
     }
     if (run.state === 'needs_recovery' || parked(run)) store.resume(run.id);
@@ -286,6 +331,77 @@ export function createRunCommands(deps: {
       }
     }
     store.addActivity(run.id, 'state', `Piece ${piece.ordinal} skipped`, piece.pieceId);
+  }
+
+  function reconcilePendingTakeover(
+    takeoverPort: RunTakeoverPort,
+    requester: Requester,
+    run: RunRecord,
+    localInstance: FactoryInstanceIdentity,
+    remote: RemoteRunSnapshot,
+    intent: RunTakeoverIntent,
+    extraReceipt?: { requesterId: string; requestId: string; fingerprint: string },
+  ): void {
+    let applied = false;
+    store.atomic(() => {
+      const current = store.run(run.id);
+      if (current?.syncMode === 'mirrored') {
+        takeoverPort.hydrateRemote(requester, run, remote);
+        const afterHydrate = store.run(run.id);
+        if (afterHydrate?.syncMode === 'mirrored') {
+          if (afterHydrate.ownershipEpoch === intent.targetEpoch) {
+            store.claimTakeover(run.id, {
+              ownerDeviceId: localInstance.instanceId,
+              ownerDeviceName: localInstance.deviceLabel,
+              expectedEpoch: intent.expectedEpoch,
+              ownershipEpoch: intent.targetEpoch,
+              snapshotVersion: remote.snapshot.snapshotVersion,
+              copilotAccountId: intent.copilotAccountId,
+              connectionGeneration: intent.connectionGeneration,
+              remoteBlobSha: remote.blobSha,
+              intent: intent.intent,
+              clearGuidance: intent.clearGuidance,
+              factoryManagedTransfer: intent.factoryManagedTransfer,
+              reconciled: true,
+            });
+          } else if (afterHydrate.ownershipEpoch === intent.expectedEpoch) {
+            store.claimTakeover(run.id, {
+              ownerDeviceId: localInstance.instanceId,
+              ownerDeviceName: localInstance.deviceLabel,
+              expectedEpoch: intent.expectedEpoch,
+              ownershipEpoch: intent.targetEpoch,
+              snapshotVersion: remote.snapshot.snapshotVersion,
+              copilotAccountId: intent.copilotAccountId,
+              connectionGeneration: intent.connectionGeneration,
+              remoteBlobSha: remote.blobSha,
+              intent: intent.intent,
+              clearGuidance: intent.clearGuidance,
+              factoryManagedTransfer: intent.factoryManagedTransfer,
+            });
+          }
+        }
+        applied = true;
+      } else if (current?.syncMode === 'owned') {
+        store.deleteTakeoverIntent(run.id);
+        applied = true;
+      }
+      if (!store.receipt(intent.requesterId, intent.requestId, 'takeover', intent.fingerprint)) {
+        store.recordRequest(intent.requesterId, intent.requestId, 'takeover', intent.fingerprint, run.id);
+      }
+      if (
+        extraReceipt
+        && !store.receipt(extraReceipt.requesterId, extraReceipt.requestId, 'takeover', extraReceipt.fingerprint)
+      ) {
+        store.recordRequest(extraReceipt.requesterId, extraReceipt.requestId, 'takeover', extraReceipt.fingerprint, run.id);
+      }
+    });
+    if (applied) {
+      takeoverPort.recordCommitted(run, {
+        commitSha: remote.headSha,
+        blobSha: remote.blobSha,
+        stateChanged: intent.intent === 'stop' || intent.factoryManagedTransfer,
+      });
+    }
   }
 
   return {
@@ -408,9 +524,20 @@ export function createRunCommands(deps: {
       if (run.syncMode !== 'mirrored' || isTerminal(run.state) || !deps.takeover) {
         throw new ApiFailure('TAKEOVER_UNAVAILABLE');
       }
+      const existingIntent = store.getTakeoverIntent(runId);
       const remote = await deps.takeover.readRemoteSnapshot(requester, run);
       if (!remote) throw new ApiFailure('TAKEOVER_UNAVAILABLE');
       const localInstance = deps.instance?.get();
+      if (
+        existingIntent
+        && localInstance !== undefined
+        && remote.snapshot.ownership.deviceId === localInstance.instanceId
+        && remote.snapshot.ownership.epoch === existingIntent.targetEpoch
+        && remote.blobSha === existingIntent.targetBlobSha
+      ) {
+        reconcilePendingTakeover(deps.takeover, requester, run, localInstance, remote, existingIntent);
+        throw new ApiFailure('TAKEOVER_UNAVAILABLE');
+      }
       const remoteState = remote.snapshot.status.state as RunState;
       if (
         isTerminal(remoteState)
@@ -418,7 +545,7 @@ export function createRunCommands(deps: {
       ) {
         throw new ApiFailure('TAKEOVER_UNAVAILABLE');
       }
-      const provenance = await deps.takeover.inspectProvenance(requester, run);
+      const provenance = await deps.takeover.inspectProvenance(requester, run, remote.headSha);
       const lastHeartbeatMs = Date.parse(remote.snapshot.ownership.lastHeartbeatAt);
       const liveDeviceWarning = Number.isFinite(lastHeartbeatMs) && (now() - lastHeartbeatMs) < LIVE_HEARTBEAT_WINDOW_MS;
       const pieceRetryGuidance = remote.snapshot.pieces
@@ -443,6 +570,8 @@ export function createRunCommands(deps: {
         workMode: remote.snapshot.config.workMode as RunRecord['workMode'],
         ownerDeviceName: sanitizeNullableNonEmpty(remote.snapshot.ownership.deviceName, 64),
         epoch: remote.snapshot.ownership.epoch,
+        snapshotBlobSha: remote.blobSha,
+        lastSnapshotAt: remote.snapshot.updatedAt,
         liveDeviceWarning,
         provenanceVerified: provenance.verified,
         provenanceReason: provenance.verified ? null : (PROVENANCE_REASON_CODES[provenance.reason] ?? 'COMMIT_UNVERIFIED'),
@@ -461,8 +590,12 @@ export function createRunCommands(deps: {
     async takeover(requester: Requester, runId: string, input: ApiDto<'takeoverRun'>): Promise<void> {
       const intent: 'resume' | 'stop' = input.intent === 'stop' ? 'stop' : 'resume';
       const clearGuidance = input.clearGuidance === true;
+      if (intent === 'resume' && !input.expectedBlobSha) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
       const signed = fingerprint('takeover', runId, {
         expectedEpoch: input.expectedEpoch,
+        expectedBlobSha: input.expectedBlobSha ?? null,
         copilotAccountId: input.copilotAccountId,
         intent,
         clearGuidance,
@@ -480,14 +613,50 @@ export function createRunCommands(deps: {
           throw new ApiFailure('RUN_ALREADY_ACTIVE');
         }
       }
+      const existingIntent = store.getTakeoverIntent(runId);
       const remote = await takeoverPort.readRemoteSnapshot(requester, initial);
       if (!remote) throw new ApiFailure('TAKEOVER_UNAVAILABLE');
+      if (store.receipt(requester.id, input.requestId, 'takeover', signed)) return;
       const localInstance = deps.instance.get();
+      if (existingIntent) {
+        const matchesPending = remote.snapshot.ownership.deviceId === localInstance.instanceId
+          && remote.snapshot.ownership.epoch === existingIntent.targetEpoch
+          && remote.blobSha === existingIntent.targetBlobSha;
+        if (matchesPending) {
+          if (input.requestId === existingIntent.requestId && signed !== existingIntent.fingerprint) {
+            throw new ApiFailure('REQUEST_ID_REUSED');
+          }
+          const sameTakeover = input.expectedEpoch === existingIntent.expectedEpoch
+            && (input.expectedBlobSha ?? null) === existingIntent.expectedBlobSha
+            && intent === existingIntent.intent
+            && clearGuidance === existingIntent.clearGuidance
+            && input.copilotAccountId === existingIntent.copilotAccountId;
+          reconcilePendingTakeover(
+            takeoverPort,
+            requester,
+            initial,
+            localInstance,
+            remote,
+            existingIntent,
+            sameTakeover && input.requestId !== existingIntent.requestId
+              ? { requesterId: requester.id, requestId: input.requestId, fingerprint: signed }
+              : undefined,
+          );
+          if (sameTakeover) return;
+          throw new ApiFailure('RUN_STATE_CHANGED');
+        }
+        if (remote.snapshot.ownership.epoch >= existingIntent.targetEpoch) {
+          store.deleteTakeoverIntent(runId);
+          takeoverPort.hydrateRemote(requester, initial, remote);
+          throw new ApiFailure('RUN_STATE_CHANGED');
+        }
+      }
       const remoteState = remote.snapshot.status.state as RunState;
       if (
         isTerminal(remoteState)
         || remote.snapshot.ownership.epoch !== input.expectedEpoch
         || remote.snapshot.ownership.deviceId === localInstance.instanceId
+        || (input.expectedBlobSha !== undefined && remote.blobSha !== input.expectedBlobSha)
       ) {
         takeoverPort.hydrateRemote(requester, initial, remote);
         throw new ApiFailure('RUN_STATE_CHANGED');
@@ -515,6 +684,60 @@ export function createRunCommands(deps: {
             : {}),
       };
 
+      const deactivatedImplementerPieces = new Set<string>();
+      const deactivatedReviewerPieces = new Set<string>();
+      if (factoryManagedTransfer) {
+        for (const session of remote.snapshot.sessions) {
+          if (session.workMode === 'factory_managed' && session.active && session.pieceId !== null) {
+            if (session.role === 'implementer') deactivatedImplementerPieces.add(session.pieceId);
+            else if (session.role === 'reviewer') deactivatedReviewerPieces.add(session.pieceId);
+          }
+        }
+      }
+
+      const nextSessions = remote.snapshot.config.workMode === 'factory_managed'
+        ? remote.snapshot.sessions.map((session) => (
+          session.workMode === 'factory_managed' && session.active
+            ? { ...session, active: false, updatedAt: isoNow }
+            : session
+        ))
+        : remote.snapshot.sessions;
+
+      const remainingActiveImplementer = new Set(
+        nextSessions.filter((s) => s.active && s.role === 'implementer' && s.pieceId !== null).map((s) => s.pieceId!),
+      );
+      const remainingActiveReviewer = new Set(
+        nextSessions.filter((s) => s.active && s.role === 'reviewer' && s.pieceId !== null).map((s) => s.pieceId!),
+      );
+
+      const nextPieces = remote.snapshot.pieces.map((piece) => {
+        let nextBlocker = piece.blocker;
+        let blockerChanged = false;
+        if (factoryManagedTransfer && (piece.blocker === null || piece.blocker === 'agent_waiting')) {
+          if (piece.state === 'in_review' && (deactivatedReviewerPieces.has(piece.pieceId) || !remainingActiveReviewer.has(piece.pieceId))) {
+            nextBlocker = 'reviewer_failed';
+            blockerChanged = true;
+          } else if (
+            (piece.state === 'implementing' || piece.state === 'revising')
+            && (deactivatedImplementerPieces.has(piece.pieceId) || !remainingActiveImplementer.has(piece.pieceId))
+          ) {
+            nextBlocker = 'implementer_failed';
+            blockerChanged = true;
+          } else if (deactivatedImplementerPieces.has(piece.pieceId)) {
+            nextBlocker = 'implementer_failed';
+            blockerChanged = true;
+          } else if (deactivatedReviewerPieces.has(piece.pieceId)) {
+            nextBlocker = 'reviewer_failed';
+            blockerChanged = true;
+          }
+        }
+        return {
+          ...piece,
+          ...(clearGuidance && { retryGuidance: null }),
+          ...(blockerChanged && { blocker: nextBlocker, updatedAt: isoNow }),
+        };
+      });
+
       const nextActivity: RunBranchSnapshot['activity'] = [
         ...remote.snapshot.activity,
         {
@@ -541,16 +764,8 @@ export function createRunCommands(deps: {
           customInstructions: clearGuidance ? null : remote.snapshot.config.customInstructions,
         },
         status: nextStatus,
-        pieces: clearGuidance
-          ? remote.snapshot.pieces.map((piece) => ({ ...piece, retryGuidance: null }))
-          : remote.snapshot.pieces,
-        sessions: remote.snapshot.config.workMode === 'factory_managed'
-          ? remote.snapshot.sessions.map((session) => (
-            session.workMode === 'factory_managed' && session.active
-              ? { ...session, active: false, updatedAt: isoNow }
-              : session
-          ))
-          : remote.snapshot.sessions,
+        pieces: nextPieces,
+        sessions: nextSessions,
         conflictAttempts: clearGuidance
           ? remote.snapshot.conflictAttempts.map((attempt) => ({ ...attempt, guidance: null }))
           : remote.snapshot.conflictAttempts,
@@ -566,15 +781,55 @@ export function createRunCommands(deps: {
         repositoryId: initial.providerRepoId,
         runId: initial.id,
       });
+      const targetBlobSha = createHash('sha1')
+        .update(`blob ${encoded.bytes.length}\0`)
+        .update(encoded.bytes)
+        .digest('hex');
+      const savedIntent = store.saveTakeoverIntent({
+        runId,
+        requesterId: requester.id,
+        requestId: input.requestId,
+        fingerprint: signed,
+        expectedEpoch: input.expectedEpoch,
+        targetEpoch: nextEpoch,
+        expectedBlobSha: input.expectedBlobSha ?? null,
+        targetBlobSha,
+        copilotAccountId: input.copilotAccountId,
+        connectionGeneration,
+        intent,
+        clearGuidance,
+        factoryManagedTransfer,
+      });
+
       const commitMessage = intent === 'stop'
         ? `Stop run ${initial.id} from ${localInstance.deviceLabel} (epoch ${nextEpoch})`
         : `Take over run ${initial.id} on ${localInstance.deviceLabel} (epoch ${nextEpoch})`;
-      const committed = await takeoverPort.commitSnapshot(requester, initial, {
-        snapshot: encoded.snapshot,
-        bytes: encoded.bytes,
-        commitMessage,
-        expectedHeadSha: remote.headSha,
-      });
+      let committed: { commitSha: string; blobSha: string };
+      try {
+        committed = await takeoverPort.commitSnapshot(requester, initial, {
+          snapshot: encoded.snapshot,
+          bytes: encoded.bytes,
+          commitMessage,
+          expectedHeadSha: remote.headSha,
+        });
+      } catch (error) {
+        if (error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED') {
+          const afterError = await takeoverPort.readRemoteSnapshot(requester, initial).catch(() => null);
+          if (
+            afterError
+            && afterError.snapshot.ownership.deviceId === localInstance.instanceId
+            && afterError.snapshot.ownership.epoch === nextEpoch
+            && afterError.blobSha === targetBlobSha
+          ) {
+            reconcilePendingTakeover(takeoverPort, requester, initial, localInstance, afterError, savedIntent);
+            return;
+          }
+          if (afterError) {
+            store.deleteTakeoverIntent(runId);
+          }
+        }
+        throw error;
+      }
 
       let applied = false;
       store.atomic(() => {

@@ -580,6 +580,8 @@ it('validates cross-device ownership, createdInFactory, takeoverPreview, and tak
     workMode: 'github_managed',
     ownerDeviceName: 'Alex-Desktop',
     epoch: 2,
+    snapshotBlobSha: 'a'.repeat(40),
+    lastSnapshotAt: '2026-12-10T11:58:00.000Z',
     liveDeviceWarning: true,
     provenanceVerified: false,
     provenanceReason: 'COMMIT_UNVERIFIED',
@@ -598,6 +600,8 @@ it('validates cross-device ownership, createdInFactory, takeoverPreview, and tak
   expect(Value.Check(s.takeoverPreview, { ...preview, provenanceVerified: true, provenanceReason: null, ownerDeviceName: null })).toBe(true);
   for (const invalid of [
     { ...preview, epoch: 0 },
+    { ...preview, snapshotBlobSha: 'not-a-sha' },
+    { ...preview, lastSnapshotAt: 'not-a-timestamp' },
     { ...preview, provenanceReason: 'not a code' },
     { ...preview, pieceRetryGuidance: [{ pieceId: 'p1', title: 'T', guidance: '' }] },
     { ...preview, extra: true },
@@ -608,6 +612,7 @@ it('validates cross-device ownership, createdInFactory, takeoverPreview, and tak
   const takeover = {
     requestId: 'req-1',
     expectedEpoch: 2,
+    expectedBlobSha: 'a'.repeat(40),
     copilotAccountId: 'copilot-1',
     intent: 'resume',
     clearGuidance: false,
@@ -617,6 +622,8 @@ it('validates cross-device ownership, createdInFactory, takeoverPreview, and tak
   expect(Value.Check(s.takeoverRun, { ...takeover, intent: 'stop', clearGuidance: true })).toBe(true);
   for (const invalid of [
     { ...takeover, expectedEpoch: 0 },
+    { ...takeover, expectedBlobSha: 'bad-sha' },
+    { ...takeover, expectedBlobSha: 'A'.repeat(40) },
     { ...takeover, intent: 'cancel' },
     { requestId: 'req-1', expectedEpoch: 1 },
     { ...takeover, extra: true },
