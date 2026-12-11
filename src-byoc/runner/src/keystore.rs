@@ -217,7 +217,11 @@ impl KeyStore {
 
     /// Stores `key` using the highest-priority permitted backend, persists the selected backend in
     /// `keystore.json`, and returns which backend took it.
+    ///
+    /// Refuses falling back to `file-0600` while `keystore.json` still records an `os-keyring`
+    /// key so an earlier authorized OS-keyring key can never be orphaned and untracked.
     pub fn store(&self, key: &[u8; KEY_LEN]) -> Result<KeyBackendKind, KeyStoreError> {
+        let recorded = read_metadata(&self.metadata_file_path())?.map(|meta| meta.backend);
         if self.use_os_keyring {
             match self.adapter.store(&self.account, key) {
                 Ok(()) => {
@@ -232,9 +236,22 @@ impl KeyStore {
                     )?;
                     return Ok(KeyBackendKind::OsKeyring);
                 }
+                Err(KeyringProbeError::Unavailable(reason))
+                    if recorded == Some(KeyBackendKind::OsKeyring) =>
+                {
+                    return Err(KeyStoreError::Keyring(KeyringProbeError::Unavailable(
+                        format!(
+                            "an existing os-keyring key is still recorded and must be deleted before falling back to file-0600 ({reason})"
+                        ),
+                    )));
+                }
                 Err(KeyringProbeError::Unavailable(_)) if self.allow_file_fallback => {}
                 Err(err) => return Err(KeyStoreError::Keyring(err)),
             }
+        } else if recorded == Some(KeyBackendKind::OsKeyring) {
+            return Err(KeyStoreError::Keyring(KeyringProbeError::Unavailable(
+                "an existing os-keyring key is still recorded and must be deleted first".to_owned(),
+            )));
         } else if !self.allow_file_fallback {
             return Err(KeyStoreError::Keyring(KeyringProbeError::Unavailable(
                 "no key storage backend is enabled".to_owned(),

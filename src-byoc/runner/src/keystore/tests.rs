@@ -445,6 +445,42 @@ fn linux_platform_error_classification_separates_unavailable_from_locked() {
 }
 
 #[test]
+fn store_refuses_file_0600_fallback_while_os_keyring_marker_remains() {
+    let dir = tempfile::tempdir().unwrap();
+    let available = MockKeyringAdapter::available();
+    let store_online = KeyStore::with_adapter(dir.path(), true, true, Box::new(available.clone()));
+    let old_key = sample_key(0xaa);
+    assert_eq!(
+        store_online.store(&old_key).unwrap(),
+        KeyBackendKind::OsKeyring
+    );
+
+    // Secret Service becomes unavailable; attempting to store a new key must fail rather than
+    // silently overwriting `keystore.json` with `file-0600` and orphaning `old_key` in the keyring.
+    let store_offline = KeyStore::with_adapter(
+        dir.path(),
+        true,
+        true,
+        Box::new(MockKeyringAdapter::unavailable(
+            "secret service unavailable",
+        )),
+    );
+    let new_key = sample_key(0xbb);
+    assert!(matches!(
+        store_offline.store(&new_key),
+        Err(KeyStoreError::Keyring(KeyringProbeError::Unavailable(_)))
+    ));
+    assert!(!dir.path().join("runner.key").exists());
+
+    // Once Secret Service returns and the old key is deleted, headless fallback is allowed again.
+    store_online.delete().unwrap();
+    assert_eq!(
+        store_offline.store(&new_key).unwrap(),
+        KeyBackendKind::File0600
+    );
+}
+
+#[test]
 fn delete_fails_when_keyring_backed_key_cannot_be_deleted_because_secret_service_unavailable() {
     let dir = tempfile::tempdir().unwrap();
     let available = MockKeyringAdapter::available();
