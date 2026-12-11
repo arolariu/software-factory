@@ -809,6 +809,20 @@ async function onSettingsSave(event) {
     return;
   }
 
+  const submittedValues = {
+    capacity: els.inputCapacity.value,
+    cpusPerSession: els.inputCpus.value,
+    memoryGibPerSession: els.inputMemory.value,
+    mountPaths: els.inputMountPaths.value,
+  };
+  const submittedInputs = {
+    capacity: els.inputCapacity,
+    cpusPerSession: els.inputCpus,
+    memoryGibPerSession: els.inputMemory,
+    mountPaths: els.inputMountPaths,
+  };
+  const submittedFields = Object.keys(patch);
+
   state.settingsBusy = true;
   els.settingsSaveBtn.disabled = true;
   els.settingsResetBtn.disabled = true;
@@ -818,7 +832,11 @@ async function onSettingsSave(event) {
       method: "PUT",
       body: JSON.stringify(patch),
     });
-    state.dirtySettingsFields.clear();
+    for (const field of submittedFields) {
+      if (submittedInputs[field].value === submittedValues[field]) {
+        state.dirtySettingsFields.delete(field);
+      }
+    }
     els.settingsFeedback.textContent = result.reloaded
       ? "Saved and reloaded running daemon."
       : "Saved to settings.json.";
