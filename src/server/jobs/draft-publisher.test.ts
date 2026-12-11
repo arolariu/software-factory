@@ -25,7 +25,7 @@ import {
   ArtifactStaleHeadError,
   type CommitArtifactsInput,
 } from '../repositories/artifact-github.js';
-import { createJobDraftPublisher } from './draft-publisher.js';
+import { createJobDraftPublisher, draftPublishMarker } from './draft-publisher.js';
 import { createJobStore, jobDraftPublishFingerprint } from './store.js';
 import type { JobConnectionInfo, JobSyncService } from './sync.js';
 
@@ -266,9 +266,18 @@ describe('createJobDraftPublisher', () => {
     expect(createIssue).toHaveBeenCalledTimes(1);
     expect(createIssue).toHaveBeenCalledWith(requester, 'c1', {
       title: 'Draft draft-1 @\u200bcopilot',
-      body: 'Details for draft-1 &lt;!-- comment --> @\u200balice',
+      body: `Details for draft-1 &lt;!-- comment --> @\u200balice\n\n${draftPublishMarker('nightly-ci', 'sched-20261210T0730Z', 'draft-1')}`,
       labels: ['bug', 'triage'],
     });
+    // First commit was the Git-CAS 'publishing' claim before createIssue
+    const claimYaml = parseJobRunYaml(committed[0]!.files[0]!.bytes);
+    expect(claimYaml.drafts[0]).toMatchObject({
+      id: 'draft-1',
+      status: 'publishing',
+      publishClaimedBy: expect.any(String),
+      publishClaimExpiresAt: new Date(fixedNow + 10 * 60_000).toISOString(),
+    });
+    expect(claimYaml.outcome).toBe('needs_decision');
 
     const firstRun = afterFirst.executions[0]!;
     expect(firstRun.outcome).toBe('needs_decision');
@@ -299,7 +308,7 @@ describe('createJobDraftPublisher', () => {
       publishedUrl: 'https://github.com/org/repo-one/issues/302',
     });
 
-    const parsedYaml = parseJobRunYaml(committed[1]!.files[0]!.bytes);
+    const parsedYaml = parseJobRunYaml(committed.at(-1)!.files[0]!.bytes);
     expect(parsedYaml.outcome).toBe('succeeded');
     expect(parsedYaml.drafts.every((d) => d.status === 'published')).toBe(true);
   });
@@ -316,7 +325,7 @@ describe('createJobDraftPublisher', () => {
       'req-idempotent',
     );
     expect(createIssue).toHaveBeenCalledTimes(1);
-    expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(1);
+    expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(2);
 
     // Same requestId replay -> returns already-published JobDto without calling GitHub or committing again
     const replayed = await publisher.publishDraft(
@@ -329,7 +338,7 @@ describe('createJobDraftPublisher', () => {
     );
     expect(replayed).toEqual(first);
     expect(createIssue).toHaveBeenCalledTimes(1);
-    expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(1);
+    expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(2);
 
     // Different requestId for already-published draft -> 409 JOB_DRAFT_ALREADY_RESOLVED
     await expect(
@@ -404,10 +413,19 @@ describe('createJobDraftPublisher', () => {
   });
 
   it('recovers uncommitted confirmed draft publish when retried from portal with a fresh requestId without creating a duplicate issue', async () => {
-    const { publisher, createIssue, artifacts } = setup([makeDraft('draft-1')]);
+    const { publisher, createIssue, artifacts, setBranch } = setup([makeDraft('draft-1')]);
 
-    // First attempt confirms createIssue (#301) but commitArtifacts fails transiently.
-    artifacts.commitArtifacts.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    // First attempt commits the 'publishing' claim, confirms createIssue (#301), then final commitArtifacts fails transiently.
+    let commitCall = 0;
+    artifacts.commitArtifacts.mockImplementation(async (_req, _connId, input: CommitArtifactsInput) => {
+      commitCall += 1;
+      if (commitCall === 2) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      const nextSha = sha(String(commitCall + 1));
+      setBranch(makeBranch('c1', { lastFactoryCommitSha: nextSha, observedHeadSha: nextSha }));
+      return makeCommitSuccess(nextSha, input);
+    });
     await expect(
       publisher.publishDraft(
         requester,
@@ -430,7 +448,7 @@ describe('createJobDraftPublisher', () => {
       'req-portal-fresh-retry',
     );
     expect(createIssue).toHaveBeenCalledTimes(1);
-    expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(2);
+    expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(3);
     expect(recovered.executions[0]!.outcome).toBe('succeeded');
     expect(recovered.executions[0]!.drafts[0]).toMatchObject({
       status: 'published',
@@ -494,21 +512,23 @@ describe('createJobDraftPublisher', () => {
     let commitAttempts = 0;
     artifacts.commitArtifacts.mockImplementation(async (_req, _connId, input: CommitArtifactsInput) => {
       commitAttempts += 1;
-      if (commitAttempts === 1) {
-        throw new ArtifactStaleHeadError('c1', sha('1'), sha('9'));
+      // Fail the final publish commit (attempt 2) with stale head; claim commit (attempt 1) succeeds
+      if (commitAttempts === 2) {
+        throw new ArtifactStaleHeadError('c1', sha('2'), sha('9'));
       }
-      const nextSha = sha('a');
+      const nextSha = commitAttempts === 1 ? sha('2') : sha('a');
       setBranch(makeBranch('c1', { lastFactoryCommitSha: nextSha, observedHeadSha: nextSha }));
       return makeCommitSuccess(nextSha, input);
     });
 
     // Simulate another instance discarding draft-2 concurrently before our CAS retry syncs
     sync.syncConnection = vi.fn(async (_req, _connId, options) => {
-      if (options?.force) {
+      if (options?.force && commitAttempts >= 2) {
+        const currentRun = store.getJobRun('c1', 'nightly-ci', 'sched-20261210T0730Z')!;
         const mergedRemoteRun: JobRunYamlDocument = {
           ...runDoc,
           drafts: [
-            runDoc.drafts[0]!,
+            currentRun.drafts[0]!,
             { ...runDoc.drafts[1]!, status: 'discarded' },
           ],
         };
@@ -537,7 +557,7 @@ describe('createJobDraftPublisher', () => {
     );
 
     expect(createIssue).toHaveBeenCalledTimes(1);
-    expect(commitAttempts).toBe(2);
+    expect(commitAttempts).toBe(3);
     expect(result.executions[0]!.outcome).toBe('succeeded');
     expect(result.executions[0]!.drafts[0]).toMatchObject({ status: 'published', publishedNumber: 301 });
     expect(result.executions[0]!.drafts[1]).toMatchObject({ status: 'discarded' });
@@ -751,9 +771,16 @@ describe('createJobDraftPublisher', () => {
 
     // Publish CAS retry where forced sync shows draft already published with same issueNumber -> returns JobDto without second commit
     artifacts.commitArtifacts.mockReset();
-    artifacts.commitArtifacts.mockRejectedValueOnce(new ArtifactStaleHeadError('c1', sha('1'), sha('9')));
+    let alreadySyncedCalls = 0;
+    artifacts.commitArtifacts.mockImplementation(async (_req, _connId, input: CommitArtifactsInput) => {
+      alreadySyncedCalls += 1;
+      if (alreadySyncedCalls === 1) {
+        return makeCommitSuccess(sha('2'), input);
+      }
+      throw new ArtifactStaleHeadError('c1', sha('2'), sha('9'));
+    });
     sync.syncConnection = vi.fn(async (_req, _connId, options) => {
-      if (options?.force) {
+      if (options?.force && alreadySyncedCalls >= 2) {
         const syncedRun: JobRunYamlDocument = {
           ...runDoc,
           outcome: 'succeeded',
@@ -770,7 +797,7 @@ describe('createJobDraftPublisher', () => {
         };
         store.upsertJobRun('c1', gitBlobSha(serializeJobRunYaml(syncedRun)), syncedRun);
       }
-      return { synced: Boolean(options?.force), branch: makeBranch('c1') };
+      return { synced: Boolean(options?.force && alreadySyncedCalls >= 2), branch: makeBranch('c1') };
     });
 
     const syncedResult = await publisher.publishDraft(
@@ -782,7 +809,7 @@ describe('createJobDraftPublisher', () => {
       'req-pub-already-synced',
     );
     expect(syncedResult.executions[0]!.drafts[1]?.publishedNumber).toBe(301);
-    expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(1);
+    expect(artifacts.commitArtifacts).toHaveBeenCalledTimes(2);
   });
 
   it('replays publishDraft after clock advancement with byte-identical YAML and preserved publishedAt against real ArtifactEffectStore', async () => {
@@ -794,14 +821,17 @@ describe('createJobDraftPublisher', () => {
     seedJobWithRun(store, [makeDraft('draft-1')]);
 
     let currentBranch: ArtifactBranchStatus = makeBranch('c1');
-    const capturedBytes: Buffer[] = [];
-    let crashFirstCommit = true;
+    const capturedPublishBytes: Buffer[] = [];
+    let crashFirstPublishCommit = true;
 
     const artifacts = {
       getBranchStatus: vi.fn(() => currentBranch),
       commitArtifacts: vi.fn(async (req, connId, input: CommitArtifactsInput) => {
         const file = input.files[0]!;
-        capturedBytes.push(Buffer.from(file.bytes));
+        const isClaim = input.requestId.endsWith('-claim');
+        if (!isClaim) {
+          capturedPublishBytes.push(Buffer.from(file.bytes));
+        }
         const contentDigest = createHash('sha256').update(file.bytes).digest('hex');
         let effect;
         try {
@@ -826,9 +856,7 @@ describe('createJobDraftPublisher', () => {
           }
           throw error;
         }
-        if (crashFirstCommit) {
-          crashFirstCommit = false;
-          // Simulate remote commit confirmed in artifact_effects before crash prevented local projection update
+        if (isClaim) {
           effects.begin(effect.id, 'software-factory-artifacts-alice');
           effects.confirm(effect.id, {
             kind: 'path_confirmed',
@@ -836,6 +864,21 @@ describe('createJobDraftPublisher', () => {
             path: file.repositoryPath,
             blobSha: gitBlobSha(file.bytes),
             commitSha: sha('2'),
+            observedAt: currentNow,
+          });
+          currentBranch = makeBranch('c1', { lastFactoryCommitSha: sha('2'), observedHeadSha: sha('2') });
+          return makeCommitSuccess(sha('2'), input);
+        }
+        if (crashFirstPublishCommit) {
+          crashFirstPublishCommit = false;
+          // Simulate remote commit confirmed in artifact_effects before crash prevented local projection update
+          effects.begin(effect.id, 'software-factory-artifacts-alice');
+          effects.confirm(effect.id, {
+            kind: 'path_confirmed',
+            providerRef: 'software-factory-artifacts-alice',
+            path: file.repositoryPath,
+            blobSha: gitBlobSha(file.bytes),
+            commitSha: sha('3'),
             observedAt: currentNow,
           });
           throw new Error('simulated crash before local projection update');
@@ -882,9 +925,9 @@ describe('createJobDraftPublisher', () => {
     );
 
     expect(createIssue).toHaveBeenCalledTimes(1);
-    expect(capturedBytes).toHaveLength(2);
-    expect(capturedBytes[1]!.equals(capturedBytes[0]!)).toBe(true);
-    expect(parseJobRunYaml(capturedBytes[1]!).drafts[0]?.publishedAt).toBe(new Date(fixedNow).toISOString());
+    expect(capturedPublishBytes).toHaveLength(2);
+    expect(capturedPublishBytes[1]!.equals(capturedPublishBytes[0]!)).toBe(true);
+    expect(parseJobRunYaml(capturedPublishBytes[1]!).drafts[0]?.publishedAt).toBe(new Date(fixedNow).toISOString());
     expect(replayed.executions[0]!.outcome).toBe('succeeded');
     expect(replayed.executions[0]!.drafts[0]).toMatchObject({
       status: 'published',
@@ -904,13 +947,14 @@ describe('createJobDraftPublisher', () => {
 
     let currentBranch: ArtifactBranchStatus = makeBranch('c1');
     const seenRequestIds: string[] = [];
-    let failFirstCommit = true;
+    let failFirstPublishCommit = true;
 
     const artifacts = {
       getBranchStatus: vi.fn(() => currentBranch),
       commitArtifacts: vi.fn(async (req, connId, input: CommitArtifactsInput) => {
         seenRequestIds.push(input.requestId);
         const file = input.files[0]!;
+        const isClaim = input.requestId.endsWith('-claim');
         const contentDigest = createHash('sha256').update(file.bytes).digest('hex');
         const effect = effects.reserve({
           userId: req.id,
@@ -932,8 +976,8 @@ describe('createJobDraftPublisher', () => {
           throw new ApiFailure('ATTACHMENT_CONFLICT', undefined, undefined, effect.id);
         }
 
-        if (failFirstCommit) {
-          failFirstCommit = false;
+        if (!isClaim && failFirstPublishCommit) {
+          failFirstPublishCommit = false;
           effects.begin(effect.id, 'software-factory-artifacts-alice');
           effects.fail(effect.id, {
             kind: 'path_absent',
@@ -947,16 +991,17 @@ describe('createJobDraftPublisher', () => {
         }
 
         effects.begin(effect.id, 'software-factory-artifacts-alice');
+        const commitSha = isClaim ? sha('2') : sha('3');
         effects.confirm(effect.id, {
           kind: 'path_confirmed',
           providerRef: 'software-factory-artifacts-alice',
           path: file.repositoryPath,
           blobSha: gitBlobSha(file.bytes),
-          commitSha: sha('3'),
+          commitSha,
           observedAt: currentNow,
         });
-        currentBranch = makeBranch('c1', { lastFactoryCommitSha: sha('3'), observedHeadSha: sha('3') });
-        return makeCommitSuccess(sha('3'), input);
+        currentBranch = makeBranch('c1', { lastFactoryCommitSha: commitSha, observedHeadSha: commitSha });
+        return makeCommitSuccess(commitSha, input);
       }),
     };
 
@@ -995,6 +1040,7 @@ describe('createJobDraftPublisher', () => {
     );
     expect(createIssue).toHaveBeenCalledTimes(1);
     expect(seenRequestIds).toEqual([
+      'req-failed-commit-claim',
       'req-failed-commit',
       'req-failed-commit',
       'req-failed-commit-replay-1',
@@ -1032,5 +1078,622 @@ describe('createJobDraftPublisher', () => {
       stuckPub.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-always-conflict'),
     ).rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
     expect(stuckArtifacts.commitArtifacts).toHaveBeenCalledTimes(5);
+  });
+
+  it('treats ACCESS_UNVERIFIED and RATE_LIMITED as definite pre-write refusals, releases claim, and allows clean retry (Thread #14)', async () => {
+    const { publisher, store, createIssue, artifacts } = setup([makeDraft('draft-1'), makeDraft('draft-2')]);
+
+    // ACCESS_UNVERIFIED on draft-1 marks effect failed, releases 'publishing' claim -> 'pending', and retry succeeds
+    createIssue.mockRejectedValueOnce(new ApiFailure('ACCESS_UNVERIFIED'));
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-unverified-1'),
+    ).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+
+    expect(store.getJobRun('c1', 'nightly-ci', 'sched-20261210T0730Z')?.drafts[0]).toMatchObject({
+      id: 'draft-1',
+      status: 'pending',
+    });
+
+    const retriedUnverified = await publisher.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-1',
+      'req-unverified-2',
+    );
+    expect(retriedUnverified.executions[0]!.drafts[0]).toMatchObject({
+      id: 'draft-1',
+      status: 'published',
+      publishedNumber: 301,
+    });
+
+    // RATE_LIMITED on draft-2 marks effect failed and allows clean retry (even if best-effort claim release fails)
+    createIssue.mockRejectedValueOnce(new ApiFailure('RATE_LIMITED'));
+    const origCommit = artifacts.commitArtifacts.getMockImplementation()!;
+    artifacts.commitArtifacts.mockImplementation(async (req, connId, input) => {
+      if (input.requestId.endsWith('-release')) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
+      return origCommit(req, connId, input);
+    });
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-2', 'req-rate-1'),
+    ).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    artifacts.commitArtifacts.mockImplementation(origCommit);
+
+    // Because best-effort release failed, draft-2 still carries our own 'publishing' claim.
+    // Re-publish with findIssueByMarker confirming absent succeeds cleanly!
+    const findIssueByMarker = vi.fn(async () => null);
+    const retryPublisher = createJobDraftPublisher({
+      artifacts,
+      store,
+      sync: { syncConnection: vi.fn(async () => ({ synced: false, branch: makeBranch('c1') })) },
+      getConnection: (_req, id) => connections.find((c) => c.id === id),
+      createIssue,
+      findIssueByMarker,
+      now: () => fixedNow,
+    });
+
+    const retriedRateLimit = await retryPublisher.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-2',
+      'req-rate-2',
+    );
+    expect(findIssueByMarker).toHaveBeenCalledTimes(1);
+    expect(retriedRateLimit.executions[0]!.drafts[1]).toMatchObject({
+      id: 'draft-2',
+      status: 'published',
+      publishedNumber: 302,
+    });
+    expect(retriedRateLimit.executions[0]!.outcome).toBe('succeeded');
+  });
+
+  it('prevents duplicate GitHub issues when two Factory instances race on the same pending draft via Git-CAS claim (Thread #2)', async () => {
+    const dbA = makeDb();
+    const dbB = makeDb();
+    openDbs.push(dbA, dbB);
+    const storeA = createJobStore(dbA, () => fixedNow);
+    const storeB = createJobStore(dbB, () => fixedNow);
+
+    // Ensure distinct instanceIds
+    const idA = storeA.instanceId();
+    const idB = storeB.instanceId();
+    expect(idA).not.toBe(idB);
+
+    const initialRun = seedJobWithRun(storeA, [makeDraft('draft-1'), makeDraft('draft-2')], 'needs_decision', sha('1'));
+    seedJobWithRun(storeB, [makeDraft('draft-1'), makeDraft('draft-2')], 'needs_decision', sha('1'));
+
+    // Shared remote artifact branch with strict expectedBaseSha CAS
+    let remoteHeadSha = sha('1');
+    let remoteRunDoc: JobRunYamlDocument = initialRun;
+    let commitSeq = 2;
+
+    const makeRemoteArtifacts = () => ({
+      getBranchStatus: vi.fn(() => makeBranch('c1', { lastFactoryCommitSha: remoteHeadSha, observedHeadSha: remoteHeadSha })),
+      commitArtifacts: vi.fn(async (_req, _connId, input: CommitArtifactsInput) => {
+        if (input.expectedBaseSha && input.expectedBaseSha !== remoteHeadSha) {
+          throw new ArtifactStaleHeadError('c1', input.expectedBaseSha, remoteHeadSha);
+        }
+        remoteRunDoc = parseJobRunYaml(input.files[0]!.bytes);
+        remoteHeadSha = sha(String(commitSeq++));
+        return makeCommitSuccess(remoteHeadSha, input);
+      }),
+    });
+
+    const makeRemoteSync = (targetStore: ReturnType<typeof createJobStore>): Pick<JobSyncService, 'syncConnection'> => ({
+      syncConnection: vi.fn(async () => {
+        targetStore.upsertJobRun('c1', gitBlobSha(serializeJobRunYaml(remoteRunDoc)), remoteRunDoc);
+        targetStore.setBranchSync({
+          connectionId: 'c1',
+          userId: requester.id,
+          syncedHeadSha: remoteHeadSha,
+          lastSyncedAt: fixedNow,
+          syncErrorCode: null,
+        });
+        return {
+          synced: true,
+          branch: makeBranch('c1', { lastFactoryCommitSha: remoteHeadSha, observedHeadSha: remoteHeadSha }),
+        };
+      }),
+    });
+
+    const createdIssues: Array<{ number: number; url: string; body: string }> = [];
+    const createIssue = vi.fn(async (_req, _connId, input: { title: string; body: string; labels: string[] }) => {
+      const number = 800 + createdIssues.length + 1;
+      const issue = { number, url: `https://github.com/org/repo-one/issues/${number}`, body: input.body };
+      createdIssues.push(issue);
+      return { number: issue.number, url: issue.url };
+    });
+
+    // Gate Instance A after its claim commit so Instance B races during the claim phase
+    let releaseInstanceACreateIssue!: () => void;
+    const instanceAClaimed = new Promise<void>((resolve) => {
+      const origCreate = createIssue.getMockImplementation()!;
+      createIssue.mockImplementationOnce(async (req, connId, input) => {
+        resolve();
+        await new Promise<void>((done) => { releaseInstanceACreateIssue = done; });
+        return origCreate(req, connId, input);
+      });
+    });
+
+    const artifactsA = makeRemoteArtifacts();
+    const artifactsB = makeRemoteArtifacts();
+    const syncA = makeRemoteSync(storeA);
+    const syncB = makeRemoteSync(storeB);
+
+    // Delay Instance B's claim commit until Instance A has already committed its claim (simulating simultaneous race)
+    const origBCommit = artifactsB.commitArtifacts.getMockImplementation()!;
+    let waitForAOnFirstBCommit = true;
+    artifactsB.commitArtifacts.mockImplementation(async (req, connId, input) => {
+      if (waitForAOnFirstBCommit) {
+        waitForAOnFirstBCommit = false;
+        await instanceAClaimed;
+      }
+      return origBCommit(req, connId, input);
+    });
+
+    const pubA = createJobDraftPublisher({
+      artifacts: artifactsA,
+      store: storeA,
+      sync: syncA,
+      getConnection: (_req, id) => connections.find((c) => c.id === id),
+      createIssue,
+      now: () => fixedNow,
+    });
+    const pubB = createJobDraftPublisher({
+      artifacts: artifactsB,
+      store: storeB,
+      sync: syncB,
+      getConnection: (_req, id) => connections.find((c) => c.id === id),
+      createIssue,
+      now: () => fixedNow,
+    });
+
+    const promiseA = pubA.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-a-1');
+    const promiseB = pubB.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-b-1');
+
+    // Instance B loses the Git-CAS claim race, force-syncs, sees Instance A's active 'publishing' claim, and aborts with ISSUE_UPDATE_PENDING
+    await expect(promiseB).rejects.toMatchObject({ code: 'ISSUE_UPDATE_PENDING' });
+
+    // While Instance A still holds the active 'publishing' claim, Instance B's discardDraft also rejects with ISSUE_UPDATE_PENDING
+    await expect(
+      pubB.discardDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-b-disc'),
+    ).rejects.toMatchObject({ code: 'ISSUE_UPDATE_PENDING' });
+
+    // And a fresh publishDraft on Instance B immediately rejects with ISSUE_UPDATE_PENDING without touching createIssue
+    await expect(
+      pubB.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-b-2'),
+    ).rejects.toMatchObject({ code: 'ISSUE_UPDATE_PENDING' });
+
+    releaseInstanceACreateIssue();
+    const resA = await promiseA;
+    expect(resA.executions[0]!.drafts[0]).toMatchObject({ status: 'published', publishedNumber: 801 });
+    expect(createdIssues).toHaveLength(1);
+
+    // Race on draft-2 where Instance A finishes publishing completely before Instance B's CAS retry syncs -> JOB_DRAFT_ALREADY_RESOLVED
+    let holdBForPublish = true;
+    const origBCommit2 = origBCommit;
+    let releaseBCommit2!: () => void;
+    const bPaused = new Promise<void>((resolve) => {
+      artifactsB.commitArtifacts.mockImplementation(async (req, connId, input) => {
+        if (holdBForPublish) {
+          holdBForPublish = false;
+          resolve();
+          await new Promise<void>((done) => { releaseBCommit2 = done; });
+        }
+        return origBCommit2(req, connId, input);
+      });
+    });
+
+    const pB2 = pubB.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-2', 'req-b-draft2');
+    await bPaused;
+    const resA2 = await pubA.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-2', 'req-a-draft2');
+    expect(resA2.executions[0]!.drafts[1]).toMatchObject({ status: 'published', publishedNumber: 802 });
+    releaseBCommit2();
+    await expect(pB2).rejects.toMatchObject({ code: 'JOB_DRAFT_ALREADY_RESOLVED' });
+    expect(createdIssues).toHaveLength(2);
+  });
+
+  it('reconciles uncertain draft publishes via findIssueByMarker when issue exists or is absent on GitHub (Thread #15)', async () => {
+    const db = makeDb();
+    openDbs.push(db);
+    let currentNow = fixedNow;
+    const store = createJobStore(db, () => currentNow);
+    seedJobWithRun(store, [makeDraft('draft-1'), makeDraft('draft-2', { body: '   ' })]);
+
+    let currentBranch: ArtifactBranchStatus = makeBranch('c1');
+    let commitSeq = 2;
+    const artifacts = {
+      getBranchStatus: vi.fn(() => currentBranch),
+      commitArtifacts: vi.fn(async (_req, _connId, input: CommitArtifactsInput) => {
+        const nextSha = sha(String(commitSeq++));
+        currentBranch = makeBranch('c1', { lastFactoryCommitSha: nextSha, observedHeadSha: nextSha });
+        return makeCommitSuccess(nextSha, input);
+      }),
+    };
+    const sync: Pick<JobSyncService, 'syncConnection'> = {
+      syncConnection: vi.fn(async () => ({ synced: false, branch: currentBranch })),
+    };
+
+    const githubIssues = new Map<string, { number: number; url: string }>();
+    let nextIssueNum = 900;
+    const createIssue = vi.fn(async (_req, _connId, input: { title: string; body: string; labels: string[] }) => {
+      const number = ++nextIssueNum;
+      const issue = { number, url: `https://github.com/org/repo-one/issues/${number}` };
+      githubIssues.set(input.body, issue);
+      return issue;
+    });
+    const findIssueByMarker = vi.fn(async (_req, _connId, marker: string) => {
+      for (const [body, issue] of githubIssues.entries()) {
+        if (body.includes(marker)) return issue;
+      }
+      return null;
+    });
+
+    const publisher = createJobDraftPublisher({
+      artifacts,
+      store,
+      sync,
+      getConnection: (_req, id) => connections.find((c) => c.id === id),
+      createIssue,
+      findIssueByMarker,
+      now: () => currentNow,
+    });
+
+    // Case 1: createIssue actually created the issue on GitHub, then timed out before returning -> uncertain
+    createIssue.mockImplementationOnce(async (_req, _connId, input) => {
+      const number = ++nextIssueNum;
+      githubIssues.set(input.body, { number, url: `https://github.com/org/repo-one/issues/${number}` });
+      throw new ApiFailure('PROVIDER_ERROR');
+    });
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-timeout-exists'),
+    ).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(createIssue).toHaveBeenCalledTimes(1);
+
+    // Transient failure during marker lookup keeps uncertain and propagates error without calling createIssue
+    findIssueByMarker.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-timeout-exists-retry-err'),
+    ).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(createIssue).toHaveBeenCalledTimes(1);
+
+    // Retry finds the existing issue by marker, confirms ledger, and commits 'published' without calling createIssue again
+    const reconciledExisting = await publisher.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-1',
+      'req-timeout-exists-retry-ok',
+    );
+    expect(createIssue).toHaveBeenCalledTimes(1);
+    expect(findIssueByMarker).toHaveBeenCalledWith(
+      requester,
+      'c1',
+      draftPublishMarker('nightly-ci', 'sched-20261210T0730Z', 'draft-1'),
+      new Date(Date.parse('2026-12-10T07:30:00.000Z') - 300_000).toISOString(),
+    );
+    expect(reconciledExisting.executions[0]!.drafts[0]).toMatchObject({
+      id: 'draft-1',
+      status: 'published',
+      publishedNumber: 901,
+      publishedUrl: 'https://github.com/org/repo-one/issues/901',
+    });
+
+    // Case 2: createIssue timed out BEFORE creating the issue on GitHub -> absent on marker check -> resets uncertain effect and creates once
+    createIssue.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-2', 'req-timeout-absent'),
+    ).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(createIssue).toHaveBeenCalledTimes(2);
+
+    // Retry with the SAME requestId reconciles via findIssueByMarker (null), resets uncertain -> failed -> perform, creates issue once, and commits 'published'
+    const reconciledAbsent = await publisher.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-2',
+      'req-timeout-absent',
+    );
+    expect(createIssue).toHaveBeenCalledTimes(3);
+    // Empty draft body uses marker alone without leading blank lines
+    expect(createIssue).toHaveBeenLastCalledWith(requester, 'c1', {
+      title: 'Draft draft-2 @\u200bcopilot',
+      body: draftPublishMarker('nightly-ci', 'sched-20261210T0730Z', 'draft-2'),
+      labels: ['bug', 'triage'],
+    });
+    expect(reconciledAbsent.executions[0]!.drafts[1]).toMatchObject({
+      id: 'draft-2',
+      status: 'published',
+      publishedNumber: 902,
+      publishedUrl: 'https://github.com/org/repo-one/issues/902',
+    });
+    expect(reconciledAbsent.executions[0]!.outcome).toBe('succeeded');
+  });
+
+  it('recovers across instances after an expired publishing claim via marker reconciliation (Thread #2) and allows discarding expired claims', async () => {
+    const dbB = makeDb();
+    openDbs.push(dbB);
+    let currentNow = fixedNow;
+    const storeB = createJobStore(dbB, () => currentNow);
+
+    const expiredAt = new Date(fixedNow - 60_000).toISOString();
+    seedJobWithRun(storeB, [
+      makeDraft('draft-1', {
+        status: 'publishing',
+        publishClaimedBy: 'inst-crashed-a',
+        publishClaimExpiresAt: expiredAt,
+      }),
+      makeDraft('draft-2', {
+        status: 'publishing',
+        publishClaimedBy: 'inst-crashed-a',
+        publishClaimExpiresAt: expiredAt,
+      }),
+      makeDraft('draft-3', {
+        status: 'publishing',
+        publishClaimedBy: 'inst-crashed-a',
+        publishClaimExpiresAt: expiredAt,
+      }),
+    ]);
+
+    let currentBranch: ArtifactBranchStatus = makeBranch('c1');
+    let commitSeq = 2;
+    const artifacts = {
+      getBranchStatus: vi.fn(() => currentBranch),
+      commitArtifacts: vi.fn(async (_req, _connId, input: CommitArtifactsInput) => {
+        const nextSha = sha(String(commitSeq++));
+        currentBranch = makeBranch('c1', { lastFactoryCommitSha: nextSha, observedHeadSha: nextSha });
+        return makeCommitSuccess(nextSha, input);
+      }),
+    };
+    const sync: Pick<JobSyncService, 'syncConnection'> = {
+      syncConnection: vi.fn(async () => ({ synced: false, branch: currentBranch })),
+    };
+
+    const createIssue = vi.fn(async () => ({
+      number: 952,
+      url: 'https://github.com/org/repo-one/issues/952',
+    }));
+
+    // Without findIssueByMarker, Instance B refuses blind creation on an expired 'publishing' claim
+    const pubWithoutMarker = createJobDraftPublisher({
+      artifacts,
+      store: storeB,
+      sync,
+      getConnection: (_req, id) => connections.find((c) => c.id === id),
+      createIssue,
+      now: () => currentNow,
+    });
+    await expect(
+      pubWithoutMarker.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-b-no-marker'),
+    ).rejects.toMatchObject({ code: 'ISSUE_UPDATE_UNCERTAIN' });
+    expect(createIssue).toHaveBeenCalledTimes(0);
+
+    // With findIssueByMarker:
+    // - draft-1 exists on GitHub (#777 created by crashed Instance A) -> Instance B confirms & commits 'published' without calling createIssue!
+    // - draft-2 is absent on GitHub -> Instance B re-claims & creates issue #952 once!
+    const findIssueByMarker = vi.fn(async (_req, _connId, marker: string) => {
+      if (marker === draftPublishMarker('nightly-ci', 'sched-20261210T0730Z', 'draft-1')) {
+        return { number: 777, url: 'https://github.com/org/repo-one/issues/777' };
+      }
+      return null;
+    });
+
+    const pubB = createJobDraftPublisher({
+      artifacts,
+      store: storeB,
+      sync,
+      getConnection: (_req, id) => connections.find((c) => c.id === id),
+      createIssue,
+      findIssueByMarker,
+      now: () => currentNow,
+    });
+
+    const recovered1 = await pubB.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-1',
+      'req-b-recover-1',
+    );
+    expect(createIssue).toHaveBeenCalledTimes(0);
+    expect(recovered1.executions[0]!.drafts[0]).toMatchObject({
+      id: 'draft-1',
+      status: 'published',
+      publishedNumber: 777,
+      publishedUrl: 'https://github.com/org/repo-one/issues/777',
+    });
+
+    // Transient error during findIssueByMarker on fresh 'perform' marks effect uncertain and rethrows
+    findIssueByMarker.mockRejectedValueOnce(new Error('github down'));
+    await expect(
+      pubB.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-2', 'req-b-recover-2'),
+    ).rejects.toThrow('github down');
+    expect(createIssue).toHaveBeenCalledTimes(0);
+
+    // Next retry with fresh requestId finds absent, resets uncertain, re-claims, creates issue #952 once!
+    const recovered2 = await pubB.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-2',
+      'req-b-recover-2b',
+    );
+    expect(createIssue).toHaveBeenCalledTimes(1);
+    expect(recovered2.executions[0]!.drafts[1]).toMatchObject({
+      id: 'draft-2',
+      status: 'published',
+      publishedNumber: 952,
+      publishedUrl: 'https://github.com/org/repo-one/issues/952',
+    });
+
+    // Expired 'publishing' claim on draft-3 can be discarded cleanly, clearing claim fields and flipping outcome to succeeded
+    const discarded3 = await pubB.discardDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-3',
+      'req-b-discard-expired',
+    );
+    expect(discarded3.executions[0]!.drafts[2]).toMatchObject({
+      id: 'draft-3',
+      status: 'discarded',
+    });
+    expect(discarded3.executions[0]!.drafts[2]?.publishClaimedBy).toBeUndefined();
+    expect(discarded3.executions[0]!.outcome).toBe('succeeded');
+  });
+
+  it('reconciles local uncertain effect when branch is already published remotely and handles long requestIds + claim commit failure', async () => {
+    const { publisher, store, runDoc, artifacts, createIssue } = setup([makeDraft('draft-1'), makeDraft('draft-2')]);
+
+    // 1. Local uncertain effect + branch already published by another instance
+    const fp1 = jobDraftPublishFingerprint({
+      connectionId: 'c1',
+      jobId: 'nightly-ci',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+    });
+    const started1 = store.beginDraftPublish({
+      userId: requester.id,
+      connectionId: 'c1',
+      jobId: 'nightly-ci',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+      requestId: 'req-unc-remote-done',
+      fingerprint: fp1,
+    });
+    store.uncertainDraftPublish(started1.id, 'PROVIDER_ERROR');
+
+    const remotelyPublishedRun: JobRunYamlDocument = {
+      ...runDoc,
+      drafts: [
+        {
+          ...runDoc.drafts[0]!,
+          status: 'published',
+          publishedAt: '2026-12-10T14:30:00.000Z',
+          publishedNumber: 612,
+          publishedUrl: 'https://github.com/org/repo-one/issues/612',
+        },
+        runDoc.drafts[1]!,
+      ],
+    };
+    store.upsertJobRun('c1', gitBlobSha(serializeJobRunYaml(remotelyPublishedRun)), remotelyPublishedRun);
+
+    // Same requestId reconciles local uncertain -> confirmed and returns JobDto idempotently
+    const sameReqResult = await publisher.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-1',
+      'req-unc-remote-done',
+    );
+    expect(sameReqResult.executions[0]!.drafts[0]?.publishedNumber).toBe(612);
+    expect(createIssue).toHaveBeenCalledTimes(0);
+
+    // Fresh requestId when local uncertain + branch already published reconciles local effect and throws JOB_DRAFT_ALREADY_RESOLVED
+    const { publisher: pubFresh, store: storeFresh, runDoc: runDocFresh } = setup([makeDraft('draft-1')]);
+    const startedFresh = storeFresh.beginDraftPublish({
+      userId: requester.id,
+      connectionId: 'c1',
+      jobId: 'nightly-ci',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+      requestId: 'req-unc-fresh-orig',
+      fingerprint: fp1,
+    });
+    storeFresh.uncertainDraftPublish(startedFresh.id, 'PROVIDER_ERROR');
+    const publishedFreshRun: JobRunYamlDocument = {
+      ...runDocFresh,
+      outcome: 'succeeded',
+      drafts: [
+        {
+          ...runDocFresh.drafts[0]!,
+          status: 'published',
+          publishedAt: '2026-12-10T14:30:00.000Z',
+          publishedNumber: 613,
+          publishedUrl: 'https://github.com/org/repo-one/issues/613',
+        },
+      ],
+    };
+    storeFresh.upsertJobRun('c1', gitBlobSha(serializeJobRunYaml(publishedFreshRun)), publishedFreshRun);
+    await expect(
+      pubFresh.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-unc-fresh-new'),
+    ).rejects.toMatchObject({ code: 'JOB_DRAFT_ALREADY_RESOLVED' });
+
+    // Concurrent same-instance retries on an uncertain effect where marker lookup returns null:
+    // one wins the re-reservation and publishes, the concurrent loser rejects with ISSUE_UPDATE_PENDING.
+    const { store: raceStore, artifacts: raceArtifacts, sync: raceSync, createIssue: raceCreate } = setup([makeDraft('draft-1')]);
+    const raceStart = raceStore.beginDraftPublish({
+      userId: requester.id,
+      connectionId: 'c1',
+      jobId: 'nightly-ci',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-1',
+      requestId: 'req-race-unc-orig',
+      fingerprint: fp1,
+    });
+    raceStore.uncertainDraftPublish(raceStart.id, 'PROVIDER_ERROR');
+    let releaseSecondLookup!: () => void;
+    let lookupCalls = 0;
+    const racePub = createJobDraftPublisher({
+      artifacts: raceArtifacts,
+      store: raceStore,
+      sync: raceSync,
+      getConnection: (_req, id) => connections.find((c) => c.id === id),
+      createIssue: raceCreate,
+      findIssueByMarker: vi.fn(async () => {
+        lookupCalls += 1;
+        if (lookupCalls === 2) {
+          await new Promise<void>((resolve) => { releaseSecondLookup = resolve; });
+        }
+        return null;
+      }),
+      now: () => fixedNow,
+    });
+    const r1 = racePub.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-race-unc-1');
+    const r2 = racePub.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-1', 'req-race-unc-2');
+    await vi.waitFor(() => { expect(lookupCalls).toBe(2); });
+    releaseSecondLookup();
+    const results = await Promise.allSettled([r1, r2]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    expect(raceCreate).toHaveBeenCalledTimes(1);
+
+    // 2. Non-ApiFailure error during claim commit fails local effect so retry with 128-char requestId succeeds cleanly
+    artifacts.commitArtifacts.mockRejectedValueOnce(new Error('git commit failed'));
+    await expect(
+      publisher.publishDraft(requester, 'c1', 'nightly-ci', 'sched-20261210T0730Z', 'draft-2', 'req-claim-err'),
+    ).rejects.toThrow('git commit failed');
+    expect(createIssue).toHaveBeenCalledTimes(0);
+
+    const longRequestId = 'r'.repeat(128);
+    const seenIds: string[] = [];
+    const origCommit = artifacts.commitArtifacts.getMockImplementation()!;
+    artifacts.commitArtifacts.mockImplementation(async (req, connId, input) => {
+      seenIds.push(input.requestId);
+      expect(input.requestId.length).toBeLessThanOrEqual(128);
+      return origCommit(req, connId, input);
+    });
+    const longReqResult = await publisher.publishDraft(
+      requester,
+      'c1',
+      'nightly-ci',
+      'sched-20261210T0730Z',
+      'draft-2',
+      longRequestId,
+    );
+    expect(longReqResult.executions[0]!.drafts[1]?.status).toBe('published');
+    expect(seenIds).toHaveLength(2);
+    expect(seenIds[0]).not.toBe(seenIds[1]);
   });
 });

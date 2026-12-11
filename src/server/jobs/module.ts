@@ -13,6 +13,7 @@ import { createJobCrudService, toJobDto } from './crud.js';
 import {
   createJobDraftPublisher,
   type CreatePublishedDraftIssueInput,
+  type JobDraftPublisherDeps,
   type PublishedDraftIssueResult,
 } from './draft-publisher.js';
 import {
@@ -51,6 +52,7 @@ export interface JobsModuleDeps {
     connectionId: string,
     input: CreatePublishedDraftIssueInput,
   ): Promise<PublishedDraftIssueResult>;
+  findIssueByMarker?: JobDraftPublisherDeps['findIssueByMarker'];
   readDocumentation?: (
     input: { connectionId: string; repositoryId: string; host: string; targetBranch: string },
     token: string,
@@ -134,6 +136,7 @@ export function createJobsModule(deps: JobsModuleDeps): JobsModule {
     sync,
     getConnection,
     createIssue,
+    ...(deps.findIssueByMarker ? { findIssueByMarker: deps.findIssueByMarker } : {}),
     now,
   });
   const scheduler = createJobScheduler({

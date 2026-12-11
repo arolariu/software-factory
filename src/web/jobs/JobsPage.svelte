@@ -201,7 +201,9 @@
     return selectedJob.executions.find((run) => run.number === selectedRunNumber) ?? selectedJob.executions.at(-1)!;
   });
   const selectedRunPendingDrafts = $derived(
-    selectedRun ? selectedRun.drafts.filter((draft) => draft.status === 'pending').length : 0,
+    selectedRun
+      ? selectedRun.drafts.filter((draft) => draft.status === 'pending' || draft.status === 'publishing').length
+      : 0,
   );
   const anyRunning = $derived(hasRunningExecution(jobs));
 
@@ -1623,6 +1625,10 @@
                                 >
                                   Discard
                                 </button>
+                              </div>
+                            {:else if draft.status === 'publishing'}
+                              <div class="foot-actions">
+                                <StatusChip status={{ family: 'working', label: 'Publishing…' }} />
                               </div>
                             {:else}
                               <div class="foot-actions">

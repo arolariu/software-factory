@@ -37,6 +37,7 @@ import { readCloudTaskEvidence } from '../tasks/cloud-task-status.js';
 import { createTaskOutcomes } from '../persistence/task-outcomes.js';
 import { createRuns, type RunsOptions } from '../runs/module.js';
 import { createJobsModule } from '../jobs/module.js';
+import { createGitHubPort } from '../runs/github/github-port.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import { validateIssueAttachments } from '../repositories/attachment-publication.js';
@@ -701,6 +702,20 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     await task(owner);
   }
 
+  async function resolveJobsRepository(
+    requester: Requester,
+    connectionId: string,
+    signal?: AbortSignal,
+  ) {
+    const connection = identity.repositoryContext(connectionId, requester);
+    if (!connection) return null;
+    const access = identity.readGrant(connectionId, requester);
+    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+    const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
+    return { connection, token: accessToken };
+  }
+
   const jobsModule = createJobsModule({
     db,
     artifacts: artifactGitHub,
@@ -717,15 +732,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           : [],
       );
     },
-    async resolveRepository(requester, connectionId, signal) {
-      const connection = identity.repositoryContext(connectionId, requester);
-      if (!connection) return null;
-      const access = identity.readGrant(connectionId, requester);
-      if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
-      if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
-      const { accessToken } = await untilAborted(signal, () => identity.readTokens(connection.grantId, requester));
-      return { connection, token: accessToken };
-    },
+    resolveRepository: resolveJobsRepository,
     async resolveCopilotToken(requester, signal) {
       const accounts = identity.copilotAccounts(requester);
       const accountId = accounts.defaultAccountId
@@ -755,6 +762,24 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         ...(input.labels.length > 0 && { labels: input.labels }),
       });
       return { number: Number(created.issue.key), url: created.issue.url };
+    },
+    async findIssueByMarker(requester, connectionId, marker, sinceIso) {
+      const resolved = await resolveJobsRepository(requester, connectionId);
+      if (!resolved || resolved.connection.provider !== 'github') return null;
+      const { connection, token } = resolved;
+      const origin = connection.target.host === 'github.com'
+        ? 'https://api.github.com'
+        : `https://api.${connection.target.host}`;
+      const rest = createGitHubRest({ token, fetcher: request, origin });
+      const github = createGitHubPort({
+        rest,
+        owner: connection.target.scope,
+        name: connection.target.name,
+        repoId: connection.repositoryId,
+      });
+      const viewer = await github.viewer();
+      const found = await github.findIssueByMarker(marker, Date.parse(sinceIso), viewer.login);
+      return found ? { number: found.number, url: found.url } : null;
     },
     fetcher: request,
   });

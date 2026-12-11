@@ -385,6 +385,32 @@ describe('jobs-model', () => {
       publishedUrl: 'https://github.com/org/repo/pull/7', publishedNumber: null,
     })).toBe('View on GitHub');
 
+    const publishingJob = makeJob({
+      executions: [
+        makeExecution({
+          outcome: 'needs_decision',
+          drafts: [
+            {
+              id: 'd-pub',
+              kind: 'issue',
+              title: 'Publishing issue',
+              summary: 'In flight',
+              body: 'Details',
+              labels: [],
+              status: 'publishing',
+              publishedAt: null,
+              publishedUrl: null,
+              publishedNumber: null,
+              publishClaimedBy: 'inst-1',
+              publishClaimExpiresAt: '2026-12-10T10:20:00Z',
+            },
+          ],
+        }),
+      ],
+    });
+    expect(jobsModel.pendingDraftCount(publishingJob)).toBe(1);
+    expect(jobsModel.runTileMetric(publishingJob.executions[0]!)).toBe('1 draft');
+
     const ac = new AbortController();
     const originalFetch = globalThis.fetch;
     try {

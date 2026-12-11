@@ -520,4 +520,162 @@ describe('jobs-schema', () => {
       reason: expect.stringMatching(/does not match/i),
     });
   });
+
+  it('round-trips publishing drafts with claim fields and enforces draft status invariants', () => {
+    const publishingRun = makeRunDoc({
+      drafts: [
+        {
+          ...makeRunDoc().drafts[0]!,
+          status: 'publishing',
+          publishedAt: null,
+          publishedUrl: null,
+          publishedNumber: null,
+          publishClaimedBy: 'inst-7f4c9a12',
+          publishClaimExpiresAt: '2026-12-10T14:40:00.000Z',
+        },
+      ],
+    });
+    const publishingBytes = serializeJobRunYaml(publishingRun);
+    expect(parseJobRunYaml(publishingBytes)).toEqual(publishingRun);
+
+    const publishedRun = makeRunDoc({
+      outcome: 'succeeded',
+      drafts: [
+        {
+          ...makeRunDoc().drafts[0]!,
+          status: 'published',
+          publishedAt: '2026-12-10T14:35:00.000Z',
+          publishedUrl: 'https://github.com/org/repo/issues/99',
+          publishedNumber: 99,
+        },
+      ],
+    });
+    expect(parseJobRunYaml(serializeJobRunYaml(publishedRun))).toEqual(publishedRun);
+
+    // Explicit null claim fields on pending/discarded/published drafts remain valid.
+    const explicitNullClaimRun = makeRunDoc({
+      drafts: [
+        {
+          ...makeRunDoc().drafts[0]!,
+          status: 'pending',
+          publishClaimedBy: null,
+          publishClaimExpiresAt: null,
+        },
+      ],
+    });
+    expect(parseJobRunYaml(serializeJobRunYaml(explicitNullClaimRun))).toEqual(explicitNullClaimRun);
+
+    // Reject publishing draft missing claim fields
+    expect(() =>
+      serializeJobRunYaml(
+        makeRunDoc({
+          drafts: [
+            {
+              ...makeRunDoc().drafts[0]!,
+              status: 'publishing',
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/publishClaimedBy|publishClaimExpiresAt/i);
+
+    // Reject publishing draft with published metadata set
+    expect(() =>
+      serializeJobRunYaml(
+        makeRunDoc({
+          drafts: [
+            {
+              ...makeRunDoc().drafts[0]!,
+              status: 'publishing',
+              publishedAt: '2026-12-10T14:35:00.000Z',
+              publishedUrl: 'https://github.com/org/repo/issues/99',
+              publishedNumber: 99,
+              publishClaimedBy: 'inst-7f4c9a12',
+              publishClaimExpiresAt: '2026-12-10T14:40:00.000Z',
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/publishedAt|publishedUrl|publishedNumber/i);
+
+    // Reject pending or discarded draft with stray claim fields
+    expect(() =>
+      serializeJobRunYaml(
+        makeRunDoc({
+          drafts: [
+            {
+              ...makeRunDoc().drafts[0]!,
+              status: 'pending',
+              publishClaimedBy: 'inst-7f4c9a12',
+              publishClaimExpiresAt: '2026-12-10T14:40:00.000Z',
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/publishClaimedBy|publishClaimExpiresAt/i);
+
+    expect(() =>
+      serializeJobRunYaml(
+        makeRunDoc({
+          drafts: [
+            {
+              ...makeRunDoc().drafts[0]!,
+              status: 'discarded',
+              publishClaimedBy: 'inst-7f4c9a12',
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/publishClaimedBy|publishClaimExpiresAt/i);
+
+    // Reject pending draft with published metadata
+    expect(() =>
+      serializeJobRunYaml(
+        makeRunDoc({
+          drafts: [
+            {
+              ...makeRunDoc().drafts[0]!,
+              status: 'pending',
+              publishedNumber: 42,
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/publishedAt|publishedUrl|publishedNumber/i);
+
+    // Reject published draft missing published fields or carrying stray claim fields
+    expect(() =>
+      serializeJobRunYaml(
+        makeRunDoc({
+          drafts: [
+            {
+              ...makeRunDoc().drafts[0]!,
+              status: 'published',
+              publishedAt: null,
+              publishedUrl: null,
+              publishedNumber: null,
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/publishedAt|publishedUrl|publishedNumber/i);
+
+    expect(() =>
+      serializeJobRunYaml(
+        makeRunDoc({
+          drafts: [
+            {
+              ...makeRunDoc().drafts[0]!,
+              status: 'published',
+              publishedAt: '2026-12-10T14:35:00.000Z',
+              publishedUrl: 'https://github.com/org/repo/issues/99',
+              publishedNumber: 99,
+              publishClaimedBy: 'inst-7f4c9a12',
+              publishClaimExpiresAt: '2026-12-10T14:40:00.000Z',
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/publishClaimedBy|publishClaimExpiresAt/i);
+  });
 });

@@ -116,6 +116,7 @@ export interface BeginDraftPublishInput {
   draftId: string;
   requestId: string;
   fingerprint: string;
+  retryFailedRequest?: boolean;
 }
 
 export interface BeginGitHubLaunchInput {
@@ -867,6 +868,11 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
     if (byRequest) {
       if (byRequest.request_hash !== input.fingerprint) {
         throw new ApiFailure('REQUEST_ID_REUSED');
+      }
+      if (input.retryFailedRequest && byRequest.state === 'failed') {
+        const nextId = randomUUID();
+        resetFailedDraftEffect.run(nextId, input.requestId, input.fingerprint, now(), byRequest.id);
+        return { state: 'perform', id: nextId };
       }
       return { ...mapEffectRow(byRequest), matchedBy: 'request' };
     }

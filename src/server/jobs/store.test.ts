@@ -610,6 +610,31 @@ describe('createJobStore', () => {
       requestId: 'req-3',
       fingerprint: fp3,
     })).toEqual({ state: 'uncertain', id: inFlightDraft.id, code: 'PROVIDER_ERROR', matchedBy: 'request' });
+
+    // Reconciling an uncertain draft publish as absent transitions uncertain -> failed and allows same-request retry
+    store.failDraftPublish(inFlightDraft.id, 'PROVIDER_ERROR');
+    expect(store.beginDraftPublish({
+      userId: 'u1',
+      connectionId: 'c1',
+      jobId: 'daily-digest',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-3',
+      requestId: 'req-3',
+      fingerprint: fp3,
+    })).toEqual({ state: 'failed', id: inFlightDraft.id, code: 'PROVIDER_ERROR', matchedBy: 'request' });
+    const reopened = store.beginDraftPublish({
+      userId: 'u1',
+      connectionId: 'c1',
+      jobId: 'daily-digest',
+      runKey: 'sched-20261210T0730Z',
+      draftId: 'draft-3',
+      requestId: 'req-3',
+      fingerprint: fp3,
+      retryFailedRequest: true,
+    });
+    expect(reopened.state).toBe('perform');
+    if (reopened.state !== 'perform') throw new Error('expected perform');
+    expect(reopened.id).not.toBe(inFlightDraft.id);
   });
 
   it('enforces one GitHub launch per (connection_id, job_id, run_key) and recovers interrupted launches', () => {

@@ -396,6 +396,7 @@ describe('createJobsModule', () => {
       resolveRepository: async () => null,
       resolveCopilotToken: async () => null,
       createIssue: async () => ({ number: 1, url: 'https://github.com/org/repo-one/issues/1' }),
+      findIssueByMarker: async () => null,
       readDocumentation: async () => [],
       createRuntime: vi.fn() as never,
       fetcher: fetch,

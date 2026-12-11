@@ -42,7 +42,7 @@ export const jobStatuses = ['active', 'paused', 'deleted'] as const;
 export const jobRunOutcomes = ['running', 'succeeded', 'needs_decision', 'failed'] as const;
 export const jobRunTriggers = ['schedule', 'manual'] as const;
 export const jobDraftKinds = ['issue', 'pr'] as const;
-export const jobDraftStatuses = ['pending', 'published', 'discarded'] as const;
+export const jobDraftStatuses = ['pending', 'publishing', 'published', 'discarded'] as const;
 
 export const JobContractSchema = strictObject({
   cron: noControlString(128, 1),
@@ -119,6 +119,8 @@ export const JobRunDraftSchema = strictObject({
   publishedAt: nullable(isoUtcTimestamp),
   publishedUrl: nullable(httpsUrl),
   publishedNumber: nullable(Type.Integer({ minimum: 1 })),
+  publishClaimedBy: Type.Optional(nullable(Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }))),
+  publishClaimExpiresAt: Type.Optional(nullable(isoUtcTimestamp)),
 });
 export type JobRunDraft = Static<typeof JobRunDraftSchema>;
 
@@ -287,6 +289,41 @@ function assertValidJobRunDoc(raw: unknown): JobRunYamlDocument {
   for (const draft of raw.drafts) {
     if (Buffer.byteLength(draft.body, 'utf8') > JOB_DRAFT_BODY_MAX_BYTES) {
       throw new Error(`Job run draft body exceeds ${JOB_DRAFT_BODY_MAX_BYTES} bytes.`);
+    }
+    const hasPublishedFields =
+      draft.publishedAt !== null || draft.publishedUrl !== null || draft.publishedNumber !== null;
+    const hasAllPublishedFields =
+      draft.publishedAt !== null && draft.publishedUrl !== null && draft.publishedNumber !== null;
+    const hasClaimFields = draft.publishClaimedBy != null || draft.publishClaimExpiresAt != null;
+    const hasAllClaimFields =
+      typeof draft.publishClaimedBy === 'string' && draft.publishClaimedBy.length > 0
+      && typeof draft.publishClaimExpiresAt === 'string' && draft.publishClaimExpiresAt.length > 0;
+
+    if (draft.status === 'published') {
+      if (!hasAllPublishedFields) {
+        throw new Error(`Published draft "${draft.id}" must set publishedAt, publishedUrl, and publishedNumber.`);
+      }
+      if (hasClaimFields) {
+        throw new Error(`Published draft "${draft.id}" must not set publishClaimedBy or publishClaimExpiresAt.`);
+      }
+    } else if (draft.status === 'publishing') {
+      if (!hasAllClaimFields) {
+        throw new Error(`Publishing draft "${draft.id}" must set publishClaimedBy and publishClaimExpiresAt.`);
+      }
+      if (hasPublishedFields) {
+        throw new Error(`Publishing draft "${draft.id}" must set publishedAt, publishedUrl, and publishedNumber to null.`);
+      }
+    } else {
+      if (hasPublishedFields) {
+        throw new Error(
+          `Draft "${draft.id}" with status "${draft.status}" must set publishedAt, publishedUrl, and publishedNumber to null.`,
+        );
+      }
+      if (hasClaimFields) {
+        throw new Error(
+          `Draft "${draft.id}" with status "${draft.status}" must not set publishClaimedBy or publishClaimExpiresAt.`,
+        );
+      }
     }
   }
   return raw;

@@ -266,7 +266,7 @@ export function pendingDraftCount(job: ScheduledJob): number {
   let total = 0;
   for (const run of job.executions) {
     for (const draft of run.drafts) {
-      if (draft.status === 'pending') total += 1;
+      if (draft.status === 'pending' || draft.status === 'publishing') total += 1;
     }
   }
   return total;
@@ -340,7 +340,7 @@ export function formatShortDate(iso: string): string {
 
 export function runTileMetric(run: JobExecution): string {
   if (run.outcome === 'needs_decision') {
-    const count = run.drafts.filter((d) => d.status === 'pending').length || 1;
+    const count = run.drafts.filter((d) => d.status === 'pending' || d.status === 'publishing').length || 1;
     return `${count} ${count === 1 ? 'draft' : 'drafts'}`;
   }
   if (run.outcome === 'failed') return 'failed';

@@ -1262,3 +1262,42 @@ it('projects synced jobs immediately after Initialize and Recheck when ready, an
   await expect.element(page.getByRole('button', { name: /adopted-from-init/ })).toBeVisible();
   expect(calls.some((c) => c.method === 'POST' && c.url === '/api/jobs/sync' && c.body?.['connectionId'] === 'conn-init-2')).toBe(true);
 });
+
+it('renders a non-clickable Publishing… status chip for drafts currently being published', async () => {
+  const base = makeSeededJobs()[0]!;
+  const publishingJob: JobDto = {
+    ...base,
+    executions: [
+      makeExecution({
+        runKey: 'sched-20261210T0730Z',
+        number: 1,
+        outcome: 'needs_decision',
+        drafts: [
+          {
+            id: 'draft-inflight',
+            kind: 'issue',
+            title: 'In-flight draft issue',
+            summary: 'Currently being published by an instance.',
+            body: 'Body text',
+            labels: ['bug'],
+            status: 'publishing',
+            publishedAt: null,
+            publishedUrl: null,
+            publishedNumber: null,
+            publishClaimedBy: 'inst-other',
+            publishClaimExpiresAt: '2026-12-10T10:20:00Z',
+          },
+        ],
+      }),
+    ],
+  };
+
+  installMockApi({ jobs: [publishingJob], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
+  await page.getByRole('button', { name: 'Review 1 draft' }).click();
+  await expect.element(page.getByText('In-flight draft issue')).toBeVisible();
+  await expect.element(page.getByText('Publishing…')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Publish to GitHub' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Discard' })).not.toBeInTheDocument();
+});

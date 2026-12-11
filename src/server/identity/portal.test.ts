@@ -2515,3 +2515,220 @@ it('passes targetBranch as ref into documentation.index from jobs readDocumentat
     await world.close();
   }
 });
+
+it('reconciles an expired publishing job draft via portal findIssueByMarker without creating a duplicate issue', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { auth, connection, principal, data, transport } = world;
+    const headSha = '1'.repeat(40);
+    const nextCommitSha = '2'.repeat(40);
+    const treeSha = '3'.repeat(40);
+    const marker = '<!-- software-factory:job-draft:portal-reconcile:sched-20261210T0730Z:draft-1 -->';
+
+    const jobYaml = Buffer.from([
+      'schemaVersion: 1',
+      'kind: software-factory-job',
+      'id: portal-reconcile',
+      'name: Portal Reconcile',
+      'description: Reconcile draft via marker',
+      'status: active',
+      'currentVersion: 1',
+      'createdAt: 2026-12-10T00:00:00.000Z',
+      'updatedAt: 2026-12-10T00:00:00.000Z',
+      'deletedAt: null',
+      'contract:',
+      '  cron: "0 9 * * *"',
+      '  timezone: UTC',
+      '  targetBranch: main',
+      '  model: claude-sonnet-4.5',
+      '  reasoningEffort: medium',
+      '  runtime: factory_managed',
+      '  skills: []',
+      '  mcpServers: []',
+      '  outputPolicy: draft_issues',
+      '',
+    ].join('\n'), 'utf8');
+    const versionYaml = Buffer.from([
+      'schemaVersion: 1',
+      'kind: software-factory-job-version',
+      'jobId: portal-reconcile',
+      'version: 1',
+      'savedAt: 2026-12-10T00:00:00.000Z',
+      'note: Initial',
+      'contractSnapshot:',
+      '  cron: "0 9 * * *"',
+      '  timezone: UTC',
+      '  targetBranch: main',
+      '  model: claude-sonnet-4.5',
+      '  reasoningEffort: medium',
+      '  runtime: factory_managed',
+      '  skills: []',
+      '  mcpServers: []',
+      '  outputPolicy: draft_issues',
+      'instructions: Check issues.',
+      '',
+    ].join('\n'), 'utf8');
+    const runYaml = Buffer.from([
+      'schemaVersion: 1',
+      'kind: software-factory-job-run',
+      'jobId: portal-reconcile',
+      'runKey: sched-20261210T0730Z',
+      'runNumber: 1',
+      'trigger: schedule',
+      'scheduledSlot: 2026-12-10T07:30:00.000Z',
+      'version: 1',
+      'claimedByInstanceId: inst-remote-a',
+      'leaseExpiresAt: 2026-12-10T08:15:00.000Z',
+      'startedAt: 2026-12-10T07:30:00.000Z',
+      'finishedAt: 2026-12-10T07:31:00.000Z',
+      'durationSec: 60',
+      'runtime: factory_managed',
+      'model: claude-sonnet-4.5',
+      'reasoningEffort: medium',
+      'outputPolicy: draft_issues',
+      'credits: 0.4',
+      'outcome: needs_decision',
+      'summary: Staged 1 draft',
+      'errorDetail: null',
+      'externalRef: null',
+      'inputSnapshot: null',
+      'output: null',
+      'drafts:',
+      '  - id: draft-1',
+      '    kind: issue',
+      '    title: Reconcile me',
+      '    summary: Summary',
+      '    body: Details',
+      '    labels: []',
+      '    status: publishing',
+      '    publishedAt: null',
+      '    publishedUrl: null',
+      '    publishedNumber: null',
+      '    publishClaimedBy: inst-remote-a',
+      '    publishClaimExpiresAt: 2020-01-01T00:00:00.000Z',
+      '',
+    ].join('\n'), 'utf8');
+
+    const blobsByPath = new Map<string, { sha: string; bytes: Buffer }>();
+    const blobsBySha = new Map<string, Buffer>();
+    for (const [p, bytes] of [
+      ['jobs/portal-reconcile/job.yaml', jobYaml],
+      ['jobs/portal-reconcile/versions/v1.yaml', versionYaml],
+      ['jobs/portal-reconcile/runs/sched-20261210T0730Z.yaml', runYaml],
+    ] as const) {
+      const sha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+      blobsByPath.set(p, { sha, bytes });
+      blobsBySha.set(sha, bytes);
+    }
+
+    data.prepare(
+      `INSERT INTO artifact_branches (
+        connection_id, user_id, host, owner_alias, branch_name,
+        state, root_commit_sha, last_factory_commit_sha, observed_head_sha, last_verified_at,
+        created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'alice', 'software-factory-artifacts-alice',
+        'ready', ?, ?, ?, 1, 1, 1)`,
+    ).run(connection.id, principal.id, headSha, headSha, headSha);
+
+    let currentHeadSha = headSha;
+    let createIssueCalls = 0;
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/user' && method === 'GET') {
+        return Response.json({ id: 42, login: 'me' });
+      }
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({
+          id: 91,
+          name: 'disposable',
+          owner: { id: 42, login: 'me' },
+          private: true,
+          default_branch: 'main',
+          permissions: { push: true },
+        });
+      }
+      if (url.pathname === '/repos/me/disposable/issues' && method === 'POST') {
+        createIssueCalls += 1;
+        return new Response('', { status: 500 });
+      }
+      if (url.pathname === '/repos/me/disposable/issues' && method === 'GET') {
+        return Response.json([
+          {
+            number: 888,
+            id: 1888,
+            html_url: 'https://github.com/me/disposable/issues/888',
+            body: `Details\n\n${marker}`,
+          },
+        ]);
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
+        return Response.json({ object: { sha: currentHeadSha } });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/commits/') && method === 'GET') {
+        return Response.json({ sha: currentHeadSha, tree: { sha: treeSha }, parents: [] });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && method === 'GET') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [...blobsByPath.entries()].map(([path, entry]) => ({
+            path,
+            type: 'blob',
+            sha: entry.sha,
+            size: entry.bytes.byteLength,
+          })),
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/') && method === 'GET') {
+        const sha = url.pathname.slice('/repos/me/disposable/git/blobs/'.length);
+        const bytes = blobsBySha.get(sha);
+        if (bytes) {
+          return Response.json({ sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') });
+        }
+        return new Response('', { status: 404 });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          variables?: { input?: { fileChanges?: { additions?: Array<{ path: string; contents: string }> } } };
+        };
+        for (const addition of body.variables?.input?.fileChanges?.additions ?? []) {
+          const bytes = Buffer.from(addition.contents, 'base64');
+          const sha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+          blobsByPath.set(addition.path, { sha, bytes });
+          blobsBySha.set(sha, bytes);
+        }
+        currentHeadSha = nextCommitSha;
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: nextCommitSha } } } });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/contents/') && method === 'GET') {
+        const filePath = decodeURIComponent(url.pathname.slice('/repos/me/disposable/contents/'.length));
+        const entry = blobsByPath.get(filePath);
+        if (entry) return Response.json({ type: 'file', sha: entry.sha });
+        return new Response('', { status: 404 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const published = await auth.portal.modules.jobs!.publishDraft(
+      principal,
+      connection.id,
+      'portal-reconcile',
+      'sched-20261210T0730Z',
+      'draft-1',
+      { requestId: 'req-portal-reconcile-1' },
+    );
+
+    expect(createIssueCalls).toBe(0);
+    expect(published.executions[0]?.outcome).toBe('succeeded');
+    expect(published.executions[0]?.drafts[0]).toMatchObject({
+      id: 'draft-1',
+      status: 'published',
+      publishedNumber: 888,
+      publishedUrl: 'https://github.com/me/disposable/issues/888',
+    });
+  } finally {
+    await world.close();
+  }
+});

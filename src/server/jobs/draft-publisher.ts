@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
 import type { JobDto } from '../../shared/api/job-schemas.js';
 import {
@@ -36,6 +37,7 @@ export interface JobDraftPublisherDeps {
   artifacts: Pick<ArtifactGitHubService, 'commitArtifacts' | 'getBranchStatus'>;
   store: Pick<
     JobStore,
+    | 'instanceId'
     | 'getBranchSync'
     | 'setBranchSync'
     | 'getJob'
@@ -56,6 +58,12 @@ export interface JobDraftPublisherDeps {
     connectionId: string,
     input: CreatePublishedDraftIssueInput,
   ): Promise<PublishedDraftIssueResult>;
+  findIssueByMarker?: (
+    requester: Requester,
+    connectionId: string,
+    marker: string,
+    sinceIso: string,
+  ) => Promise<PublishedDraftIssueResult | null>;
   now?: () => number;
 }
 
@@ -81,15 +89,43 @@ export interface JobDraftPublisher {
 const YAML_MIME_TYPE = 'application/x-yaml';
 const MAX_DISCARD_IDEMPOTENCY_ENTRIES = 512;
 const MAX_REPLAY_CONFLICT_RETRIES = 4;
+const DRAFT_PUBLISH_LEASE_MS = 10 * 60_000;
+const MARKER_DISCOVERY_WINDOW_MS = 300_000;
 const DEFINITE_CREATE_REFUSALS = new Set<ApiFailure['code']>([
   'INVALID_REQUEST',
   'ACCESS_DENIED',
+  'ACCESS_UNVERIFIED',
   'AUTH_REQUIRED',
   'NOT_FOUND',
   'CAPABILITY_UNAVAILABLE',
+  'RATE_LIMITED',
 ]);
 
+export function draftPublishMarker(jobId: string, runKey: string, draftId: string): string {
+  return `<!-- software-factory:job-draft:${jobId}:${runKey}:${draftId} -->`;
+}
+
 const runFilePath = (jobId: string, runKey: string) => `jobs/${jobId}/runs/${runKey}.yaml`;
+
+function deriveCommitRequestId(base: string, suffix: string): string {
+  const combined = `${base}${suffix}`;
+  if (combined.length <= 128) return combined;
+  const hash = createHash('sha256').update(combined).digest('hex').slice(0, 16);
+  return `${base.slice(0, 128 - hash.length - 1)}-${hash}`;
+}
+
+function isPublishClaimActive(draft: JobRunDraft, currentMs: number): boolean {
+  if (draft.status !== 'publishing' || !draft.publishClaimExpiresAt) {
+    return false;
+  }
+  const expiresMs = Date.parse(draft.publishClaimExpiresAt);
+  return Number.isFinite(expiresMs) && expiresMs > currentMs;
+}
+
+function withoutPublishClaim(draft: JobRunDraft): JobRunDraft {
+  const { publishClaimedBy: _by, publishClaimExpiresAt: _exp, ...rest } = draft;
+  return rest;
+}
 
 interface DiscardIdempotencyEntry {
   fingerprint: string;
@@ -115,7 +151,10 @@ function nextRunOutcome(
   currentOutcome: JobRunYamlDocument['outcome'],
   drafts: readonly JobRunDraft[],
 ): JobRunYamlDocument['outcome'] {
-  if (currentOutcome === 'needs_decision' && !drafts.some((draft) => draft.status === 'pending')) {
+  if (
+    currentOutcome === 'needs_decision'
+    && !drafts.some((draft) => draft.status === 'pending' || draft.status === 'publishing')
+  ) {
     return 'succeeded';
   }
   return currentOutcome;
@@ -156,7 +195,7 @@ function toRunYamlDocument(
 }
 
 export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPublisher {
-  const { artifacts, store, sync, getConnection, createIssue } = deps;
+  const { artifacts, store, sync, getConnection, createIssue, findIssueByMarker } = deps;
   const now = deps.now ?? Date.now;
   const discardCache = new Map<string, DiscardIdempotencyEntry>();
 
@@ -229,8 +268,10 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
       const expectedBaseSha = store.getBranchSync(connectionId)?.syncedHeadSha ?? null;
       const baseRequestId = replayConflictAttempt === 0
         ? requestId
-        : `${requestId}-replay-${replayConflictAttempt}`;
-      const commitRequestId = casAttempt === 0 ? baseRequestId : `${baseRequestId}-cas-${casAttempt}`;
+        : deriveCommitRequestId(requestId, `-replay-${replayConflictAttempt}`);
+      const commitRequestId = casAttempt === 0
+        ? baseRequestId
+        : deriveCommitRequestId(baseRequestId, `-cas-${casAttempt}`);
 
       try {
         const committed = await artifacts.commitArtifacts(requester, connectionId, {
@@ -283,6 +324,39 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
     }
   }
 
+  async function bestEffortReleaseClaim(params: {
+    requester: Requester;
+    connectionId: string;
+    target: JobTargetRepository;
+    jobId: string;
+    runKey: string;
+    draftId: string;
+    requestId: string;
+    instanceId: string;
+  }): Promise<void> {
+    try {
+      await commitRunUpdateWithCasRetry({
+        ...params,
+        commitMessage: `Release draft ${params.draftId} claim for job ${params.jobId} run ${params.runKey}`,
+        transformDraft(_currentRun, currentDraft) {
+          if (currentDraft.status !== 'publishing' || currentDraft.publishClaimedBy !== params.instanceId) {
+            return { alreadyApplied: true };
+          }
+          return {
+            alreadyApplied: false,
+            nextDraft: {
+              ...withoutPublishClaim(currentDraft),
+              status: 'pending',
+            },
+          };
+        },
+      });
+    } catch {
+      // Best-effort release: original refusal error takes precedence;
+      // retry or lease expiry will reconcile via marker if the claim remains.
+    }
+  }
+
   return {
     async publishDraft(requester, connectionId, jobId, runKey, draftId, requestId) {
       const connection = await resolveGitHubConnection(requester, connectionId);
@@ -291,7 +365,7 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
         targetRepo: connection.name,
       };
 
-      const { branch } = await sync.syncConnection(requester, connectionId);
+      const { branch } = await sync.syncConnection(requester, connectionId, { force: true });
       assertBranchWritable(branch);
 
       const job = store.getJob(requester.id, connectionId, jobId);
@@ -301,8 +375,17 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
       const draft = run.drafts.find((item) => item.id === draftId);
       if (!draft) throw new ApiFailure('NOT_FOUND');
 
+      const instanceId = store.instanceId();
+      if (
+        draft.status === 'publishing'
+        && draft.publishClaimedBy !== instanceId
+        && isPublishClaimActive(draft, now())
+      ) {
+        throw new ApiFailure('ISSUE_UPDATE_PENDING');
+      }
+
       const fingerprint = jobDraftPublishFingerprint({ connectionId, jobId, runKey, draftId });
-      const started = store.beginDraftPublish({
+      let started = store.beginDraftPublish({
         userId: requester.id,
         connectionId,
         jobId,
@@ -315,53 +398,171 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
       if (started.state === 'pending') {
         throw new ApiFailure('ISSUE_UPDATE_PENDING');
       }
-      if (started.state === 'uncertain') {
-        throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
-      }
       if (started.state === 'failed') {
         throw new ApiFailure(started.code);
       }
 
-      let publishedNumber: number;
-      let publishedUrl: string;
-      let confirmedAt: number;
-      const isConfirmedReplay = started.state === 'confirmed';
-
-      if (started.state === 'confirmed') {
-        if (draft.status !== 'pending') {
+      if (draft.status === 'published' || draft.status === 'discarded') {
+        if (started.state === 'confirmed') {
           if (started.matchedBy === 'request') {
             return toJobDto(job, target);
           }
           throw new ApiFailure('JOB_DRAFT_ALREADY_RESOLVED');
         }
+        if (
+          started.state === 'uncertain'
+          && draft.status === 'published'
+          && draft.publishedNumber !== null
+          && draft.publishedUrl !== null
+        ) {
+          store.confirmDraftPublish(started.id, draft.publishedNumber, draft.publishedUrl);
+          if (started.matchedBy === 'request') {
+            return toJobDto(job, target);
+          }
+          throw new ApiFailure('JOB_DRAFT_ALREADY_RESOLVED');
+        }
+        store.failDraftPublish(started.id, 'JOB_DRAFT_ALREADY_RESOLVED');
+        throw new ApiFailure('JOB_DRAFT_ALREADY_RESOLVED');
+      }
+
+      const marker = draftPublishMarker(jobId, runKey, draftId);
+      const sinceIso = new Date(
+        Math.max(0, Date.parse(run.startedAt) - MARKER_DISCOVERY_WINDOW_MS),
+      ).toISOString();
+
+      let publishedNumber!: number;
+      let publishedUrl!: string;
+      let confirmedAt!: number;
+      let allowReplayConflictRetry = false;
+
+      if (started.state === 'confirmed') {
+        allowReplayConflictRetry = true;
         publishedNumber = started.issueNumber;
         publishedUrl = started.issueUrl;
         confirmedAt = started.confirmedAt;
       } else {
-        if (draft.status !== 'pending') {
-          store.failDraftPublish(started.id, 'JOB_DRAFT_ALREADY_RESOLVED');
-          throw new ApiFailure('JOB_DRAFT_ALREADY_RESOLVED');
-        }
+        let reconciled: PublishedDraftIssueResult | null = null;
+        const needsMarkerReconcile = started.state === 'uncertain' || draft.status === 'publishing';
 
-        const title = neutralizeGitHubText(redactForbiddenSecrets(draft.title).text).trim();
-        const body = neutralizeGitHubText(redactForbiddenSecrets(draft.body).text).trim();
-        const labels = [...draft.labels];
-
-        try {
-          const created = await createIssue(requester, connectionId, { title, body, labels });
-          publishedNumber = created.number;
-          publishedUrl = created.url;
-        } catch (error) {
-          const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
-          if (error instanceof ApiFailure && DEFINITE_CREATE_REFUSALS.has(code)) {
-            store.failDraftPublish(started.id, code);
-          } else {
-            store.uncertainDraftPublish(started.id, code);
+        if (needsMarkerReconcile) {
+          if (!findIssueByMarker) {
+            if (started.state === 'perform') {
+              store.uncertainDraftPublish(started.id, 'ISSUE_UPDATE_UNCERTAIN');
+            }
+            throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
           }
-          throw error;
+
+          try {
+            reconciled = await findIssueByMarker(requester, connectionId, marker, sinceIso);
+          } catch (error) {
+            if (started.state === 'perform') {
+              store.uncertainDraftPublish(
+                started.id,
+                error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR',
+              );
+            }
+            throw error;
+          }
+
+          if (reconciled !== null) {
+            publishedNumber = reconciled.number;
+            publishedUrl = reconciled.url;
+            confirmedAt = store.confirmDraftPublish(started.id, publishedNumber, publishedUrl);
+            allowReplayConflictRetry = true;
+          } else if (started.state === 'uncertain') {
+            store.failDraftPublish(started.id, 'PROVIDER_ERROR');
+            const restarted = store.beginDraftPublish({
+              userId: requester.id,
+              connectionId,
+              jobId,
+              runKey,
+              draftId,
+              requestId,
+              fingerprint,
+              retryFailedRequest: true,
+            });
+            if (restarted.state !== 'perform') {
+              throw new ApiFailure('ISSUE_UPDATE_PENDING');
+            }
+            started = restarted;
+          }
         }
 
-        confirmedAt = store.confirmDraftPublish(started.id, publishedNumber, publishedUrl);
+        if (reconciled === null) {
+          const claimExpiresAt = new Date(now() + DRAFT_PUBLISH_LEASE_MS).toISOString();
+          try {
+            await commitRunUpdateWithCasRetry({
+              requester,
+              connectionId,
+              target,
+              jobId,
+              runKey,
+              draftId,
+              requestId: deriveCommitRequestId(requestId, '-claim'),
+              commitMessage: `Claim draft ${draftId} for job ${jobId} run ${runKey}`,
+              transformDraft(_currentRun, currentDraft, attempt) {
+                if (currentDraft.status === 'published' || currentDraft.status === 'discarded') {
+                  throw new ApiFailure('JOB_DRAFT_ALREADY_RESOLVED');
+                }
+                if (
+                  currentDraft.status === 'publishing'
+                  && currentDraft.publishClaimedBy !== instanceId
+                  && (attempt > 0 || isPublishClaimActive(currentDraft, now()))
+                ) {
+                  throw new ApiFailure('ISSUE_UPDATE_PENDING');
+                }
+                return {
+                  alreadyApplied: false,
+                  nextDraft: {
+                    ...currentDraft,
+                    status: 'publishing',
+                    publishedAt: null,
+                    publishedUrl: null,
+                    publishedNumber: null,
+                    publishClaimedBy: instanceId,
+                    publishClaimExpiresAt: claimExpiresAt,
+                  },
+                };
+              },
+            });
+          } catch (error) {
+            const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
+            store.failDraftPublish(started.id, code);
+            throw error;
+          }
+
+          const title = neutralizeGitHubText(redactForbiddenSecrets(draft.title).text).trim();
+          const neutralizedBody = neutralizeGitHubText(redactForbiddenSecrets(draft.body).text).trim();
+          // Append our reconciliation marker AFTER neutralization so neutralizeGitHubText does not escape it.
+          const body = neutralizedBody.length > 0 ? `${neutralizedBody}\n\n${marker}` : marker;
+          const labels = [...draft.labels];
+
+          try {
+            const created = await createIssue(requester, connectionId, { title, body, labels });
+            publishedNumber = created.number;
+            publishedUrl = created.url;
+          } catch (error) {
+            const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
+            if (error instanceof ApiFailure && DEFINITE_CREATE_REFUSALS.has(code)) {
+              store.failDraftPublish(started.id, code);
+              await bestEffortReleaseClaim({
+                requester,
+                connectionId,
+                target,
+                jobId,
+                runKey,
+                draftId,
+                requestId: deriveCommitRequestId(requestId, '-release'),
+                instanceId,
+              });
+            } else {
+              store.uncertainDraftPublish(started.id, code);
+            }
+            throw error;
+          }
+
+          confirmedAt = store.confirmDraftPublish(started.id, publishedNumber, publishedUrl);
+        }
       }
 
       const publishedAt = new Date(confirmedAt).toISOString();
@@ -374,7 +575,7 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
         draftId,
         requestId,
         commitMessage: `Publish draft ${draftId} for job ${jobId} run ${runKey}`,
-        allowReplayConflictRetry: isConfirmedReplay,
+        allowReplayConflictRetry,
         transformDraft(_currentRun, currentDraft) {
           if (currentDraft.status === 'published' && currentDraft.publishedNumber === publishedNumber) {
             return { alreadyApplied: true };
@@ -382,7 +583,7 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
           return {
             alreadyApplied: false,
             nextDraft: {
-              ...currentDraft,
+              ...withoutPublishClaim(currentDraft),
               status: 'published',
               publishedAt,
               publishedUrl,
@@ -417,7 +618,7 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
 
       const entry: DiscardIdempotencyEntry = existing ?? { fingerprint, promise: undefined };
       const promise = (async () => {
-        const { branch } = await sync.syncConnection(requester, connectionId);
+        const { branch } = await sync.syncConnection(requester, connectionId, { force: true });
         assertBranchWritable(branch);
 
         return commitRunUpdateWithCasRetry({
@@ -430,13 +631,17 @@ export function createJobDraftPublisher(deps: JobDraftPublisherDeps): JobDraftPu
           requestId,
           commitMessage: `Discard draft ${draftId} for job ${jobId} run ${runKey}`,
           transformDraft(_currentRun, currentDraft) {
-            if (currentDraft.status !== 'pending') {
+            if (currentDraft.status === 'publishing') {
+              if (isPublishClaimActive(currentDraft, now())) {
+                throw new ApiFailure('ISSUE_UPDATE_PENDING');
+              }
+            } else if (currentDraft.status !== 'pending') {
               throw new ApiFailure('JOB_DRAFT_ALREADY_RESOLVED');
             }
             return {
               alreadyApplied: false,
               nextDraft: {
-                ...currentDraft,
+                ...withoutPublishClaim(currentDraft),
                 status: 'discarded',
               },
             };
