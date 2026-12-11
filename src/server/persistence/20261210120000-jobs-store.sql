@@ -44,8 +44,14 @@ CREATE TABLE job_records (
   created_at TEXT NOT NULL CHECK (length(created_at) BETWEEN 20 AND 40),
   updated_at TEXT NOT NULL CHECK (length(updated_at) BETWEEN 20 AND 40),
   deleted_at TEXT CHECK (deleted_at IS NULL OR length(deleted_at) BETWEEN 20 AND 40),
+  last_schedule_error_code TEXT CHECK (last_schedule_error_code IS NULL OR length(last_schedule_error_code) BETWEEN 1 AND 80),
+  last_schedule_error_at TEXT CHECK (last_schedule_error_at IS NULL OR length(last_schedule_error_at) BETWEEN 20 AND 40),
   PRIMARY KEY (connection_id, job_id),
-  CHECK ((status = 'deleted' AND deleted_at IS NOT NULL) OR (status <> 'deleted' AND deleted_at IS NULL))
+  CHECK ((status = 'deleted' AND deleted_at IS NOT NULL) OR (status <> 'deleted' AND deleted_at IS NULL)),
+  CHECK (
+    (last_schedule_error_code IS NULL AND last_schedule_error_at IS NULL)
+    OR (last_schedule_error_code IS NOT NULL AND last_schedule_error_at IS NOT NULL)
+  )
 ) STRICT;
 
 CREATE TABLE job_versions (
@@ -142,4 +148,16 @@ CREATE TABLE job_github_launch_effects (
     (state = 'confirmed' AND issue_number IS NOT NULL AND issue_url IS NOT NULL AND problem_code IS NULL)
     OR (state <> 'confirmed' AND issue_number IS NULL AND issue_url IS NULL)
   )
+) STRICT;
+
+CREATE TABLE job_pending_completions (
+  connection_id TEXT NOT NULL REFERENCES repo_connections(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  job_id TEXT NOT NULL,
+  run_key TEXT NOT NULL,
+  run_doc_json TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  created_at INTEGER NOT NULL CHECK (created_at BETWEEN 0 AND 253402300799999),
+  updated_at INTEGER NOT NULL CHECK (updated_at BETWEEN 0 AND 253402300799999),
+  PRIMARY KEY (connection_id, job_id, run_key)
 ) STRICT;

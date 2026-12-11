@@ -54,7 +54,7 @@ const requiredTables = [
   'repository_issue_updates',
   'artifact_branches', 'artifact_effects', 'attachment_batches',
   'job_instance_meta', 'job_branch_sync', 'job_records', 'job_versions', 'job_runs',
-  'job_draft_publish_effects', 'job_github_launch_effects',
+  'job_draft_publish_effects', 'job_github_launch_effects', 'job_pending_completions',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
 ];

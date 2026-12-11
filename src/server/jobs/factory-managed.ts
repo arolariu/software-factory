@@ -1,15 +1,18 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
+import { stringify } from 'yaml';
 import {
   JOB_DRAFT_BODY_MAX_BYTES,
   JOB_MAX_DRAFTS_PER_RUN,
   JOB_REPORT_MAX_BYTES,
   containsForbiddenSecret,
   redactForbiddenSecrets,
+  serializeJobRunYaml,
   type JobContractDocument,
   type JobRunDraft,
   type JobRunInputSnapshot,
   type JobRunOutput,
+  type JobRunYamlDocument,
 } from '../../shared/jobs-schema.js';
 import { sha256Hex } from '../digest.js';
 import type { Requester } from '../http/portal-modules.js';
@@ -115,8 +118,11 @@ const MAX_SUMMARY_CHARS = 500;
 const MAX_DRAFT_TITLE_CHARS = 200;
 const MAX_DRAFT_SUMMARY_CHARS = 400;
 const MAX_DRAFT_LABELS = 5;
+const RUN_YAML_SAFE_BUDGET_BYTES = 120_000;
+const MIN_DRAFT_BODY_BYTES = 512;
 const NANO_UNITS_PER_CREDIT = 1e9;
 const REDACTION_NOTE = ' (Sensitive token-like patterns were redacted.)';
+const TRUNCATION_NOTE = ' (Output truncated to fit run size limit.)';
 
 const fence = '```';
 const jsonFenceOpen = /^[ \t]*```json[ \t]*$/gim;
@@ -712,31 +718,185 @@ export function createFactoryManagedJobExecutor(
         }
       }
 
-      const summary = anyRedacted
+      const baseSummary = anyRedacted
         ? `${truncateChars(summarySanitized.text, MAX_SUMMARY_CHARS - REDACTION_NOTE.length)}${REDACTION_NOTE}`
         : truncateChars(summarySanitized.text, MAX_SUMMARY_CHARS);
 
-      const outcome: FactoryManagedJobResult['outcome'] =
-        input.job.contract.outputPolicy === 'draft_issues' && drafts.length > 0
-          ? 'needs_decision'
-          : 'succeeded';
+      const inputSnapshot: JobRunInputSnapshot = {
+        targetBranch: input.job.contract.targetBranch,
+        instructionsDigest: sha256Hex(input.instructions),
+        contextSummary: snapshot.contextSummary,
+        contextDigest: sha256Hex(snapshot.snapshotJson),
+      };
+
+      const fitted = fitRunOutputToBudget({
+        input,
+        inputSnapshot,
+        credits,
+        baseSummary,
+        reportMarkdown: reportCapped.text,
+        initialTruncated: reportCapped.truncated,
+        initialDrafts: drafts,
+      });
 
       return {
-        outcome,
-        summary,
+        outcome: fitted.outcome,
+        summary: fitted.summary,
         credits,
-        inputSnapshot: {
-          targetBranch: input.job.contract.targetBranch,
-          instructionsDigest: sha256Hex(input.instructions),
-          contextSummary: snapshot.contextSummary,
-          contextDigest: sha256Hex(snapshot.snapshotJson),
-        },
-        output: {
-          reportMarkdown: reportCapped.text,
-          truncated: reportCapped.truncated,
-        },
-        drafts,
+        inputSnapshot,
+        output: fitted.output,
+        drafts: fitted.drafts,
       };
     },
+  };
+}
+
+function appendSummaryNote(base: string, note: string): string {
+  return `${truncateChars(base, Math.max(0, MAX_SUMMARY_CHARS - note.length))}${note}`;
+}
+
+function fitRunOutputToBudget(params: {
+  input: FactoryManagedJobInput;
+  inputSnapshot: JobRunInputSnapshot;
+  credits: number | null;
+  baseSummary: string;
+  reportMarkdown: string;
+  initialTruncated: boolean;
+  initialDrafts: JobRunDraft[];
+}): {
+  outcome: FactoryManagedJobResult['outcome'];
+  summary: string;
+  output: JobRunOutput;
+  drafts: JobRunDraft[];
+} {
+  const { input, inputSnapshot, credits, baseSummary } = params;
+  const isManual = input.runKey.startsWith('manual-');
+
+  const buildCandidateDoc = (
+    summaryText: string,
+    reportText: string,
+    isTruncated: boolean,
+    candidateDrafts: JobRunDraft[],
+  ): JobRunYamlDocument => ({
+    schemaVersion: 1,
+    kind: 'software-factory-job-run',
+    jobId: input.job.jobId,
+    runKey: input.runKey,
+    runNumber: 999_999,
+    trigger: isManual ? 'manual' : 'schedule',
+    scheduledSlot: isManual ? null : '2026-12-10T00:00:00.000Z',
+    version: input.version,
+    claimedByInstanceId: 'inst-00000000',
+    leaseExpiresAt: '2026-12-10T00:45:00.000Z',
+    startedAt: '2026-12-10T00:00:00.000Z',
+    finishedAt: '2026-12-10T00:05:00.000Z',
+    durationSec: 300,
+    runtime: input.job.contract.runtime,
+    model: input.job.contract.model,
+    reasoningEffort: input.job.contract.reasoningEffort,
+    outputPolicy: input.job.contract.outputPolicy,
+    credits,
+    outcome:
+      input.job.contract.outputPolicy === 'draft_issues' && candidateDrafts.length > 0
+        ? 'needs_decision'
+        : 'succeeded',
+    summary: summaryText,
+    errorDetail: null,
+    externalRef: null,
+    inputSnapshot,
+    output: {
+      reportMarkdown: reportText,
+      truncated: isTruncated,
+    },
+    drafts: candidateDrafts,
+  });
+
+  const measureBytes = (
+    summaryText: string,
+    reportText: string,
+    isTruncated: boolean,
+    candidateDrafts: JobRunDraft[],
+  ): number => Buffer.byteLength(
+    stringify(buildCandidateDoc(summaryText, reportText, isTruncated, candidateDrafts), { lineWidth: 120 }),
+    'utf8',
+  );
+
+  let summary = baseSummary;
+  let reportText = params.reportMarkdown;
+  let truncated = params.initialTruncated;
+  let drafts = [...params.initialDrafts];
+  let omittedDrafts = 0;
+
+  if (measureBytes(summary, reportText, truncated, drafts) > RUN_YAML_SAFE_BUDGET_BYTES) {
+    truncated = true;
+    summary = appendSummaryNote(baseSummary, TRUNCATION_NOTE);
+
+    // Step 1: Trim draft bodies fairly down to a per-draft budget (min 512 bytes).
+    if (drafts.length > 0 && measureBytes(summary, reportText, true, drafts) > RUN_YAML_SAFE_BUDGET_BYTES) {
+      const capDrafts = (perDraftBytes: number): JobRunDraft[] =>
+        drafts.map((draft) => {
+          const capped = truncateUtf8Bytes(draft.body, perDraftBytes);
+          return capped.truncated ? { ...draft, body: capped.text } : draft;
+        });
+
+      const minCapped = capDrafts(MIN_DRAFT_BODY_BYTES);
+      if (measureBytes(summary, reportText, true, minCapped) <= RUN_YAML_SAFE_BUDGET_BYTES) {
+        let low = MIN_DRAFT_BODY_BYTES;
+        let high = drafts.reduce(
+          (max, draft) => Math.max(max, Buffer.byteLength(draft.body, 'utf8')),
+          MIN_DRAFT_BODY_BYTES,
+        );
+        while (high - low > 128) {
+          const mid = Math.floor((low + high) / 2);
+          if (measureBytes(summary, reportText, true, capDrafts(mid)) <= RUN_YAML_SAFE_BUDGET_BYTES) {
+            low = mid;
+          } else {
+            high = mid - 1;
+          }
+        }
+        drafts = capDrafts(low);
+      } else {
+        drafts = minCapped;
+      }
+    }
+
+    // Step 2: Drop tail drafts until drafts fit, noting omitted count in summary.
+    while (drafts.length > 0 && measureBytes(summary, reportText, true, drafts) > RUN_YAML_SAFE_BUDGET_BYTES) {
+      drafts = drafts.slice(0, -1);
+      omittedDrafts += 1;
+      summary = appendSummaryNote(
+        baseSummary,
+        ` (${omittedDrafts} ${omittedDrafts === 1 ? 'draft' : 'drafts'} omitted and output truncated to fit run size limit.)`,
+      );
+    }
+
+    // Step 3: Trim reportMarkdown to fit strictly under the ceiling.
+    if (measureBytes(summary, reportText, true, drafts) > RUN_YAML_SAFE_BUDGET_BYTES) {
+      let low = 0;
+      let high = Buffer.byteLength(reportText, 'utf8');
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        const candidateReport = truncateUtf8Bytes(reportText, mid).text;
+        if (measureBytes(summary, candidateReport, true, drafts) <= RUN_YAML_SAFE_BUDGET_BYTES) {
+          low = mid;
+        } else {
+          high = mid - 1;
+        }
+      }
+      reportText = truncateUtf8Bytes(reportText, low).text;
+    }
+  }
+
+  const candidateDoc = buildCandidateDoc(summary, reportText, truncated, drafts);
+  serializeJobRunYaml(candidateDoc);
+
+  return {
+    outcome: candidateDoc.outcome as FactoryManagedJobResult['outcome'],
+    summary,
+    output: {
+      reportMarkdown: reportText,
+      truncated,
+    },
+    drafts,
   };
 }

@@ -9,7 +9,7 @@ import type { RepositoryAccess } from '../repositories/provider.js';
 import { isCopilotLogin } from '../runs/evidence.js';
 import { createAgentTasks } from '../runs/github/agent-tasks.js';
 import { createGitHubPort } from '../runs/github/github-port.js';
-import { createGitHubRest } from '../runs/github/rest.js';
+import { createGitHubRest, lookup } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import type { AgentTask, AgentTaskState, PullInfo } from '../runs/types.js';
 import type { HydratedJobRecord, JobStore } from './store.js';
@@ -54,10 +54,18 @@ export interface GitHubManagedLaunchResult {
 export interface GitHubManagedPollInput {
   requester: Requester;
   connectionId: string;
-  job: Pick<HydratedJobRecord, 'jobId' | 'name' | 'contract'>;
-  runKey: string;
+  jobName: string;
+  outputPolicy: JobContractDocument['outputPolicy'];
   startedAt: string;
   externalRef: JobRunExternalRef;
+}
+
+export interface GitHubManagedReconcileMarkerInput {
+  requester: Requester;
+  connectionId: string;
+  jobId: string;
+  runKey: string;
+  startedAt: string;
 }
 
 export type GitHubManagedPollResult =
@@ -81,6 +89,7 @@ export interface GitHubManagedJobExecutor {
     job: Pick<HydratedJobRecord, 'contract'>,
   ): Promise<void>;
   launch(input: GitHubManagedLaunchInput): Promise<GitHubManagedLaunchResult>;
+  reconcileMarkerIssue(input: GitHubManagedReconcileMarkerInput): Promise<GitHubManagedLaunchResult | null>;
   poll(input: GitHubManagedPollInput): Promise<GitHubManagedPollResult>;
 }
 
@@ -97,7 +106,34 @@ interface RepoMetadataResponse {
   } | null;
 }
 
+interface RawIssueMetadata {
+  id?: number;
+  node_id?: string;
+  number?: number;
+  assignees?: Array<{ login?: string } | null> | null;
+}
+
+interface RawAgentTaskArtifact {
+  type?: string;
+  data?: {
+    id?: number;
+    global_id?: string | null;
+    number?: number;
+  } | null;
+}
+
+interface RawAgentTaskEntry {
+  id?: string;
+  creator?: { id?: number } | null;
+  artifacts?: RawAgentTaskArtifact[] | null;
+}
+
+interface RawIssueTimelineEvent {
+  event?: string;
+}
+
 const GITHUB_API_ORIGIN = 'https://api.github.com';
+const AGENT_TASKS_API_VERSION = '2026-03-10';
 const DISCOVERY_WINDOW_MS = 300_000;
 const FAILED_TASK_STATES = new Set<AgentTaskState>(['failed', 'timed_out', 'cancelled']);
 const DEFINITE_CREATE_REFUSALS = new Set<ApiFailure['code']>([
@@ -160,14 +196,10 @@ export function createGitHubManagedJobExecutor(
     sleep,
   } = deps;
 
-  async function resolvePreconditions(
+  async function resolveGitHubRepo(
     requester: Requester,
     connectionId: string,
-    contract: JobContractDocument,
-  ): Promise<{ repo: GitHubManagedRepoAccess; copilotToken: string }> {
-    if (contract.outputPolicy !== 'draft_pr') {
-      throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    }
+  ): Promise<GitHubManagedRepoAccess> {
     const repo = await resolveRepository(requester, connectionId);
     if (!repo) {
       throw new ApiFailure('NOT_FOUND');
@@ -175,6 +207,18 @@ export function createGitHubManagedJobExecutor(
     if (repo.connection.provider !== 'github' || repo.connection.target.host !== 'github.com') {
       throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     }
+    return repo;
+  }
+
+  async function resolvePreconditions(
+    requester: Requester,
+    connectionId: string,
+    outputPolicy: JobContractDocument['outputPolicy'],
+  ): Promise<{ repo: GitHubManagedRepoAccess; copilotToken: string }> {
+    if (outputPolicy !== 'draft_pr') {
+      throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    }
+    const repo = await resolveGitHubRepo(requester, connectionId);
     const copilotToken = await resolveCopilotToken(requester);
     if (!copilotToken) {
       throw new ApiFailure('CAPABILITY_UNAVAILABLE');
@@ -182,7 +226,7 @@ export function createGitHubManagedJobExecutor(
     return { repo, copilotToken };
   }
 
-  function makeClients(repo: GitHubManagedRepoAccess, copilotToken: string) {
+  function makeRepoClient(repo: GitHubManagedRepoAccess) {
     const owner = repo.connection.target.scope;
     const name = repo.connection.target.name;
     const repoId = repo.connection.repositoryId;
@@ -193,8 +237,13 @@ export function createGitHubManagedJobExecutor(
       ...(sleep !== undefined ? { sleep } : {}),
     };
     const repoRest = createGitHubRest({ token: repo.token, ...restOptions });
-    const copilotRest = createGitHubRest({ token: copilotToken, ...restOptions });
     const github = createGitHubPort({ rest: repoRest, owner, name, repoId });
+    return { repoRest, github, owner, name, repoId, restOptions };
+  }
+
+  function makeClients(repo: GitHubManagedRepoAccess, copilotToken: string) {
+    const { repoRest, github, owner, name, repoId, restOptions } = makeRepoClient(repo);
+    const copilotRest = createGitHubRest({ token: copilotToken, ...restOptions });
     const agentTasks = createAgentTasks({
       rest: copilotRest,
       resolver: repoRest,
@@ -202,7 +251,7 @@ export function createGitHubManagedJobExecutor(
       name,
       repoId,
     });
-    return { repoRest, github, agentTasks, owner, name, repoId };
+    return { repoRest, copilotRest, github, agentTasks, owner, name, repoId };
   }
 
   async function findClosingPullForIssue(
@@ -224,7 +273,11 @@ export function createGitHubManagedJobExecutor(
 
   return {
     async checkAvailability(requester, connectionId, job) {
-      const { repo, copilotToken } = await resolvePreconditions(requester, connectionId, job.contract);
+      const { repo, copilotToken } = await resolvePreconditions(
+        requester,
+        connectionId,
+        job.contract.outputPolicy,
+      );
       const { repoRest, github, owner, name, repoId } = makeClients(repo, copilotToken);
       const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
       const { data: meta } = await repoRest.request<RepoMetadataResponse>('GET', path);
@@ -243,7 +296,11 @@ export function createGitHubManagedJobExecutor(
 
     async launch(input) {
       const { requester, connectionId, job, runKey, instructions, startedAt } = input;
-      const { repo, copilotToken } = await resolvePreconditions(requester, connectionId, job.contract);
+      const { repo, copilotToken } = await resolvePreconditions(
+        requester,
+        connectionId,
+        job.contract.outputPolicy,
+      );
       const started = store.beginGitHubLaunch({
         userId: requester.id,
         connectionId,
@@ -319,16 +376,43 @@ export function createGitHubManagedJobExecutor(
       return { issueNumber: targetIssue.number, issueUrl: targetIssue.url };
     },
 
+    async reconcileMarkerIssue(input) {
+      const { requester, connectionId, jobId, runKey, startedAt } = input;
+      const repo = await resolveGitHubRepo(requester, connectionId);
+      const { github } = makeRepoClient(repo);
+      const viewer = await github.viewer();
+      const createdSince = Math.max(0, Date.parse(startedAt) - DISCOVERY_WINDOW_MS);
+      const found = await github.findIssueByMarker(jobRunMarker(jobId, runKey), createdSince, viewer.login);
+      return found ? { issueNumber: found.number, issueUrl: found.url } : null;
+    },
+
     async poll(input) {
-      const { requester, connectionId, job, startedAt, externalRef } = input;
-      const { repo, copilotToken } = await resolvePreconditions(requester, connectionId, job.contract);
+      const { requester, connectionId, jobName, outputPolicy, startedAt, externalRef } = input;
+      const { repo, copilotToken } = await resolvePreconditions(requester, connectionId, outputPolicy);
       if (externalRef.issueNumber === null) {
         return { done: false, externalRef };
       }
 
-      const { github, agentTasks, repoId } = makeClients(repo, copilotToken);
+      const { repoRest, copilotRest, github, agentTasks, owner, name, repoId } = makeClients(repo, copilotToken);
+      const safeJobName = neutralizeGitHubText(redactForbiddenSecrets(jobName).text);
+      const repoPath = `${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
       let matchedTask: AgentTask | null = null;
       let matchedPull: PullInfo | null = null;
+
+      let issueMetaLoaded = false;
+      let issueMeta: RawIssueMetadata | null = null;
+      const loadIssueMeta = async (): Promise<RawIssueMetadata | null> => {
+        if (issueMetaLoaded) return issueMeta;
+        issueMetaLoaded = true;
+        const response = await lookup(
+          repoRest.request<RawIssueMetadata>(
+            'GET',
+            `/repos/${repoPath}/issues/${externalRef.issueNumber}`,
+          ),
+        );
+        issueMeta = response?.data ?? null;
+        return issueMeta;
+      };
 
       if (externalRef.taskId !== null) {
         matchedTask = await agentTasks.task(externalRef.taskId);
@@ -365,6 +449,90 @@ export function createGitHubManagedJobExecutor(
             break;
           }
         }
+
+        // Correlate pre-PR tasks via type === 'issue' artifacts without altering AgentTask's shape.
+        if (
+          matchedTask === null
+          && tasks.some((candidate) => candidate.creatorId === ownerSubject && candidate.pullNumbers.length === 0)
+        ) {
+          const meta = await loadIssueMeta();
+          const { items: rawTasks } = await copilotRest.paginate<RawAgentTaskEntry>(
+            `/agents/repos/${repoPath}/tasks`,
+            {
+              apiVersion: AGENT_TASKS_API_VERSION,
+              maxPages: 3,
+              key: 'tasks',
+              query: {
+                creator_id: [ownerSubject],
+                since: new Date(sinceMs).toISOString(),
+                sort: 'created_at',
+                direction: 'desc',
+              },
+            },
+          );
+
+          for (const rawTask of rawTasks) {
+            if (!rawTask.id || String(rawTask.creator?.id ?? '') !== ownerSubject) continue;
+            const matchesIssue = (rawTask.artifacts ?? []).some((art) => {
+              if (art.type !== 'issue' || !art.data) return false;
+              return (
+                art.data.number === externalRef.issueNumber
+                || (meta?.id !== undefined && art.data.id === meta.id)
+                || (meta?.node_id !== undefined && art.data.global_id === meta.node_id)
+              );
+            });
+            if (!matchesIssue) continue;
+
+            const candidate = tasks.find((item) => item.id === rawTask.id);
+            if (candidate) {
+              matchedTask = candidate.hasSessionDetail === false
+                ? (await agentTasks.task(candidate.id)) ?? candidate
+                : candidate;
+              break;
+            }
+          }
+        }
+
+        // Fallback: inspect issue timeline events for pre-PR Copilot failures.
+        if (matchedTask === null) {
+          const timelineResponse = await lookup(
+            repoRest.request<RawIssueTimelineEvent[]>(
+              'GET',
+              `/repos/${repoPath}/issues/${externalRef.issueNumber}/timeline`,
+              {
+                query: { per_page: 100 },
+                accept: 'application/vnd.github+json',
+              },
+            ),
+          );
+          const events = timelineResponse?.data ?? [];
+          if (events.some((entry) => entry.event === 'copilot_work_finished_failure')) {
+            return {
+              done: true,
+              outcome: 'failed',
+              summary: `GitHub Copilot failed for job ${safeJobName} before opening a pull request.`,
+              credits: null,
+              errorDetail: 'GitHub Copilot failed before opening a pull request.',
+              externalRef,
+            };
+          }
+          if (events.some((entry) => entry.event === 'copilot_work_finished')) {
+            const meta = await loadIssueMeta();
+            const stillAssigned = (meta?.assignees ?? []).some(
+              (assignee) => typeof assignee?.login === 'string' && isCopilotLogin(assignee.login),
+            );
+            if (!stillAssigned) {
+              return {
+                done: true,
+                outcome: 'failed',
+                summary: `GitHub Copilot finished without opening a pull request for job ${safeJobName}.`,
+                credits: null,
+                errorDetail: 'GitHub Copilot finished without opening a pull request.',
+                externalRef,
+              };
+            }
+          }
+        }
       }
 
       const nextExternalRef: JobRunExternalRef = {
@@ -379,8 +547,6 @@ export function createGitHubManagedJobExecutor(
       if (matchedTask === null) {
         return { done: false, externalRef: nextExternalRef };
       }
-
-      const safeJobName = neutralizeGitHubText(redactForbiddenSecrets(job.name).text);
 
       if (matchedTask.state === 'completed') {
         const summary = nextExternalRef.pullNumber !== null

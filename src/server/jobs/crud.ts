@@ -159,6 +159,9 @@ export function toJobDto(record: HydratedJobRecord, target: JobTargetRepository)
     contract: record.contract,
     versions: record.versions.map(toJobVersionDto),
     executions: record.runs.map(toJobExecutionDto),
+    ...(record.lastScheduleProblem !== undefined
+      ? { lastScheduleProblem: record.lastScheduleProblem }
+      : {}),
   };
 }
 

@@ -75,6 +75,11 @@ export interface HydratedJobRun {
   drafts: JobRunDraft[];
 }
 
+export interface JobScheduleProblem {
+  code: string;
+  at: string;
+}
+
 export interface HydratedJobRecord {
   connectionId: string;
   userId: string;
@@ -90,6 +95,26 @@ export interface HydratedJobRecord {
   contract: JobContractDocument;
   versions: HydratedJobVersion[];
   runs: HydratedJobRun[];
+  lastScheduleProblem: JobScheduleProblem | null;
+}
+
+export interface JobPendingCompletion {
+  connectionId: string;
+  userId: string;
+  jobId: string;
+  runKey: string;
+  runDoc: JobRunYamlDocument;
+  attempts: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SavePendingCompletionInput {
+  connectionId: string;
+  userId: string;
+  jobId: string;
+  runKey: string;
+  runDoc: JobRunYamlDocument;
 }
 
 export interface JobConnectionProjectionSnapshot {
@@ -163,10 +188,18 @@ export interface JobStore {
   pruneMissingPaths(connectionId: string, keep: Iterable<string>): PruneMissingPathsResult;
   listJobsForUser(userId: string): HydratedJobRecord[];
   getJob(userId: string, connectionId: string, jobId: string): HydratedJobRecord | undefined;
+  getJobIncludingDeleted(userId: string, connectionId: string, jobId: string): HydratedJobRecord | undefined;
   getJobRun(connectionId: string, jobId: string, runKey: string): HydratedJobRun | undefined;
   hasJobSlug(connectionId: string, jobId: string): boolean;
   listActiveJobsForUser(userId: string): HydratedJobRecord[];
   listRunningRuns(userId?: string): HydratedJobRun[];
+  recordScheduleProblem(connectionId: string, jobId: string, code: string, atIso: string): void;
+  clearScheduleProblem(connectionId: string, jobId: string): void;
+  savePendingCompletion(input: SavePendingCompletionInput): void;
+  listPendingCompletions(userId: string): JobPendingCompletion[];
+  hasPendingCompletionForJob(connectionId: string, jobId: string): boolean;
+  recordPendingCompletionAttempt(connectionId: string, jobId: string, runKey: string): void;
+  deletePendingCompletion(connectionId: string, jobId: string, runKey: string): void;
   beginDraftPublish(input: BeginDraftPublishInput): StartedDraftPublish;
   confirmDraftPublish(id: string, issueNumber: number, issueUrl: string): number;
   failDraftPublish(id: string, code: ApiFailure['code']): void;
@@ -207,6 +240,19 @@ type JobRecordRow = {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  last_schedule_error_code: string | null;
+  last_schedule_error_at: string | null;
+};
+
+type PendingCompletionRow = {
+  connection_id: string;
+  user_id: string;
+  job_id: string;
+  run_key: string;
+  run_doc_json: string;
+  attempts: number;
+  created_at: number;
+  updated_at: number;
 };
 
 type JobVersionRow = {
@@ -573,6 +619,50 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
     `SELECT * FROM job_records
       WHERE user_id = ? AND connection_id = ? AND job_id = ? AND status <> 'deleted'`,
   );
+  const selectJobForUserIncludingDeleted = db.prepare<[string, string, string], JobRecordRow>(
+    `SELECT * FROM job_records
+      WHERE user_id = ? AND connection_id = ? AND job_id = ?`,
+  );
+  const updateScheduleProblemStmt = db.prepare<[string, string, string, string]>(
+    `UPDATE job_records
+      SET last_schedule_error_code = ?, last_schedule_error_at = ?
+      WHERE connection_id = ? AND job_id = ?`,
+  );
+  const clearScheduleProblemStmt = db.prepare<[string, string]>(
+    `UPDATE job_records
+      SET last_schedule_error_code = NULL, last_schedule_error_at = NULL
+      WHERE connection_id = ? AND job_id = ?`,
+  );
+  const upsertPendingCompletionStmt = db.prepare<
+    [string, string, string, string, string, number, number]
+  >(
+    `INSERT INTO job_pending_completions (
+        connection_id, user_id, job_id, run_key, run_doc_json, attempts, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+      ON CONFLICT(connection_id, job_id, run_key) DO UPDATE SET
+        user_id = excluded.user_id,
+        run_doc_json = excluded.run_doc_json,
+        updated_at = excluded.updated_at`,
+  );
+  const selectPendingCompletionsForUser = db.prepare<[string], PendingCompletionRow>(
+    `SELECT * FROM job_pending_completions
+      WHERE user_id = ?
+      ORDER BY created_at ASC, connection_id ASC, job_id ASC, run_key ASC`,
+  );
+  const selectPendingCompletionForJob = db.prepare<[string, string], { present: number }>(
+    `SELECT 1 AS present FROM job_pending_completions
+      WHERE connection_id = ? AND job_id = ?
+      LIMIT 1`,
+  );
+  const incrementPendingCompletionAttemptStmt = db.prepare<[number, string, string, string]>(
+    `UPDATE job_pending_completions
+      SET attempts = attempts + 1, updated_at = ?
+      WHERE connection_id = ? AND job_id = ? AND run_key = ?`,
+  );
+  const deletePendingCompletionStmt = db.prepare<[string, string, string]>(
+    'DELETE FROM job_pending_completions WHERE connection_id = ? AND job_id = ? AND run_key = ?',
+  );
   const selectSlugExists = db.prepare<[string, string], { present: number }>(
     'SELECT 1 AS present FROM job_records WHERE connection_id = ? AND job_id = ?',
   );
@@ -804,6 +894,10 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
         row.connection_id,
         row.job_id,
       ).map(toJobRun),
+      lastScheduleProblem:
+        row.last_schedule_error_code !== null && row.last_schedule_error_at !== null
+          ? { code: row.last_schedule_error_code, at: row.last_schedule_error_at }
+          : null,
     };
   }
 
@@ -993,6 +1087,10 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
       const row = selectJobForUser.get(userId, connectionId, jobId);
       return row && hydrateJob(row);
     },
+    getJobIncludingDeleted(userId, connectionId, jobId) {
+      const row = selectJobForUserIncludingDeleted.get(userId, connectionId, jobId);
+      return row && hydrateJob(row);
+    },
     getJobRun(connectionId, jobId, runKey) {
       const row = selectJobRun.get(connectionId, jobId, runKey);
       return row && toJobRun(row);
@@ -1005,6 +1103,45 @@ export function createJobStore(db: SQLite.Database, now: () => number = Date.now
     },
     listRunningRuns(userId) {
       return (userId === undefined ? selectAllRunningRuns.all() : selectUserRunningRuns.all(userId)).map(toJobRun);
+    },
+    recordScheduleProblem(connectionId, jobId, code, atIso) {
+      updateScheduleProblemStmt.run(code, atIso, connectionId, jobId);
+    },
+    clearScheduleProblem(connectionId, jobId) {
+      clearScheduleProblemStmt.run(connectionId, jobId);
+    },
+    savePendingCompletion(input) {
+      const at = now();
+      upsertPendingCompletionStmt.run(
+        input.connectionId,
+        input.userId,
+        input.jobId,
+        input.runKey,
+        JSON.stringify(input.runDoc),
+        at,
+        at,
+      );
+    },
+    listPendingCompletions(userId) {
+      return selectPendingCompletionsForUser.all(userId).map((row) => ({
+        connectionId: row.connection_id,
+        userId: row.user_id,
+        jobId: row.job_id,
+        runKey: row.run_key,
+        runDoc: JSON.parse(row.run_doc_json) as JobRunYamlDocument,
+        attempts: row.attempts,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      }));
+    },
+    hasPendingCompletionForJob(connectionId, jobId) {
+      return selectPendingCompletionForJob.get(connectionId, jobId) !== undefined;
+    },
+    recordPendingCompletionAttempt(connectionId, jobId, runKey) {
+      incrementPendingCompletionAttemptStmt.run(now(), connectionId, jobId, runKey);
+    },
+    deletePendingCompletion(connectionId, jobId, runKey) {
+      deletePendingCompletionStmt.run(connectionId, jobId, runKey);
     },
     beginDraftPublish,
     confirmDraftPublish(id, issueNumber, issueUrl) {

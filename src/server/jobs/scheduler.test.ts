@@ -284,6 +284,7 @@ function makeDefaultExecutors() {
       issueNumber: 42,
       issueUrl: 'https://github.com/org/repo-one/issues/42',
     })),
+    reconcileMarkerIssue: vi.fn(async () => null),
     poll: vi.fn(async ({ externalRef }) => ({
       done: false as const,
       externalRef,
@@ -801,6 +802,7 @@ describe('createJobScheduler', () => {
           issueNumber: 88,
           issueUrl: 'https://github.com/org/repo-one/issues/88',
         })),
+        reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => {
           pollCount += 1;
           if (pollCount === 1) {
@@ -1039,6 +1041,7 @@ describe('createJobScheduler', () => {
       const githubManaged: GitHubManagedJobExecutor = {
         checkAvailability: vi.fn(async () => {}),
         launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
+        reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => ({
           done: true as const,
           outcome: 'succeeded' as const,
@@ -1179,6 +1182,7 @@ describe('createJobScheduler', () => {
         launch: vi.fn(async () => {
           throw new ApiFailure('ACCESS_DENIED');
         }),
+        reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
       };
 
@@ -1249,6 +1253,7 @@ describe('createJobScheduler', () => {
           }
           return confirmedIssue;
         }),
+        reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
       };
 
@@ -1317,6 +1322,7 @@ describe('createJobScheduler', () => {
           }
           return { issueNumber: 305, issueUrl: 'https://github.com/org/repo-one/issues/305' };
         }),
+        reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
       };
 
@@ -1443,8 +1449,9 @@ describe('createJobScheduler', () => {
       const githubManaged: GitHubManagedJobExecutor = {
         checkAvailability: vi.fn(async () => {}),
         launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
-        poll: vi.fn(async ({ job, externalRef }) => {
-          if (job.jobId === 'transient-poll-gh') {
+        reconcileMarkerIssue: vi.fn(async () => null),
+        poll: vi.fn(async ({ jobName, externalRef }) => {
+          if (jobName === 'transient-poll-gh') {
             throw new Error('GitHub 503');
           }
           return { done: false as const, externalRef };
@@ -1589,6 +1596,7 @@ describe('createJobScheduler', () => {
       const githubManaged: GitHubManagedJobExecutor = {
         checkAvailability: vi.fn(async () => {}),
         launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
+        reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
       };
 
@@ -1606,11 +1614,16 @@ describe('createJobScheduler', () => {
       store.upsertJobVersion('c1', sha('d'), makeVersionDoc(missingVerJob, 1));
       store.upsertJobRun('c1', sha('f'), { ...orphanedRun, claimedByInstanceId: store.instanceId() });
 
-      // Tick 1 claims increment-job as runNumber 5, skips missing-ver, skips foreign non-expired GH run.
+      // Tick 1 claims increment-job as runNumber 5, skips missing-ver, skips foreign non-expired GH run,
+      // and still polls the locally owned run even when its job record is absent (deleted).
       await scheduler.tick(requester);
       expect(branch.readRun('increment-job', 'sched-20261210T0735Z')?.runNumber).toBe(5);
       expect(branch.readRun('missing-ver', 'sched-20261210T0735Z')).toBeNull();
-      expect(githubManaged.poll).not.toHaveBeenCalled();
+      expect(githubManaged.poll).toHaveBeenCalledTimes(1);
+      expect(githubManaged.poll).toHaveBeenCalledWith(expect.objectContaining({
+        jobName: 'deleted-job',
+        outputPolicy: 'draft_pr',
+      }));
 
       // Tick 2 while increment-job is still executing in-process skips it cleanly.
       await scheduler.tick(requester);
@@ -1681,6 +1694,7 @@ describe('createJobScheduler', () => {
         launch: vi.fn(async () => {
           throw new Error('Temporary GitHub outage');
         }),
+        reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
       };
 
@@ -1770,6 +1784,7 @@ describe('createJobScheduler', () => {
           issueNumber: 60,
           issueUrl: 'https://github.com/org/repo-one/issues/60',
         })),
+        reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
       };
 
@@ -1959,6 +1974,7 @@ describe('createJobScheduler', () => {
       const githubManaged: GitHubManagedJobExecutor = {
         checkAvailability: vi.fn(async () => {}),
         launch: vi.fn(async () => ({ issueNumber: 88, issueUrl: 'https://github.com/org/repo-one/issues/88' })),
+        reconcileMarkerIssue: vi.fn(async () => null),
         poll: vi.fn(async ({ externalRef }) => ({
           done: true as const,
           outcome: 'succeeded' as const,
@@ -2188,6 +2204,7 @@ describe('createJobScheduler', () => {
           githubManaged: {
             checkAvailability: vi.fn(async () => {}),
             launch: vi.fn(),
+            reconcileMarkerIssue: vi.fn(async () => null),
             poll: vi.fn(),
           },
           listConnections: () => connections,
@@ -2239,6 +2256,595 @@ describe('createJobScheduler', () => {
       } finally {
         db.close();
       }
+    });
+  });
+
+  describe('PR #113 Batch 5 hardening regressions', () => {
+    it('Thread #6: preserves completed factory_managed report, credits, and drafts across transient commit failure and double CAS conflict, flushing on next tick/recoverInterrupted with Copilot executed once', async () => {
+      let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const branch = new InMemoryArtifactBranch();
+      const jobTransient = makeJobDoc('durable-transient', {
+        contract: { ...baseContract, cron: '*/5 * * * *' },
+      });
+      const jobDoubleCas = makeJobDoc('durable-double-cas', {
+        status: 'paused',
+        contract: { ...baseContract, cron: '*/5 * * * *' },
+      });
+      branch.seedJob(jobTransient, makeVersionDoc(jobTransient));
+      branch.seedJob(jobDoubleCas, makeVersionDoc(jobDoubleCas));
+
+      const execute = vi.fn(async () => makeFactoryResult({
+        outcome: 'needs_decision',
+        summary: 'Valuable report with 1 draft.',
+        credits: 2.75,
+      }));
+      const { scheduler, store, artifacts } = createHarness({
+        branch,
+        now: () => currentMs,
+        factoryManaged: { checkAvailability: vi.fn(async () => {}), execute },
+      });
+
+      const origCommit = artifacts.commitArtifacts;
+      let failFinishTransient = true;
+      let failFinishDoubleCasRemaining = 0;
+      vi.spyOn(artifacts, 'commitArtifacts').mockImplementation(async (req, connId, input) => {
+        if (input.requestId.startsWith('finish:') && input.scopeId === 'durable-transient' && failFinishTransient) {
+          failFinishTransient = false;
+          throw new ApiFailure('PROVIDER_ERROR');
+        }
+        if (input.requestId.startsWith('finish:') && input.scopeId === 'durable-double-cas' && failFinishDoubleCasRemaining > 0) {
+          failFinishDoubleCasRemaining -= 1;
+          throw new ArtifactStaleHeadError(connId, input.expectedBaseSha ?? sha('0'), branch.headSha);
+        }
+        return origCommit(req, connId, input);
+      });
+
+      // 1. Transient failure after execute succeeds: retained in job_pending_completions, NOT marked failed!
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(store.listPendingCompletions(requester.id)).toHaveLength(1);
+      });
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(branch.readRun('durable-transient', 'sched-20261210T0730Z')?.outcome).toBe('running');
+      expect(store.listPendingCompletions(requester.id)[0]?.attempts).toBe(1);
+
+      // Next tick flushes pending completion to Git without re-running Copilot!
+      currentMs = Date.parse('2026-12-10T07:32:00.000Z');
+      await scheduler.tick(requester);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(store.listPendingCompletions(requester.id)).toEqual([]);
+      expect(branch.readRun('durable-transient', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'needs_decision',
+        summary: 'Valuable report with 1 draft.',
+        credits: 2.75,
+      });
+      expect(branch.readRun('durable-transient', 'sched-20261210T0730Z')?.drafts).toHaveLength(1);
+
+      // 2. Double CAS conflict on finish: retained and flushed during recoverInterrupted BEFORE failing crashed local runs!
+      failFinishDoubleCasRemaining = 2;
+      const manual = await scheduler.runNow(requester, 'c1', 'durable-double-cas', { requestId: 'req-cas-durable' });
+      await vi.waitFor(() => {
+        expect(store.listPendingCompletions(requester.id)).toHaveLength(1);
+      });
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(branch.readRun('durable-double-cas', manual.runKey)?.outcome).toBe('running');
+
+      // Calling recoverInterrupted must flush the pending completion instead of marking it failed!
+      await scheduler.recoverInterrupted(requester);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(store.listPendingCompletions(requester.id)).toEqual([]);
+      expect(branch.readRun('durable-double-cas', manual.runKey)).toMatchObject({
+        outcome: 'needs_decision',
+        summary: 'Valuable report with 1 draft.',
+        credits: 2.75,
+      });
+
+      // 3. Stale pending completion when remote branch already holds a terminal run is deleted cleanly.
+      const alreadyTerminal = branch.readRun('durable-double-cas', manual.runKey)!;
+      store.savePendingCompletion({
+        connectionId: 'c1',
+        userId: requester.id,
+        jobId: 'durable-double-cas',
+        runKey: manual.runKey,
+        runDoc: alreadyTerminal,
+      });
+      await scheduler.tick(requester);
+      expect(store.listPendingCompletions(requester.id)).toEqual([]);
+
+      // 4. Failed flush during recoverInterrupted keeps the pending completion AND skips failing the local run.
+      const pendingDuringOutage: JobRunYamlDocument = {
+        ...alreadyTerminal,
+        jobId: 'durable-double-cas',
+        runKey: 'sched-20261210T0735Z',
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:35:00.000Z',
+        outcome: 'running',
+        finishedAt: null,
+      };
+      branch.seedFile('jobs/durable-double-cas/runs/sched-20261210T0735Z.yaml', serializeJobRunYaml(pendingDuringOutage));
+      store.upsertJobRun('c1', sha('c'), pendingDuringOutage);
+      store.savePendingCompletion({
+        connectionId: 'c1',
+        userId: requester.id,
+        jobId: 'durable-double-cas',
+        runKey: 'sched-20261210T0735Z',
+        runDoc: { ...pendingDuringOutage, outcome: 'succeeded', finishedAt: '2026-12-10T07:36:00.000Z' },
+      });
+
+      // When branch is drifted, flushPendingCompletions skips without deleting.
+      branch.state = 'drifted';
+      branch.reasonCode = 'EXTERNAL_COMMITS_DETECTED';
+      await scheduler.recoverInterrupted(requester);
+      expect(store.listPendingCompletions(requester.id)).toHaveLength(1);
+
+      // When flush throws transient error, recoverInterrupted retains pending completion and does NOT mark run failed.
+      branch.state = 'ready';
+      branch.reasonCode = null;
+      vi.spyOn(artifacts, 'commitArtifacts').mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+      await scheduler.recoverInterrupted(requester);
+      expect(store.listPendingCompletions(requester.id)).toHaveLength(1);
+      expect(branch.readRun('durable-double-cas', 'sched-20261210T0735Z')?.outcome).toBe('running');
+
+      // When flush hits double CAS conflict, attempt is recorded and next tick succeeds cleanly.
+      vi.spyOn(artifacts, 'commitArtifacts')
+        .mockRejectedValueOnce(new ArtifactStaleHeadError('c1', branch.headSha, branch.headSha))
+        .mockRejectedValueOnce(new ArtifactStaleHeadError('c1', branch.headSha, branch.headSha));
+      await scheduler.tick(requester);
+      expect(store.listPendingCompletions(requester.id)).toHaveLength(1);
+
+      await scheduler.tick(requester);
+      expect(store.listPendingCompletions(requester.id)).toEqual([]);
+      expect(branch.readRun('durable-double-cas', 'sched-20261210T0735Z')?.outcome).toBe('succeeded');
+
+      warnSpy.mockRestore();
+      await scheduler.close();
+    });
+
+    it('Thread #3: keeps non-terminal github_managed runs blocking cron and runNow past 45m lease expiry and refreshes active task leases', async () => {
+      let currentMs = Date.parse('2026-12-10T08:31:00.000Z'); // 61m after 07:30 start (past 45m lease!)
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('long-gh-job', {
+        contract: { ...githubContract, cron: '*/30 * * * *' },
+      });
+      const oldRun: JobRunYamlDocument = {
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId: 'long-gh-job',
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: 'inst-other01',
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:00.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime: 'github_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_pr',
+        credits: null,
+        outcome: 'running',
+        summary: 'Run started.',
+        errorDetail: null,
+        externalRef: {
+          issueNumber: 88,
+          issueUrl: 'https://github.com/org/repo-one/issues/88',
+          taskId: 'task-long-running',
+          taskUrl: 'https://github.com/org/repo-one/tasks/task-long-running',
+          pullNumber: null,
+          pullUrl: null,
+        },
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      };
+      branch.seedJob(job, makeVersionDoc(job), [oldRun]);
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({ issueNumber: 99, issueUrl: 'https://github.com/org/repo-one/issues/99' })),
+        reconcileMarkerIssue: vi.fn(async () => null),
+        poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
+      };
+
+      const { scheduler } = createHarness({
+        branch,
+        now: () => currentMs,
+        githubManaged,
+      });
+
+      // runNow BEFORE tick (still past 45m lease!) must reject with 409 JOB_RUN_ALREADY_ACTIVE!
+      await expect(
+        scheduler.runNow(requester, 'c1', 'long-gh-job', { requestId: 'req-blocked-past-lease' }),
+      ).rejects.toMatchObject({ code: 'JOB_RUN_ALREADY_ACTIVE' });
+      expect(githubManaged.launch).not.toHaveBeenCalled();
+
+      // Cron tick at 08:31 (08:30 slot due, old 07:30 run still active past 45m) must NOT start a duplicate run
+      // AND must refresh leaseExpiresAt because taskId is confirmed active!
+      await scheduler.tick(requester);
+      expect(branch.readRun('long-gh-job', 'sched-20261210T0830Z')).toBeNull();
+      expect(githubManaged.launch).not.toHaveBeenCalled();
+      const refreshed = branch.readRun('long-gh-job', 'sched-20261210T0730Z')!;
+      expect(refreshed.outcome).toBe('running');
+      expect(Date.parse(refreshed.leaseExpiresAt)).toBe(currentMs + 45 * 60_000);
+
+      await scheduler.close();
+    });
+
+    it('Thread #4: revalidates reloaded contract on CAS retry and rejects with CAPABILITY_UNAVAILABLE without launching githubManaged if edited to byoc', async () => {
+      const nowMs = Date.parse('2026-12-10T09:00:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('switch-to-byoc', { status: 'paused', contract: baseContract });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
+        reconcileMarkerIssue: vi.fn(async () => null),
+        poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
+      };
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        execute: vi.fn(async () => makeFactoryResult()),
+      };
+
+      const { scheduler } = createHarness({
+        branch,
+        now: () => nowMs,
+        factoryManaged,
+        githubManaged,
+      });
+
+      // Between initial checkAvailability (factory_managed) and CAS retry, another edit switches job to byoc!
+      branch.failNextCommitWithStaleHead = () => {
+        branch.seedFile(
+          'jobs/switch-to-byoc/job.yaml',
+          serializeJobYaml({
+            ...job,
+            updatedAt: '2026-12-10T09:00:00.000Z',
+            contract: byocContract,
+          }),
+        );
+      };
+
+      await expect(
+        scheduler.runNow(requester, 'c1', 'switch-to-byoc', { requestId: 'req-switch-byoc' }),
+      ).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+      expect(githubManaged.launch).not.toHaveBeenCalled();
+      expect(factoryManaged.execute).not.toHaveBeenCalled();
+
+      await scheduler.close();
+    });
+
+    it('Thread #5: rejects existing runKey on attempt 0 inside commitSlotClaim when peer finishes slot during checkAvailability', async () => {
+      const nowMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('race-finished-slot', { contract: { ...baseContract, cron: '*/5 * * * *' } });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      const execute = vi.fn(async () => makeFactoryResult());
+      let injectPeerCompletion = true;
+
+      const { store, sync, artifacts, githubManaged } = createHarness({ branch, now: () => nowMs });
+      const scheduler = createJobScheduler({
+        store,
+        artifacts,
+        sync,
+        factoryManaged: {
+          checkAvailability: vi.fn(async () => {
+            if (!injectPeerCompletion) return;
+            injectPeerCompletion = false;
+            // While checkAvailability awaits, peer finishes sched-20261210T0730Z and sync projects it locally!
+            const completedRun: JobRunYamlDocument = {
+              schemaVersion: 1,
+              kind: 'software-factory-job-run',
+              jobId: 'race-finished-slot',
+              runKey: 'sched-20261210T0730Z',
+              runNumber: 1,
+              trigger: 'schedule',
+              scheduledSlot: '2026-12-10T07:30:00.000Z',
+              version: 1,
+              claimedByInstanceId: 'inst-peer9999',
+              leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+              startedAt: '2026-12-10T07:30:01.000Z',
+              finishedAt: '2026-12-10T07:30:40.000Z',
+              durationSec: 39,
+              runtime: 'factory_managed',
+              model: 'claude-sonnet-4.5',
+              reasoningEffort: 'medium',
+              outputPolicy: 'draft_issues',
+              credits: 0.9,
+              outcome: 'succeeded',
+              summary: 'Completed by peer instance.',
+              errorDetail: null,
+              externalRef: null,
+              inputSnapshot: null,
+              output: { reportMarkdown: 'Peer report', truncated: false },
+              drafts: [],
+            };
+            branch.seedFile('jobs/race-finished-slot/runs/sched-20261210T0730Z.yaml', serializeJobRunYaml(completedRun));
+            await sync.syncConnection(requester, 'c1', { force: true });
+          }),
+          execute,
+        },
+        githubManaged,
+        listConnections: () => defaultConnections,
+        now: () => nowMs,
+      });
+
+      await scheduler.tick(requester);
+      expect(execute).not.toHaveBeenCalled();
+      expect(branch.readRun('race-finished-slot', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'succeeded',
+        claimedByInstanceId: 'inst-peer9999',
+        summary: 'Completed by peer instance.',
+      });
+      await scheduler.close();
+    });
+
+    it('Thread #7: reconciles hidden marker issue on cross-instance takeover after lease expiry instead of falsely expiring', async () => {
+      const nowMs = Date.parse('2026-12-10T08:20:00.000Z'); // past 08:15 lease expiry
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('cross-inst-gh', { status: 'paused', contract: githubContract });
+      const unclaimedRefRun: JobRunYamlDocument = {
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId: 'cross-inst-gh',
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: 'inst-dead000a',
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:00.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime: 'github_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_pr',
+        credits: null,
+        outcome: 'running',
+        summary: 'Run started.',
+        errorDetail: null,
+        externalRef: null,
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      };
+      branch.seedJob(job, makeVersionDoc(job), [unclaimedRefRun]);
+
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
+        reconcileMarkerIssue: vi.fn(async () => ({
+          issueNumber: 321,
+          issueUrl: 'https://github.com/org/repo-one/issues/321',
+        })),
+        poll: vi.fn(async ({ externalRef }) => ({
+          done: true as const,
+          outcome: 'succeeded' as const,
+          summary: 'Recovered PR #322 from marker issue #321.',
+          credits: 1.5,
+          errorDetail: null,
+          externalRef: {
+            ...externalRef,
+            taskId: 'task-321',
+            taskUrl: 'https://github.com/org/repo-one/tasks/task-321',
+            pullNumber: 322,
+            pullUrl: 'https://github.com/org/repo-one/pull/322',
+          },
+        })),
+      };
+
+      const { scheduler, sync } = createHarness({ branch, now: () => nowMs, githubManaged });
+      await scheduler.tick(requester);
+
+      expect(githubManaged.reconcileMarkerIssue).toHaveBeenCalledTimes(1);
+      expect(githubManaged.poll).toHaveBeenCalledTimes(1);
+      expect(branch.readRun('cross-inst-gh', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'succeeded',
+        credits: 1.5,
+        externalRef: {
+          issueNumber: 321,
+          taskId: 'task-321',
+          pullNumber: 322,
+        },
+      });
+
+      // Definite error from reconcileMarkerIssue past expiry transitions run to failed recovery state.
+      const errRun: JobRunYamlDocument = {
+        ...unclaimedRefRun,
+        runKey: 'sched-20261210T0735Z',
+        scheduledSlot: '2026-12-10T07:35:00.000Z',
+        runNumber: 2,
+      };
+      branch.seedFile('jobs/cross-inst-gh/runs/sched-20261210T0735Z.yaml', serializeJobRunYaml(errRun));
+      await sync.syncConnection(requester, 'c1', { force: true });
+      (githubManaged.reconcileMarkerIssue as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new ApiFailure('NOT_FOUND'),
+      );
+      await scheduler.tick(requester);
+      expect(branch.readRun('cross-inst-gh', 'sched-20261210T0735Z')).toMatchObject({
+        outcome: 'failed',
+        errorDetail: 'Unable to reconcile GitHub Copilot task outcome after lease expiry.',
+      });
+      await scheduler.close();
+    });
+
+    it('Threads #18 & #19: polls active github_managed runs after job deletion or outputPolicy edit, and fails explicitly after repeated or definite poll errors past expiry', async () => {
+      const nowMs = Date.parse('2026-12-10T08:25:00.000Z'); // past 08:15 expiry
+      const branch = new InMemoryArtifactBranch();
+
+      const deletedJob = makeJobDoc('deleted-gh-job', {
+        status: 'deleted',
+        deletedAt: '2026-12-10T07:45:00.000Z',
+        contract: githubContract,
+      });
+      const editedPolicyJob = makeJobDoc('edited-policy-job', {
+        status: 'paused',
+        contract: { ...githubContract, runtime: 'factory_managed', outputPolicy: 'report_only' },
+      });
+      const flakyPollJob = makeJobDoc('flaky-poll-job', { status: 'paused', contract: githubContract });
+      const missingRepoJob = makeJobDoc('missing-repo-job', { status: 'paused', contract: githubContract });
+
+      const makeActiveGhRun = (jobId: string, issueNumber: number): JobRunYamlDocument => ({
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId,
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: 'inst-other01',
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:00.000Z',
+        finishedAt: null,
+        durationSec: 0,
+        runtime: 'github_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_pr',
+        credits: null,
+        outcome: 'running',
+        summary: 'Run started.',
+        errorDetail: null,
+        externalRef: {
+          issueNumber,
+          issueUrl: `https://github.com/org/repo-one/issues/${issueNumber}`,
+          taskId: `task-${issueNumber}`,
+          taskUrl: `https://github.com/org/repo-one/tasks/task-${issueNumber}`,
+          pullNumber: null,
+          pullUrl: null,
+        },
+        inputSnapshot: null,
+        output: null,
+        drafts: [],
+      });
+
+      branch.seedJob(deletedJob, makeVersionDoc(deletedJob), [makeActiveGhRun('deleted-gh-job', 401)]);
+      branch.seedJob(editedPolicyJob, makeVersionDoc(editedPolicyJob), [makeActiveGhRun('edited-policy-job', 402)]);
+      branch.seedJob(flakyPollJob, makeVersionDoc(flakyPollJob), [makeActiveGhRun('flaky-poll-job', 403)]);
+      branch.seedJob(missingRepoJob, makeVersionDoc(missingRepoJob), [makeActiveGhRun('missing-repo-job', 404)]);
+
+      const observedPolicies = new Map<string, string>();
+      const githubManaged: GitHubManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {}),
+        launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
+        reconcileMarkerIssue: vi.fn(async () => null),
+        poll: vi.fn(async ({ jobName, outputPolicy, externalRef }) => {
+          observedPolicies.set(jobName, outputPolicy);
+          if (jobName === 'flaky-poll-job') {
+            throw new ApiFailure('PROVIDER_ERROR');
+          }
+          if (jobName === 'missing-repo-job') {
+            throw new ApiFailure('NOT_FOUND');
+          }
+          return {
+            done: true as const,
+            outcome: 'succeeded' as const,
+            summary: `Completed ${jobName}.`,
+            credits: 1.0,
+            errorDetail: null,
+            externalRef,
+          };
+        }),
+      };
+
+      const { scheduler, sync } = createHarness({ branch, now: () => nowMs, githubManaged });
+
+      // Tick 1: deleted-gh-job and edited-policy-job complete (both passed run.outputPolicy === 'draft_pr');
+      // missing-repo-job fails immediately on definite NOT_FOUND; flaky-poll-job stays running (1/3 failures).
+      await scheduler.tick(requester);
+      expect(observedPolicies.get('deleted-gh-job')).toBe('draft_pr');
+      expect(observedPolicies.get('edited-policy-job')).toBe('draft_pr');
+      expect(branch.readRun('deleted-gh-job', 'sched-20261210T0730Z')?.outcome).toBe('succeeded');
+      expect(branch.readRun('edited-policy-job', 'sched-20261210T0730Z')?.outcome).toBe('succeeded');
+      expect(branch.readRun('missing-repo-job', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'failed',
+        errorDetail: 'Unable to reconcile GitHub Copilot task outcome after lease expiry.',
+      });
+      expect(branch.readRun('flaky-poll-job', 'sched-20261210T0730Z')?.outcome).toBe('running');
+
+      // Tick 2: flaky-poll-job fails 2/3 -> still running
+      await scheduler.tick(requester);
+      expect(branch.readRun('flaky-poll-job', 'sched-20261210T0730Z')?.outcome).toBe('running');
+
+      // Tick 3: flaky-poll-job hits 3/3 threshold -> explicit failed recovery state!
+      await scheduler.tick(requester);
+      expect(branch.readRun('flaky-poll-job', 'sched-20261210T0730Z')).toMatchObject({
+        outcome: 'failed',
+        errorDetail: 'Unable to reconcile GitHub Copilot task outcome after lease expiry.',
+      });
+
+      // Stale expiredPollFailures entry is pruned when a peer finishes the run before next tick.
+      const peerRecoveredRun = makeActiveGhRun('flaky-poll-job', 405);
+      peerRecoveredRun.runKey = 'sched-20261210T0735Z';
+      peerRecoveredRun.scheduledSlot = '2026-12-10T07:35:00.000Z';
+      peerRecoveredRun.runNumber = 2;
+      branch.seedFile('jobs/flaky-poll-job/runs/sched-20261210T0735Z.yaml', serializeJobRunYaml(peerRecoveredRun));
+      await sync.syncConnection(requester, 'c1', { force: true });
+      await scheduler.tick(requester); // records failure #1 in expiredPollFailures
+      branch.seedFile(
+        'jobs/flaky-poll-job/runs/sched-20261210T0735Z.yaml',
+        serializeJobRunYaml({ ...peerRecoveredRun, outcome: 'succeeded', finishedAt: '2026-12-10T08:25:00.000Z' }),
+      );
+      await sync.syncConnection(requester, 'c1', { force: true });
+      await scheduler.tick(requester); // prunes stale key cleanly
+
+      await scheduler.close();
+    });
+
+    it('Thread #20: records lastScheduleProblem and logs sanitized warning on availability failure, then clears it on successful claim', async () => {
+      let currentMs = Date.parse('2026-12-10T07:31:00.000Z');
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('diag-job', { contract: { ...baseContract, cron: '*/5 * * * *' } });
+      branch.seedJob(job, makeVersionDoc(job));
+
+      let failAvailability = true;
+      const factoryManaged: FactoryManagedJobExecutor = {
+        checkAvailability: vi.fn(async () => {
+          if (failAvailability) {
+            throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+          }
+        }),
+        execute: vi.fn(async () => makeFactoryResult({ outcome: 'succeeded', drafts: [] })),
+      };
+
+      const { scheduler, store } = createHarness({
+        branch,
+        now: () => currentMs,
+        factoryManaged,
+      });
+
+      // Tick 1: availability fails -> sanitized warning + lastScheduleProblem persisted in SQLite!
+      await scheduler.tick(requester);
+      expect(warnSpy).toHaveBeenCalledWith(
+        { connectionId: 'c1', jobId: 'diag-job', code: 'COPILOT_REAUTH_REQUIRED' },
+        'Scheduled job slot skipped',
+      );
+      expect(store.getJob(requester.id, 'c1', 'diag-job')?.lastScheduleProblem).toEqual({
+        code: 'COPILOT_REAUTH_REQUIRED',
+        at: '2026-12-10T07:31:00.000Z',
+      });
+
+      // Tick 2: availability succeeds -> claim succeeds and clears lastScheduleProblem!
+      failAvailability = false;
+      currentMs = Date.parse('2026-12-10T07:32:00.000Z');
+      await scheduler.tick(requester);
+      await vi.waitFor(() => {
+        expect(branch.readRun('diag-job', 'sched-20261210T0730Z')?.outcome).toBe('succeeded');
+      });
+      expect(store.getJob(requester.id, 'c1', 'diag-job')?.lastScheduleProblem).toBeNull();
+
+      warnSpy.mockRestore();
+      await scheduler.close();
     });
   });
 });

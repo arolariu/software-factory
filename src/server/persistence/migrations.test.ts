@@ -29,7 +29,7 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
   }
 });
 
-const dropV30Sql = `DROP TABLE job_github_launch_effects; DROP TABLE job_draft_publish_effects; DROP TABLE job_runs; DROP TABLE job_versions; DROP TABLE job_records; DROP TABLE job_branch_sync; DROP TABLE job_instance_meta;`;
+const dropV30Sql = `DROP TABLE job_pending_completions; DROP TABLE job_github_launch_effects; DROP TABLE job_draft_publish_effects; DROP TABLE job_runs; DROP TABLE job_versions; DROP TABLE job_records; DROP TABLE job_branch_sync; DROP TABLE job_instance_meta;`;
 
 it('upgrades existing sessions without inventing model provenance', () => {
   const db = migrated();
@@ -144,6 +144,7 @@ it('migration 30 creates job cache, instance meta, and effect ledger tables', ()
       'job_draft_publish_effects',
       'job_github_launch_effects',
       'job_instance_meta',
+      'job_pending_completions',
       'job_records',
       'job_runs',
       'job_versions',
@@ -166,8 +167,18 @@ it('migration 30 creates job cache, instance meta, and effect ledger tables', ()
     const hash = 'b'.repeat(64);
     expect(() => db.exec(`INSERT INTO job_records VALUES (
       'c1','u1','daily','${sha}','Daily','','deleted',1,'0 7 * * *','UTC','main','gpt-5','medium',
-      'factory_managed','[]','[]','report_only','2026-12-10T07:00:00Z','2026-12-10T07:00:00Z',NULL
+      'factory_managed','[]','[]','report_only','2026-12-10T07:00:00Z','2026-12-10T07:00:00Z',NULL,NULL,NULL
     )`)).toThrow('CHECK');
+    expect(() => db.exec(`INSERT INTO job_records VALUES (
+      'c1','u1','daily','${sha}','Daily','','active',1,'0 7 * * *','UTC','main','gpt-5','medium',
+      'factory_managed','[]','[]','report_only','2026-12-10T07:00:00Z','2026-12-10T07:00:00Z',NULL,'PROVIDER_ERROR',NULL
+    )`)).toThrow('CHECK');
+    db.exec(`INSERT INTO job_pending_completions (
+      connection_id,user_id,job_id,run_key,run_doc_json,attempts,created_at,updated_at
+    ) VALUES ('c1','u1','daily','sched-20261210T0700Z','{}',0,1,1)`);
+    expect(() => db.exec(`INSERT INTO job_pending_completions (
+      connection_id,user_id,job_id,run_key,run_doc_json,attempts,created_at,updated_at
+    ) VALUES ('c1','u1','daily','sched-20261210T0701Z','{}',-1,1,1)`)).toThrow('CHECK');
     expect(() => db.exec(`INSERT INTO job_runs VALUES (
       'c1','daily','sched-20261210T0700Z','${sha}',1,'schedule',NULL,1,'inst-0123abcd',
       '2026-12-10T07:45:00Z','2026-12-10T07:00:00Z',NULL,0,'factory_managed','gpt-5','medium',

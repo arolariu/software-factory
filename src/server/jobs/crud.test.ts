@@ -203,6 +203,18 @@ describe('toJobDto and slugifyJobName', () => {
     expect(dto.versions).toHaveLength(1);
     expect(dto.executions).toHaveLength(1);
     expect(dto.executions[0]!.number).toBe(1);
+    expect(dto.lastScheduleProblem).toBeNull();
+
+    store.recordScheduleProblem('c1', 'nightly-ci', 'COPILOT_REAUTH_REQUIRED', '2026-12-10T07:35:00.000Z');
+    const dtoWithProblem = toJobDto(store.getJob('u1', 'c1', 'nightly-ci')!, {
+      repositoryId: 'r1',
+      targetRepo: 'org/repo-one',
+    });
+    expect(Value.Check(JobDto, dtoWithProblem)).toBe(true);
+    expect(dtoWithProblem.lastScheduleProblem).toEqual({
+      code: 'COPILOT_REAUTH_REQUIRED',
+      at: '2026-12-10T07:35:00.000Z',
+    });
 
     expect(() =>
       toJobDto({ ...record, status: 'deleted', deletedAt: '2026-12-10T09:00:00.000Z' }, {

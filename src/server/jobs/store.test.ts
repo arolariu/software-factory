@@ -851,4 +851,81 @@ describe('createJobStore', () => {
     expect(cachedDocs.get('jobs/job-a/versions/v1.yaml')?.kind).toBe('software-factory-job-version');
     expect(cachedDocs.get(`jobs/job-a/runs/${newRun.runKey}.yaml`)?.kind).toBe('software-factory-job-run');
   });
+
+  it('PR #113 Batch 5: persists pending completions, deleted-job lookups, and schedule problem diagnostics across projection syncs', () => {
+    let clock = 10_000;
+    const db = open();
+    const store = createJobStore(db, () => clock);
+
+    const activeJob = makeJob({ id: 'daily-digest', currentVersion: 1 });
+    const deletedJob = makeJob({
+      id: 'deleted-job',
+      status: 'deleted',
+      deletedAt: '2026-12-10T09:00:00.000Z',
+      currentVersion: 1,
+    });
+    store.upsertJobRecord('c1', 'u1', sha('1'), activeJob);
+    store.upsertJobRecord('c1', 'u1', sha('2'), deletedJob);
+    store.upsertJobVersion('c1', sha('3'), makeVersion('daily-digest', 1));
+    store.upsertJobVersion('c1', sha('4'), makeVersion('deleted-job', 1));
+
+    // getJobIncludingDeleted returns deleted jobs while getJob hides them
+    expect(store.getJob('u1', 'c1', 'deleted-job')).toBeUndefined();
+    expect(store.getJobIncludingDeleted('u1', 'c1', 'deleted-job')?.status).toBe('deleted');
+
+    // recordScheduleProblem / clearScheduleProblem + preserved across replaceConnectionProjection
+    expect(store.getJob('u1', 'c1', 'daily-digest')?.lastScheduleProblem).toBeNull();
+    store.recordScheduleProblem('c1', 'daily-digest', 'COPILOT_REAUTH_REQUIRED', '2026-12-10T07:31:00.000Z');
+    expect(store.getJob('u1', 'c1', 'daily-digest')?.lastScheduleProblem).toEqual({
+      code: 'COPILOT_REAUTH_REQUIRED',
+      at: '2026-12-10T07:31:00.000Z',
+    });
+
+    store.replaceConnectionProjection('c1', 'u1', sha('9'), {
+      jobs: [{ blobSha: sha('1'), doc: activeJob }],
+      versions: [{ blobSha: sha('3'), doc: makeVersion('daily-digest', 1) }],
+      runs: [],
+    });
+    expect(store.getJob('u1', 'c1', 'daily-digest')?.lastScheduleProblem).toEqual({
+      code: 'COPILOT_REAUTH_REQUIRED',
+      at: '2026-12-10T07:31:00.000Z',
+    });
+
+    store.clearScheduleProblem('c1', 'daily-digest');
+    expect(store.getJob('u1', 'c1', 'daily-digest')?.lastScheduleProblem).toBeNull();
+
+    // Durable pending completions lifecycle
+    const completedRun = makeRun('daily-digest', 1, { outcome: 'needs_decision', credits: 1.75 });
+    expect(store.listPendingCompletions('u1')).toEqual([]);
+    expect(store.hasPendingCompletionForJob('c1', 'daily-digest')).toBe(false);
+
+    store.savePendingCompletion({
+      connectionId: 'c1',
+      userId: 'u1',
+      jobId: 'daily-digest',
+      runKey: completedRun.runKey,
+      runDoc: completedRun,
+    });
+    expect(store.hasPendingCompletionForJob('c1', 'daily-digest')).toBe(true);
+    expect(store.listPendingCompletions('u1')).toEqual([
+      {
+        connectionId: 'c1',
+        userId: 'u1',
+        jobId: 'daily-digest',
+        runKey: completedRun.runKey,
+        runDoc: completedRun,
+        attempts: 0,
+        createdAt: 10_000,
+        updatedAt: 10_000,
+      },
+    ]);
+
+    clock = 20_000;
+    store.recordPendingCompletionAttempt('c1', 'daily-digest', completedRun.runKey);
+    expect(store.listPendingCompletions('u1')[0]).toMatchObject({ attempts: 1, updatedAt: 20_000 });
+
+    store.deletePendingCompletion('c1', 'daily-digest', completedRun.runKey);
+    expect(store.listPendingCompletions('u1')).toEqual([]);
+    expect(store.hasPendingCompletionForJob('c1', 'daily-digest')).toBe(false);
+  });
 });

@@ -528,18 +528,18 @@ describe('createGitHubManagedJobExecutor', () => {
   });
 
   describe('poll', () => {
-    function makePollInput(externalRef: JobRunExternalRef): GitHubManagedPollInput {
+    function makePollInput(
+      externalRef: JobRunExternalRef,
+      overrides: Partial<GitHubManagedPollInput> = {},
+    ): GitHubManagedPollInput {
       return {
         requester,
         connectionId: 'c1',
-        job: {
-          jobId: 'dep-audit',
-          name: 'Dependency Audit',
-          contract: makeContract(),
-        },
-        runKey: 'sched-20261210T0800Z',
+        jobName: 'Dependency Audit',
+        outputPolicy: 'draft_pr',
         startedAt: '2026-12-10T12:00:00.000Z',
         externalRef,
+        ...overrides,
       };
     }
 
@@ -845,6 +845,9 @@ describe('createGitHubManagedJobExecutor', () => {
               head: { sha: 'f'.repeat(40), ref: 'fork-branch', repo: { id: 9999 } },
             });
           }
+          if (pathname === '/repos/org/repo-one/issues/55/timeline') {
+            return jsonResponse([]);
+          }
           throw new Error(`Unexpected ${url}`);
         }),
       });
@@ -1022,6 +1025,380 @@ describe('createGitHubManagedJobExecutor', () => {
         outcome: 'succeeded',
         summary: 'Copilot completed job Dependency Audit.',
       });
+    });
+
+    it('PR #113 Thread #17: correlates pre-PR failed task via type === "issue" artifact and via issue timeline failure events', async () => {
+      const store = setupStore();
+
+      // (a) Task with pullNumbers: [] linked via type: 'issue' artifact ending in state: 'failed'
+      const issueArtifactExec = createGitHubManagedJobExecutor({
+        store,
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        fetcher: vi.fn(async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === '/agents/repos/org/repo-one/tasks') {
+            return jsonResponse({
+              tasks: [
+                {
+                  id: 'task-pre-pr-fail',
+                  state: 'failed',
+                  created_at: '2026-12-10T12:00:05Z',
+                  updated_at: '2026-12-10T12:02:00Z',
+                  html_url: 'https://github.com/org/repo-one/tasks/task-pre-pr-fail',
+                  creator: { id: 42 },
+                  artifacts: [{ type: 'issue', data: { id: 5500, global_id: 'I_kwDO55' } }],
+                },
+              ],
+            });
+          }
+          if (pathname === '/agents/repos/org/repo-one/tasks/task-pre-pr-fail') {
+            return jsonResponse({
+              id: 'task-pre-pr-fail',
+              state: 'failed',
+              created_at: '2026-12-10T12:00:05Z',
+              updated_at: '2026-12-10T12:02:00Z',
+              html_url: 'https://github.com/org/repo-one/tasks/task-pre-pr-fail',
+              creator: { id: 42 },
+              artifacts: [{ type: 'issue', data: { id: 5500, global_id: 'I_kwDO55' } }],
+              sessions: [
+                {
+                  usage: { type: 'ai_credits', amount: 1_000_000_000 },
+                  error: { message: 'Repository setup failed before PR creation.' },
+                },
+              ],
+            });
+          }
+          if (pathname === '/repos/org/repo-one/issues/55') {
+            return jsonResponse({
+              number: 55,
+              id: 5500,
+              node_id: 'I_kwDO55',
+              assignees: [],
+            });
+          }
+          throw new Error(`Unexpected ${url}`);
+        }),
+      });
+
+      const artifactResult = await issueArtifactExec.poll(makePollInput({
+        issueNumber: 55,
+        issueUrl: 'https://github.com/org/repo-one/issues/55',
+        taskId: null,
+        taskUrl: null,
+        pullNumber: null,
+        pullUrl: null,
+      }));
+      expect(artifactResult).toEqual({
+        done: true,
+        outcome: 'failed',
+        summary: 'GitHub Copilot task failed for job Dependency Audit.',
+        credits: 1,
+        errorDetail: 'Repository setup failed before PR creation.',
+        externalRef: {
+          issueNumber: 55,
+          issueUrl: 'https://github.com/org/repo-one/issues/55',
+          taskId: 'task-pre-pr-fail',
+          taskUrl: 'https://github.com/org/repo-one/tasks/task-pre-pr-fail',
+          pullNumber: null,
+          pullUrl: null,
+        },
+      });
+
+      // (b) Timeline reports copilot_work_finished_failure with no matched task or PR
+      const timelineFailExec = createGitHubManagedJobExecutor({
+        store,
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        fetcher: vi.fn(async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === '/agents/repos/org/repo-one/tasks') {
+            return jsonResponse({ tasks: [] });
+          }
+          if (pathname === '/repos/org/repo-one/issues/55/timeline') {
+            return jsonResponse([{ event: 'assigned' }, { event: 'copilot_work_finished_failure' }]);
+          }
+          throw new Error(`Unexpected ${url}`);
+        }),
+      });
+
+      const timelineFailure = await timelineFailExec.poll(makePollInput({
+        issueNumber: 55,
+        issueUrl: 'https://github.com/org/repo-one/issues/55',
+        taskId: null,
+        taskUrl: null,
+        pullNumber: null,
+        pullUrl: null,
+      }));
+      expect(timelineFailure).toEqual({
+        done: true,
+        outcome: 'failed',
+        summary: 'GitHub Copilot failed for job Dependency Audit before opening a pull request.',
+        credits: null,
+        errorDetail: 'GitHub Copilot failed before opening a pull request.',
+        externalRef: {
+          issueNumber: 55,
+          issueUrl: 'https://github.com/org/repo-one/issues/55',
+          taskId: null,
+          taskUrl: null,
+          pullNumber: null,
+          pullUrl: null,
+        },
+      });
+
+      // (c) Timeline reports copilot_work_finished with no PR after Copilot is unassigned -> failed
+      const timelineUnassignedExec = createGitHubManagedJobExecutor({
+        store,
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        fetcher: vi.fn(async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === '/agents/repos/org/repo-one/tasks') {
+            return jsonResponse({ tasks: [] });
+          }
+          if (pathname === '/repos/org/repo-one/issues/55/timeline') {
+            return jsonResponse([{ event: 'copilot_work_finished' }]);
+          }
+          if (pathname === '/repos/org/repo-one/issues/55') {
+            return jsonResponse({ number: 55, id: 5500, node_id: 'I_kwDO55', assignees: [] });
+          }
+          throw new Error(`Unexpected ${url}`);
+        }),
+      });
+      const finishedNoPr = await timelineUnassignedExec.poll(makePollInput({
+        issueNumber: 55,
+        issueUrl: 'https://github.com/org/repo-one/issues/55',
+        taskId: null,
+        taskUrl: null,
+        pullNumber: null,
+        pullUrl: null,
+      }));
+      expect(finishedNoPr).toMatchObject({
+        done: true,
+        outcome: 'failed',
+        errorDetail: 'GitHub Copilot finished without opening a pull request.',
+        credits: null,
+      });
+
+      // (d) Matching by issue number, by global_id, non-matching pre-PR task falling through to copilot_work_finished (still assigned),
+      // plus non-draft_pr outputPolicy rejection on poll.
+      const byGlobalIdExec = createGitHubManagedJobExecutor({
+        store,
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        fetcher: vi.fn(async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === '/agents/repos/org/repo-one/tasks') {
+            return jsonResponse({
+              tasks: [
+                {
+                  id: 'other-creator',
+                  state: 'in_progress',
+                  created_at: '2026-12-10T12:00:05Z',
+                  creator: { id: 999 },
+                  artifacts: [],
+                },
+                {
+                  id: 'task-unrelated-issue',
+                  state: 'in_progress',
+                  created_at: '2026-12-10T12:00:05Z',
+                  creator: { id: 42 },
+                  artifacts: [{ type: 'issue', data: { id: 1111, global_id: 'I_other' } }],
+                },
+                {
+                  id: 'task-by-node',
+                  state: 'in_progress',
+                  created_at: '2026-12-10T12:00:05Z',
+                  creator: { id: 42 },
+                  artifacts: [{ type: 'issue', data: { global_id: 'I_kwDO55_NODE' } }],
+                  sessions: [],
+                },
+              ],
+            });
+          }
+          if (pathname === '/repos/org/repo-one/issues/55') {
+            return jsonResponse({ number: 55, id: 9999, node_id: 'I_kwDO55_NODE', assignees: [] });
+          }
+          throw new Error(`Unexpected ${url}`);
+        }),
+      });
+      const activeByNode = await byGlobalIdExec.poll(makePollInput({
+        issueNumber: 55,
+        issueUrl: 'https://github.com/org/repo-one/issues/55',
+        taskId: null,
+        taskUrl: null,
+        pullNumber: null,
+        pullUrl: null,
+      }));
+      expect(activeByNode).toMatchObject({
+        done: false,
+        externalRef: { issueNumber: 55, taskId: 'task-by-node' },
+      });
+
+      const stillAssignedExec = createGitHubManagedJobExecutor({
+        store,
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        fetcher: vi.fn(async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === '/agents/repos/org/repo-one/tasks') {
+            return jsonResponse({
+              tasks: [
+                {
+                  id: 'task-wrong-art',
+                  state: 'in_progress',
+                  created_at: '2026-12-10T12:00:05Z',
+                  creator: { id: 42 },
+                  artifacts: [{ type: 'note', data: {} }],
+                },
+              ],
+            });
+          }
+          if (pathname === '/repos/org/repo-one/issues/55') {
+            return jsonResponse({
+              number: 55,
+              id: 5500,
+              node_id: 'I_kwDO55',
+              assignees: [{ login: 'copilot-swe-agent[bot]' }],
+            });
+          }
+          if (pathname === '/repos/org/repo-one/issues/55/timeline') {
+            return jsonResponse([{ event: 'copilot_work_finished' }]);
+          }
+          throw new Error(`Unexpected ${url}`);
+        }),
+      });
+      const stillWorking = await stillAssignedExec.poll(makePollInput({
+        issueNumber: 55,
+        issueUrl: 'https://github.com/org/repo-one/issues/55',
+        taskId: null,
+        taskUrl: null,
+        pullNumber: null,
+        pullUrl: null,
+      }));
+      expect(stillWorking.done).toBe(false);
+
+      // Timeline 404 (lookup returns null) returns done: false cleanly.
+      const timeline404Exec = createGitHubManagedJobExecutor({
+        store,
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        fetcher: vi.fn(async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === '/agents/repos/org/repo-one/tasks') {
+            return jsonResponse({ tasks: [] });
+          }
+          if (pathname === '/repos/org/repo-one/issues/55/timeline') {
+            return jsonResponse({ message: 'Not Found' }, 404);
+          }
+          throw new Error(`Unexpected ${url}`);
+        }),
+      });
+      expect((await timeline404Exec.poll(makePollInput({
+        issueNumber: 55,
+        issueUrl: 'https://github.com/org/repo-one/issues/55',
+        taskId: null,
+        taskUrl: null,
+        pullNumber: null,
+        pullUrl: null,
+      }))).done).toBe(false);
+
+      const byNumberExec = createGitHubManagedJobExecutor({
+        store,
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        fetcher: vi.fn(async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === '/agents/repos/org/repo-one/tasks') {
+            return jsonResponse({
+              tasks: [
+                {
+                  id: 'task-by-num',
+                  state: 'in_progress',
+                  created_at: '2026-12-10T12:00:05Z',
+                  creator: { id: 42 },
+                  artifacts: [{ type: 'issue', data: { number: 55 } }],
+                  sessions: [],
+                },
+              ],
+            });
+          }
+          if (pathname === '/repos/org/repo-one/issues/55') {
+            return jsonResponse({ number: 55, id: 9999, node_id: 'I_other', assignees: [] });
+          }
+          throw new Error(`Unexpected ${url}`);
+        }),
+      });
+      const activeByNum = await byNumberExec.poll(makePollInput({
+        issueNumber: 55,
+        issueUrl: 'https://github.com/org/repo-one/issues/55',
+        taskId: null,
+        taskUrl: null,
+        pullNumber: null,
+        pullUrl: null,
+      }));
+      expect(activeByNum).toMatchObject({
+        done: false,
+        externalRef: { issueNumber: 55, taskId: 'task-by-num' },
+      });
+
+      await expect(
+        byNumberExec.poll(makePollInput(
+          { issueNumber: 55, issueUrl: 'https://github.com/org/repo-one/issues/55', taskId: null, taskUrl: null, pullNumber: null, pullUrl: null },
+          { outputPolicy: 'report_only' },
+        )),
+      ).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+    });
+
+    it('PR #113 Thread #7: reconcileMarkerIssue finds existing tracking issue by hidden marker or returns null when absent', async () => {
+      const store = setupStore();
+      const marker = jobRunMarker('dep-audit', 'sched-20261210T0800Z');
+      let returnIssue = true;
+      const exec = createGitHubManagedJobExecutor({
+        store,
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        fetcher: vi.fn(async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === '/user') return jsonResponse({ login: 'alice', id: 42 });
+          if (pathname === '/repos/org/repo-one/issues') {
+            return jsonResponse(
+              returnIssue
+                ? [{ number: 109, id: 10900, html_url: 'https://github.com/org/repo-one/issues/109', body: `desc\n\n${marker}` }]
+                : [],
+            );
+          }
+          throw new Error(`Unexpected ${url}`);
+        }),
+      });
+
+      await expect(exec.reconcileMarkerIssue({
+        requester,
+        connectionId: 'c1',
+        jobId: 'dep-audit',
+        runKey: 'sched-20261210T0800Z',
+        startedAt: '2026-12-10T12:00:00.000Z',
+      })).resolves.toEqual({
+        issueNumber: 109,
+        issueUrl: 'https://github.com/org/repo-one/issues/109',
+      });
+
+      returnIssue = false;
+      await expect(exec.reconcileMarkerIssue({
+        requester,
+        connectionId: 'c1',
+        jobId: 'dep-audit',
+        runKey: 'sched-20261210T0800Z',
+        startedAt: '2026-12-10T12:00:00.000Z',
+      })).resolves.toBeNull();
     });
   });
 });

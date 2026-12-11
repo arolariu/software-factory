@@ -100,6 +100,12 @@ export const JobExecutionDto = strictObject({
 });
 export type JobExecutionDto = Static<typeof JobExecutionDto>;
 
+export const JobScheduleProblemDto = strictObject({
+  code: reasonCode,
+  at,
+});
+export type JobScheduleProblemDto = Static<typeof JobScheduleProblemDto>;
+
 export const JobDto = strictObject({
   id: Type.String({ pattern: jobIdPattern }),
   connectionId: id,
@@ -114,6 +120,7 @@ export const JobDto = strictObject({
   contract: JobContractSchema,
   versions: Type.Array(JobInstructionVersionDto),
   executions: Type.Array(JobExecutionDto),
+  lastScheduleProblem: Type.Optional(nullable(JobScheduleProblemDto)),
 });
 export type JobDto = Static<typeof JobDto>;
 

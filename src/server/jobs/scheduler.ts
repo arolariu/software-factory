@@ -29,8 +29,16 @@ export interface JobSchedulerDeps {
     | 'listActiveJobsForUser'
     | 'listRunningRuns'
     | 'getJob'
+    | 'getJobIncludingDeleted'
     | 'getJobRun'
     | 'upsertJobRun'
+    | 'recordScheduleProblem'
+    | 'clearScheduleProblem'
+    | 'savePendingCompletion'
+    | 'listPendingCompletions'
+    | 'hasPendingCompletionForJob'
+    | 'recordPendingCompletionAttempt'
+    | 'deletePendingCompletion'
     | 'recoverInterrupted'
   >;
   artifacts: Pick<ArtifactGitHubService, 'commitArtifacts' | 'getBranchStatus'>;
@@ -67,9 +75,11 @@ const DEFAULT_LEASE_DURATION_MS = 45 * 60_000;
 const DEFAULT_MAX_CONCURRENT_LOCAL_RUNS = 2;
 const DEFAULT_IDLE_SYNC_INTERVAL_MS = 5 * 60_000;
 const MAX_IDEMPOTENCY_ENTRIES = 512;
+const MAX_EXPIRED_POLL_FAILURES = 3;
 const YAML_MIME_TYPE = 'application/x-yaml';
 const RESTART_ERROR_DETAIL = 'Factory server restarted while job was running.';
 const LEASE_EXPIRED_ERROR_DETAIL = 'Execution lease expired before completion.';
+const POLL_RECOVERY_ERROR_DETAIL = 'Unable to reconcile GitHub Copilot task outcome after lease expiry.';
 const DEFINITE_GITHUB_LAUNCH_REFUSALS = new Set<ApiFailure['code']>([
   'CAPABILITY_UNAVAILABLE',
   'ACCESS_DENIED',
@@ -78,6 +88,14 @@ const DEFINITE_GITHUB_LAUNCH_REFUSALS = new Set<ApiFailure['code']>([
   'AUTH_REQUIRED',
   'COPILOT_REAUTH_REQUIRED',
   'GRANT_REAUTH_REQUIRED',
+]);
+const DEFINITE_POLL_FAILURE_CODES = new Set<ApiFailure['code']>([
+  'NOT_FOUND',
+  'ACCESS_DENIED',
+  'AUTH_REQUIRED',
+  'COPILOT_REAUTH_REQUIRED',
+  'GRANT_REAUTH_REQUIRED',
+  'CAPABILITY_UNAVAILABLE',
 ]);
 
 const runFilePath = (jobId: string, runKey: string) => `jobs/${jobId}/runs/${runKey}.yaml`;
@@ -110,8 +128,17 @@ function isLeaseExpired(run: Pick<HydratedJobRun, 'leaseExpiresAt'>, nowMs: numb
   return nowMs > Date.parse(run.leaseExpiresAt);
 }
 
-function hasActiveNonExpiredRun(job: Pick<HydratedJobRecord, 'runs'>, nowMs: number): boolean {
-  return job.runs.some((run) => run.outcome === 'running' && !isLeaseExpired(run, nowMs));
+function hasActiveRun(
+  job: Pick<HydratedJobRecord, 'runs'>,
+  nowMs: number,
+  hasPendingCompletion: boolean,
+): boolean {
+  if (hasPendingCompletion) return true;
+  return job.runs.some((run) => {
+    if (run.outcome !== 'running') return false;
+    if (run.runtime === 'github_managed') return true;
+    return !isLeaseExpired(run, nowMs);
+  });
 }
 
 function nextRunNumber(job: Pick<HydratedJobRecord, 'runs'>): number {
@@ -212,6 +239,23 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
   const inFlightTasks = new Set<Promise<void>>();
   const manualIdempotency = new Map<string, ManualIdempotencyEntry>();
   const lastSyncByConnection = new Map<string, number>();
+  const expiredPollFailures = new Map<string, number>();
+
+  async function checkJobRuntimeAvailability(
+    requester: Requester,
+    connectionId: string,
+    job: Pick<HydratedJobRecord, 'contract'>,
+  ): Promise<void> {
+    if (job.contract.runtime === 'factory_managed') {
+      await factoryManaged.checkAvailability(requester, connectionId, job);
+      return;
+    }
+    if (job.contract.runtime === 'github_managed') {
+      await githubManaged.checkAvailability(requester, connectionId, job);
+      return;
+    }
+    throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+  }
 
   async function resolveConnection(
     requester: Requester,
@@ -440,6 +484,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     scheduledSlot: string | null;
     baseRequestId: string;
     throwOnConflict: boolean;
+    checkedBlobSha: string;
     pinnedStartedMs?: number;
   }): Promise<{ job: HydratedJobRecord; run: HydratedJobRun; instructions: string } | null> {
     const {
@@ -453,6 +498,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       throwOnConflict,
       pinnedStartedMs,
     } = params;
+    let lastCheckedBlobSha = params.checkedBlobSha;
     const path = runFilePath(jobId, runKey);
     const failOrYield = (code: ApiFailure['code']): null => {
       if (throwOnConflict) throw new ApiFailure(code);
@@ -465,9 +511,28 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         return failOrYield('NOT_FOUND');
       }
 
-      const currentMs = now();
-      if (hasActiveNonExpiredRun(job, currentMs)) {
+      if (store.getJobRun(connectionId, jobId, runKey)) {
         return failOrYield('JOB_RUN_ALREADY_ACTIVE');
+      }
+
+      const currentMs = now();
+      if (hasActiveRun(job, currentMs, store.hasPendingCompletionForJob(connectionId, jobId))) {
+        return failOrYield('JOB_RUN_ALREADY_ACTIVE');
+      }
+
+      if (attempt > 0 || job.blobSha !== lastCheckedBlobSha) {
+        await checkJobRuntimeAvailability(requester, connectionId, job);
+        lastCheckedBlobSha = job.blobSha;
+        if (store.getJobRun(connectionId, jobId, runKey)) {
+          return failOrYield('JOB_RUN_ALREADY_ACTIVE');
+        }
+        if (
+          trigger === 'schedule'
+          && job.contract.runtime === 'factory_managed'
+          && activeLocalControllers.size >= maxConcurrentLocalRuns
+        ) {
+          return null;
+        }
       }
 
       const versionDoc = job.versions.find((item) => item.version === job.currentVersion);
@@ -513,6 +578,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           lastSyncedAt: now(),
           syncErrorCode: null,
         });
+        store.clearScheduleProblem(connectionId, jobId);
         return { job, run: store.getJobRun(connectionId, jobId, runKey)!, instructions: versionDoc.instructions };
       } catch (error) {
         if (!(error instanceof ArtifactStaleHeadError)) {
@@ -602,10 +668,11 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       activeLocalControllers.set(key, controller);
       trackBackground(key, async () => {
         let acquired = false;
+        let result: Awaited<ReturnType<FactoryManagedJobExecutor['execute']>>;
         try {
           await acquireLocalSlot(controller.signal);
           acquired = true;
-          const result = await factoryManaged.execute(
+          result = await factoryManaged.execute(
             {
               requester,
               connectionId,
@@ -616,40 +683,67 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
             },
             controller.signal,
           );
+        } catch (error) {
+          if (!closed && !controller.signal.aborted) {
+            await failRunningRun({
+              requester,
+              connectionId,
+              jobId: job.jobId,
+              runKey: run.runKey,
+              baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
+              commitMessage: `Fail job ${job.jobId} run ${run.runKey}`,
+              summary: 'Job execution failed.',
+              errorDetail: safeErrorDetail(error, 'Job execution failed.'),
+            });
+          }
+          activeLocalControllers.delete(key);
+          if (acquired) releaseLocalSlot();
+          return;
+        }
+
+        try {
+          const finishedMs = now();
+          const baseRun = store.getJobRun(connectionId, job.jobId, run.runKey) ?? run;
+          const finalizedDoc = toRunYamlDocument(baseRun, {
+            finishedAt: new Date(finishedMs).toISOString(),
+            durationSec: computeDurationSec(baseRun.startedAt, finishedMs),
+            outcome: result.outcome,
+            summary: result.summary,
+            credits: result.credits,
+            errorDetail: null,
+            inputSnapshot: result.inputSnapshot,
+            output: result.output,
+            drafts: result.drafts,
+          });
+          store.savePendingCompletion({
+            connectionId,
+            userId: requester.id,
+            jobId: job.jobId,
+            runKey: run.runKey,
+            runDoc: finalizedDoc,
+          });
           if (closed || controller.signal.aborted) return;
 
-          const finishedMs = now();
-          await commitRunTransition({
-            requester,
-            connectionId,
-            jobId: job.jobId,
-            runKey: run.runKey,
-            baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
-            commitMessage: `Complete job ${job.jobId} run ${run.runKey}`,
-            buildNextDoc: (current) => toRunYamlDocument(current, {
-              finishedAt: new Date(finishedMs).toISOString(),
-              durationSec: computeDurationSec(current.startedAt, finishedMs),
-              outcome: result.outcome,
-              summary: result.summary,
-              credits: result.credits,
-              errorDetail: null,
-              inputSnapshot: result.inputSnapshot,
-              output: result.output,
-              drafts: result.drafts,
-            }),
-          });
-        } catch (error) {
-          if (closed || controller.signal.aborted) return;
-          await failRunningRun({
-            requester,
-            connectionId,
-            jobId: job.jobId,
-            runKey: run.runKey,
-            baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
-            commitMessage: `Fail job ${job.jobId} run ${run.runKey}`,
-            summary: 'Job execution failed.',
-            errorDetail: safeErrorDetail(error, 'Job execution failed.'),
-          });
+          try {
+            const committed = await commitRunTransition({
+              requester,
+              connectionId,
+              jobId: job.jobId,
+              runKey: run.runKey,
+              baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
+              commitMessage: `Complete job ${job.jobId} run ${run.runKey}`,
+              buildNextDoc: () => finalizedDoc,
+            });
+            if (committed && committed.outcome !== 'running') {
+              store.deletePendingCompletion(connectionId, job.jobId, run.runKey);
+            } else {
+              store.recordPendingCompletionAttempt(connectionId, job.jobId, run.runKey);
+              console.warn('Failed to commit completed factory-managed job run; retained for retry.');
+            }
+          } catch {
+            store.recordPendingCompletionAttempt(connectionId, job.jobId, run.runKey);
+            console.warn('Failed to commit completed factory-managed job run; retained for retry.');
+          }
         } finally {
           activeLocalControllers.delete(key);
           if (acquired) releaseLocalSlot();
@@ -658,15 +752,55 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       return;
     }
 
-    trackBackground(key, () =>
-      launchAndRecordGitHubRun({
-        requester,
-        connectionId,
-        job,
-        run,
-        instructions,
-      }),
-    );
+    if (run.runtime === 'github_managed') {
+      trackBackground(key, () =>
+        launchAndRecordGitHubRun({
+          requester,
+          connectionId,
+          job,
+          run,
+          instructions,
+        }),
+      );
+      return;
+    }
+
+    /* c8 ignore next 2 */
+    throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+  }
+
+  async function flushPendingCompletions(requester: Requester): Promise<void> {
+    const pendingItems = store.listPendingCompletions(requester.id);
+    for (const pending of pendingItems) {
+      if (!isBranchReady(requester, pending.connectionId)) continue;
+
+      const current = store.getJobRun(pending.connectionId, pending.jobId, pending.runKey);
+      if (!current || current.outcome !== 'running') {
+        store.deletePendingCompletion(pending.connectionId, pending.jobId, pending.runKey);
+        continue;
+      }
+
+      try {
+        const committed = await commitRunTransition({
+          requester,
+          connectionId: pending.connectionId,
+          jobId: pending.jobId,
+          runKey: pending.runKey,
+          baseRequestId: nextSchedulerRequestId(`flush:${pending.runKey}:${instanceId}`),
+          commitMessage: `Complete job ${pending.jobId} run ${pending.runKey}`,
+          buildNextDoc: () => pending.runDoc,
+        });
+        if (committed && committed.outcome !== 'running') {
+          store.deletePendingCompletion(pending.connectionId, pending.jobId, pending.runKey);
+        } else {
+          store.recordPendingCompletionAttempt(pending.connectionId, pending.jobId, pending.runKey);
+          console.warn('Failed to flush pending factory-managed job completion; will retry on next tick.');
+        }
+      } catch {
+        store.recordPendingCompletionAttempt(pending.connectionId, pending.jobId, pending.runKey);
+        console.warn('Failed to flush pending factory-managed job completion; will retry on next tick.');
+      }
+    }
   }
 
   async function expireRun(requester: Requester, run: HydratedJobRun): Promise<void> {
@@ -682,8 +816,131 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     });
   }
 
+  async function handlePollFailure(
+    requester: Requester,
+    run: HydratedJobRun,
+    key: string,
+    expired: boolean,
+    error: unknown,
+  ): Promise<void> {
+    if (!expired) return;
+    const isDefinite = error instanceof ApiFailure && DEFINITE_POLL_FAILURE_CODES.has(error.code);
+    const failures = (expiredPollFailures.get(key) ?? 0) + 1;
+    expiredPollFailures.set(key, failures);
+    if (!isDefinite && failures < MAX_EXPIRED_POLL_FAILURES) return;
+
+    expiredPollFailures.delete(key);
+    await failRunningRun({
+      requester,
+      connectionId: run.connectionId,
+      jobId: run.jobId,
+      runKey: run.runKey,
+      baseRequestId: nextSchedulerRequestId(`recover-poll:${run.runKey}:${instanceId}`),
+      commitMessage: `Fail unreconcilable job ${run.jobId} run ${run.runKey}`,
+      summary: POLL_RECOVERY_ERROR_DETAIL,
+      errorDetail: POLL_RECOVERY_ERROR_DETAIL,
+    }).catch(ignoreError);
+  }
+
+  async function pollGitHubRun(
+    requester: Requester,
+    run: HydratedJobRun,
+    key: string,
+    externalRef: JobRunExternalRef,
+    expired: boolean,
+  ): Promise<void> {
+    const job = store.getJobIncludingDeleted(requester.id, run.connectionId, run.jobId);
+    const jobName = job?.name ?? run.jobId;
+    try {
+      const polled = await githubManaged.poll({
+        requester,
+        connectionId: run.connectionId,
+        jobName,
+        outputPolicy: run.outputPolicy,
+        startedAt: run.startedAt,
+        externalRef,
+      });
+
+      expiredPollFailures.delete(key);
+
+      if (polled.done) {
+        const finishedMs = now();
+        await commitRunTransition({
+          requester,
+          connectionId: run.connectionId,
+          jobId: run.jobId,
+          runKey: run.runKey,
+          baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
+          commitMessage: `Complete job ${run.jobId} run ${run.runKey}`,
+          buildNextDoc: (current) => toRunYamlDocument(current, {
+            finishedAt: new Date(finishedMs).toISOString(),
+            durationSec: computeDurationSec(current.startedAt, finishedMs),
+            outcome: polled.outcome,
+            summary: polled.summary,
+            credits: polled.credits,
+            errorDetail: polled.errorDetail,
+            externalRef: polled.externalRef,
+          }),
+        });
+        return;
+      }
+
+      const currentMs = now();
+      const refreshThresholdMs = Math.floor(leaseDurationMs / 3);
+      const needsLeaseRefresh =
+        polled.externalRef.taskId !== null
+        && Date.parse(run.leaseExpiresAt) - currentMs <= refreshThresholdMs;
+      const nextLeaseExpiresAt = needsLeaseRefresh
+        ? new Date(currentMs + leaseDurationMs).toISOString()
+        : run.leaseExpiresAt;
+
+      if (!externalRefEquals(externalRef, polled.externalRef) || needsLeaseRefresh) {
+        await commitRunTransition({
+          requester,
+          connectionId: run.connectionId,
+          jobId: run.jobId,
+          runKey: run.runKey,
+          baseRequestId: nextSchedulerRequestId(
+            `poll:${run.runKey}:${polled.externalRef.taskId}:${polled.externalRef.pullNumber}`,
+          ),
+          commitMessage: `Update GitHub tracking refs for job ${run.jobId} run ${run.runKey}`,
+          buildNextDoc: (current) => (
+            externalRefEquals(current.externalRef, polled.externalRef)
+            && current.leaseExpiresAt === nextLeaseExpiresAt
+              ? null
+              : toRunYamlDocument(current, {
+                externalRef: polled.externalRef,
+                leaseExpiresAt: nextLeaseExpiresAt,
+              })
+          ),
+        });
+      }
+
+      if (expired && polled.externalRef.taskId === null) {
+        await expireRun(requester, run);
+      }
+    } catch (error) {
+      await handlePollFailure(requester, run, key, expired, error);
+    }
+  }
+
   async function pollOrExpireRunningRuns(requester: Requester): Promise<void> {
     const runningRuns = store.listRunningRuns(requester.id);
+    const activeRunKeys = new Set(
+      runningRuns.map((run) => runExecutionKey(run.connectionId, run.jobId, run.runKey)),
+    );
+    for (const trackedKey of expiredPollFailures.keys()) {
+      if (!activeRunKeys.has(trackedKey)) {
+        expiredPollFailures.delete(trackedKey);
+      }
+    }
+
+    const pendingKeys = new Set(
+      store
+        .listPendingCompletions(requester.id)
+        .map((item) => runExecutionKey(item.connectionId, item.jobId, item.runKey)),
+    );
+
     for (const run of runningRuns) {
       if (!isBranchReady(requester, run.connectionId)) continue;
 
@@ -696,64 +953,41 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         if (!shouldPoll) continue;
 
         if (run.externalRef?.issueNumber != null) {
-          const job = store.getJob(requester.id, run.connectionId, run.jobId);
-          if (!job) continue;
+          await pollGitHubRun(requester, run, key, run.externalRef, expired);
+        } else if (expired) {
           try {
-            const polled = await githubManaged.poll({
+            const found = await githubManaged.reconcileMarkerIssue({
               requester,
               connectionId: run.connectionId,
-              job,
+              jobId: run.jobId,
               runKey: run.runKey,
               startedAt: run.startedAt,
-              externalRef: run.externalRef,
             });
-
-            if (polled.done) {
-              const finishedMs = now();
-              await commitRunTransition({
+            if (found !== null) {
+              await recordGitHubLaunchRef(
                 requester,
-                connectionId: run.connectionId,
-                jobId: run.jobId,
-                runKey: run.runKey,
-                baseRequestId: nextSchedulerRequestId(`finish:${run.runKey}:${instanceId}`),
-                commitMessage: `Complete job ${run.jobId} run ${run.runKey}`,
-                buildNextDoc: (current) => toRunYamlDocument(current, {
-                  finishedAt: new Date(finishedMs).toISOString(),
-                  durationSec: computeDurationSec(current.startedAt, finishedMs),
-                  outcome: polled.outcome,
-                  summary: polled.summary,
-                  credits: polled.credits,
-                  errorDetail: polled.errorDetail,
-                  externalRef: polled.externalRef,
-                }),
-              });
+                run.connectionId,
+                run.jobId,
+                run.runKey,
+                found,
+                `Reconcile GitHub issue #${found.issueNumber} for job ${run.jobId} run ${run.runKey}`,
+              );
+              const reconciledRef: JobRunExternalRef = {
+                issueNumber: found.issueNumber,
+                issueUrl: found.issueUrl,
+                taskId: null,
+                taskUrl: null,
+                pullNumber: null,
+                pullUrl: null,
+              };
+              await pollGitHubRun(requester, run, key, reconciledRef, expired);
             } else {
-              if (!externalRefEquals(run.externalRef, polled.externalRef)) {
-                await commitRunTransition({
-                  requester,
-                  connectionId: run.connectionId,
-                  jobId: run.jobId,
-                  runKey: run.runKey,
-                  baseRequestId: nextSchedulerRequestId(
-                    `poll:${run.runKey}:${polled.externalRef.taskId}:${polled.externalRef.pullNumber}`,
-                  ),
-                  commitMessage: `Update GitHub tracking refs for job ${run.jobId} run ${run.runKey}`,
-                  buildNextDoc: (current) => (
-                    externalRefEquals(current.externalRef, polled.externalRef)
-                      ? null
-                      : toRunYamlDocument(current, { externalRef: polled.externalRef })
-                  ),
-                });
-              }
-              if (expired && polled.externalRef.taskId === null) {
-                await expireRun(requester, run);
-              }
+              expiredPollFailures.delete(key);
+              await expireRun(requester, run).catch(ignoreError);
             }
-          } catch {
-            // Keep running on transient poll errors; next tick will retry.
+          } catch (error) {
+            await handlePollFailure(requester, run, key, expired, error);
           }
-        } else if (expired) {
-          await expireRun(requester, run).catch(ignoreError);
         } else {
           const job = store.getJob(requester.id, run.connectionId, run.jobId);
           const versionDoc = job?.versions.find((item) => item.version === run.version);
@@ -769,7 +1003,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         continue;
       }
 
-      if (expired) {
+      if (expired && !pendingKeys.has(key)) {
         await expireRun(requester, run).catch(ignoreError);
       }
     }
@@ -793,7 +1027,9 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       }
 
       const currentMs = now();
-      if (hasActiveNonExpiredRun(job, currentMs)) continue;
+      if (hasActiveRun(job, currentMs, store.hasPendingCompletionForJob(job.connectionId, job.jobId))) {
+        continue;
+      }
 
       const createdAtMs = Date.parse(job.createdAt);
       const windowStartMs = Number.isFinite(createdAtMs)
@@ -812,11 +1048,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       if (store.getJobRun(job.connectionId, job.jobId, runKey)) continue;
 
       try {
-        if (job.contract.runtime === 'factory_managed') {
-          await factoryManaged.checkAvailability(requester, job.connectionId, job);
-        } else {
-          await githubManaged.checkAvailability(requester, job.connectionId, job);
-        }
+        await checkJobRuntimeAvailability(requester, job.connectionId, job);
 
         const claimed = await commitSlotClaim({
           requester,
@@ -827,12 +1059,20 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           scheduledSlot: new Date(latestSlotMs).toISOString(),
           baseRequestId: nextSchedulerRequestId(`claim:${runKey}:${instanceId}`),
           throwOnConflict: false,
+          checkedBlobSha: job.blobSha,
         });
         if (!claimed) continue;
 
         dispatchClaimedRun(requester, job.connectionId, claimed.job, claimed.run, claimed.instructions);
-      } catch {
-        // Leave remaining jobs eligible on this tick.
+      } catch (error) {
+        const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
+        if (code !== 'JOB_RUN_ALREADY_ACTIVE') {
+          console.warn(
+            { connectionId: job.connectionId, jobId: job.jobId, code },
+            'Scheduled job slot skipped',
+          );
+          store.recordScheduleProblem(job.connectionId, job.jobId, code, new Date(now()).toISOString());
+        }
       }
     }
   }
@@ -845,6 +1085,9 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     }
     for (const run of store.listRunningRuns(requester.id)) {
       activeConnectionIds.add(run.connectionId);
+    }
+    for (const pending of store.listPendingCompletions(requester.id)) {
+      activeConnectionIds.add(pending.connectionId);
     }
 
     const currentConnectionIds = new Set<string>();
@@ -876,6 +1119,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
 
   async function runTick(requester: Requester): Promise<void> {
     await syncConnectionsForTick(requester);
+    await flushPendingCompletions(requester);
     await pollOrExpireRunningRuns(requester);
     if (!closed) {
       await claimAndDispatchDueJobs(requester);
@@ -923,17 +1167,10 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         }
 
         // Exhaustive runtime capability check — never fall back from byoc (ADR 0010).
-        if (job.contract.runtime === 'byoc') {
-          throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-        }
-        if (job.contract.runtime === 'factory_managed') {
-          await factoryManaged.checkAvailability(requester, connectionId, job);
-        } else {
-          await githubManaged.checkAvailability(requester, connectionId, job);
-        }
+        await checkJobRuntimeAvailability(requester, connectionId, job);
 
         const currentMs = now();
-        if (hasActiveNonExpiredRun(job, currentMs)) {
+        if (hasActiveRun(job, currentMs, store.hasPendingCompletionForJob(connectionId, jobId))) {
           throw new ApiFailure('JOB_RUN_ALREADY_ACTIVE');
         }
 
@@ -950,6 +1187,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           scheduledSlot: null,
           baseRequestId: input.requestId,
           throwOnConflict: true,
+          checkedBlobSha: job.blobSha,
           pinnedStartedMs: entry.pinnedClaim.startedMs,
         }))!;
 
@@ -981,12 +1219,25 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       const candidateRuns = store
         .listRunningRuns(requester.id)
         .filter((run) => run.claimedByInstanceId === instanceId);
-      if (candidateRuns.length === 0) return;
+      const pendingCompletions = store.listPendingCompletions(requester.id);
+      if (candidateRuns.length === 0 && pendingCompletions.length === 0) return;
 
-      const connectionIds = new Set(candidateRuns.map((run) => run.connectionId));
+      const connectionIds = new Set<string>([
+        ...candidateRuns.map((run) => run.connectionId),
+        ...pendingCompletions.map((item) => item.connectionId),
+      ]);
       for (const connectionId of connectionIds) {
         await sync.syncConnection(requester, connectionId).catch(ignoreError);
       }
+
+      // Flush durable pending completions BEFORE failing crashed local runs.
+      await flushPendingCompletions(requester);
+
+      const remainingPendingKeys = new Set(
+        store
+          .listPendingCompletions(requester.id)
+          .map((item) => runExecutionKey(item.connectionId, item.jobId, item.runKey)),
+      );
 
       const stillRunning = store
         .listRunningRuns(requester.id)
@@ -994,8 +1245,10 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
 
       for (const run of stillRunning) {
         if (!isBranchReady(requester, run.connectionId)) continue;
+        const key = runExecutionKey(run.connectionId, run.jobId, run.runKey);
 
         if (run.runtime === 'factory_managed') {
+          if (remainingPendingKeys.has(key)) continue;
           await failRunningRun({
             requester,
             connectionId: run.connectionId,

@@ -3,6 +3,7 @@ import {
   JOB_DRAFT_BODY_MAX_BYTES,
   JOB_MAX_DRAFTS_PER_RUN,
   JOB_REPORT_MAX_BYTES,
+  JOB_RUN_YAML_MAX_BYTES,
   serializeJobRunYaml,
   type JobContractDocument,
   type JobRunYamlDocument,
@@ -797,6 +798,139 @@ describe('createFactoryManagedJobExecutor', () => {
         startTimeoutMs: 30,
       });
       await expect(exec4.execute(makeJobInput())).rejects.toThrow();
+    });
+
+    it('PR #113 Thread #16: fits 48 KiB report + 10 x 16 KiB drafts strictly under JOB_RUN_YAML_MAX_BYTES', async () => {
+      const { fetcher } = makeStandardFetcher();
+      const bigReport = `# Full Report\n${'R'.repeat(JOB_REPORT_MAX_BYTES - 20)}`;
+      const tenBigDrafts = Array.from({ length: JOB_MAX_DRAFTS_PER_RUN }, (_, idx) => ({
+        title: `Issue draft #${idx + 1}`,
+        summary: `Summary for draft ${idx + 1}`,
+        body: `## Draft ${idx + 1}\n${'D'.repeat(JOB_DRAFT_BODY_MAX_BYTES - 20)}`,
+        labels: ['bug'],
+      }));
+
+      const sdk = makeFakeSdk([
+        {
+          content: JSON.stringify({
+            summary: 'Found ten large issues.',
+            reportMarkdown: bigReport,
+            drafts: tenBigDrafts,
+          }),
+        },
+      ]);
+
+      const exec = createFactoryManagedJobExecutor({
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        createRuntime: sdk.createRuntime,
+        fetcher,
+        now: () => fixedNow,
+      });
+
+      const result = await exec.execute(makeJobInput());
+      expect(result.output.truncated).toBe(true);
+      expect(result.summary).toMatch(/truncat|omitted/i);
+      expect(result.drafts.length).toBeGreaterThan(0);
+
+      const runDoc: JobRunYamlDocument = {
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId: 'nightly-ci',
+        runKey: 'sched-20261210T0730Z',
+        runNumber: 1,
+        trigger: 'schedule',
+        scheduledSlot: '2026-12-10T07:30:00.000Z',
+        version: 1,
+        claimedByInstanceId: 'inst-0123abcd',
+        leaseExpiresAt: '2026-12-10T08:15:00.000Z',
+        startedAt: '2026-12-10T07:30:00.000Z',
+        finishedAt: '2026-12-10T07:31:00.000Z',
+        durationSec: 60,
+        runtime: 'factory_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_issues',
+        credits: result.credits,
+        outcome: result.outcome,
+        summary: result.summary,
+        errorDetail: null,
+        externalRef: null,
+        inputSnapshot: result.inputSnapshot,
+        output: result.output,
+        drafts: result.drafts,
+      };
+      const serialized = serializeJobRunYaml(runDoc);
+      expect(serialized.byteLength).toBeLessThanOrEqual(JOB_RUN_YAML_MAX_BYTES);
+    });
+
+    it('PR #113 Thread #16: drops tail drafts and trims reportMarkdown when YAML expansion still exceeds budget', async () => {
+      const { fetcher } = makeStandardFetcher();
+      // 24,000 lines of "x\n" is 48,000 UTF-8 bytes (< 49,152) but expands to ~144 KiB in indented block YAML!
+      const expandingReport = 'x\n'.repeat(24_000);
+      const drafts = Array.from({ length: 3 }, (_, idx) => ({
+        title: `Draft ${idx + 1}`,
+        summary: `Summary ${idx + 1}`,
+        body: 'B'.repeat(2_000),
+        labels: ['bug'],
+      }));
+
+      const sdk = makeFakeSdk([
+        {
+          content: JSON.stringify({
+            summary: 'Huge multiline report.',
+            reportMarkdown: expandingReport,
+            drafts,
+          }),
+        },
+      ]);
+
+      const exec = createFactoryManagedJobExecutor({
+        resolveRepository: vi.fn(async () => ({ connection: makeConnection(), token: 'repo-token' })),
+        resolveCopilotToken: vi.fn(async () => 'copilot-token'),
+        createRuntime: sdk.createRuntime,
+        fetcher,
+        now: () => fixedNow,
+      });
+
+      const manualKey = 'manual-20261210T120000Z-abcdef';
+      const result = await exec.execute(makeJobInput({ runKey: manualKey }));
+      expect(result.output.truncated).toBe(true);
+      expect(result.drafts).toEqual([]);
+      expect(result.outcome).toBe('succeeded');
+      expect(result.summary).toContain('3 drafts omitted');
+      expect(Buffer.byteLength(result.output.reportMarkdown, 'utf8')).toBeLessThan(
+        Buffer.byteLength(expandingReport, 'utf8'),
+      );
+
+      const runDoc: JobRunYamlDocument = {
+        schemaVersion: 1,
+        kind: 'software-factory-job-run',
+        jobId: 'nightly-ci',
+        runKey: manualKey,
+        runNumber: 1,
+        trigger: 'manual',
+        scheduledSlot: null,
+        version: 1,
+        claimedByInstanceId: 'inst-0123abcd',
+        leaseExpiresAt: '2026-12-10T12:45:00.000Z',
+        startedAt: '2026-12-10T12:00:00.000Z',
+        finishedAt: '2026-12-10T12:01:00.000Z',
+        durationSec: 60,
+        runtime: 'factory_managed',
+        model: 'claude-sonnet-4.5',
+        reasoningEffort: 'medium',
+        outputPolicy: 'draft_issues',
+        credits: result.credits,
+        outcome: result.outcome,
+        summary: result.summary,
+        errorDetail: null,
+        externalRef: null,
+        inputSnapshot: result.inputSnapshot,
+        output: result.output,
+        drafts: result.drafts,
+      };
+      expect(serializeJobRunYaml(runDoc).byteLength).toBeLessThanOrEqual(JOB_RUN_YAML_MAX_BYTES);
     });
   });
 });

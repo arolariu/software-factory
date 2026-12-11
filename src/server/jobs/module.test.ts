@@ -203,6 +203,7 @@ describe('createJobsModule', () => {
     const githubManaged: GitHubManagedJobExecutor = {
       checkAvailability: vi.fn(async () => {}),
       launch: vi.fn(async () => ({ issueNumber: 1, issueUrl: 'https://github.com/org/repo-one/issues/1' })),
+      reconcileMarkerIssue: vi.fn(async () => null),
       poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
     };
     const createIssue = vi.fn(async () => ({
