@@ -1320,6 +1320,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "factory-runner-launcher"
+version = "0.1.0"
+dependencies = [
+ "factory-runner",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "faster-hex"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["runner", "link", "proofs"]
+members = ["runner", "link", "proofs", "launcher"]
 
 [workspace.package]
 edition = "2024"
@@ -44,4 +44,5 @@ tempfile = "=3.27.0"
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "process", "fs", "sync"] }
 uuid = { version = "=1.29.3", features = ["v4"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
 zeroize = "=1.9.2"

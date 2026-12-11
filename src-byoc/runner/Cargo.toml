@@ -14,10 +14,6 @@ path = "src/lib.rs"
 name = "factory-runner"
 path = "src/main.rs"
 
-[[bin]]
-name = "factory-runnerw"
-path = "src/bin/factory-runnerw.rs"
-
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
