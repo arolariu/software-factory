@@ -1,9 +1,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import {
-  parseRunBranchSnapshot,
   RUN_SNAPSHOT_MAX_ACTIVITY,
-  RUN_SNAPSHOT_MAX_BYTES,
   type RunBranchSnapshot,
 } from '../../shared/branch-metadata.js';
 import type { Requester } from '../http/portal-modules.js';
@@ -14,6 +12,7 @@ import type { Receipt, RequestKind, RunStore, RunTakeoverIntent } from '../persi
 import type { FileCommitProvenanceReason } from '../repositories/artifact-github.js';
 import type { RunCapabilities } from './capabilities.js';
 import { neutralizeGitHubText } from './instructions.js';
+import { compactRunBranchSnapshot } from './snapshot-codec.js';
 import {
   deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, runActions, visualEvidencePrefix, visualEvidenceSubjectPrefix,
   type Availability,
@@ -89,26 +88,11 @@ function encodeTakeoverSnapshot(
   candidate: RunBranchSnapshot,
   expected: { repositoryId: string; runId: string },
 ): { snapshot: RunBranchSnapshot; bytes: Buffer } {
-  const serialize = (snap: RunBranchSnapshot) => Buffer.from(`${JSON.stringify(snap, null, 2)}\n`, 'utf8');
-  let snapshot = candidate;
-  let bytes = serialize(snapshot);
-  if (bytes.length > RUN_SNAPSHOT_MAX_BYTES && snapshot.activity.length > 0) {
-    let trimmed = [...snapshot.activity];
-    while (trimmed.length > 0 && bytes.length > RUN_SNAPSHOT_MAX_BYTES) {
-      trimmed = trimmed.slice(Math.max(1, Math.ceil(trimmed.length / 4)));
-      snapshot = { ...snapshot, activity: trimmed };
-      bytes = serialize(snapshot);
-    }
-  }
-  const verified = parseRunBranchSnapshot(bytes.toString('utf8'), {
-    provider: 'github',
-    repositoryId: expected.repositoryId,
-    runId: expected.runId,
-  });
-  if (!verified || bytes.length > RUN_SNAPSHOT_MAX_BYTES) {
+  try {
+    return compactRunBranchSnapshot(candidate, expected);
+  } catch {
     throw new ApiFailure('INTERNAL_ERROR');
   }
-  return { snapshot: verified, bytes };
 }
 
 const nonterminal = runStates.filter((state) => !isTerminal(state));
@@ -571,7 +555,7 @@ export function createRunCommands(deps: {
         ownerDeviceName: sanitizeNullableNonEmpty(remote.snapshot.ownership.deviceName, 64),
         epoch: remote.snapshot.ownership.epoch,
         snapshotBlobSha: remote.blobSha,
-        lastSnapshotAt: remote.snapshot.updatedAt,
+        lastSnapshotAt: remote.snapshot.ownership.lastHeartbeatAt,
         liveDeviceWarning,
         provenanceVerified: provenance.verified,
         provenanceReason: provenance.verified ? null : (PROVENANCE_REASON_CODES[provenance.reason] ?? 'COMMIT_UNVERIFIED'),

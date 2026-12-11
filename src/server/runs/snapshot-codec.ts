@@ -322,6 +322,34 @@ function encodeSnapshot(snapshot: RunBranchSnapshot): Buffer {
   return Buffer.from(`${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
 }
 
+export function compactRunBranchSnapshot(
+  candidate: RunBranchSnapshot,
+  expected: { repositoryId: string; runId: string },
+): SerializedRunSnapshot {
+  let snapshot = candidate;
+  let bytes = encodeSnapshot(snapshot);
+  if (bytes.length > RUN_SNAPSHOT_MAX_BYTES) {
+    ({ snapshot, bytes } = compactOversizedSnapshot(snapshot, bytes));
+  }
+
+  if (bytes.length > RUN_SNAPSHOT_MAX_BYTES) {
+    throw new Error(
+      `Run snapshot for ${expected.runId} exceeds RUN_SNAPSHOT_MAX_BYTES (${RUN_SNAPSHOT_MAX_BYTES} bytes): ${bytes.length} bytes.`,
+    );
+  }
+
+  const verified = parseRunBranchSnapshot(bytes.toString('utf8'), {
+    provider: 'github',
+    repositoryId: expected.repositoryId,
+    runId: expected.runId,
+  });
+  if (!verified) {
+    throw new Error(`Serialized run snapshot for ${expected.runId} failed RunBranchSnapshot schema validation.`);
+  }
+
+  return { snapshot: verified, bytes };
+}
+
 function serializePlan(plan: Plan): RunBranchSnapshot['revisions'][number]['plan'] {
   return {
     ...(plan.schemaVersion !== undefined && { schemaVersion: plan.schemaVersion }),
@@ -666,25 +694,8 @@ export function serializeRunSnapshot(input: SerializeRunSnapshotInput): Serializ
     activity: activityEntries,
   };
 
-  let bytes = encodeSnapshot(snapshot);
-  if (bytes.length > RUN_SNAPSHOT_MAX_BYTES) {
-    ({ snapshot, bytes } = compactOversizedSnapshot(snapshot, bytes));
-  }
-
-  if (bytes.length > RUN_SNAPSHOT_MAX_BYTES) {
-    throw new Error(
-      `Run snapshot for ${run.id} exceeds RUN_SNAPSHOT_MAX_BYTES (${RUN_SNAPSHOT_MAX_BYTES} bytes): ${bytes.length} bytes.`,
-    );
-  }
-
-  const verified = parseRunBranchSnapshot(bytes.toString('utf8'), {
-    provider: 'github',
+  return compactRunBranchSnapshot(snapshot, {
     repositoryId: run.providerRepoId,
     runId: run.id,
   });
-  if (!verified) {
-    throw new Error(`Serialized run snapshot for ${run.id} failed RunBranchSnapshot schema validation.`);
-  }
-
-  return { snapshot: verified, bytes };
 }

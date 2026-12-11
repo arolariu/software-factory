@@ -1245,3 +1245,49 @@ it('offers remote-stop controls for both runs when two mirrored runs collide ins
 
   expect(posts.some((p) => p.url.endsWith('/stop'))).toBe(false);
 });
+
+it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRANSFERRED pending items', async () => {
+  const posts: unknown[] = [];
+  const planningDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed' },
+    attention: { code: 'LOCAL_SESSION_TRANSFERRED', note: null },
+    actions: { ...sampleDetail.actions, retryPlanning: ok, recheck: off },
+    pendingItems: [{
+      id: 'local-session-transferred', kind: 'action', type: 'retry_planning', label: 'Local session transferred',
+      detail: 'The local planner session transferred from another device. Restart planning to continue.',
+      pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Retry planning', externalUrl: null,
+    }],
+  };
+  let activeDetail = planningDetail;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({ pull: null });
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(activeDetail);
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Retry planning' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'retry_planning' }]));
+  await unmount(instance);
+
+  posts.length = 0;
+  activeDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed' },
+    attention: { code: 'LOCAL_SESSION_TRANSFERRED', note: null },
+    actions: { ...sampleDetail.actions, retryPlanning: off, recheck: ok },
+    pendingItems: [{
+      id: 'local-session-transferred', kind: 'action', type: 'recheck', label: 'Local session transferred',
+      detail: 'Remote local sessions were transferred from another device. Recheck to resume from GitHub state.',
+      pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
+    }],
+  };
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Recheck' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
+});

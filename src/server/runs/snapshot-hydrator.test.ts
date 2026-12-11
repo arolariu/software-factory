@@ -1151,6 +1151,91 @@ it('reconciles a pending run_takeover_intents record automatically when backgrou
   });
 });
 
+it('prunes a superseded run_takeover_intents record when hydration observes another device winning at or above targetEpoch', () => {
+  const { store } = fixture();
+  const initial = makeSnapshot({
+    runId: 'run-superseded-intent',
+    ownership: {
+      deviceId: 'device-remote-b',
+      deviceName: 'MacBook-Pro',
+      epoch: 1,
+      claimedAt: '2026-12-10T10:00:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:05:00.000Z',
+    },
+    snapshotVersion: 2,
+  });
+  const initialText = JSON.stringify(initial);
+  const initialSha = shaOf(initialText);
+  expect(hydrateRunBlob({
+    rawText: initialText,
+    blobSha: initialSha,
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('inserted');
+
+  store.saveTakeoverIntent({
+    runId: 'run-superseded-intent',
+    requesterId: 'alice',
+    requestId: 'req-lost-race',
+    fingerprint: 'fp-lost-race',
+    expectedEpoch: 1,
+    targetEpoch: 2,
+    expectedBlobSha: initialSha,
+    targetBlobSha: 'd'.repeat(40),
+    copilotAccountId: 'copilot-local',
+    connectionGeneration: 3,
+    intent: 'resume',
+    clearGuidance: false,
+    factoryManagedTransfer: false,
+  });
+
+  // Same-epoch update (epoch 1 < targetEpoch 2) preserves the pending intent
+  const epoch1Update = makeSnapshot({
+    ...initial,
+    snapshotVersion: 3,
+  });
+  const epoch1UpdateText = JSON.stringify(epoch1Update);
+  expect(hydrateRunBlob({
+    rawText: epoch1UpdateText,
+    blobSha: shaOf(epoch1UpdateText),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('updated');
+  expect(store.getTakeoverIntent('run-superseded-intent')).toBeDefined();
+
+  // Another device wins at epoch 2 (>= targetEpoch) -> hydrates and prunes superseded takeover intent
+  const rivalWon = makeSnapshot({
+    runId: 'run-superseded-intent',
+    ownership: {
+      deviceId: 'device-remote-c',
+      deviceName: 'Linux-Box',
+      epoch: 2,
+      claimedAt: '2026-12-10T10:12:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:12:00.000Z',
+    },
+    snapshotVersion: 4,
+  });
+  const rivalText = JSON.stringify(rivalWon);
+  expect(hydrateRunBlob({
+    rawText: rivalText,
+    blobSha: shaOf(rivalText),
+    connection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('updated');
+  expect(store.getTakeoverIntent('run-superseded-intent')).toBeUndefined();
+  expect(store.run('run-superseded-intent')).toMatchObject({
+    syncMode: 'mirrored',
+    ownerDeviceId: 'device-remote-c',
+    ownershipEpoch: 2,
+  });
+});
+
 it('handles hydration-time takeover reconciliation edge cases (RUN_ALREADY_ACTIVE cleanup, blank ownerDeviceName fallback, invalid hydrate result, and unexpected error rethrow)', () => {
   const { store } = fixture();
   const baseRun = makeSnapshot({

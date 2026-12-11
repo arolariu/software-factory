@@ -139,6 +139,20 @@ export function createRuns(deps: {
     return pending.length;
   }
 
+  function pendingTakeoverConnections(): Array<{ requesterId: string; connectionId: string }> {
+    const seen = new Set<string>();
+    const targets: Array<{ requesterId: string; connectionId: string }> = [];
+    for (const intent of store.listTakeoverIntents()) {
+      const run = store.run(intent.runId);
+      if (!run) continue;
+      const key = `${intent.requesterId}\0${run.connectionId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ requesterId: intent.requesterId, connectionId: run.connectionId });
+    }
+    return targets;
+  }
+
   const parentWorkItemRunsStmt = db.prepare<[string, string], { id: string; state: RunState; created_at: number }>(
     'SELECT id, state, created_at FROM runs WHERE connection_id = ? AND work_item_key = ? ORDER BY created_at DESC, id ASC LIMIT 200',
   );
@@ -238,6 +252,8 @@ export function createRuns(deps: {
       if (delta.status.state !== 'ready' || !delta.headSha) return null;
       if (delta.headChanged) {
         await metadataSync?.hydrateConnection?.(requester, run.connectionId, delta.headSha).catch(() => {});
+        const refreshed = artifacts.getBranchStatus(requester, run.connectionId);
+        if (!refreshed || refreshed.state !== 'ready') return null;
       }
       const path = runSnapshotPath(run.id);
       const entries = await artifacts.listMetadataTree(requester, run.connectionId, delta.headSha);
@@ -319,6 +335,7 @@ export function createRuns(deps: {
       return { connectionGeneration: connection.generation };
     },
     hydrateRemote(requester, run, remote) {
+      if (store.run(run.id)?.syncMode !== 'mirrored') return;
       const connection = identity.repositoryContext(run.connectionId, requester);
       if (!connection) return;
       hydrateRemoteRunSnapshot({
@@ -581,6 +598,7 @@ export function createRuns(deps: {
       }),
     serializeRunForBranch,
     enqueueStartupBackfill,
+    pendingTakeoverConnections,
     markSnapshotSynced: (runId: string, blobSha: string, syncedVersion?: number) =>
       store.markSnapshotSynced(runId, blobSha, syncedVersion),
     hydrateRunSnapshot: hydrateRemoteRunSnapshot,

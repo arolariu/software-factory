@@ -702,8 +702,8 @@ it('previews takeover with lazy provenance, live-device warning, and neutralized
       lastHeartbeatAt: heartbeatIso,
     },
     snapshotVersion: 3,
-    updatedAt: '2026-12-10T11:58:00.000Z',
-    createdAt: '2026-12-10T11:00:00.000Z',
+    updatedAt: '2026-12-10T09:00:00.000Z',
+    createdAt: '2026-12-10T08:00:00.000Z',
     requester: { login: 'alice', githubId: '14' },
     workItem: { key: '42', parentIssueNumber: 42, title: 'Mirrored run', issueUrl: 'https://github.com/org/repo/issues/42' },
     config: {
@@ -790,11 +790,12 @@ it('previews takeover with lazy provenance, live-device warning, and neutralized
   });
   expect(unsignedPreview.customInstructions).not.toContain('@someone');
 
-  // Verified commit + stale heartbeat (>5 min old)
+  // Verified commit + stale heartbeat (>5 min old): lastSnapshotAt tracks ownership.lastHeartbeatAt, not hours-old updatedAt
   heartbeatIso = '2026-12-10T11:50:00.000Z';
   provenance = { verified: true, reason: 'verified_owner' };
   const verifiedPreview = await commands.takeoverPreview(alice, mirroredId);
   expect(verifiedPreview).toMatchObject({
+    lastSnapshotAt: '2026-12-10T11:50:00.000Z',
     liveDeviceWarning: false,
     provenanceVerified: true,
     provenanceReason: null,
@@ -2081,7 +2082,7 @@ it('covers takeover intent reconciliation variants, commitSnapshot error cleanup
   expect(committedTrimSnap).not.toBeNull();
   expect(committedTrimSnap!.activity.length).toBeLessThan(100);
 
-  // Oversized snapshot with 0 activity -> INTERNAL_ERROR
+  // Oversized snapshot with 0 activity near/over 512 KiB compacts cleanly via compactRunBranchSnapshot instead of throwing INTERNAL_ERROR!
   const hugeId = 'run-encode-huge';
   const hugeRevs = [1, 2, 3].map((rev) => ({
     revision: rev,
@@ -2095,15 +2096,37 @@ it('covers takeover intent reconciliation variants, commitSnapshot error cleanup
         dependsOn: [],
       })),
     },
-    headSha: 'a'.repeat(40), outsideFiles: 0, decision: null,
-    feedback: null, decidedAt: null, createdAt: '2026-12-10T11:05:00.000Z',
+    headSha: 'a'.repeat(40), outsideFiles: 0, decision: rev === 3 ? 'approve' : null,
+    feedback: null, decidedAt: rev === 3 ? '2026-12-10T11:10:00.000Z' : null, createdAt: '2026-12-10T11:05:00.000Z',
   }));
   const hugeSnap = makeSnap(hugeId, 111, { revisions: hugeRevs, activity: [] });
+  expect(Buffer.byteLength(`${JSON.stringify(hugeSnap, null, 2)}\n`, 'utf8')).toBeGreaterThan(RUN_SNAPSHOT_MAX_BYTES);
   const hugeInitSha = gitBlobSha(Buffer.from(JSON.stringify(hugeSnap), 'utf8'));
   seedMirrored(hugeId, 111, hugeInitSha);
   remoteHandler = async () => ({ snapshot: hugeSnap, blobSha: hugeInitSha, headSha: '1'.repeat(40) });
-  await expect(commands.takeover(alice, hugeId, {
-    requestId: 'req-huge-fail', expectedEpoch: 1, expectedBlobSha: hugeInitSha, copilotAccountId: 'copilot', intent: 'resume',
+  let compactedBytesLen = 0;
+  commitHandler = async (input) => {
+    compactedBytesLen = input.bytes.length;
+    return { commitSha: 'e'.repeat(40), blobSha: gitBlobSha(input.bytes) };
+  };
+  await commands.takeover(alice, hugeId, {
+    requestId: 'req-huge-compact-ok', expectedEpoch: 1, expectedBlobSha: hugeInitSha, copilotAccountId: 'copilot', intent: 'resume',
+  });
+  expect(compactedBytesLen).toBeGreaterThan(0);
+  expect(compactedBytesLen).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+  expect(store.run(hugeId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
+
+  // Snapshot that fails schema validation after encoding still throws INTERNAL_ERROR
+  const badId = 'run-encode-invalid';
+  const badSnap = {
+    ...makeSnap(badId, 114, { activity: [] }),
+    repository: { repositoryId: 'wrong-repo', owner: 'org', name: 'repo', defaultBranch: 'main' },
+  };
+  const badInitSha = gitBlobSha(Buffer.from(JSON.stringify(badSnap), 'utf8'));
+  seedMirrored(badId, 114, badInitSha);
+  remoteHandler = async () => ({ snapshot: badSnap, blobSha: badInitSha, headSha: '1'.repeat(40) });
+  await expect(commands.takeover(alice, badId, {
+    requestId: 'req-bad-fail', expectedEpoch: 1, expectedBlobSha: badInitSha, copilotAccountId: 'copilot', intent: 'resume',
   })).rejects.toThrow('INTERNAL_ERROR');
 
   // 7. factory_managed transfer edge cases: needs_attention preserves resumeState, revising/filed pieces with deactivated implementer/reviewer sessions & agent_waiting blocker, mixed effects, and recheck branches!

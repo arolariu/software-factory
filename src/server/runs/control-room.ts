@@ -4,7 +4,7 @@ import {
 } from '../../shared/analytics.js';
 import { pieceNotes } from './github-managed/pieces.js';
 import { verifiedSessionUrl } from './session-url.js';
-import { isTerminal } from './states.js';
+import { isTerminal, runActions } from './states.js';
 import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceRecord, type RevisionRecord, type RoundRecord,
   type ConflictStageRecord, type RunRecord, type SessionRecord, type RunCostCheckpoint,
@@ -276,6 +276,35 @@ export function runPendingItems(
       actionLabel: 'Retry planning',
       externalUrl: null,
     });
+  } else if (run.state === 'needs_attention' && code === 'LOCAL_SESSION_TRANSFERRED' && run.syncMode !== 'mirrored') {
+    const actions = runActions({ run, revisions, pieces });
+    if (run.resumeState === 'planning' && actions.retryPlanning.available) {
+      items.push({
+        id: 'local-session-transferred',
+        kind: 'action',
+        type: 'retry_planning',
+        label: 'Local session transferred',
+        detail: 'The local planner session transferred from another device. Restart planning to continue.',
+        pieceId: null,
+        pieceOrdinal: null,
+        since: iso(run.updatedAt),
+        actionLabel: 'Retry planning',
+        externalUrl: null,
+      });
+    } else if (actions.recheck.available) {
+      items.push({
+        id: 'local-session-transferred',
+        kind: 'action',
+        type: 'recheck',
+        label: 'Local session transferred',
+        detail: 'Remote local sessions were transferred from another device. Recheck to resume from GitHub state.',
+        pieceId: null,
+        pieceOrdinal: null,
+        since: iso(run.updatedAt),
+        actionLabel: 'Recheck',
+        externalUrl: null,
+      });
+    }
   } else if (run.state === 'needs_attention' && code === 'RUNS_DISABLED') {
     items.push({
       id: 'runs-disabled',

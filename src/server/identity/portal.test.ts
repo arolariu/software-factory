@@ -4373,7 +4373,7 @@ it('verifies signed owner commit provenance before stepping down a locally owned
     `).run(connection.id, requester.id, head1, head1, head1, Date.now(), Date.now());
 
     const commitQueries: Array<{ sha: string | null; path: string | null }> = [];
-    let commitProvenance: 'unsigned' | 'collaborator' | 'verified_owner' = 'unsigned';
+    let commitProvenance: 'unsigned' | 'collaborator' | 'provider_error' | 'verified_owner' = 'unsigned';
 
     transport.mockImplementation(async (href, init) => {
       const url = new URL(String(href));
@@ -4409,6 +4409,9 @@ it('verifies signed owner commit provenance before stepping down a locally owned
       }
       if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
         commitQueries.push({ sha: url.searchParams.get('sha'), path: url.searchParams.get('path') });
+        if (commitProvenance === 'provider_error') {
+          return new Response('upstream unavailable', { status: 503 });
+        }
         if (commitProvenance === 'unsigned') {
           return Response.json([{
             sha: url.searchParams.get('sha') ?? head2,
@@ -4471,8 +4474,25 @@ it('verifies signed owner commit provenance before stepping down a locally owned
     });
     expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
 
-    // 4. GitHub-signed owner commit DOES step down the locally owned run cleanly, cancels outbox, and advances hydration watermark.
+    // 3b. Transient provenance provider_error (503) throws TEMPORARILY_UNAVAILABLE, preserves owned run AND keeps branch ready with unadvanced last_hydrated_commit_sha!
     data.prepare("UPDATE artifact_branches SET state = 'ready', reason_code = NULL WHERE connection_id = ?").run(connection.id);
+    commitProvenance = 'provider_error';
+    await expect(auth.metadataSync.hydrateConnection(requester, connection.id, head2)).rejects.toMatchObject({
+      code: 'TEMPORARILY_UNAVAILABLE',
+    });
+    expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
+    expect(data.prepare(
+      'SELECT state, reason_code, last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
+    ).get(connection.id)).toEqual({
+      state: 'ready',
+      reason_code: null,
+      last_hydrated_commit_sha: head1,
+    });
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, ownedRunId)).toHaveLength(1);
+
+    // 4. GitHub-signed owner commit DOES step down the locally owned run cleanly, cancels outbox, and advances hydration watermark.
     commitProvenance = 'verified_owner';
     expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head3)).toEqual({
       workItemsHydrated: 0, runsHydrated: 1, skippedInvalid: 0,
@@ -4952,6 +4972,34 @@ it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry 
       syncMode: 'owned', ownershipEpoch: 2, copilotAccountId,
     });
     expect(runStore.getTakeoverIntent(rHydrateId)).toBeUndefined();
+
+    // 3. Third lost-response takeover is reconciled immediately on portal.start() via eager background refreshConnection!
+    const rStartupId = 'run-lost-startup';
+    const rStartupBytes = makeSnap(rStartupId, 503);
+    const rStartupSha = gitBlobSha(rStartupBytes);
+    seedMirrored(rStartupId, 503, rStartupSha);
+    filesByPath.set(`runs/${rStartupId}.json`, { sha: rStartupSha, bytes: rStartupBytes });
+    blobs.set(rStartupSha, rStartupBytes);
+
+    const startupPayload = {
+      requestId: 'req-lost-startup', expectedEpoch: 1, expectedBlobSha: rStartupSha, copilotAccountId, intent: 'resume',
+    };
+    const startupLostRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rStartupId}/takeover`, headers, payload: startupPayload,
+    });
+    expect(startupLostRes.statusCode).toBeGreaterThanOrEqual(500);
+    expect(graphqlCalls).toBe(3);
+    expect(runStore.run(rStartupId)?.syncMode).toBe('mirrored');
+    expect(runStore.getTakeoverIntent(rStartupId)).toBeDefined();
+
+    auth.start();
+    await vi.waitFor(() => {
+      expect(runStore.run(rStartupId)).toMatchObject({
+        syncMode: 'owned', ownershipEpoch: 2, copilotAccountId,
+      });
+    }, { timeout: 3_000 });
+    expect(graphqlCalls).toBe(3);
+    expect(runStore.getTakeoverIntent(rStartupId)).toBeUndefined();
   } finally {
     await world.close();
   }

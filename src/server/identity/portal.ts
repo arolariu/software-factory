@@ -166,6 +166,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
             headSha,
           );
           if (!provenance.verified) {
+            if (provenance.reason === 'provider_error') {
+              throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+            }
             return 'untrusted_ownership_change';
           }
         }
@@ -367,6 +370,19 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       }))
       .catch(() => {
         // Best-effort background hydration; periodic poller and subsequent syncs will retry.
+      });
+    pendingArtifactInits.add(task);
+    void task.finally(() => { pendingArtifactInits.delete(task); });
+  }
+  function scheduleConnectionRefresh(requester: Requester, connectionId: string): void {
+    if (worker.signal.aborted) return;
+    const task = Promise.resolve()
+      .then(() => workerSignal.run(worker.signal, async () => {
+        if (worker.signal.aborted) return;
+        await metadataSync.refreshConnection(requester, connectionId);
+      }))
+      .catch(() => {
+        // Best-effort background refresh; periodic poller will retry.
       });
     pendingArtifactInits.add(task);
     void task.finally(() => { pendingArtifactInits.delete(task); });
@@ -928,6 +944,9 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         console.error('Run metadata backfill failed.');
       }
       metadataSync.start();
+      for (const target of teamRuns?.pendingTakeoverConnections?.() ?? []) {
+        scheduleConnectionRefresh({ id: target.requesterId }, target.connectionId);
+      }
       if (teamRuns) {
         hydrationTimer = setImmediate(() => {
           hydrationTimer = undefined;

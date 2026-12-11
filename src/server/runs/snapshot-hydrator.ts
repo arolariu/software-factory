@@ -644,13 +644,15 @@ export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBl
     return 'ignored';
   }
 
-  const pendingIntent = local?.syncMode === 'mirrored'
-    ? input.store.getTakeoverIntent(bundle.run.id)
-    : undefined;
-  const matchesPendingIntent = pendingIntent !== undefined
+  const pendingIntent = input.store.getTakeoverIntent(bundle.run.id);
+  const matchesPendingIntent = local?.syncMode === 'mirrored'
+    && pendingIntent !== undefined
     && bundle.run.ownerDeviceId === input.localInstanceId
     && bundle.run.ownershipEpoch === pendingIntent.targetEpoch
     && bundle.run.remoteBlobSha === pendingIntent.targetBlobSha;
+  const supersededPendingIntent = pendingIntent !== undefined
+    && !matchesPendingIntent
+    && bundle.run.ownershipEpoch >= pendingIntent.targetEpoch;
 
   let outcome: HydrateRunResult;
   try {
@@ -695,6 +697,14 @@ export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBl
           throw error;
         }
         return 'updated';
+      });
+    } else if (supersededPendingIntent) {
+      outcome = input.store.atomic(() => {
+        const hydrated = input.store.hydrateMirroredRun(bundle);
+        if (hydrated !== 'invalid') {
+          input.store.deleteTakeoverIntent(bundle.run.id);
+        }
+        return hydrated;
       });
     } else {
       outcome = input.store.hydrateMirroredRun(bundle);

@@ -1896,5 +1896,190 @@ it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPo
   expect(store.run(mirroredId)?.remoteBlobSha).toMatch(/^[0-9a-f]{40}$/);
 });
 
+it('guards takeoverPort.readRemoteSnapshot against drifted branches after headChanged hydration, guards hydrateRemote against stepping down owned runs, and deduplicates pendingTakeoverConnections', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const instanceStore = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Desktop-A',
+    newId: () => 'device-local-a',
+    now: () => clock.now,
+  });
+
+  const head1 = '1'.repeat(40);
+  const head2 = '2'.repeat(40);
+  const nowIso = new Date(clock.now).toISOString();
+  const makeSnap = (runId: string, issueNum: number, epoch: number, deviceId = 'device-remote') => ({
+    schemaVersion: 1 as const,
+    kind: 'software-factory-run' as const,
+    runId,
+    provider: 'github' as const,
+    repository: { repositoryId: '7', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    ownership: { deviceId, deviceName: 'Laptop', epoch, claimedAt: nowIso, lastHeartbeatAt: nowIso },
+    snapshotVersion: epoch + 1,
+    updatedAt: nowIso,
+    createdAt: nowIso,
+    requester: { login: 'alice', githubId: '14' },
+    workItem: { key: String(issueNum), parentIssueNumber: issueNum, title: `Run ${issueNum}`, issueUrl: `https://github.com/org/repo/issues/${issueNum}` },
+    config: {
+      workMode: 'github_managed' as const, customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: 'working' as const, resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+
+  const driftRunId = 'run-guard-drift';
+  const ownedGuardId = 'run-guard-owned';
+  const driftBytes = Buffer.from(JSON.stringify(makeSnap(driftRunId, 61, 1)), 'utf8');
+  const driftBlobSha = createHash('sha1').update(`blob ${driftBytes.length}\0`).update(driftBytes).digest('hex');
+  const ownedRemoteBytes = Buffer.from(JSON.stringify(makeSnap(ownedGuardId, 62, 5, 'device-attacker')), 'utf8');
+  const ownedRemoteBlobSha = createHash('sha1').update(`blob ${ownedRemoteBytes.length}\0`).update(ownedRemoteBytes).digest('hex');
+
+  for (const [id, issue, sha] of [[driftRunId, 61, driftBlobSha], [ownedGuardId, 62, ownedRemoteBlobSha]] as const) {
+    store.hydrateMirroredRun({
+      run: {
+        id, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+        connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+        defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issue),
+        parentIssueNumber: issue, title: `Run ${issue}`, issueUrl: `https://github.com/org/repo/issues/${issue}`,
+        workMode: 'github_managed', customInstructions: null,
+        planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false, pull: null,
+        nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+        ownerDeviceId: 'device-remote', ownerDeviceName: 'Laptop', ownershipEpoch: 1,
+        snapshotVersion: 2, remoteBlobSha: sha,
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    });
+  }
+
+  let branchState: 'ready' | 'drifted' = 'ready';
+  let headChanged = true;
+  let promoteToOwnedOnList = false;
+  const listMetadataTree = vi.fn(async () => {
+    if (promoteToOwnedOnList) {
+      // Simulate run becoming locally owned while readRemoteSnapshot is in flight, before hydrateRemote runs on epoch mismatch.
+      store.claimTakeover(ownedGuardId, {
+        ownerDeviceId: 'device-local-a',
+        ownerDeviceName: 'Desktop-A',
+        expectedEpoch: 1,
+        ownershipEpoch: 2,
+        snapshotVersion: 3,
+        copilotAccountId: 'copilot',
+        connectionGeneration: 1,
+        remoteBlobSha: 'a'.repeat(40),
+        intent: 'resume',
+        clearGuidance: false,
+        factoryManagedTransfer: false,
+      });
+      return [{ repositoryPath: `runs/${ownedGuardId}.json`, blobSha: ownedRemoteBlobSha, size: ownedRemoteBytes.length }];
+    }
+    return [{ repositoryPath: `runs/${driftRunId}.json`, blobSha: driftBlobSha, size: driftBytes.length }];
+  });
+  const recordSyncedBlobs = vi.fn();
+
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(9),
+    instance: instanceStore,
+    identity: {
+      repositoryContext: (connectionId: string) => connectionId === 'conn' ? { ...connection, subject: '14' } : undefined,
+      readGrant: () => 'valid',
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: () => ({ id: 'copilot', identityId: 'identity', host: 'github.com' }),
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    artifacts: {
+      getBranchStatus: () => ({
+        connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+        state: branchState, reasonCode: branchState === 'drifted' ? 'EXTERNAL_COMMITS_DETECTED' : null,
+        rootCommitSha: head1, lastFactoryCommitSha: head1, observedHeadSha: head2, lastVerifiedAt: nowIso,
+      }),
+      inspectBranchWithDelta: async () => ({
+        status: {
+          connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+          state: 'ready', reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: head2,
+          observedHeadSha: head2, lastVerifiedAt: nowIso,
+        },
+        headChanged, fastForwarded: headChanged, headSha: head2,
+      }),
+      listMetadataTree,
+      readBlobBySha: async (_req, _connId, sha) => (sha === ownedRemoteBlobSha ? ownedRemoteBytes : driftBytes),
+      inspectFileCommitProvenance: async () => ({ verified: true, reason: 'verified_owner' as const, commitSha: head2, authorLogin: 'alice' }),
+      putMetadataBatch: async () => ({ commitSha: '3'.repeat(40), headEtag: '"etag-3"', blobs: [] }),
+    },
+    metadata: { recordSyncedBlobs, cancelOutbox: vi.fn() },
+    metadataSync: {
+      enqueueRunSnapshot: vi.fn(),
+      recordCreatedWorkItem: vi.fn(),
+      notifyWorkItemRunChanged: vi.fn(),
+      hydrateConnection: async () => {
+        // Untrusted commit discovered during hydration marks the branch drifted!
+        branchState = 'drifted';
+        return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 };
+      },
+    },
+    now: () => clock.now,
+  });
+
+  // 1. readRemoteSnapshot returns null (TAKEOVER_UNAVAILABLE) if hydration marked the branch drifted; listMetadataTree is never called.
+  await expect(runs.port.takeoverPreview!(alice, driftRunId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  expect(listMetadataTree).not.toHaveBeenCalled();
+
+  // 2. hydrateRemote refuses to step down a locally owned run without going through provenance-verified hydration.
+  branchState = 'ready';
+  headChanged = false;
+  promoteToOwnedOnList = true;
+  await expect(runs.port.takeover!(alice, ownedGuardId, {
+    requestId: 'req-owned-guard', expectedEpoch: 1, expectedBlobSha: ownedRemoteBlobSha, copilotAccountId: 'copilot', intent: 'resume',
+  })).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(store.run(ownedGuardId)).toMatchObject({
+    syncMode: 'owned',
+    ownerDeviceId: 'device-local-a',
+    ownershipEpoch: 2,
+  });
+  expect(recordSyncedBlobs).not.toHaveBeenCalled();
+
+  // 3. pendingTakeoverConnections deduplicates multiple intents on the same connection.
+  store.saveTakeoverIntent({
+    runId: driftRunId, requesterId: 'alice', requestId: 'req-p1', fingerprint: 'fp-1',
+    expectedEpoch: 1, targetEpoch: 2, expectedBlobSha: driftBlobSha, targetBlobSha: 'b'.repeat(40),
+    copilotAccountId: 'copilot', connectionGeneration: 1, intent: 'resume', clearGuidance: false, factoryManagedTransfer: false,
+  });
+  store.saveTakeoverIntent({
+    runId: ownedGuardId, requesterId: 'alice', requestId: 'req-p2', fingerprint: 'fp-2',
+    expectedEpoch: 1, targetEpoch: 2, expectedBlobSha: ownedRemoteBlobSha, targetBlobSha: 'c'.repeat(40),
+    copilotAccountId: 'copilot', connectionGeneration: 1, intent: 'resume', clearGuidance: false, factoryManagedTransfer: false,
+  });
+  expect(runs.pendingTakeoverConnections()).toEqual([{ requesterId: 'alice', connectionId: 'conn' }]);
+});
+
 
 
