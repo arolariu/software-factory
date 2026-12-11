@@ -138,6 +138,7 @@ src/server/byoc/**
 !src/server/byoc/module.test.ts
 !src/server/byoc/protocol.ts
 !src/server/byoc/protocol.test.ts
+!src/server/byoc/runner-e2e.test.ts
 !src/server/byoc/store.ts
 !src/server/byoc/store.test.ts
 !src/server/byoc/worker-artifacts.ts
