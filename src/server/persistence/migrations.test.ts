@@ -168,7 +168,7 @@ it('migration 30 creates factory_instance with singleton and length constraints 
   const db = migrated();
   try {
     rollbackMigration32(db);
-    db.exec('DROP TABLE artifact_metadata_outbox; DROP TABLE synced_artifact_blobs; DROP TABLE work_item_metadata');
+    db.exec('DROP TABLE artifact_metadata_outbox; DROP TABLE synced_artifact_blobs; DROP TABLE work_item_metadata; ALTER TABLE artifact_branches DROP COLUMN last_hydrated_commit_sha');
     db.exec('DROP TABLE factory_instance');
     db.pragma('user_version = 29');
     expect(hasCurrentSchema(db)).toBe(false);
@@ -201,7 +201,7 @@ it('migration 31 creates work_item_metadata, synced_artifact_blobs, and artifact
       "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'artifact_effects'",
     ).get();
     rollbackMigration32(db);
-    db.exec('DROP TABLE artifact_metadata_outbox; DROP TABLE synced_artifact_blobs; DROP TABLE work_item_metadata');
+    db.exec('DROP TABLE artifact_metadata_outbox; DROP TABLE synced_artifact_blobs; DROP TABLE work_item_metadata; ALTER TABLE artifact_branches DROP COLUMN last_hydrated_commit_sha');
     db.pragma('user_version = 30');
     expect(hasCurrentSchema(db)).toBe(false);
 
@@ -281,6 +281,23 @@ it('migration 31 creates work_item_metadata, synced_artifact_blobs, and artifact
       INSERT INTO artifact_metadata_outbox (connection_id, entity_kind, entity_key, user_id, repository_path, target_version, next_attempt_at, updated_at)
       VALUES ('c1', 'run', 'run-1', 'u1', 'runs/run-1.json', 0, 1, 1)
     `)).toThrow('CHECK');
+
+    // artifact_branches.last_hydrated_commit_sha column & CHECK constraint
+    expect(db.prepare("SELECT name FROM pragma_table_info('artifact_branches') WHERE name = 'last_hydrated_commit_sha'").get())
+      .toEqual({ name: 'last_hydrated_commit_sha' });
+    db.exec(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, owner_alias, branch_name, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, created_at, updated_at
+      ) VALUES ('c1', 'u1', 'github.com', 'alice', 'software-factory-artifacts-alice', 2, 'ready', '${sha}', '${sha}', '${sha}', 1, 1)
+    `);
+    expect(db.prepare("SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = 'c1'").get())
+      .toEqual({ last_hydrated_commit_sha: null });
+    db.exec(`UPDATE artifact_branches SET last_hydrated_commit_sha = '${sha}' WHERE connection_id = 'c1'`);
+    expect(db.prepare("SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = 'c1'").get())
+      .toEqual({ last_hydrated_commit_sha: sha });
+    expect(() => db.exec("UPDATE artifact_branches SET last_hydrated_commit_sha = 'not-a-sha' WHERE connection_id = 'c1'"))
+      .toThrow('CHECK');
   } finally { db.close(); }
 });
 

@@ -84,3 +84,8 @@ CREATE TABLE artifact_metadata_outbox (
 
 CREATE INDEX artifact_metadata_outbox_due
   ON artifact_metadata_outbox(next_attempt_at, connection_id);
+
+ALTER TABLE artifact_branches ADD COLUMN last_hydrated_commit_sha TEXT CHECK (
+  last_hydrated_commit_sha IS NULL
+  OR (length(last_hydrated_commit_sha) BETWEEN 40 AND 64 AND last_hydrated_commit_sha NOT GLOB '*[^0-9a-f]*')
+);

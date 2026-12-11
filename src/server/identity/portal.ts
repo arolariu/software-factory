@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
-import type { ArtifactBranchStatus } from '../../shared/artifacts.js';
+import { runSnapshotPath, type ArtifactBranchStatus } from '../../shared/artifacts.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { PortalOptions, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
@@ -152,10 +152,23 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       onRunSnapshotSynced: (runId, blobSha) => {
         teamRuns?.markSnapshotSynced(runId, blobSha);
       },
-      runHydrator: (requester, connection, snapshot, blobSha) => {
+      runHydrator: async (requester, connection, snapshot, blobSha, headSha) => {
         if (!teamRuns) return 'ignored';
         const runConnection = identity.repositoryContext(connection.id, requester);
         if (!runConnection) return 'ignored';
+        if (teamRuns.wouldStepDownOwnedRun({ snapshot, connection: runConnection, requesterId: requester.id })) {
+          if (!runConnection.subject) return 'untrusted_ownership_change';
+          const provenance = await artifactGitHub.inspectFileCommitProvenance(
+            requester,
+            connection.id,
+            runSnapshotPath(snapshot.runId),
+            runConnection.subject,
+            headSha,
+          );
+          if (!provenance.verified) {
+            return 'untrusted_ownership_change';
+          }
+        }
         return teamRuns.hydrateRunSnapshot({
           snapshot,
           blobSha,
@@ -246,7 +259,24 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       const status = artifactGitHub.getBranchStatus(requester, run.connectionId);
       if (!status || status.state !== 'ready') return 'owned';
       const check = await runScoped(() => artifactGitHub.checkRefHead(requester, run.connectionId));
-      if (check.status === 'not_modified') return 'owned';
+      if (check.status === 'not_modified') {
+        const latestBranch = artifactBranches.getForUser(run.connectionId, run.requesterId);
+        if (
+          latestBranch?.lastFactoryCommitSha
+          && latestBranch.lastHydratedCommitSha !== latestBranch.lastFactoryCommitSha
+        ) {
+          await runScoped(() => metadataSync.hydrateConnection(
+            requester,
+            run.connectionId,
+            latestBranch.lastFactoryCommitSha!,
+          ));
+          if (teamRuns?.runSyncMode(run.id) === 'mirrored') {
+            metadataStore.cancelOutbox(run.connectionId, 'run', run.id);
+            return 'stepped_down';
+          }
+        }
+        return 'owned';
+      }
       if (check.status === 'moved') {
         await runScoped(() => metadataSync.refreshConnection(requester, run.connectionId));
         if (teamRuns?.runSyncMode(run.id) === 'mirrored') {
@@ -353,8 +383,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }
   async function recheckArtifactBranch(requester: Requester, connectionId: string) {
     const delta = await artifactGitHub.inspectBranchWithDelta(requester, connectionId);
-    if (delta.headChanged && delta.status.state === 'ready' && delta.headSha) {
-      scheduleMetadataHydration(requester, connectionId, delta.headSha);
+    if (delta.status.state === 'ready' && delta.headSha) {
+      const branch = artifactBranches.getForUser(connectionId, requester.id);
+      if (delta.headChanged || branch?.lastHydratedCommitSha !== delta.headSha) {
+        scheduleMetadataHydration(requester, connectionId, delta.headSha);
+      }
     }
     return withPendingMetadataCount(connectionId, delta.status)!;
   }

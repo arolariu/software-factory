@@ -3716,6 +3716,27 @@ describe('artifact-github', () => {
       authorLogin: 'arolariu',
     });
 
+    // Provenance with explicit atCommitSha queries that exact commit SHA instead of branchName
+    f.hooks.onListCommits = (params) => {
+      expect(params.get('path')).toBe('runs/r1.json');
+      expect(params.get('per_page')).toBe('1');
+      expect(params.get('sha')).toBe(movedSha);
+      return Response.json([{
+        sha: movedSha,
+        author: { id: 12345, login: 'arolariu' },
+        committer: { id: 19864447, login: 'web-flow' },
+        commit: { verification: { verified: true } },
+      }]);
+    };
+    expect(await f.service.inspectFileCommitProvenance(alice, 'conn-1', 'runs/r1.json', '12345', movedSha)).toEqual({
+      verified: true,
+      reason: 'verified_owner',
+      commitSha: movedSha,
+      authorLogin: 'arolariu',
+    });
+    await expect(f.service.inspectFileCommitProvenance(alice, 'conn-1', 'runs/r1.json', '12345', 'not-a-sha'))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
     // Provenance: GraphQL createCommitOnBranch signed by GitHub (committer.login === 'web-flow') -> verified_owner
     f.hooks.onListCommits = () => Response.json([{
       sha: movedSha,

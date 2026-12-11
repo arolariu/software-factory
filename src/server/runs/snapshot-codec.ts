@@ -72,6 +72,252 @@ function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function clipNonEmpty(text: string, maxLength: number): string {
+  const clipped = clipUtf16(text, maxLength);
+  if (clipped.trim().length > 0) return clipped;
+  const trimmed = clipUtf16(text.trim(), maxLength);
+  return trimmed.length > 0 ? trimmed : '...';
+}
+
+function compactPlan(
+  plan: RunBranchSnapshot['revisions'][number]['plan'],
+  limits: {
+    summary: number;
+    scope: number;
+    dropOptional: boolean;
+    keepChecks: boolean;
+    checkLength?: number;
+  },
+): RunBranchSnapshot['revisions'][number]['plan'] {
+  return {
+    ...(plan.schemaVersion !== undefined && { schemaVersion: plan.schemaVersion }),
+    ...(plan.issueNumber !== undefined && { issueNumber: plan.issueNumber }),
+    summary: clipUtf16(plan.summary, limits.summary),
+    ...(!limits.dropOptional && plan.goal !== undefined && { goal: plan.goal }),
+    ...(!limits.dropOptional && plan.nonGoals !== undefined && { nonGoals: plan.nonGoals }),
+    ...(!limits.dropOptional && plan.constraints !== undefined && { constraints: plan.constraints }),
+    ...(!limits.dropOptional && plan.risks !== undefined && { risks: plan.risks }),
+    pieces: plan.pieces.map((piece) => ({
+      id: piece.id,
+      title: piece.title,
+      scope: clipUtf16(piece.scope, limits.scope),
+      ...(!limits.dropOptional && piece.targetPaths !== undefined && { targetPaths: piece.targetPaths }),
+      acceptanceChecks: limits.keepChecks
+        ? piece.acceptanceChecks.map((c) => (limits.checkLength === undefined ? c : clipUtf16(c, limits.checkLength)))
+        : [],
+      ...(!limits.dropOptional && piece.verification !== undefined && { verification: piece.verification }),
+      dependsOn: piece.dependsOn,
+      ...(piece.visualEvidenceRequired !== undefined && { visualEvidenceRequired: piece.visualEvidenceRequired }),
+    })),
+  };
+}
+
+function compactVerdict(
+  verdict: NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']>,
+  mode: 'drop_criteria' | 'clip_findings' | 'clear_all',
+): NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']> {
+  const base = {
+    ...(verdict.schemaVersion !== undefined && { schemaVersion: verdict.schemaVersion }),
+    ...(verdict.pieceId !== undefined && { pieceId: verdict.pieceId }),
+    ...(verdict.round !== undefined && { round: verdict.round }),
+    ...(verdict.headSha !== undefined && { headSha: verdict.headSha }),
+    verdict: verdict.verdict,
+  };
+  if (mode === 'clear_all') {
+    return { ...base, findings: [] };
+  }
+  if (mode === 'drop_criteria') {
+    return { ...base, findings: verdict.findings };
+  }
+  return {
+    ...base,
+    findings: verdict.findings.map((finding) => ({
+      ...finding,
+      summary: clipUtf16(finding.summary, 200),
+      suggestion: clipUtf16(finding.suggestion, 200),
+    })),
+  };
+}
+
+function compactOversizedSnapshot(
+  initialSnapshot: RunBranchSnapshot,
+  initialBytes: Buffer,
+): { snapshot: RunBranchSnapshot; bytes: Buffer } {
+  let snapshot = initialSnapshot;
+  let bytes = initialBytes;
+
+  const tryApply = (next: RunBranchSnapshot): boolean => {
+    snapshot = next;
+    bytes = encodeSnapshot(next);
+    return bytes.length <= RUN_SNAPSHOT_MAX_BYTES;
+  };
+
+  // Stage 1: Binary-search trim oldest activity entries.
+  if (snapshot.activity.length > 0) {
+    const activityEntries = snapshot.activity;
+    const emptyCandidate: RunBranchSnapshot = { ...snapshot, activity: [] };
+    const emptyBytes = encodeSnapshot(emptyCandidate);
+    if (emptyBytes.length <= RUN_SNAPSHOT_MAX_BYTES) {
+      let low = 0;
+      let high = activityEntries.length - 1;
+      let bestSnapshot = emptyCandidate;
+      let bestBytes = emptyBytes;
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const candidate: RunBranchSnapshot = {
+          ...snapshot,
+          activity: mid === 0 ? [] : activityEntries.slice(-mid),
+        };
+        const candidateBytes = encodeSnapshot(candidate);
+        if (candidateBytes.length <= RUN_SNAPSHOT_MAX_BYTES) {
+          bestSnapshot = candidate;
+          bestBytes = candidateBytes;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      return { snapshot: bestSnapshot, bytes: bestBytes };
+    }
+    snapshot = emptyCandidate;
+    bytes = emptyBytes;
+  }
+
+  // Stage 2: Compact reviewRounds (older non-latest rounds first, keeping latest round per piece intact).
+  const latestRoundByPiece = new Map<string, number>();
+  for (const round of snapshot.reviewRounds) {
+    const prev = latestRoundByPiece.get(round.pieceId) ?? 0;
+    if (round.attempt > prev) latestRoundByPiece.set(round.pieceId, round.attempt);
+  }
+  if (snapshot.reviewRounds.length > 0) {
+    if (tryApply({
+      ...snapshot,
+      reviewRounds: snapshot.reviewRounds.map((round) => (
+        round.verdict !== null && round.attempt < (latestRoundByPiece.get(round.pieceId) ?? 0)
+          ? { ...round, verdict: compactVerdict(round.verdict, 'clear_all') }
+          : round
+      )),
+    })) {
+      return { snapshot, bytes };
+    }
+    for (const mode of ['drop_criteria', 'clip_findings', 'clear_all'] as const) {
+      if (tryApply({
+        ...snapshot,
+        reviewRounds: snapshot.reviewRounds.map((round) => (
+          round.verdict !== null
+            ? { ...round, verdict: compactVerdict(round.verdict, mode) }
+            : round
+        )),
+      })) {
+        return { snapshot, bytes };
+      }
+    }
+  }
+
+  // Stage 3: Compact superseded revisions (keep approved revision and latest revision intact).
+  const latestRevisionNum = snapshot.revisions.reduce((max, rev) => Math.max(max, rev.revision), 0);
+  const isPreservedRevision = (rev: RunBranchSnapshot['revisions'][number]): boolean =>
+    rev.decision === 'approve' || rev.revision === latestRevisionNum;
+
+  if (snapshot.revisions.some((rev) => !isPreservedRevision(rev))) {
+    if (tryApply({
+      ...snapshot,
+      revisions: snapshot.revisions.map((rev) => (
+        isPreservedRevision(rev)
+          ? rev
+          : {
+            ...rev,
+            plan: compactPlan(rev.plan, { summary: 256, scope: 128, dropOptional: true, keepChecks: false }),
+            feedback: normalizeNonEmpty(rev.feedback, 256),
+          }
+      )),
+    })) {
+      return { snapshot, bytes };
+    }
+  }
+
+  // Stage 4: Trim older conflictAttempts, drop superseded revisions & older reviewRounds, then clip remaining verbose fields.
+  const latestConflictAttempt = snapshot.conflictAttempts.reduce((max, item) => Math.max(max, item.attempt), 0);
+  if (snapshot.conflictAttempts.some((item) => item.attempt < latestConflictAttempt)) {
+    if (tryApply({
+      ...snapshot,
+      conflictAttempts: snapshot.conflictAttempts.map((item) => (
+        item.attempt < latestConflictAttempt
+          ? { ...item, guidance: null, problemNote: null }
+          : item
+      )),
+    })) {
+      return { snapshot, bytes };
+    }
+  }
+
+  if (tryApply({
+    ...snapshot,
+    revisions: snapshot.revisions.filter(isPreservedRevision),
+    reviewRounds: snapshot.reviewRounds.filter(
+      (round) => round.attempt === latestRoundByPiece.get(round.pieceId),
+    ),
+  })) {
+    return { snapshot, bytes };
+  }
+
+  if (tryApply({
+    ...snapshot,
+    revisions: snapshot.revisions.map((rev) => ({
+      ...rev,
+      plan: compactPlan(rev.plan, { summary: 2_000, scope: 512, dropOptional: true, keepChecks: true, checkLength: 256 }),
+      feedback: normalizeNonEmpty(rev.feedback, 256),
+    })),
+  })) {
+    return { snapshot, bytes };
+  }
+
+  if (tryApply({
+    ...snapshot,
+    revisions: snapshot.revisions.map((rev) => ({
+      ...rev,
+      plan: compactPlan(rev.plan, { summary: 512, scope: 128, dropOptional: true, keepChecks: false }),
+      feedback: null,
+    })),
+    pieces: snapshot.pieces.map((piece) => ({
+      ...piece,
+      scope: clipNonEmpty(piece.scope, 256),
+      acceptanceChecks: [],
+      retryGuidance: null,
+    })),
+    conflictAttempts: snapshot.conflictAttempts.map((item) => ({
+      ...item,
+      guidance: null,
+      problemNote: null,
+    })),
+    config: {
+      ...snapshot.config,
+      customInstructions: normalizeNonEmpty(snapshot.config.customInstructions, 256),
+    },
+    status: {
+      ...snapshot.status,
+      attentionNote: normalizeNonEmpty(snapshot.status.attentionNote, 256),
+      pendingFeedback: normalizeNonEmpty(snapshot.status.pendingFeedback, 256),
+    },
+  })) {
+    return { snapshot, bytes };
+  }
+
+  tryApply({
+    ...snapshot,
+    revisions: snapshot.revisions.map((rev) => ({
+      ...rev,
+      plan: compactPlan(rev.plan, { summary: 128, scope: 64, dropOptional: true, keepChecks: false }),
+    })),
+    pieces: snapshot.pieces.map((piece) => ({
+      ...piece,
+      scope: clipNonEmpty(piece.scope, 64),
+    })),
+  });
+
+  return { snapshot, bytes };
+}
+
 function encodeSnapshot(snapshot: RunBranchSnapshot): Buffer {
   return Buffer.from(`${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
 }
@@ -420,35 +666,8 @@ export function serializeRunSnapshot(input: SerializeRunSnapshotInput): Serializ
   };
 
   let bytes = encodeSnapshot(snapshot);
-  if (bytes.length > RUN_SNAPSHOT_MAX_BYTES && activityEntries.length > 0) {
-    const emptyCandidate: RunBranchSnapshot = { ...snapshot, activity: [] };
-    const emptyBytes = encodeSnapshot(emptyCandidate);
-    if (emptyBytes.length > RUN_SNAPSHOT_MAX_BYTES) {
-      throw new Error(
-        `Run snapshot for ${run.id} exceeds RUN_SNAPSHOT_MAX_BYTES (${RUN_SNAPSHOT_MAX_BYTES} bytes) even with 0 activity entries (${emptyBytes.length} bytes).`,
-      );
-    }
-    let low = 0;
-    let high = activityEntries.length - 1;
-    let bestSnapshot = emptyCandidate;
-    let bestBytes = emptyBytes;
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      const candidate: RunBranchSnapshot = {
-        ...snapshot,
-        activity: mid === 0 ? [] : activityEntries.slice(-mid),
-      };
-      const candidateBytes = encodeSnapshot(candidate);
-      if (candidateBytes.length <= RUN_SNAPSHOT_MAX_BYTES) {
-        bestSnapshot = candidate;
-        bestBytes = candidateBytes;
-        low = mid + 1;
-      } else {
-        high = mid - 1;
-      }
-    }
-    snapshot = bestSnapshot;
-    bytes = bestBytes;
+  if (bytes.length > RUN_SNAPSHOT_MAX_BYTES) {
+    ({ snapshot, bytes } = compactOversizedSnapshot(snapshot, bytes));
   }
 
   if (bytes.length > RUN_SNAPSHOT_MAX_BYTES) {

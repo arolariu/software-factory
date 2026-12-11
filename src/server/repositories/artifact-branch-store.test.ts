@@ -63,6 +63,7 @@ describe('artifact-branch-store', () => {
       reasonCode: null,
       rootCommitSha: null,
       lastFactoryCommitSha: null,
+      lastHydratedCommitSha: null,
       observedHeadSha: null,
       etag: null,
       lastVerifiedAt: null,
@@ -165,6 +166,7 @@ describe('artifact-branch-store', () => {
       reasonCode: 'OWNER_ALIAS_UNAVAILABLE',
       rootCommitSha: null,
       lastFactoryCommitSha: null,
+      lastHydratedCommitSha: null,
       observedHeadSha: null,
       etag: null,
       lastVerifiedAt: null,
@@ -472,5 +474,37 @@ describe('artifact-branch-store', () => {
 
     // Invalid SHA rejected
     expect(() => insert.run('conn-1', 'arolariu', 'software-factory-artifacts-arolariu', 'ready', null, 'short', sha('a'), sha('a'))).toThrow(/CHECK/);
+  });
+
+  it('markHydrated persists lastHydratedCommitSha independently from lastFactoryCommitSha and validates SHAs', () => {
+    const { store, clock } = fixture();
+    store.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
+    store.markReady('conn-1', {
+      rootCommitSha: sha('1'),
+      lastFactoryCommitSha: sha('2'),
+      observedHeadSha: sha('2'),
+      etag: '"etag-2"',
+    });
+    expect(store.get('conn-1')?.lastHydratedCommitSha).toBeNull();
+
+    expect(store.markHydrated('conn-1', 'not-a-sha')).toBeUndefined();
+    expect(store.markHydrated('missing', sha('2'))).toBeUndefined();
+
+    clock.now = 6_000;
+    const hydrated = store.markHydrated('conn-1', sha('2'));
+    expect(hydrated).toMatchObject({
+      connectionId: 'conn-1',
+      lastFactoryCommitSha: sha('2'),
+      lastHydratedCommitSha: sha('2'),
+      updatedAt: 6_000,
+    });
+
+    // Advancing head leaves lastHydratedCommitSha behind until markHydrated is called again
+    clock.now = 7_000;
+    const advanced = store.advanceHead('conn-1', { commitSha: sha('3'), etag: '"etag-3"' });
+    expect(advanced).toMatchObject({
+      lastFactoryCommitSha: sha('3'),
+      lastHydratedCommitSha: sha('2'),
+    });
   });
 });

@@ -37,7 +37,7 @@ export interface HydratedRunBundle {
   effects: HydratedEffect[];
   activity: HydratedActivity[];
 }
-export type HydrateRunResult = 'inserted' | 'updated' | 'stepped_down' | 'ignored';
+export type HydrateRunResult = 'inserted' | 'updated' | 'stepped_down' | 'ignored' | 'invalid';
 export interface ClaimTakeoverPatch {
   ownerDeviceId: string;
   ownerDeviceName: string;
@@ -797,6 +797,13 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       writeHydratedBundle(input, false);
       return 'inserted';
     }
+    if (
+      local.repoId !== input.run.repoId
+      || local.requesterId !== input.run.requesterId
+      || local.providerRepoId !== input.run.providerRepoId
+    ) {
+      return 'invalid';
+    }
     if (local.syncMode === 'owned') {
       if (input.run.ownershipEpoch > local.ownershipEpoch) {
         writeHydratedBundle(input, true);
@@ -819,6 +826,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const local = load(runId);
     if (!local) return undefined;
     const outcome = applyHydratedRun(remote);
+    if (outcome === 'invalid') return undefined;
     if (local.syncMode === 'owned' && outcome !== 'stepped_down') return undefined;
     return load(runId);
   });

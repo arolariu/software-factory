@@ -142,6 +142,7 @@ export interface ArtifactGitHubService {
     connectionId: string,
     repositoryPath: string,
     ownerGithubId: string,
+    atCommitSha?: string,
   ): Promise<FileCommitProvenance>;
   readArtifactBlob(requester: Requester, connectionId: string, effect: ArtifactEffect): Promise<Buffer>;
   recheckEffect(requester: Requester, connectionId: string, effectId: string):
@@ -2513,8 +2514,11 @@ export function createArtifactGitHubService({
       });
     },
 
-    async inspectFileCommitProvenance(requester, connectionId, repositoryPath, ownerGithubId) {
+    async inspectFileCommitProvenance(requester, connectionId, repositoryPath, ownerGithubId, atCommitSha) {
       if (!ownerGithubId || typeof ownerGithubId !== 'string') {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
+      if (atCommitSha !== undefined && !sha(atCommitSha)) {
         throw new ApiFailure('INVALID_REQUEST');
       }
       const isMetadata = classifyMetadataPath(repositoryPath) !== null;
@@ -2531,7 +2535,7 @@ export function createArtifactGitHubService({
         let commits: unknown[] | null;
         try {
           await api.verifyRepository();
-          commits = await api.listFileCommits(record.branchName, repositoryPath);
+          commits = await api.listFileCommits(atCommitSha ?? record.branchName, repositoryPath);
         } catch {
           return { verified: false, reason: 'provider_error', commitSha: null, authorLogin: null };
         }

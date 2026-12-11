@@ -17,6 +17,7 @@ export type ArtifactBranchRecord = {
   reasonCode: ArtifactBranchReasonCode | null;
   rootCommitSha: string | null;
   lastFactoryCommitSha: string | null;
+  lastHydratedCommitSha: string | null;
   observedHeadSha: string | null;
   etag: string | null;
   lastVerifiedAt: number | null;
@@ -54,6 +55,7 @@ export interface ArtifactBranchStore {
     connectionId: string,
     patch: { observedHeadSha: string; etag?: string | null },
   ): ArtifactBranchRecord | undefined;
+  markHydrated(connectionId: string, commitSha: string): ArtifactBranchRecord | undefined;
   recoverInterrupted(): number;
 }
 
@@ -68,6 +70,7 @@ type Row = {
   reason_code: ArtifactBranchReasonCode | null;
   root_commit_sha: string | null;
   last_factory_commit_sha: string | null;
+  last_hydrated_commit_sha: string | null;
   observed_head_sha: string | null;
   etag: string | null;
   last_verified_at: number | null;
@@ -92,6 +95,7 @@ const toRecord = (row: Row): ArtifactBranchRecord => ({
   reasonCode: row.reason_code,
   rootCommitSha: row.root_commit_sha,
   lastFactoryCommitSha: row.last_factory_commit_sha,
+  lastHydratedCommitSha: row.last_hydrated_commit_sha,
   observedHeadSha: row.observed_head_sha,
   etag: row.etag,
   lastVerifiedAt: row.last_verified_at,
@@ -187,6 +191,12 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
     `UPDATE artifact_branches
       SET observed_head_sha = ?, etag = ?, last_verified_at = ?, updated_at = ?
       WHERE connection_id = ? AND state = 'ready'
+      RETURNING *`,
+  );
+  const setHydrated = db.prepare<[string, number, string], Row>(
+    `UPDATE artifact_branches
+      SET last_hydrated_commit_sha = ?, updated_at = ?
+      WHERE connection_id = ?
       RETURNING *`,
   );
   const recoverStmt = db.prepare<[number]>(
@@ -341,6 +351,11 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
       if (!isValidSha(patch.observedHeadSha)) return undefined;
       const at = now();
       const row = setVerified.get(patch.observedHeadSha, patch.etag ?? null, at, at, connectionId);
+      return row && toRecord(row);
+    },
+    markHydrated(connectionId, commitSha) {
+      if (!isValidSha(commitSha)) return undefined;
+      const row = setHydrated.get(commitSha, now(), connectionId);
       return row && toRecord(row);
     },
     recoverInterrupted() {

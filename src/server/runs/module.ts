@@ -173,6 +173,25 @@ export function createRuns(deps: {
       }));
   }
 
+  function wouldStepDownOwnedRun(input: {
+    snapshot: RunBranchSnapshot;
+    connection: RunConnection;
+    requesterId: string;
+  }): boolean {
+    const local = store.run(input.snapshot.runId);
+    if (!local || local.syncMode !== 'owned') return false;
+    if (
+      local.repoId !== input.connection.repoId
+      || local.requesterId !== input.requesterId
+      || local.providerRepoId !== input.connection.repositoryId
+    ) {
+      return false;
+    }
+    const localInstanceId = factoryInstance.get().instanceId;
+    return input.snapshot.ownership.epoch > local.ownershipEpoch
+      && input.snapshot.ownership.deviceId !== localInstanceId;
+  }
+
   function hydrateRemoteRunSnapshot(input: {
     snapshot: RunBranchSnapshot;
     blobSha: string;
@@ -554,6 +573,7 @@ export function createRuns(deps: {
     enqueueStartupBackfill,
     markSnapshotSynced: (runId: string, blobSha: string) => store.markSnapshotSynced(runId, blobSha),
     hydrateRunSnapshot: hydrateRemoteRunSnapshot,
+    wouldStepDownOwnedRun,
     runSyncMode: (runId: string): RunSyncMode | null => store.run(runId)?.syncMode ?? null,
     listWorkItemRuns,
     // Names each issue's nonterminal run and keeps Start run from an issue that has one or is a piece of one. An issue says

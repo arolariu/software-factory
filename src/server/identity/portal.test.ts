@@ -2699,6 +2699,15 @@ it('hydrates cross-device runs across portal views, skips invalid sibling blobs,
           ],
         });
       }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        const requestedSha = url.searchParams.get('sha') ?? remoteHead;
+        return Response.json([{
+          sha: requestedSha,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
       if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
         const sha = url.pathname.split('/').at(-1)!;
         const buf = blobs.get(sha);
@@ -2962,9 +2971,9 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
     data.prepare(`
       INSERT INTO artifact_branches (
         connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
-        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
-      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
-    `).run(connection.id, requester.id, commit1, commit1, commit1, Date.now(), Date.now());
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, commit1, commit1, commit1, commit1, Date.now(), Date.now());
 
     type RefMode = 'not_modified' | 'moved_merge' | 'moved_refresh' | 'moved_unrelated' | 'outage_503';
     let refMode: RefMode = 'not_modified';
@@ -3060,6 +3069,15 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
             { path: 'runs/some-other-run.json', type: 'blob', sha: unrelatedRunSha, size: unrelatedRunBytes.length },
           ],
         });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        const requestedSha = url.searchParams.get('sha') ?? commit2;
+        return Response.json([{
+          sha: requestedSha,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
       }
       if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
         const sha = url.pathname.split('/').at(-1)!;
@@ -3927,6 +3945,15 @@ it('hydrates intervening remote run takeovers after putArtifact fast-forwards so
           ],
         });
       }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        const requestedSha = url.searchParams.get('sha') ?? head3;
+        return Response.json([{
+          sha: requestedSha,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
       if (url.pathname === `/repos/me/disposable/git/trees/${tree1}` && method === 'GET') {
         return Response.json({ sha: tree1, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
       }
@@ -4142,6 +4169,15 @@ it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned e
           tree: entries.map((entry) => ({ ...entry, type: 'blob' })),
         });
       }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        const requestedSha = url.searchParams.get('sha') ?? head2;
+        return Response.json([{
+          sha: requestedSha,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
       if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
         const sha = url.pathname.split('/').at(-1)!;
         const buf = blobs.get(sha);
@@ -4198,6 +4234,393 @@ it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned e
       ownerDeviceId: 'device-remote-c',
       ownerDeviceName: 'Remote-Desktop',
     });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('verifies signed owner commit provenance before stepping down a locally owned run and avoids /commits calls on normal mirror hydration', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, connection, transport, principal: requester } = world;
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const ownedRunId = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId,
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '301',
+      parentIssueNumber: 301,
+      title: 'Protected local run',
+      issueUrl: 'https://github.com/me/disposable/issues/301',
+      workMode: 'github_managed',
+      planner: { model: 'gpt-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'device-local-a',
+      ownerDeviceName: 'Local-Desktop',
+    });
+    auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, ownedRunId, 1, { urgent: true });
+
+    const nowIso = new Date().toISOString();
+    const makeRunBlob = (runId: string, issueNum: number, epoch: number) => Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-x',
+        deviceName: 'Remote-Box',
+        epoch,
+        claimedAt: nowIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 2,
+      updatedAt: nowIso,
+      createdAt: nowIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: String(issueNum),
+        parentIssueNumber: issueNum,
+        title: `Run ${issueNum}`,
+        issueUrl: `https://github.com/me/disposable/issues/${issueNum}`,
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'gpt-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'working',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: null,
+      },
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      reviewRounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+    }), 'utf8');
+
+    const mirrorOnlyBytes = makeRunBlob('run-mirror-only', 302, 1);
+    const mirrorOnlySha = gitBlobSha(mirrorOnlyBytes);
+    const stepDownBytes = makeRunBlob(ownedRunId, 301, 2);
+    const stepDownSha = gitBlobSha(stepDownBytes);
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+    const head3 = '3'.repeat(40);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, Date.now(), Date.now());
+
+    const commitQueries: Array<{ sha: string | null; path: string | null }> = [];
+    let commitProvenance: 'unsigned' | 'collaborator' | 'verified_owner' = 'unsigned';
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${head1}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: '9'.repeat(40),
+          truncated: false,
+          tree: [{ path: 'runs/run-mirror-only.json', type: 'blob', sha: mirrorOnlySha, size: mirrorOnlyBytes.length }],
+        });
+      }
+      if (
+        (url.pathname === `/repos/me/disposable/git/trees/${head2}` || url.pathname === `/repos/me/disposable/git/trees/${head3}`)
+        && url.searchParams.get('recursive') === '1'
+      ) {
+        return Response.json({
+          sha: '9'.repeat(40),
+          truncated: false,
+          tree: [
+            { path: 'runs/run-mirror-only.json', type: 'blob', sha: mirrorOnlySha, size: mirrorOnlyBytes.length },
+            { path: `runs/${ownedRunId}.json`, type: 'blob', sha: stepDownSha, size: stepDownBytes.length },
+          ],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = sha === mirrorOnlySha ? mirrorOnlyBytes : sha === stepDownSha ? stepDownBytes : undefined;
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        commitQueries.push({ sha: url.searchParams.get('sha'), path: url.searchParams.get('path') });
+        if (commitProvenance === 'unsigned') {
+          return Response.json([{
+            sha: url.searchParams.get('sha') ?? head2,
+            author: { id: 42, login: 'me' },
+            committer: { id: 42, login: 'me' },
+            commit: { verification: { verified: false, reason: 'unsigned' } },
+          }]);
+        }
+        if (commitProvenance === 'collaborator') {
+          return Response.json([{
+            sha: url.searchParams.get('sha') ?? head2,
+            author: { id: 99999, login: 'collab' },
+            committer: { id: 19864447, login: 'web-flow' },
+            commit: { verification: { verified: true, reason: 'valid' } },
+          }]);
+        }
+        return Response.json([{
+          sha: url.searchParams.get('sha') ?? head3,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. Normal mirror hydration makes ZERO /commits calls.
+    expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head1)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 1, skippedInvalid: 0,
+    });
+    expect(commitQueries).toEqual([]);
+    expect(runStore.run('run-mirror-only')?.syncMode).toBe('mirrored');
+
+    // 2. Unsigned higher-epoch commit does NOT step down owned run, preserves local state/outbox, does not sync blob, flags branch drifted.
+    commitProvenance = 'unsigned';
+    expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head2)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1,
+    });
+    expect(commitQueries).toEqual([{ sha: head2, path: `runs/${ownedRunId}.json` }]);
+    expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1, title: 'Protected local run' });
+    expect(data.prepare(
+      "SELECT state, reason_code, observed_head_sha, last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?",
+    ).get(connection.id)).toEqual({
+      state: 'drifted',
+      reason_code: 'EXTERNAL_COMMITS_DETECTED',
+      observed_head_sha: head2,
+      last_hydrated_commit_sha: head1,
+    });
+    expect(data.prepare(
+      'SELECT blob_sha FROM synced_artifact_blobs WHERE connection_id = ? AND repository_path = ?',
+    ).get(connection.id, `runs/${ownedRunId}.json`)).toBeUndefined();
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, ownedRunId)).toHaveLength(1);
+
+    // 3. Collaborator-signed commit is also rejected without stepping down.
+    commitProvenance = 'collaborator';
+    expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head2)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1,
+    });
+    expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
+
+    // 4. GitHub-signed owner commit DOES step down the locally owned run cleanly, cancels outbox, and advances hydration watermark.
+    data.prepare("UPDATE artifact_branches SET state = 'ready', reason_code = NULL WHERE connection_id = ?").run(connection.id);
+    commitProvenance = 'verified_owner';
+    expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head3)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 1, skippedInvalid: 0,
+    });
+    expect(commitQueries.at(-1)).toEqual({ sha: head3, path: `runs/${ownedRunId}.json` });
+    expect(runStore.run(ownedRunId)).toMatchObject({
+      syncMode: 'mirrored',
+      ownershipEpoch: 2,
+      ownerDeviceId: 'device-remote-x',
+    });
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, ownedRunId)).toEqual([]);
+    expect(data.prepare(
+      'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
+    ).get(connection.id)).toEqual({ last_hydrated_commit_sha: head3 });
+  } finally {
+    warnSpy.mockRestore();
+    await world.close();
+  }
+}, 15_000);
+
+it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified before permitting writes', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const headSha = 'a'.repeat(40);
+    const runId = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId,
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '401',
+      parentIssueNumber: 401,
+      title: 'Lagging hydration merge run',
+      issueUrl: 'https://github.com/me/disposable/issues/401',
+      workMode: 'github_managed',
+      planner: { model: 'gpt-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'device-local-a',
+      ownerDeviceName: 'Local-Desktop',
+    });
+    runStore.transition(runId, ['planning'], 'ready_for_review');
+    runStore.setPull(runId, { number: 401, url: 'https://github.com/me/disposable/pull/401', headSha, draft: false });
+
+    const nowIso = new Date().toISOString();
+    const takeoverBytes = Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-b',
+        deviceName: 'Remote-Mac',
+        epoch: 2,
+        claimedAt: nowIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 2,
+      updatedAt: nowIso,
+      createdAt: nowIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: '401',
+        parentIssueNumber: 401,
+        title: 'Lagging hydration merge run',
+        issueUrl: 'https://github.com/me/disposable/issues/401',
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'gpt-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'ready_for_review',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: { number: 401, url: 'https://github.com/me/disposable/pull/401', headSha, draft: false },
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    }), 'utf8');
+    const takeoverSha = createHash('sha1').update(`blob ${takeoverBytes.length}\0`).update(takeoverBytes).digest('hex');
+
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    // Simulate a previous poll that advanced last_factory_commit_sha to commit2, while hydration failed (watermark still at commit1).
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-2"', ?, ?)
+    `).run(connection.id, requester.id, commit1, commit2, commit1, commit2, Date.now(), Date.now());
+
+    const mergeCalls: string[] = [];
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        // Branch ref has NOT moved since commit2 -> 304 Not Modified!
+        return new Response(null, { status: 304, headers: { etag: '"etag-2"' } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit2}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: '9'.repeat(40),
+          truncated: false,
+          tree: [{ path: `runs/${runId}.json`, type: 'blob', sha: takeoverSha, size: takeoverBytes.length }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/blobs/${takeoverSha}` && method === 'GET') {
+        return Response.json({
+          sha: takeoverSha,
+          size: takeoverBytes.length,
+          encoding: 'base64',
+          content: takeoverBytes.toString('base64'),
+        });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        return Response.json([{
+          sha: commit2,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      if (url.pathname.endsWith('/merge') && method === 'PUT') {
+        mergeCalls.push(`${method} ${url.pathname}`);
+        return Response.json({ merged: true, sha: '9'.repeat(40) });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const mergeRes = await server.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/merge`,
+      headers,
+      payload: { requestId: 'req-lagging-304', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(mergeRes.statusCode).toBe(409);
+    expect(mergeRes.json().code).toBe('RUN_MIRRORED');
+    expect(mergeCalls).toEqual([]);
+    expect(runStore.run(runId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    expect(data.prepare(
+      'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
+    ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit2 });
   } finally {
     await world.close();
   }

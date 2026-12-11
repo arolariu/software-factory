@@ -439,7 +439,7 @@ describe('serializeRunSnapshot', () => {
     expect(first.bytes.equals(second.bytes)).toBe(true);
   });
 
-  it('trims oldest activity entries when approaching 512 KiB and throws when still oversized with zero activity', () => {
+  it('trims oldest activity entries when approaching 512 KiB and progressively compacts oversized valid runs instead of throwing', () => {
     const run = makeRun();
     // Build a large valid payload right near 512 KiB by combining 3 revisions with max-length plans and 100 long activity entries.
     const bigSummary = 'S'.repeat(39_000);
@@ -455,6 +455,9 @@ describe('serializeRunSnapshot', () => {
     const largeRevisions: RevisionRecord[] = [1, 2, 3].map((rev) =>
       makeRevision({
         revision: rev,
+        decision: rev === 2 ? 'approve' : rev === 1 ? 'request_changes' : null,
+        decidedAt: rev === 3 ? null : 1_700_000_020_000,
+        feedback: rev === 1 ? 'Please revise' : null,
         plan: {
           schemaVersion: 2,
           summary: bigSummary,
@@ -472,7 +475,7 @@ describe('serializeRunSnapshot', () => {
       occurredAt: 1_700_000_000_000 + (i + 1) * 1_000,
     }));
 
-    // Verify base with all 100 activity entries exceeds 512 KiB, while trimming activity fits under 512 KiB.
+    // Stage 1: Base with all 100 activity entries exceeds 512 KiB, while trimming activity fits under 512 KiB.
     const trimmed = serializeRunSnapshot({
       run,
       revisions: largeRevisions,
@@ -498,58 +501,201 @@ describe('serializeRunSnapshot', () => {
       }),
     ).toEqual(trimmed.snapshot);
 
-    // Push past 512 KiB even with 0 activity entries -> must throw a clear error.
+    // Stages 2-4: Accumulated plan revisions + verbose review verdicts + conflict attempts exceed 512 KiB even with 0 activity.
+    // Progressive compaction MUST succeed (<= 512 KiB), pass schema validation, and preserve critical run invariants.
     const hugePieces = Array.from({ length: 20 }, (_, i) => ({
       id: `p${i + 1}`,
       title: `Piece ${i + 1}`,
       scope: bigScope,
+      targetPaths: [`src/piece-${i + 1}.ts`],
       acceptanceChecks: Array.from({ length: 10 }, () => 'K'.repeat(1_800)),
+      verification: ['npx vitest run'],
       dependsOn: [],
     }));
     const oversizedRevisions: RevisionRecord[] = [1, 2, 3].map((rev) =>
       makeRevision({
         revision: rev,
+        decision: rev === 2 ? 'approve' : rev === 1 ? 'request_changes' : null,
+        decidedAt: rev === 3 ? null : 1_700_000_020_000,
+        feedback: rev === 1 ? 'F'.repeat(3_500) : null,
         plan: {
           schemaVersion: 2,
-          summary: bigSummary,
+          summary: `Rev-${rev}-${'S'.repeat(38_000)}`,
           goal: bigGoal,
+          nonGoals: Array.from({ length: 10 }, () => 'N'.repeat(1_000)),
+          constraints: Array.from({ length: 10 }, () => 'R'.repeat(1_000)),
+          risks: Array.from({ length: 10 }, () => ({ risk: 'X'.repeat(500), mitigation: 'M'.repeat(500) })),
           pieces: hugePieces,
         },
       }),
     );
-    expect(() =>
-      serializeRunSnapshot({
-        run,
-        revisions: oversizedRevisions,
-        pieces: [],
-        sessions: [],
-        rounds: [],
-        costCheckpoints: [],
-        conflictStage: null,
-        conflictAttempts: [],
-        effects: [],
-        activity,
-        instance,
-        now: 1_700_000_200_000,
+    const verboseFindings = Array.from({ length: 20 }, (_, i) => ({
+      severity: 'high' as const,
+      path: `src/file-${i}.ts`,
+      line: i + 1,
+      summary: 'V'.repeat(1_500),
+      suggestion: 'U'.repeat(1_500),
+    }));
+    const verboseCriteria = Array.from({ length: 20 }, (_, i) => ({
+      index: i + 1,
+      status: 'pass' as const,
+      evidence: 'E'.repeat(1_500),
+    }));
+    const rounds: RoundRecord[] = [
+      makeRound({
+        pieceId: 'p1',
+        attempt: 1,
+        verdict: {
+          schemaVersion: 2,
+          pieceId: 'p1',
+          round: 1,
+          headSha: 'a'.repeat(40),
+          verdict: 'changes_requested',
+          criteriaChecks: verboseCriteria,
+          findings: verboseFindings,
+        },
       }),
-    ).toThrow(/524288|RUN_SNAPSHOT_MAX_BYTES|exceeds/i);
-    // Also throws when activity is already empty.
-    expect(() =>
-      serializeRunSnapshot({
-        run,
-        revisions: oversizedRevisions,
-        pieces: [],
-        sessions: [],
-        rounds: [],
-        costCheckpoints: [],
-        conflictStage: null,
-        conflictAttempts: [],
-        effects: [],
-        activity: [],
-        instance,
-        now: 1_700_000_200_000,
+      makeRound({
+        pieceId: 'p1',
+        attempt: 2,
+        verdict: {
+          schemaVersion: 2,
+          pieceId: 'p1',
+          round: 2,
+          headSha: 'b'.repeat(40),
+          verdict: 'approve',
+          criteriaChecks: verboseCriteria,
+          findings: verboseFindings,
+        },
       }),
-    ).toThrow(/524288|RUN_SNAPSHOT_MAX_BYTES|exceeds/i);
+    ];
+    const conflictAttempts: ConflictAttemptRecord[] = [
+      makeConflictAttempt({ attempt: 1, guidance: 'G'.repeat(3_500), outcome: 'failed', problemCode: 'MERGE_CONFLICT', problemNote: 'P'.repeat(3_500) }),
+      makeConflictAttempt({ attempt: 2, guidance: 'Latest guidance', outcome: 'resolved', problemCode: null, problemNote: null }),
+    ];
+    const pieces = [makePiece({ pieceId: 'p1' })];
+    const sessions = [makeSession()];
+    const costCheckpoints = [makeCostCheckpoint()];
+    const effects = [
+      makeEffect({ id: 'eff-confirmed', state: 'confirmed', providerRef: 'IC_99' }),
+      makeEffect({ id: 'eff-uncertain', state: 'uncertain', providerRef: null }),
+    ];
+
+    const compacted = serializeRunSnapshot({
+      run,
+      revisions: oversizedRevisions,
+      pieces,
+      sessions,
+      rounds,
+      costCheckpoints,
+      conflictStage: makeConflictStage(),
+      conflictAttempts,
+      effects,
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+
+    expect(compacted.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(
+      parseRunBranchSnapshot(compacted.bytes.toString('utf8'), {
+        provider: 'github',
+        repositoryId: run.providerRepoId,
+        runId: run.id,
+      }),
+    ).toEqual(compacted.snapshot);
+
+    // Core invariants are preserved intact: ownership, state, PR, approved+latest revisions, pieces, sessions, costCheckpoints, effects.
+    expect(compacted.snapshot.ownership).toMatchObject({
+      deviceId: 'device-uuid-1',
+      deviceName: 'Alex-Desktop',
+      epoch: 2,
+    });
+    expect(compacted.snapshot.status.state).toBe('working');
+    expect(compacted.snapshot.status.pull).toEqual(run.pull);
+    expect(compacted.snapshot.revisions.map((r) => r.revision)).toEqual([2, 3]);
+    expect(compacted.snapshot.revisions[0]?.decision).toBe('approve');
+    expect(compacted.snapshot.pieces).toHaveLength(1);
+    expect(compacted.snapshot.pieces[0]?.pieceId).toBe('p1');
+    expect(compacted.snapshot.sessions).toHaveLength(1);
+    expect(compacted.snapshot.costCheckpoints).toHaveLength(1);
+    expect(compacted.snapshot.effects.map((e) => e.id)).toEqual(['eff-confirmed', 'eff-uncertain']);
+    expect(compacted.snapshot.reviewRounds.some((r) => r.pieceId === 'p1' && r.attempt === 2 && r.verdict?.verdict === 'approve')).toBe(true);
+  });
+
+  it('Stage 2 compacts older review round verdicts before touching latest round or revisions', () => {
+    const run = makeRun();
+    const verboseFindings = Array.from({ length: 20 }, (_, i) => ({
+      severity: 'medium' as const,
+      path: `src/f-${i}.ts`,
+      summary: 'S'.repeat(1_800),
+      suggestion: 'T'.repeat(1_800),
+    }));
+    const verboseCriteria = Array.from({ length: 20 }, (_, i) => ({
+      index: i + 1,
+      status: 'fail' as const,
+      evidence: 'E'.repeat(1_800),
+    }));
+    // 8 older rounds on p1 (~800 KiB total) + 1 latest round with distinct finding.
+    const rounds: RoundRecord[] = Array.from({ length: 8 }, (_, idx) =>
+      makeRound({
+        pieceId: 'p1',
+        attempt: idx + 1,
+        verdict: {
+          schemaVersion: 2,
+          pieceId: 'p1',
+          round: idx + 1,
+          headSha: 'a'.repeat(40),
+          verdict: 'changes_requested',
+          criteriaChecks: verboseCriteria,
+          findings: verboseFindings,
+        },
+      }),
+    );
+    rounds.push(
+      makeRound({
+        pieceId: 'p1',
+        attempt: 9,
+        verdict: {
+          schemaVersion: 2,
+          pieceId: 'p1',
+          round: 9,
+          headSha: 'b'.repeat(40),
+          verdict: 'approve',
+          criteriaChecks: [{ index: 1, status: 'pass', evidence: 'Latest check intact.' }],
+          findings: [{ severity: 'low', path: 'src/latest.ts', summary: 'Keep latest', suggestion: 'Keep' }],
+        },
+      }),
+    );
+
+    const compacted = serializeRunSnapshot({
+      run,
+      revisions: [makeRevision()],
+      pieces: [makePiece()],
+      sessions: [makeSession()],
+      rounds,
+      costCheckpoints: [makeCostCheckpoint()],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [makeEffect()],
+      activity: [],
+      instance,
+      now: 1_700_000_200_000,
+    });
+
+    expect(compacted.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    // Older rounds had criteriaChecks & findings cleared, while latest round (attempt 9) remained completely intact!
+    const older = compacted.snapshot.reviewRounds.find((r) => r.attempt === 1)!;
+    expect(older.verdict?.verdict).toBe('changes_requested');
+    expect(older.verdict?.findings).toEqual([]);
+    expect(older.verdict?.criteriaChecks).toBeUndefined();
+    const latest = compacted.snapshot.reviewRounds.find((r) => r.attempt === 9)!;
+    expect(latest.verdict?.findings).toEqual([
+      { severity: 'low', path: 'src/latest.ts', summary: 'Keep latest', suggestion: 'Keep' },
+    ]);
+    expect(latest.verdict?.criteriaChecks).toEqual([
+      { index: 1, status: 'pass', evidence: 'Latest check intact.' },
+    ]);
   });
 
   it('sorts multi-item collections deterministically, serializes verdict findings and null optional fields, clips oversized strings, and rejects invalid run data', () => {

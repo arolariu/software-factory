@@ -627,6 +627,16 @@ export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBl
   if (!bundle) return 'invalid';
 
   const local = input.store.run(bundle.run.id);
+  if (
+    local
+    && (
+      local.repoId !== bundle.run.repoId
+      || local.requesterId !== bundle.run.requesterId
+      || local.providerRepoId !== bundle.run.providerRepoId
+    )
+  ) {
+    return 'invalid';
+  }
   if (local?.syncMode === 'owned' && bundle.run.ownerDeviceId === input.localInstanceId) {
     return 'ignored';
   }

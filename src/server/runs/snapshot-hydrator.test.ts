@@ -973,3 +973,99 @@ it('rejects snapshots violating structural, referential, or SQLite constraint in
   expect(() => runCheck(base)).toThrow('unexpected io error');
 });
 
+it('rejects snapshots reusing an existing runId from a different repository or requester without altering the existing run', () => {
+  const { db, store } = fixture();
+  db.exec(`
+    INSERT INTO users VALUES ('bob');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity-bob','bob','github','github.com','99');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo-other','github','github.com','5','888','https://github.com/org/other');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,generation,connected_at) VALUES
+      ('conn-other','repo-other','alice','identity-local',3,1),
+      ('conn-bob','repo-local','bob','identity-bob',3,1);
+  `);
+
+  const existingId = store.createRun({
+    requesterId: 'alice',
+    connectionId: 'conn-local',
+    repoId: 'repo-local',
+    identityId: 'identity-local',
+    connectionGeneration: 3,
+    copilotAccountId: 'copilot-local',
+    repoOwner: 'org',
+    repoName: 'repo',
+    providerRepoId: '777',
+    defaultBranch: 'main',
+    requesterLogin: 'alice',
+    requesterGithubId: '14',
+    workItemKey: '42',
+    parentIssueNumber: 42,
+    title: 'Original owned run',
+    issueUrl: 'https://github.com/org/repo/issues/42',
+    workMode: 'github_managed',
+    planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+    implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+    ownerDeviceId: 'device-local-a',
+    ownerDeviceName: 'Desktop-A',
+  });
+  const originalRun = store.run(existingId)!;
+
+  // Snapshot published in another repository reusing existingId with higher epoch
+  const otherRepoConnection: RunConnection = {
+    ...connection,
+    id: 'conn-other',
+    repoId: 'repo-other',
+    repositoryId: '888',
+    target: { host: 'github.com', scope: 'org', project: null, name: 'other' },
+  };
+  const forgedOtherRepo = makeSnapshot({
+    runId: existingId,
+    repository: { repositoryId: '888', owner: 'org', name: 'other', defaultBranch: 'main' },
+    ownership: {
+      deviceId: 'device-attacker',
+      deviceName: 'Attacker',
+      epoch: 9,
+      claimedAt: '2026-12-10T10:00:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:05:00.000Z',
+    },
+  });
+  expect(hydrateRunSnapshot({
+    snapshot: forgedOtherRepo,
+    blobSha: shaOf('forged-other-repo'),
+    connection: otherRepoConnection,
+    requesterId: 'alice',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('invalid');
+
+  // Snapshot hydrated under a different requester reusing existingId
+  const bobConnection: RunConnection = {
+    ...connection,
+    id: 'conn-bob',
+    identityId: 'identity-bob',
+  };
+  const forgedOtherRequester = makeSnapshot({
+    runId: existingId,
+    ownership: {
+      deviceId: 'device-attacker',
+      deviceName: 'Attacker',
+      epoch: 9,
+      claimedAt: '2026-12-10T10:00:00.000Z',
+      lastHeartbeatAt: '2026-12-10T10:05:00.000Z',
+    },
+  });
+  expect(hydrateRunSnapshot({
+    snapshot: forgedOtherRequester,
+    blobSha: shaOf('forged-other-requester'),
+    connection: bobConnection,
+    requesterId: 'bob',
+    localInstanceId: 'device-local-a',
+    store,
+  })).toBe('invalid');
+
+  // Existing run remains completely intact
+  expect(store.run(existingId)).toEqual(originalRun);
+});
+

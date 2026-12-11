@@ -1400,3 +1400,37 @@ it('costHydrationCandidates skips sessions belonging to mirrored runs', () => {
   const candidates = store.costHydrationCandidates(10, () => 0);
   expect(candidates.map((s) => s.id)).toEqual([ownedSession1.id, ownedSession2.id]);
 });
+
+it('hydrateMirroredRun and stepDownToMirrored reject run IDs owned by another repo, requester, or providerRepoId without altering the existing run', () => {
+  const { db, store } = fixture();
+  db.exec(`
+    INSERT INTO users VALUES ('charlie');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('id-charlie','charlie','github','github.com','99');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo-2','github','github.com','5','88','https://github.com/org/other');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn-2','repo-2','alice','identity',1);
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn-charlie','repo','charlie','id-charlie',1);
+  `);
+
+  const existingId = store.createRun(newRun(80));
+  const before = store.run(existingId)!;
+
+  // Conflicting repoId (even with higher ownershipEpoch)
+  const diffRepo = makeHydratedBundle(existingId, { ownershipEpoch: 5, snapshotVersion: 10, includeChildren: false });
+  diffRepo.run = { ...diffRepo.run, connectionId: 'conn-2', repoId: 'repo-2', providerRepoId: '7' };
+  expect(store.hydrateMirroredRun(diffRepo)).toBe('invalid');
+  expect(store.stepDownToMirrored(existingId, diffRepo)).toBeUndefined();
+
+  // Conflicting providerRepoId
+  const diffProviderRepo = makeHydratedBundle(existingId, { ownershipEpoch: 5, snapshotVersion: 10, includeChildren: false });
+  diffProviderRepo.run = { ...diffProviderRepo.run, providerRepoId: '88' };
+  expect(store.hydrateMirroredRun(diffProviderRepo)).toBe('invalid');
+
+  // Conflicting requesterId
+  const diffRequester = makeHydratedBundle(existingId, { ownershipEpoch: 5, snapshotVersion: 10, includeChildren: false });
+  diffRequester.run = { ...diffRequester.run, requesterId: 'charlie', connectionId: 'conn-charlie', identityId: 'id-charlie' };
+  expect(store.hydrateMirroredRun(diffRequester)).toBe('invalid');
+
+  // Existing run was never modified or stepped down
+  expect(store.run(existingId)).toEqual(before);
+});

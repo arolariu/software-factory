@@ -99,6 +99,7 @@ export interface MetadataSyncOptions {
     connection: RepositoryAccess,
     snapshot: RunBranchSnapshot,
     blobSha: string,
+    headSha: string,
   ) => string | void | Promise<string | void>;
   hasActivePortalSession?: () => boolean;
   wrapWork?: <T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>;
@@ -337,12 +338,16 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       });
 
     if (changed.length === 0) {
+      branches.markHydrated(connectionId, headSha);
       return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0 };
     }
 
     let workItemsHydrated = 0;
     let runsHydrated = 0;
     let skippedInvalid = 0;
+    let skippedUntrusted = 0;
+    let hadTransientFailure = false;
+    let firstTransientError: unknown;
     const syncedToRecord: Array<{ repositoryPath: string; blobSha: string }> = [];
     let cursor = 0;
 
@@ -426,7 +431,21 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         });
         return;
       }
-      const outcome = await runHydrator!(requester, connection!, parsed, entry.blobSha);
+      const outcome = await runHydrator!(requester, connection!, parsed, entry.blobSha, headSha);
+      if (outcome === 'untrusted_ownership_change') {
+        skippedUntrusted += 1;
+        skippedInvalid += 1;
+        branches.markDrifted(connectionId, {
+          reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+          observedHeadSha: headSha,
+        });
+        console.warn('Rejected untrusted run ownership change from artifact branch.', {
+          connectionId,
+          repositoryPath: entry.repositoryPath,
+          headSha,
+        });
+        return;
+      }
       if (outcome === 'invalid') {
         skippedInvalid += 1;
         console.warn('Skipped invalid run snapshot blob.', {
@@ -445,7 +464,16 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         while (cursor < changed.length) {
           const next = changed[cursor]!;
           cursor += 1;
-          await processEntry(next);
+          try {
+            await processEntry(next);
+          } catch (error) {
+            hadTransientFailure = true;
+            if (firstTransientError === undefined) firstTransientError = error;
+            console.warn('Transient error hydrating artifact metadata blob.', {
+              connectionId,
+              repositoryPath: next.repositoryPath,
+            });
+          }
         }
       }),
     );
@@ -454,13 +482,24 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       metadata.recordSyncedBlobs(connectionId, headSha, syncedToRecord);
     }
 
+    if (hadTransientFailure) {
+      throw firstTransientError;
+    }
+
+    if (skippedUntrusted === 0) {
+      branches.markHydrated(connectionId, headSha);
+    }
+
     return { workItemsHydrated, runsHydrated, skippedInvalid };
   }
 
   async function refreshConnection(requester: Requester, connectionId: string): Promise<void> {
     const delta = await artifacts.inspectBranchWithDelta(requester, connectionId);
-    if (delta.headChanged && delta.status.state === 'ready' && delta.headSha) {
-      await hydrateConnection(requester, connectionId, delta.headSha);
+    if (delta.status.state === 'ready' && delta.headSha) {
+      const branch = branches.getForUser(connectionId, requester.id);
+      if (delta.headChanged || branch?.lastHydratedCommitSha !== delta.headSha) {
+        await hydrateConnection(requester, connectionId, delta.headSha);
+      }
     }
   }
 
@@ -495,6 +534,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         continue;
       }
 
+      const previousBaseSha = branch.lastFactoryCommitSha;
       let ownerAlias = branch.ownerAlias;
       if (!ownerAlias) {
         try {
@@ -528,7 +568,23 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
             metadata.cancelOutbox(group.connectionId, item.entityKind, item.entityKey);
             continue;
           }
-          const bytes = serializeWorkItem(connection, ownerAlias, record);
+          let bytes: Buffer | null;
+          try {
+            bytes = serializeWorkItem(connection, ownerAlias, record);
+          } catch {
+            console.warn('Artifact metadata serialization failed; deferring item.', {
+              connectionId: group.connectionId,
+              entityKind: item.entityKind,
+              entityKey: item.entityKey,
+            });
+            metadata.deferOutbox(
+              group.connectionId,
+              [{ entityKind: item.entityKind, entityKey: item.entityKey }],
+              'METADATA_SERIALIZATION_FAILED',
+              now() + backoffMs(item.attempts),
+            );
+            continue;
+          }
           if (!bytes) {
             metadata.deferOutbox(
               group.connectionId,
@@ -565,12 +621,29 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           );
           continue;
         }
-        const snapshot = runSerializer(connection, group.userId, item.entityKey);
-        if (!snapshot) {
-          metadata.cancelOutbox(group.connectionId, item.entityKind, item.entityKey);
+        let snapshot: RunBranchSnapshot | null;
+        let bytes: Buffer;
+        try {
+          snapshot = runSerializer(connection, group.userId, item.entityKey);
+          if (!snapshot) {
+            metadata.cancelOutbox(group.connectionId, item.entityKind, item.entityKey);
+            continue;
+          }
+          bytes = serializeJsonBytes(snapshot);
+        } catch {
+          console.warn('Artifact metadata serialization failed; deferring item.', {
+            connectionId: group.connectionId,
+            entityKind: item.entityKind,
+            entityKey: item.entityKey,
+          });
+          metadata.deferOutbox(
+            group.connectionId,
+            [{ entityKind: item.entityKind, entityKey: item.entityKey }],
+            'METADATA_SERIALIZATION_FAILED',
+            now() + backoffMs(item.attempts),
+          );
           continue;
         }
-        const bytes = serializeJsonBytes(snapshot);
         if (
           bytes.length > RUN_SNAPSHOT_MAX_BYTES
           || !parseRunBranchSnapshot(bytes.toString('utf8'), {
@@ -636,6 +709,13 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           metadata.recordSyncedBlobs(group.connectionId, result.commitSha, metadataBlobs);
         }
 
+        if (hydrationHeadSha === null) {
+          const latestBranch = branches.getForUser(group.connectionId, group.userId);
+          if (latestBranch?.lastHydratedCommitSha === previousBaseSha) {
+            branches.markHydrated(group.connectionId, result.commitSha);
+          }
+        }
+
         const committedPaths = new Map(metadataBlobs.map((blob) => [blob.repositoryPath, blob.blobSha]));
         const published: Array<{ entityKind: MetadataOutboxItem['entityKind']; entityKey: string; targetVersion: number }> = [];
         const dropped: MetadataOutboxItem[] = [];
@@ -697,6 +777,15 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         const check = await artifacts.checkRefHead(requester, row.connection_id);
         if ((check.status === 'moved' || check.status === 'missing') && !signal?.aborted) {
           await refreshConnection(requester, row.connection_id);
+        } else if (check.status === 'not_modified' && !signal?.aborted) {
+          const branch = branches.getForUser(row.connection_id, row.user_id);
+          if (
+            branch?.state === 'ready'
+            && branch.lastFactoryCommitSha
+            && branch.lastHydratedCommitSha !== branch.lastFactoryCommitSha
+          ) {
+            await hydrateConnection(requester, row.connection_id, branch.lastFactoryCommitSha);
+          }
         }
       } catch {
         // Polling one connection must never abort remaining connections.
