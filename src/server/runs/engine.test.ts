@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../http/problems.js';
@@ -2480,11 +2482,11 @@ function localFixture(
   const effects = createRunEffects(db, now);
   const ports = createFakePorts();
   ports.state.now = now;
-  const workspacesRoot = 'C:\\workspaces-root';
+  const workspacesRoot = join(tmpdir(), 'workspaces-root');
   const cleanedPaths: string[] = [];
   const workspace: GitWorkspacePort = {
     ensureWorkspace: vi.fn(async ({ runId }) => ({
-      workspacePath: `${workspacesRoot}\\${runId}`, relativePath: runId,
+      workspacePath: join(workspacesRoot, runId), relativePath: runId,
       baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, diverged: false,
     })),
     resetToHead: vi.fn(async () => {}),
@@ -2539,7 +2541,7 @@ function localFixture(
     ...(localPhases && { localPhases }),
   });
   const run = seedRun(db, store, { workMode: 'factory_managed' });
-  return { db, clock, store, effects, ports, workspace, supervisor, copilotToken, open, openLocal, cleanedPaths, engine, run };
+  return { db, clock, store, effects, ports, workspacesRoot, workspace, supervisor, copilotToken, open, openLocal, cleanedPaths, engine, run };
 }
 
 it('routes factory_managed states to local phases and handles stop, reauth, reconnect, and terminal cleanup without touching ports.tasks', async () => {
@@ -2550,7 +2552,7 @@ it('routes factory_managed states to local phases and handles stop, reauth, reco
     factoryConflicts: vi.fn(async () => {}),
     recoverFactoryVisual: vi.fn(async () => {}),
   };
-  const { db, clock, store, ports, workspace, supervisor, copilotToken, open, openLocal, cleanedPaths, engine, run } =
+  const { db, clock, store, ports, workspacesRoot, workspace, supervisor, copilotToken, open, openLocal, cleanedPaths, engine, run } =
     localFixture(localPhases);
   const tasksSpy = vi.spyOn(ports.tasks, 'task');
   const tasksSinceSpy = vi.spyOn(ports.tasks, 'tasksSince');
@@ -2608,7 +2610,7 @@ it('routes factory_managed states to local phases and handles stop, reauth, reco
   store.schedule(run.id, clock.now);
   await engine.runNext();
   expect(supervisor.abortForRun).toHaveBeenCalledWith(run.id);
-  expect(cleanedPaths).toContain(`C:\\workspaces-root\\${run.id}`);
+  expect(cleanedPaths).toContain(join(workspacesRoot, run.id));
   expect(store.workspace(run.id)?.state).toBe('cleaned');
   expect(store.sessions(run.id).find((s) => s.id === activeSession.id)?.active).toBe(false);
   expect(store.run(run.id)?.state).toBe('stopped');
@@ -2652,7 +2654,7 @@ it('routes factory_managed states to local phases and handles stop, reauth, reco
   clock.now = store.workspace(run2.id)!.retainUntil! + 1;
   await engine.runNext();
   expect(store.workspace(run2.id)?.state).toBe('cleaned');
-  expect(workspace.cleanup).toHaveBeenCalledWith(`C:\\workspaces-root\\${run2.id}`);
+  expect(workspace.cleanup).toHaveBeenCalledWith(join(workspacesRoot, run2.id));
 
   expect(open).not.toHaveBeenCalled();
   expect(tasksSpy).not.toHaveBeenCalled();
@@ -2796,7 +2798,7 @@ it('recovers interrupted local turns cleanly and resumes post-commit push/PR aft
 });
 
 it('cleans up local workspaces on ISSUE_GONE, reauth stop/failure, access loss, and schedules interrupted piece turns', async () => {
-  const { db, clock, store, ports, supervisor, copilotToken, openLocal, cleanedPaths, engine, run } = localFixture();
+  const { db, clock, store, ports, workspacesRoot, supervisor, copilotToken, openLocal, cleanedPaths, engine, run } = localFixture();
   const seedWs = (id: string) => store.upsertWorkspace({
     runId: id, branchName: `factory/issue-${id.slice(0, 8)}`, workspacePath: id,
     baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, state: 'busy', retainUntil: null,
@@ -2839,7 +2841,7 @@ it('cleans up local workspaces on ISSUE_GONE, reauth stop/failure, access loss, 
   store.schedule(run4.id, clock.now);
   await engine.runNext();
   expect(store.run(run4.id)).toMatchObject({ state: 'stopped', attentionCode: 'CONNECTION_REMOVED' });
-  await vi.waitFor(() => expect(cleanedPaths).toContain(`C:\\workspaces-root\\${run4.id}`));
+  await vi.waitFor(() => expect(cleanedPaths).toContain(join(workspacesRoot, run4.id)));
 
   // 5. Interrupted implement_piece turn schedules run immediately on recoverInterrupted.
   ports.state.issues.push({ ...ports.state.issues[0]!, number: 45, id: '100045', url: 'https://github.com/org/repo/issues/45' });
@@ -2858,7 +2860,7 @@ it('cleans up local workspaces on ISSUE_GONE, reauth stop/failure, access loss, 
 });
 
 it('persists terminal state and retries cleanup on sweep when workspace.cleanup throws in stopLocal, endLocal, and reauthorized', async () => {
-  const { db, clock, store, workspace, supervisor, copilotToken, cleanedPaths, engine, run } = localFixture();
+  const { db, clock, store, workspacesRoot, workspace, supervisor, copilotToken, cleanedPaths, engine, run } = localFixture();
   const seedWs = (id: string) => store.upsertWorkspace({
     runId: id, branchName: `factory/issue-${id.slice(0, 8)}`, workspacePath: id,
     baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, state: 'busy', retainUntil: null,
@@ -2923,12 +2925,12 @@ it('persists terminal state and retries cleanup on sweep when workspace.cleanup 
   await engine.runNext();
   for (const id of [run.id, run2.id, run3.id]) {
     expect(store.workspace(id)).toMatchObject({ state: 'cleaned', retainUntil: null });
-    expect(cleanedPaths).toContain(`C:\\workspaces-root\\${id}`);
+    expect(cleanedPaths).toContain(join(workspacesRoot, id));
   }
 });
 
 it('sweeps orphaned provisioning workspaces on recoverInterrupted and cleans up a provisioning workspace on stopLocal', async () => {
-  const { db, clock, store, ports, cleanedPaths, engine, run } = localFixture();
+  const { db, clock, store, ports, workspacesRoot, cleanedPaths, engine, run } = localFixture();
 
   // 1. Orphaned provisioning workspace (e.g. crash during initial clone) is marked retained <= now() and swept on recoverInterrupted().
   store.upsertWorkspace({
@@ -2939,7 +2941,7 @@ it('sweeps orphaned provisioning workspaces on recoverInterrupted and cleans up 
   engine.recoverInterrupted();
 
   await vi.waitFor(() => expect(store.workspace(run.id)?.state).toBe('cleaned'));
-  expect(cleanedPaths).toContain(`C:\\workspaces-root\\${run.id}`);
+  expect(cleanedPaths).toContain(join(workspacesRoot, run.id));
 
   // 2. Stop during clone leaves a provisioning workspace row that stopLocal cleans up cleanly.
   ports.state.issues.push({ ...ports.state.issues[0]!, number: 46, id: '100046', url: 'https://github.com/org/repo/issues/46' });
@@ -2953,5 +2955,5 @@ it('sweeps orphaned provisioning workspaces on recoverInterrupted and cleans up 
   await engine.runNext();
   expect(store.run(run2.id)?.state).toBe('stopped');
   expect(store.workspace(run2.id)?.state).toBe('cleaned');
-  expect(cleanedPaths).toContain(`C:\\workspaces-root\\${run2.id}`);
+  expect(cleanedPaths).toContain(join(workspacesRoot, run2.id));
 });

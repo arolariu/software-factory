@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
@@ -108,13 +110,13 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
   const clock = { now: 1_000_000 };
   const ports = createFakePorts();
   ports.state.now = () => clock.now;
-  const workspacesRoot = 'C:\\module-workspaces';
+  const workspacesRoot = join(tmpdir(), 'module-workspaces');
   const committedSha = 'b'.repeat(40);
   const enqueued: { runId: string; sessionRowId: string; passKind: string; model: string; reasoningEffort: string | null }[] = [];
   const cleanedPaths: string[] = [];
   const workspace: GitWorkspacePort = {
     ensureWorkspace: vi.fn(async ({ runId }) => ({
-      workspacePath: `${workspacesRoot}\\${runId}`, relativePath: runId,
+      workspacePath: join(workspacesRoot, runId), relativePath: runId,
       baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, diverged: false,
     })),
     resetToHead: vi.fn(async () => {}),
@@ -201,7 +203,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
     ...(seams.catalog !== false && { catalog }),
     ...(seams.access !== false && { access }),
   });
-  return { db, clock, ports, state, catalog, access, runs, workspace, supervisor, enqueued, cleanedPaths, committedSha };
+  return { db, clock, ports, state, catalog, access, runs, workspacesRoot, workspace, supervisor, enqueued, cleanedPaths, committedSha };
 }
 
 function factoryRun({ db, clock }: ReturnType<typeof fixture>): string {
@@ -224,7 +226,7 @@ async function awaitingApproval(world: ReturnType<typeof fixture>) {
 
 it('takes a factory-managed run from planning to awaiting approval, cleans workspace on reject, and closes supervisor', async () => {
   const world = fixture();
-  const { runs, enqueued, cleanedPaths, supervisor } = world;
+  const { runs, enqueued, workspacesRoot, cleanedPaths, supervisor } = world;
   const runId = await awaitingApproval(world);
   expect(enqueued).toEqual([expect.objectContaining({
     runId, passKind: 'planner_initial', model: 'gpt-5', reasoningEffort: 'low',
@@ -252,7 +254,7 @@ it('takes a factory-managed run from planning to awaiting approval, cleans works
   expect(runs.statistics(alice)).toMatchObject({ active: 1, completed: 0, deliveredPrs: 0 });
 
   await runs.port.decide(alice, runId, { requestId: 'reject-1', revision: 1, decision: 'reject' });
-  await vi.waitFor(() => expect(cleanedPaths).toContain(`C:\\module-workspaces\\${runId}`));
+  await vi.waitFor(() => expect(cleanedPaths).toContain(join(workspacesRoot, runId)));
   await runs.close();
   expect(supervisor.abortAll).toHaveBeenCalledOnce();
 });
@@ -280,7 +282,7 @@ it('starts a run end to end for an account whose entitlement is unverified', asy
 
 it('moves a factory-managed run straight to working on approval and stops cleanly', async () => {
   const world = fixture();
-  const { runs, enqueued, supervisor, cleanedPaths } = world;
+  const { runs, enqueued, supervisor, workspacesRoot, cleanedPaths } = world;
   const runId = await awaitingApproval(world);
   expect(await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' }))
     .toEqual({ operationId: expect.any(String) });
@@ -297,7 +299,7 @@ it('moves a factory-managed run straight to working on approval and stops cleanl
   await runs.runNext();
   expect((await runs.port.detail(alice, runId)).run.state).toBe('stopped');
   expect(supervisor.abortForRun).toHaveBeenCalledWith(runId);
-  expect(cleanedPaths).toContain(`C:\\module-workspaces\\${runId}`);
+  expect(cleanedPaths).toContain(join(workspacesRoot, runId));
 });
 
 it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
