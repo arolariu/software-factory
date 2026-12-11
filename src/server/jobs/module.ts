@@ -63,6 +63,7 @@ export interface JobsModuleDeps {
   now?: () => number;
   randomHex?: (bytes: number) => string;
   maxConcurrentLocalRuns?: number;
+  idleSyncIntervalMs?: number;
 }
 
 export interface JobsModule {
@@ -147,6 +148,9 @@ export function createJobsModule(deps: JobsModuleDeps): JobsModule {
     ...(deps.randomHex ? { randomHex: deps.randomHex } : {}),
     ...(deps.maxConcurrentLocalRuns !== undefined
       ? { maxConcurrentLocalRuns: deps.maxConcurrentLocalRuns }
+      : {}),
+    ...(deps.idleSyncIntervalMs !== undefined
+      ? { idleSyncIntervalMs: deps.idleSyncIntervalMs }
       : {}),
   });
 

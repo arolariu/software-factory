@@ -47,6 +47,7 @@ export interface JobSchedulerDeps {
   maxConcurrentLocalRuns?: number;
   catchUpWindowMs?: number;
   leaseDurationMs?: number;
+  idleSyncIntervalMs?: number;
 }
 
 export interface JobScheduler {
@@ -64,6 +65,7 @@ export interface JobScheduler {
 const DEFAULT_CATCH_UP_WINDOW_MS = 10 * 60_000;
 const DEFAULT_LEASE_DURATION_MS = 45 * 60_000;
 const DEFAULT_MAX_CONCURRENT_LOCAL_RUNS = 2;
+const DEFAULT_IDLE_SYNC_INTERVAL_MS = 5 * 60_000;
 const MAX_IDEMPOTENCY_ENTRIES = 512;
 const YAML_MIME_TYPE = 'application/x-yaml';
 const RESTART_ERROR_DETAIL = 'Factory server restarted while job was running.';
@@ -197,6 +199,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
   const maxConcurrentLocalRuns = deps.maxConcurrentLocalRuns ?? DEFAULT_MAX_CONCURRENT_LOCAL_RUNS;
   const catchUpWindowMs = deps.catchUpWindowMs ?? DEFAULT_CATCH_UP_WINDOW_MS;
   const leaseDurationMs = deps.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
+  const idleSyncIntervalMs = deps.idleSyncIntervalMs ?? DEFAULT_IDLE_SYNC_INTERVAL_MS;
   const instanceId = store.instanceId();
   const nextSchedulerRequestId = (prefix: string) => `${prefix}:${randomHex(4)}`;
 
@@ -208,6 +211,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
   const activeBackgroundRuns = new Set<string>();
   const inFlightTasks = new Set<Promise<void>>();
   const manualIdempotency = new Map<string, ManualIdempotencyEntry>();
+  const lastSyncByConnection = new Map<string, number>();
 
   async function resolveConnection(
     requester: Requester,
@@ -833,8 +837,45 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     }
   }
 
+  async function syncConnectionsForTick(requester: Requester): Promise<void> {
+    const connections = await listConnections(requester);
+    const activeConnectionIds = new Set<string>();
+    for (const job of store.listActiveJobsForUser(requester.id)) {
+      activeConnectionIds.add(job.connectionId);
+    }
+    for (const run of store.listRunningRuns(requester.id)) {
+      activeConnectionIds.add(run.connectionId);
+    }
+
+    const currentConnectionIds = new Set<string>();
+    for (const connection of connections) {
+      if (connection.provider !== 'github') continue;
+      currentConnectionIds.add(connection.id);
+      const isActive = activeConnectionIds.has(connection.id);
+      const lastSynced =
+        lastSyncByConnection.get(connection.id)
+        ?? store.getBranchSync(connection.id)?.lastSyncedAt
+        ?? undefined;
+      if (!isActive && lastSynced !== undefined && now() - lastSynced < idleSyncIntervalMs) {
+        continue;
+      }
+      try {
+        await sync.syncConnection(requester, connection.id);
+      } catch {
+        // Error code is already persisted in job_branch_sync; continue syncing remaining connections.
+      }
+      lastSyncByConnection.set(connection.id, now());
+    }
+
+    for (const trackedId of lastSyncByConnection.keys()) {
+      if (!currentConnectionIds.has(trackedId)) {
+        lastSyncByConnection.delete(trackedId);
+      }
+    }
+  }
+
   async function runTick(requester: Requester): Promise<void> {
-    await sync.syncAll(requester);
+    await syncConnectionsForTick(requester);
     await pollOrExpireRunningRuns(requester);
     if (!closed) {
       await claimAndDispatchDueJobs(requester);

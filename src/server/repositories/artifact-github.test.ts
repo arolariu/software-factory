@@ -1519,7 +1519,8 @@ describe('artifact-github', () => {
     f2.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: f2.validManifestText() });
     expect((await f2.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
 
-    // inspectBranch propagates repo read errors
+    // inspectBranch propagates repo read errors once verifyRepository cache expires
+    f2.clock.now += 15 * 60_000;
     f2.hooks.onRepo = () => Response.json({ message: 'Forbidden' }, { status: 403 });
     await expect(f2.service.inspectBranch(alice, 'conn-1')).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
   });
@@ -5089,6 +5090,100 @@ describe('artifact-github', () => {
       expect(committed.commitSha).not.toBe(newerSha);
       expect(f.branches.get('conn-1')?.lastFactoryCommitSha).toBe(committed.commitSha);
       expect(f.branches.get('conn-1')?.etag).toBeNull();
+    });
+
+    it('PR #113 Thread #21: caches verifyRepository for unchanged ready inspectBranch polls, expires after 15m, and invalidates on 401/403/head change/writes', async () => {
+      const f = createFixture({ subject: '1001' });
+      await f.service.ensureBranch(alice, 'conn-1');
+
+      const repoGetCount = () => f.requests.filter((r) => r.method === 'GET' && r.path === '').length;
+      const refGetCount = () => f.requests.filter((r) => r.method === 'GET' && r.path.startsWith('/git/ref/heads/')).length;
+
+      // 1st inspectBranch populates verifyRepository cache
+      const r0 = repoGetCount();
+      const ref0 = refGetCount();
+      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      expect(repoGetCount() - r0).toBe(1);
+      expect(refGetCount() - ref0).toBe(1);
+
+      // 2nd inspectBranch on unchanged ready branch with ETag -> 0 GET /repos calls, 1 conditional GET /git/ref (304)
+      const r1 = repoGetCount();
+      const ref1 = refGetCount();
+      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      expect(repoGetCount() - r1).toBe(0);
+      expect(refGetCount() - ref1).toBe(1);
+
+      // Advance clock by 15 minutes -> cache expires -> fresh GET /repos call
+      f.clock.now += 15 * 60_000;
+      const r2 = repoGetCount();
+      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      expect(repoGetCount() - r2).toBe(1);
+
+      // Immediately after expiry refresh, cache is warm again -> 0 GET /repos
+      const r3 = repoGetCount();
+      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      expect(repoGetCount() - r3).toBe(0);
+
+      // 401 on GET /git/ref invalidates cache -> next inspectBranch must re-verify repo
+      f.hooks.onGetRef = () => new Response(JSON.stringify({ message: 'Bad credentials' }), { status: 401 });
+      await expect(f.service.inspectBranch(alice, 'conn-1')).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+      f.hooks.onGetRef = undefined;
+      const r4 = repoGetCount();
+      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      expect(repoGetCount() - r4).toBe(1);
+
+      // 403 on GET /git/ref also invalidates cache
+      f.hooks.onGetRef = () => new Response(JSON.stringify({ message: 'Forbidden' }), { status: 403 });
+      await expect(f.service.inspectBranch(alice, 'conn-1')).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+      f.hooks.onGetRef = undefined;
+      const r5 = repoGetCount();
+      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      expect(repoGetCount() - r5).toBe(1);
+
+      // Head change invalidates cache and runs fresh verifyRepository()
+      const headBefore = f.branches.get('conn-1')!.lastFactoryCommitSha!;
+      const existingManifestBytes = f.blobs.get(f.commits.get(headBefore)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
+      f.seedBranch(
+        branchName,
+        {
+          [ARTIFACT_MANIFEST_PATH]: existingManifestBytes,
+          'attachments/11111111-1111-4111-8111-111111111111.png': samplePng,
+        },
+        [headBefore],
+        { verified: true, authorId: 1001, committerId: 1001 },
+      );
+      const r6 = repoGetCount();
+      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      expect(repoGetCount() - r6).toBe(1);
+
+      // Write (putArtifact) invalidates cache and runs fresh verifyRepository()
+      const r7 = repoGetCount();
+      await f.service.putArtifact(alice, 'conn-1', {
+        scopeId: 'cache-inval',
+        namespace: 'attachments',
+        requestId: 'req-cache-inval',
+        repositoryPath: 'attachments/22222222-2222-4222-8222-222222222222.png',
+        displayName: 'inval.png',
+        mimeType: 'image/png',
+        bytes: samplePng,
+        commitMessage: 'Write invalidates cache',
+      });
+      expect(repoGetCount() - r7).toBe(1);
+      // Subsequent inspectBranch must run fresh verifyRepository because write invalidated cache
+      const r8 = repoGetCount();
+      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      expect(repoGetCount() - r8).toBe(1);
+
+      // FIFO eviction when verifiedRepoCache exceeds 256 entries
+      for (let gen = 2; gen <= 258; gen += 1) {
+        f.setConnection({ ...githubConnection, generation: gen });
+        expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      }
+      // Generation 1 was evicted, so switching back to generation 1 triggers a fresh GET /repos call
+      f.setConnection({ ...githubConnection, generation: 1 });
+      const r9 = repoGetCount();
+      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+      expect(repoGetCount() - r9).toBe(1);
     });
   });
 });

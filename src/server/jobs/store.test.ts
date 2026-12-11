@@ -709,4 +709,121 @@ describe('createJobStore', () => {
       runKey: 'sched-20261213T0730Z',
     })).toEqual({ state: 'uncertain', id: fourth.id, code: 'PROVIDER_ERROR' });
   });
+
+  it('PR #113 Thread #22: retains unresolved older runs (needs_decision, running, pending/publishing drafts) beyond latest-20 window', () => {
+    const db = open();
+    const store = createJobStore(db, () => 10_000);
+
+    store.upsertJobRecord('c1', 'u1', sha('1'), makeJob({ id: 'daily-digest', currentVersion: 1 }));
+    store.upsertJobVersion('c1', sha('2'), makeVersion('daily-digest', 1));
+
+    for (let num = 1; num <= 25; num += 1) {
+      const overrides: Partial<JobRunYamlDocument> = num === 2
+        ? {
+            outcome: 'needs_decision',
+            drafts: [{
+              id: 'draft-old-2',
+              kind: 'issue',
+              title: 'Pending draft from run #2',
+              summary: 'Needs owner review',
+              body: 'Details',
+              labels: ['triage'],
+              status: 'pending',
+              publishedAt: null,
+              publishedUrl: null,
+              publishedNumber: null,
+            }],
+          }
+        : { outcome: 'succeeded' };
+      store.upsertJobRun('c1', sha(num.toString(16).slice(-1)), makeRun('daily-digest', num, overrides));
+    }
+
+    const expectedNumbers = [2, ...Array.from({ length: 20 }, (_, i) => i + 6)];
+    const listed = store.listJobsForUser('u1');
+    expect(listed).toHaveLength(1);
+    expect(listed[0]!.runs).toHaveLength(21);
+    expect(listed[0]!.runs.map((r) => r.runNumber)).toEqual(expectedNumbers);
+
+    const fetched = store.getJob('u1', 'c1', 'daily-digest');
+    expect(fetched?.runs).toHaveLength(21);
+    expect(fetched?.runs.map((r) => r.runNumber)).toEqual(expectedNumbers);
+
+    // Also retains an older running run (#1) and a succeeded run with a pending draft (#3), and deduplicates unresolved runs already in latest 20 (#24)
+    store.upsertJobRun('c1', sha('e'), makeRun('daily-digest', 1, {
+      outcome: 'running',
+      finishedAt: null,
+    }));
+    store.upsertJobRun('c1', sha('f'), makeRun('daily-digest', 3, {
+      outcome: 'succeeded',
+      drafts: [{
+        id: 'draft-old-3',
+        kind: 'issue',
+        title: 'Pending draft on succeeded run #3',
+        summary: 'Needs decision',
+        body: 'Details',
+        labels: [],
+        status: 'pending',
+        publishedAt: null,
+        publishedUrl: null,
+        publishedNumber: null,
+      }],
+    }));
+    store.upsertJobRun('c1', sha('d'), makeRun('daily-digest', 24, { outcome: 'needs_decision' }));
+
+    const updated = store.getJob('u1', 'c1', 'daily-digest')!;
+    expect(updated.runs.map((r) => r.runNumber)).toEqual([
+      1, 2, 3, ...Array.from({ length: 20 }, (_, i) => i + 6),
+    ]);
+  });
+
+  it('PR #113 Thread #8: tracks per-connection projectionGeneration and rejects stale replaceConnectionProjection snapshots', () => {
+    const db = open();
+    const store = createJobStore(db, () => 50_000);
+
+    expect(store.projectionGeneration('c1')).toBe(0);
+
+    const jobA = makeJob({ id: 'job-a', currentVersion: 1 });
+    const v1 = makeVersion('job-a', 1);
+    const applied1 = store.replaceConnectionProjection('c1', 'u1', sha('1'), {
+      jobs: [{ blobSha: sha('a'), doc: jobA }],
+      versions: [{ blobSha: sha('b'), doc: v1 }],
+      runs: [],
+      expectedGeneration: 0,
+    });
+    expect(applied1).toEqual({ applied: true });
+    expect(store.projectionGeneration('c1')).toBe(1);
+
+    const startGen = store.projectionGeneration('c1');
+    // Simulate concurrent run claim updating cache
+    const newRun = makeRun('job-a', 1, { outcome: 'running', finishedAt: null });
+    store.upsertJobRun('c1', sha('c'), newRun);
+    expect(store.projectionGeneration('c1')).toBe(startGen + 1);
+    store.setBranchSync({
+      connectionId: 'c1',
+      userId: 'u1',
+      syncedHeadSha: sha('2'),
+      lastSyncedAt: 55_000,
+      syncErrorCode: null,
+    });
+    expect(store.projectionGeneration('c1')).toBe(startGen + 2);
+
+    // Stale projection using startGen must be rejected without pruning newRun or rewinding syncedHeadSha
+    const rejected = store.replaceConnectionProjection('c1', 'u1', sha('1'), {
+      jobs: [{ blobSha: sha('a'), doc: jobA }],
+      versions: [{ blobSha: sha('b'), doc: v1 }],
+      runs: [],
+      keepPaths: ['jobs/job-a/job.yaml', 'jobs/job-a/versions/v1.yaml'],
+      expectedGeneration: startGen,
+    });
+    expect(rejected).toEqual({ applied: false });
+    expect(store.getJobRun('c1', 'job-a', newRun.runKey)?.outcome).toBe('running');
+    expect(store.getBranchSync('c1')?.syncedHeadSha).toBe(sha('2'));
+    expect(store.projectionGeneration('c1')).toBe(startGen + 2);
+
+    // listCachedDocuments includes jobs, versions, and runs
+    const cachedDocs = store.listCachedDocuments('c1');
+    expect(cachedDocs.get('jobs/job-a/job.yaml')?.kind).toBe('software-factory-job');
+    expect(cachedDocs.get('jobs/job-a/versions/v1.yaml')?.kind).toBe('software-factory-job-version');
+    expect(cachedDocs.get(`jobs/job-a/runs/${newRun.runKey}.yaml`)?.kind).toBe('software-factory-job-run');
+  });
 });

@@ -179,6 +179,8 @@ const MAX_DRIFT_DIFF_FILES = 50;
 const MAX_SUBTREE_DEPTH = 8;
 const MAX_SUBTREE_NODES = 500;
 const MAX_SUBTREE_ENTRIES = 10_000;
+const REPO_VERIFY_CACHE_TTL_MS = 15 * 60_000;
+const MAX_VERIFIED_REPO_CACHE_ENTRIES = 256;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 const locks = new Map<string, Promise<void>>();
 
@@ -307,6 +309,47 @@ export function createArtifactGitHubService({
   fetcher = fetch,
   now = Date.now,
 }: ArtifactGitHubOptions): ArtifactGitHubService {
+  interface VerifiedRepoCacheEntry {
+    pushAllowed: boolean | undefined;
+    defaultBranch: string | null;
+    nodeId: string | null;
+    expiresAt: number;
+  }
+
+  const verifiedRepoCache = new Map<string, VerifiedRepoCacheEntry>();
+  const verifiedRepoKey = (connection: RepositoryAccess) =>
+    `${connection.id}:${connection.generation}:${connection.target.host}:${connection.repositoryId}`;
+
+  function getCachedVerifiedRepo(connection: RepositoryAccess): VerifiedRepoCacheEntry | null {
+    const key = verifiedRepoKey(connection);
+    const entry = verifiedRepoCache.get(key);
+    if (!entry) return null;
+    if (now() >= entry.expiresAt) {
+      verifiedRepoCache.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
+  function cacheVerifiedRepo(
+    connection: RepositoryAccess,
+    repo: { pushAllowed: boolean | undefined; defaultBranch: string | null; nodeId: string | null },
+  ): void {
+    const key = verifiedRepoKey(connection);
+    if (!verifiedRepoCache.has(key) && verifiedRepoCache.size >= MAX_VERIFIED_REPO_CACHE_ENTRIES) {
+      const oldestKey = verifiedRepoCache.keys().next().value;
+      if (oldestKey !== undefined) verifiedRepoCache.delete(oldestKey);
+    }
+    verifiedRepoCache.set(key, {
+      ...repo,
+      expiresAt: now() + REPO_VERIFY_CACHE_TTL_MS,
+    });
+  }
+
+  function invalidateVerifiedRepo(connection: RepositoryAccess): void {
+    verifiedRepoCache.delete(verifiedRepoKey(connection));
+  }
+
   async function resolveAccess(requester: Requester, connectionId: string): Promise<ResolvedAccess> {
     const { connection: c, token, subject } = await resolve(requester, connectionId);
     if (c.id !== connectionId) throw new ApiFailure('NOT_FOUND');
@@ -1400,6 +1443,7 @@ export function createArtifactGitHubService({
     }
 
     const api = client(connection, resolved.token, requester, connection.id, responseLimit(INSPECT_MAX_BYTES), undefined, resolved.subject);
+    invalidateVerifiedRepo(connection);
     let repo: { pushAllowed: boolean | undefined; defaultBranch: string | null };
     let remote: { sha: string; etag: string | null } | null;
     try {
@@ -1686,12 +1730,32 @@ export function createArtifactGitHubService({
     const branchName = record.branchName!;
     const api = client(connection, resolved.token, requester, connection.id, responseLimit(INSPECT_MAX_BYTES), undefined, resolved.subject);
 
-    let repo: { pushAllowed: boolean | undefined; defaultBranch: string | null };
+    const canUseCachedVerify = !options?.bypassEtag && record.state === 'ready' && record.etag !== null;
+    const cachedRepo = canUseCachedVerify ? getCachedVerifiedRepo(connection) : null;
+    let repo: { pushAllowed: boolean | undefined; defaultBranch: string | null; nodeId: string | null } | null = cachedRepo;
     let refCheck: { sha: string; etag: string | null } | 'not_modified' | null;
     try {
-      repo = await api.verifyRepository();
+      if (repo === null) {
+        repo = await api.verifyRepository();
+      }
       refCheck = await api.ref(branchName, !options?.bypassEtag && record.state === 'ready' ? record.etag : null);
+      if (cachedRepo !== null && refCheck !== 'not_modified') {
+        invalidateVerifiedRepo(connection);
+        repo = await api.verifyRepository();
+      }
+      if (refCheck !== null) {
+        cacheVerifiedRepo(connection, repo);
+      } else {
+        invalidateVerifiedRepo(connection);
+      }
     } catch (error) {
+      if (
+        cachedRepo !== null
+        || (error instanceof ProviderFailure && (error.status === 401 || error.status === 403 || error.status === 404))
+        || (error instanceof ApiFailure && (error.code === 'AUTH_REQUIRED' || error.code === 'ACCESS_DENIED' || error.code === 'NOT_FOUND'))
+      ) {
+        invalidateVerifiedRepo(connection);
+      }
       throw providerFailure(error);
     }
 
@@ -2165,6 +2229,7 @@ export function createArtifactGitHubService({
         undefined,
         subject,
       );
+      invalidateVerifiedRepo(connection);
       try {
         const repo = await api.verifyRepository();
         if (repo.pushAllowed === false) {
@@ -2540,6 +2605,7 @@ export function createArtifactGitHubService({
           undefined,
           subject,
         );
+        invalidateVerifiedRepo(connection);
         let remote: { sha: string; etag: string | null } | null;
         try {
           await api.verifyRepository();

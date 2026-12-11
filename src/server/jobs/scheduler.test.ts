@@ -476,14 +476,14 @@ describe('createJobScheduler', () => {
         store,
         listConnections: () => defaultConnections,
       });
-      const syncAllSpy = vi.fn(async (req) => {
+      const syncConnSpy = vi.fn(async (req, connId: string, opts?: { force?: boolean }) => {
         await syncGate.promise;
-        return baseSync.syncAll(req);
+        return baseSync.syncConnection(req, connId, opts);
       });
       const scheduler = createJobScheduler({
         store,
         artifacts,
-        sync: { syncConnection: baseSync.syncConnection, syncAll: syncAllSpy },
+        sync: { syncConnection: syncConnSpy, syncAll: baseSync.syncAll },
         factoryManaged,
         githubManaged,
         listConnections: () => defaultConnections,
@@ -494,7 +494,7 @@ describe('createJobScheduler', () => {
       const first = scheduler.tick(requester);
       const second = scheduler.tick(requester);
       await second;
-      expect(syncAllSpy).toHaveBeenCalledTimes(1);
+      expect(syncConnSpy).toHaveBeenCalledTimes(1);
 
       syncGate.resolve();
       await first;
@@ -1581,7 +1581,6 @@ describe('createJobScheduler', () => {
 
       branch.seedJob(incJob, makeVersionDoc(incJob), [priorRun]);
       branch.seedJob(foreignGhJob, makeVersionDoc(foreignGhJob), [foreignGhRun]);
-      branch.seedJob(missingVerJob, makeVersionDoc(missingVerJob, 1));
 
       const factoryManaged: FactoryManagedJobExecutor = {
         checkAvailability: vi.fn(async () => {}),
@@ -1593,14 +1592,18 @@ describe('createJobScheduler', () => {
         poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
       };
 
-      const { scheduler, store } = createHarness({
+      const { scheduler, store, sync } = createHarness({
         branch,
         now: () => nowMs,
         factoryManaged,
         githubManaged,
       });
 
-      // Seed an orphaned running run whose job was deleted.
+      // Sync the valid branch first, then seed missing-ver and orphanedRun directly in SQLite
+      // to exercise scheduler's defensive guards (sync itself rejects trees missing v<currentVersion>).
+      await sync.syncConnection(requester, 'c1');
+      store.upsertJobRecord('c1', requester.id, sha('e'), missingVerJob);
+      store.upsertJobVersion('c1', sha('d'), makeVersionDoc(missingVerJob, 1));
       store.upsertJobRun('c1', sha('f'), { ...orphanedRun, claimedByInstanceId: store.instanceId() });
 
       // Tick 1 claims increment-job as runNumber 5, skips missing-ver, skips foreign non-expired GH run.
@@ -2121,6 +2124,121 @@ describe('createJobScheduler', () => {
 
       gate.resolve(makeFactoryResult({ outcome: 'succeeded', drafts: [] }));
       await scheduler.close();
+    });
+
+    it('PR #113 Thread #21: syncs active connections every tick and staggers idle connections on idleSyncIntervalMs', async () => {
+      let currentMs = Date.parse('2026-12-10T06:00:00.000Z');
+      const db = makeDb();
+      try {
+        db.exec(`
+          INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+            VALUES ('r3','github','github.com','1','103','https://github.com/org/repo-idle');
+          INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c3','r3','u1','i1',1);
+        `);
+        const connections: JobConnectionInfo[] = [
+          ...defaultConnections,
+          { id: 'c3', repoId: 'r3', name: 'org/repo-idle', provider: 'github', host: 'github.com' },
+        ];
+
+        const branchActive = new InMemoryArtifactBranch();
+        const branchIdle = new InMemoryArtifactBranch();
+        const activeJob = makeJobDoc('active-job', {
+          contract: { ...baseContract, cron: '30 7 * * *' },
+        });
+        branchActive.seedJob(activeJob, makeVersionDoc(activeJob));
+
+        const svcActive = branchActive.asService();
+        const svcIdle = branchIdle.asService();
+        const artifacts: Pick<
+          ArtifactGitHubService,
+          'commitArtifacts' | 'getBranchStatus' | 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha'
+        > = {
+          getBranchStatus: (req, connId) =>
+            connId === 'c1' ? svcActive.getBranchStatus(req, connId) : svcIdle.getBranchStatus(req, connId),
+          syncBranch: (req, connId) =>
+            connId === 'c1' ? svcActive.syncBranch(req, connId) : svcIdle.syncBranch(req, connId),
+          listNamespaceTree: (req, connId, ns, shaArg) =>
+            connId === 'c1'
+              ? svcActive.listNamespaceTree(req, connId, ns, shaArg)
+              : svcIdle.listNamespaceTree(req, connId, ns, shaArg),
+          readBlobBySha: (req, connId, blobSha, maxBytes) =>
+            connId === 'c1'
+              ? svcActive.readBlobBySha(req, connId, blobSha, maxBytes)
+              : svcIdle.readBlobBySha(req, connId, blobSha, maxBytes),
+          commitArtifacts: (req, connId, input) =>
+            connId === 'c1'
+              ? svcActive.commitArtifacts(req, connId, input)
+              : svcIdle.commitArtifacts(req, connId, input),
+        };
+
+        const store = createJobStore(db, () => currentMs);
+        const sync = createJobSyncService({
+          artifacts,
+          store,
+          listConnections: () => connections,
+          now: () => currentMs,
+        });
+        const syncConnSpy = vi.spyOn(sync, 'syncConnection');
+
+        const scheduler = createJobScheduler({
+          store,
+          artifacts,
+          sync,
+          factoryManaged: { checkAvailability: vi.fn(async () => {}), execute: vi.fn() },
+          githubManaged: {
+            checkAvailability: vi.fn(async () => {}),
+            launch: vi.fn(),
+            poll: vi.fn(),
+          },
+          listConnections: () => connections,
+          now: () => currentMs,
+          idleSyncIntervalMs: 5 * 60_000,
+        });
+
+        // Tick 1 (t=0): initial discovery syncs both c1 (active) and c3 (idle); skips ADO c2
+        await scheduler.tick(requester);
+        expect(syncConnSpy.mock.calls.map((c) => c[1])).toEqual(['c1', 'c3']);
+        syncConnSpy.mockClear();
+
+        // Tick 2 (t=+30s): active c1 syncs; idle c3 is staggered (skipped)
+        currentMs += 30_000;
+        await scheduler.tick(requester);
+        expect(syncConnSpy.mock.calls.map((c) => c[1])).toEqual(['c1']);
+        syncConnSpy.mockClear();
+
+        // Tick 3 (t=+4m30s): still < 5m -> idle c3 still skipped
+        currentMs += 4 * 60_000;
+        await scheduler.tick(requester);
+        expect(syncConnSpy.mock.calls.map((c) => c[1])).toEqual(['c1']);
+        syncConnSpy.mockClear();
+
+        // Another instance adds an active job to c3; at t=+5m idle c3 syncs and discovers it
+        const discoveredJob = makeJobDoc('discovered-job', {
+          contract: { ...baseContract, cron: '30 7 * * *' },
+        });
+        branchIdle.seedJob(discoveredJob, makeVersionDoc(discoveredJob));
+        currentMs += 30_000;
+        await scheduler.tick(requester);
+        expect(syncConnSpy.mock.calls.map((c) => c[1])).toEqual(['c1', 'c3']);
+        syncConnSpy.mockClear();
+
+        // Tick 5 (t=+5m30s): c3 now has an active job, so it syncs on every 30s tick too!
+        currentMs += 30_000;
+        await scheduler.tick(requester);
+        expect(syncConnSpy.mock.calls.map((c) => c[1])).toEqual(['c1', 'c3']);
+        syncConnSpy.mockClear();
+
+        // Removing c3 from connections prunes its lastSyncByConnection entry cleanly; errors on syncConnection are isolated.
+        connections.splice(connections.findIndex((c) => c.id === 'c3'), 1);
+        syncConnSpy.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+        currentMs += 30_000;
+        await scheduler.tick(requester);
+        expect(syncConnSpy.mock.calls.map((c) => c[1])).toEqual(['c1']);
+
+        await scheduler.close();
+      } finally {
+        db.close();
+      }
     });
   });
 });

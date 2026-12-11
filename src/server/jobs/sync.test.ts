@@ -500,6 +500,9 @@ describe('createJobSyncService', () => {
     const jobC3 = makeJob('nightly-check');
     const jobC3Bytes = serializeJobYaml(jobC3);
     const jobC3Sha = gitBlobSha(jobC3Bytes);
+    const jobC3V1 = makeVersion('nightly-check', 1);
+    const jobC3V1Bytes = serializeJobVersionYaml(jobC3V1);
+    const jobC3V1Sha = gitBlobSha(jobC3V1Bytes);
 
     const syncBranch = vi.fn().mockImplementation(async (_req, connId: string) => {
       if (connId === 'c1') throw new ApiFailure('PROVIDER_ERROR');
@@ -507,9 +510,16 @@ describe('createJobSyncService', () => {
     });
     const listNamespaceTree = vi.fn().mockResolvedValue({
       commitSha: sha('3'),
-      entries: [{ path: 'jobs/nightly-check/job.yaml', sha: jobC3Sha, size: jobC3Bytes.byteLength }],
+      entries: [
+        { path: 'jobs/nightly-check/job.yaml', sha: jobC3Sha, size: jobC3Bytes.byteLength },
+        { path: 'jobs/nightly-check/versions/v1.yaml', sha: jobC3V1Sha, size: jobC3V1Bytes.byteLength },
+      ],
     });
-    const readBlobBySha = vi.fn().mockResolvedValue(jobC3Bytes);
+    const readBlobBySha = vi.fn().mockImplementation(async (_req, _connId, blobSha: string) => {
+      if (blobSha === jobC3Sha) return jobC3Bytes;
+      if (blobSha === jobC3V1Sha) return jobC3V1Bytes;
+      throw new Error(`Unexpected blob fetch: ${blobSha}`);
+    });
 
     const sync = createJobSyncService({
       artifacts: { syncBranch, listNamespaceTree, readBlobBySha },
@@ -619,5 +629,353 @@ describe('createJobSyncService', () => {
     });
     await expect(syncTreeErr.syncConnection(requester, 'c1')).rejects.toThrow('timeout');
     expect(store.getBranchSync('c1')?.syncErrorCode).toBe('PROVIDER_ERROR');
+  });
+
+  it('PR #113 Thread #8: rejects stale projection when concurrent run claim mutates cache during readBlobBySha and retries against newer head', async () => {
+    const db = open();
+    let nowMs = 1_765_350_000_000;
+    const store = createJobStore(db, () => nowMs);
+
+    const jobA = makeJob('job-a', { currentVersion: 1 });
+    const jobABytes = serializeJobYaml(jobA);
+    const jobASha = gitBlobSha(jobABytes);
+    const jobAV1 = makeVersion('job-a', 1);
+    const jobAV1Bytes = serializeJobVersionYaml(jobAV1);
+    const jobAV1Sha = gitBlobSha(jobAV1Bytes);
+
+    // Seed initial projection at sha('1')
+    store.replaceConnectionProjection('c1', 'u1', sha('1'), {
+      jobs: [{ blobSha: jobASha, doc: jobA }],
+      versions: [{ blobSha: jobAV1Sha, doc: jobAV1 }],
+      runs: [],
+      syncedAt: nowMs - 10_000,
+    });
+
+    // Head sha('2') adds job-b + v1
+    const jobB = makeJob('job-b', { currentVersion: 1 });
+    const jobBBytes = serializeJobYaml(jobB);
+    const jobBSha = gitBlobSha(jobBBytes);
+    const jobBV1 = makeVersion('job-b', 1);
+    const jobBV1Bytes = serializeJobVersionYaml(jobBV1);
+    const jobBV1Sha = gitBlobSha(jobBV1Bytes);
+
+    // Concurrent run claim commits newRun on job-a -> head sha('3')
+    const claimedRun = makeRun('job-a', 'manual-20261210T090000Z-abc123', 1, {
+      trigger: 'manual',
+      scheduledSlot: null,
+      outcome: 'running',
+      finishedAt: null,
+    });
+    const claimedRunBytes = serializeJobRunYaml(claimedRun);
+    const claimedRunSha = gitBlobSha(claimedRunBytes);
+
+    let remoteHead = sha('2');
+    let concurrentClaimInjected = false;
+    const blobs = new Map<string, Buffer>([
+      [jobASha, jobABytes],
+      [jobAV1Sha, jobAV1Bytes],
+      [jobBSha, jobBBytes],
+      [jobBV1Sha, jobBV1Bytes],
+      [claimedRunSha, claimedRunBytes],
+    ]);
+
+    const replaceSpy = vi.spyOn(store, 'replaceConnectionProjection');
+
+    const syncBranch = vi.fn().mockImplementation(async () =>
+      makeBranch('c1', { lastFactoryCommitSha: remoteHead, observedHeadSha: remoteHead }),
+    );
+    const listNamespaceTree = vi.fn().mockImplementation(async (_req, _connId, _ns, commitSha: string) => {
+      const entries: ArtifactTreeEntry[] = [
+        { path: 'jobs/job-a/job.yaml', sha: jobASha, size: jobABytes.byteLength },
+        { path: 'jobs/job-a/versions/v1.yaml', sha: jobAV1Sha, size: jobAV1Bytes.byteLength },
+        { path: 'jobs/job-b/job.yaml', sha: jobBSha, size: jobBBytes.byteLength },
+        { path: 'jobs/job-b/versions/v1.yaml', sha: jobBV1Sha, size: jobBV1Bytes.byteLength },
+      ];
+      if (commitSha === sha('3')) {
+        entries.push({
+          path: `jobs/job-a/runs/${claimedRun.runKey}.yaml`,
+          sha: claimedRunSha,
+          size: claimedRunBytes.byteLength,
+        });
+      }
+      return { commitSha, entries };
+    });
+    const readBlobBySha = vi.fn().mockImplementation(async (_req, _connId, blobSha: string) => {
+      if (!concurrentClaimInjected && blobSha === jobBSha) {
+        concurrentClaimInjected = true;
+        remoteHead = sha('3');
+        // Concurrent scheduler claim commits sha('3') and updates local cache
+        store.upsertJobRun('c1', claimedRunSha, claimedRun);
+        store.setBranchSync({
+          connectionId: 'c1',
+          userId: 'u1',
+          syncedHeadSha: sha('3'),
+          lastSyncedAt: nowMs,
+          syncErrorCode: null,
+        });
+      }
+      const bytes = blobs.get(blobSha);
+      if (!bytes) throw new Error(`Unexpected blob fetch: ${blobSha}`);
+      return bytes;
+    });
+
+    const sync = createJobSyncService({
+      artifacts: { syncBranch, listNamespaceTree, readBlobBySha },
+      store,
+      listConnections: () => defaultConnections,
+      now: () => nowMs,
+    });
+
+    const result = await sync.syncConnection(requester, 'c1');
+    expect(result.synced).toBe(true);
+    expect(result.branch?.lastFactoryCommitSha).toBe(sha('3'));
+
+    // First replaceConnectionProjection rejected the stale sha('2') snapshot; retry applied sha('3') cleanly
+    expect(replaceSpy).toHaveBeenCalledTimes(2);
+    expect(replaceSpy.mock.results[0]?.value).toEqual({ applied: false });
+    expect(replaceSpy.mock.results[1]?.value).toEqual({ applied: true });
+
+    // Newly committed run was NOT pruned, and job-b from sha('2') + sha('3') is present
+    expect(store.getJobRun('c1', 'job-a', claimedRun.runKey)?.outcome).toBe('running');
+    expect(store.getJob('u1', 'c1', 'job-b')?.currentVersion).toBe(1);
+    expect(store.getBranchSync('c1')?.syncedHeadSha).toBe(sha('3'));
+
+    // If BOTH attempt 0 and attempt 1 encounter concurrent mutations during syncBranch / readBlobBySha, returns { synced: false } cleanly without overwriting newer state
+    const run2 = makeRun('job-a', 'manual-20261210T090100Z-def456', 2, {
+      trigger: 'manual',
+      scheduledSlot: null,
+      outcome: 'running',
+      finishedAt: null,
+    });
+    const run2Bytes = serializeJobRunYaml(run2);
+    const run2Sha = gitBlobSha(run2Bytes);
+    let syncBranchCalls = 0;
+    const syncRacedTwice = createJobSyncService({
+      artifacts: {
+        syncBranch: vi.fn().mockImplementation(async () => {
+          syncBranchCalls += 1;
+          store.setBranchSync({
+            connectionId: 'c1',
+            userId: 'u1',
+            syncedHeadSha: sha('4'),
+            lastSyncedAt: nowMs + syncBranchCalls,
+            syncErrorCode: null,
+          });
+          return makeBranch('c1', { lastFactoryCommitSha: sha('3'), observedHeadSha: sha('3') });
+        }),
+        listNamespaceTree: vi.fn(),
+        readBlobBySha: vi.fn(),
+      },
+      store,
+      listConnections: () => defaultConnections,
+      now: () => nowMs,
+    });
+    const racedResult = await syncRacedTwice.syncConnection(requester, 'c1', { force: true });
+    expect(racedResult.synced).toBe(false);
+    expect(syncBranchCalls).toBe(2);
+    expect(store.getBranchSync('c1')?.syncedHeadSha).toBe(sha('4'));
+
+    // Also verify double-rejected replaceConnectionProjection returns { synced: false } cleanly
+    let blobMutateCount = 0;
+    const syncDoubleRejected = createJobSyncService({
+      artifacts: {
+        syncBranch: vi.fn().mockResolvedValue(
+          makeBranch('c1', { lastFactoryCommitSha: sha('5'), observedHeadSha: sha('5') }),
+        ),
+        listNamespaceTree: vi.fn().mockResolvedValue({
+          commitSha: sha('5'),
+          entries: [
+            { path: 'jobs/job-a/job.yaml', sha: jobASha, size: jobABytes.byteLength },
+            { path: 'jobs/job-a/versions/v1.yaml', sha: jobAV1Sha, size: jobAV1Bytes.byteLength },
+            { path: `jobs/job-a/runs/${run2.runKey}.yaml`, sha: run2Sha, size: run2Bytes.byteLength },
+          ],
+        }),
+        readBlobBySha: vi.fn().mockImplementation(async () => {
+          blobMutateCount += 1;
+          store.setBranchSync({
+            connectionId: 'c1',
+            userId: 'u1',
+            syncedHeadSha: sha('6'),
+            lastSyncedAt: nowMs + 100 + blobMutateCount,
+            syncErrorCode: null,
+          });
+          return run2Bytes;
+        }),
+      },
+      store,
+      listConnections: () => defaultConnections,
+      now: () => nowMs,
+    });
+    const doubleRejectedResult = await syncDoubleRejected.syncConnection(requester, 'c1', { force: true });
+    expect(doubleRejectedResult.synced).toBe(false);
+    expect(blobMutateCount).toBe(2);
+    expect(store.getBranchSync('c1')?.syncedHeadSha).toBe(sha('6'));
+  });
+
+  it('PR #113 Thread #23: refuses to overwrite projection when job.yaml references missing versions/v<currentVersion>.yaml (initial sync and incremental update)', async () => {
+    const db = open();
+    let nowMs = 1_765_350_000_000;
+    const store = createJobStore(db, () => nowMs);
+
+    // Case 1: Initial sync with currentVersion: 2 and missing versions/v2.yaml
+    const brokenJob = makeJob('broken-job', { currentVersion: 2 });
+    const brokenJobBytes = serializeJobYaml(brokenJob);
+    const brokenJobSha = gitBlobSha(brokenJobBytes);
+    const v1 = makeVersion('broken-job', 1);
+    const v1Bytes = serializeJobVersionYaml(v1);
+    const v1Sha = gitBlobSha(v1Bytes);
+
+    const branchInitial = makeBranch('c1', { lastFactoryCommitSha: sha('1'), observedHeadSha: sha('1') });
+    const initialBlobs = new Map<string, Buffer>([
+      [brokenJobSha, brokenJobBytes],
+      [v1Sha, v1Bytes],
+    ]);
+    const syncInitial = createJobSyncService({
+      artifacts: {
+        syncBranch: vi.fn().mockResolvedValue(branchInitial),
+        listNamespaceTree: vi.fn().mockResolvedValue({
+          commitSha: sha('1'),
+          entries: [
+            { path: 'jobs/broken-job/job.yaml', sha: brokenJobSha, size: brokenJobBytes.byteLength },
+            { path: 'jobs/broken-job/versions/v1.yaml', sha: v1Sha, size: v1Bytes.byteLength },
+          ],
+        }),
+        readBlobBySha: vi.fn().mockImplementation(async (_req, _connId, blobSha: string) => initialBlobs.get(blobSha)!),
+      },
+      store,
+      listConnections: () => defaultConnections,
+      now: () => nowMs,
+    });
+
+    const initialResult = await syncInitial.syncConnection(requester, 'c1');
+    expect(initialResult).toEqual({ synced: false, branch: branchInitial });
+    expect(store.listJobsForUser('u1')).toHaveLength(0);
+    expect(store.getBranchSync('c1')).toMatchObject({
+      syncedHeadSha: null,
+      syncErrorCode: 'JOB_INVALID_YAML',
+    });
+
+    // Case 2: Updating over an existing good projection (job-a v1) with job-a currentVersion: 2 missing v2.yaml
+    const goodJobV1 = makeJob('job-a', { currentVersion: 1 });
+    const goodJobV1Bytes = serializeJobYaml(goodJobV1);
+    const goodJobV1Sha = gitBlobSha(goodJobV1Bytes);
+    const goodV1 = makeVersion('job-a', 1);
+    const goodV1Bytes = serializeJobVersionYaml(goodV1);
+    const goodV1Sha = gitBlobSha(goodV1Bytes);
+
+    store.replaceConnectionProjection('c1', 'u1', sha('1'), {
+      jobs: [{ blobSha: goodJobV1Sha, doc: goodJobV1 }],
+      versions: [{ blobSha: goodV1Sha, doc: goodV1 }],
+      runs: [],
+      syncedAt: nowMs - 5_000,
+      syncErrorCode: null,
+    });
+
+    const badJobV2 = makeJob('job-a', {
+      currentVersion: 2,
+      updatedAt: '2026-12-10T09:00:00.000Z',
+    });
+    const badJobV2Bytes = serializeJobYaml(badJobV2);
+    const badJobV2Sha = gitBlobSha(badJobV2Bytes);
+
+    const branchUpdated = makeBranch('c1', { lastFactoryCommitSha: sha('2'), observedHeadSha: sha('2') });
+    const syncUpdate = createJobSyncService({
+      artifacts: {
+        syncBranch: vi.fn().mockResolvedValue(branchUpdated),
+        listNamespaceTree: vi.fn().mockResolvedValue({
+          commitSha: sha('2'),
+          entries: [
+            { path: 'jobs/job-a/job.yaml', sha: badJobV2Sha, size: badJobV2Bytes.byteLength },
+            // v1.yaml is unchanged (cached in SQLite), v2.yaml is missing!
+            { path: 'jobs/job-a/versions/v1.yaml', sha: goodV1Sha, size: goodV1Bytes.byteLength },
+          ],
+        }),
+        readBlobBySha: vi.fn().mockResolvedValue(badJobV2Bytes),
+      },
+      store,
+      listConnections: () => defaultConnections,
+      now: () => nowMs,
+    });
+
+    const updateResult = await syncUpdate.syncConnection(requester, 'c1');
+    expect(updateResult).toEqual({ synced: false, branch: branchUpdated });
+    // Prior good projection is preserved!
+    expect(store.getJob('u1', 'c1', 'job-a')).toMatchObject({
+      currentVersion: 1,
+      updatedAt: goodJobV1.updatedAt,
+    });
+    expect(store.getBranchSync('c1')).toMatchObject({
+      syncedHeadSha: sha('1'),
+      lastSyncedAt: nowMs - 5_000,
+      syncErrorCode: 'JOB_INVALID_YAML',
+    });
+
+    // Case 3: If a concurrent write advances the branch while an older invalid tree is downloading, retry cleanly against the newer valid head
+    const goodJobV2 = makeJob('job-a', {
+      currentVersion: 2,
+      updatedAt: '2026-12-10T09:05:00.000Z',
+    });
+    const goodJobV2Bytes = serializeJobYaml(goodJobV2);
+    const goodJobV2Sha = gitBlobSha(goodJobV2Bytes);
+    const goodV2 = makeVersion('job-a', 2);
+    const goodV2Bytes = serializeJobVersionYaml(goodV2);
+    const goodV2Sha = gitBlobSha(goodV2Bytes);
+
+    let healAttempt = 0;
+    const healBlobs = new Map<string, Buffer>([
+      [badJobV2Sha, badJobV2Bytes],
+      [goodJobV2Sha, goodJobV2Bytes],
+      [goodV2Sha, goodV2Bytes],
+    ]);
+    const syncHealed = createJobSyncService({
+      artifacts: {
+        syncBranch: vi.fn().mockImplementation(async () => {
+          const targetSha = healAttempt === 0 ? sha('2') : sha('3');
+          return makeBranch('c1', { lastFactoryCommitSha: targetSha, observedHeadSha: targetSha });
+        }),
+        listNamespaceTree: vi.fn().mockImplementation(async (_req, _connId, _ns, commitSha: string) => {
+          if (commitSha === sha('2')) {
+            return {
+              commitSha: sha('2'),
+              entries: [
+                { path: 'jobs/job-a/job.yaml', sha: badJobV2Sha, size: badJobV2Bytes.byteLength },
+                { path: 'jobs/job-a/versions/v1.yaml', sha: goodV1Sha, size: goodV1Bytes.byteLength },
+              ],
+            };
+          }
+          return {
+            commitSha: sha('3'),
+            entries: [
+              { path: 'jobs/job-a/job.yaml', sha: goodJobV2Sha, size: goodJobV2Bytes.byteLength },
+              { path: 'jobs/job-a/versions/v1.yaml', sha: goodV1Sha, size: goodV1Bytes.byteLength },
+              { path: 'jobs/job-a/versions/v2.yaml', sha: goodV2Sha, size: goodV2Bytes.byteLength },
+            ],
+          };
+        }),
+        readBlobBySha: vi.fn().mockImplementation(async (_req, _connId, blobSha: string) => {
+          if (healAttempt === 0 && blobSha === badJobV2Sha) {
+            healAttempt = 1;
+            store.upsertJobVersion('c1', goodV2Sha, goodV2);
+            store.upsertJobRecord('c1', 'u1', goodJobV2Sha, goodJobV2);
+            store.setBranchSync({
+              connectionId: 'c1',
+              userId: 'u1',
+              syncedHeadSha: sha('3'),
+              lastSyncedAt: nowMs + 1_000,
+              syncErrorCode: null,
+            });
+          }
+          return healBlobs.get(blobSha)!;
+        }),
+      },
+      store,
+      listConnections: () => defaultConnections,
+      now: () => nowMs + 2_000,
+    });
+
+    const healedResult = await syncHealed.syncConnection(requester, 'c1', { force: true });
+    expect(healedResult.synced).toBe(true);
+    expect(store.getJob('u1', 'c1', 'job-a')?.currentVersion).toBe(2);
+    expect(store.getBranchSync('c1')?.syncErrorCode).toBeNull();
   });
 });

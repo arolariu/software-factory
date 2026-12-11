@@ -6,6 +6,8 @@ import {
   parseJobRunYaml,
   parseJobVersionYaml,
   parseJobYaml,
+  validateJobTreeIntegrity,
+  type JobArtifactDocument,
   type JobRunYamlDocument,
   type JobVersionYamlDocument,
   type JobYamlDocument,
@@ -27,7 +29,12 @@ export interface JobSyncDependencies {
   artifacts: Pick<ArtifactGitHubService, 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha'>;
   store: Pick<
     JobStore,
-    'getBranchSync' | 'setBranchSync' | 'listCachedBlobShas' | 'replaceConnectionProjection'
+    | 'projectionGeneration'
+    | 'getBranchSync'
+    | 'setBranchSync'
+    | 'listCachedBlobShas'
+    | 'listCachedDocuments'
+    | 'replaceConnectionProjection'
   >;
   listConnections(requester: Requester): readonly JobConnectionInfo[] | Promise<readonly JobConnectionInfo[]>;
   getConnection?(
@@ -61,6 +68,25 @@ function branchSyncErrorCode(branch: ArtifactBranchStatus): string | null {
 export function createJobSyncService(deps: JobSyncDependencies): JobSyncService {
   const { artifacts, store, listConnections } = deps;
   const now = deps.now ?? Date.now;
+  const syncLocks = new Map<string, Promise<void>>();
+
+  async function withConnectionLock<T>(connectionId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = syncLocks.get(connectionId) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    syncLocks.set(connectionId, next);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (syncLocks.get(connectionId) === next) {
+        syncLocks.delete(connectionId);
+      }
+    }
+  }
 
   async function resolveConnection(
     requester: Requester,
@@ -84,7 +110,7 @@ export function createJobSyncService(deps: JobSyncDependencies): JobSyncService 
     });
   }
 
-  async function syncConnection(
+  async function syncConnectionLocked(
     requester: Requester,
     connectionId: string,
     options?: { force?: boolean },
@@ -97,100 +123,145 @@ export function createJobSyncService(deps: JobSyncDependencies): JobSyncService 
       return { synced: false, branch: null };
     }
 
-    let branch: ArtifactBranchStatus;
-    try {
-      branch = await artifacts.syncBranch(requester, connectionId);
-    } catch (error) {
-      recordSyncError(connectionId, requester.id, error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR');
-      throw error;
-    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const force = attempt > 0 || Boolean(options?.force);
+      const startGen = store.projectionGeneration(connectionId);
 
-    if (branch.state !== 'ready' || branch.lastFactoryCommitSha === null) {
-      recordSyncError(connectionId, requester.id, branchSyncErrorCode(branch));
-      return { synced: false, branch };
-    }
-
-    const headSha = branch.lastFactoryCommitSha;
-    const existingSync = store.getBranchSync(connectionId);
-    if (
-      !options?.force
-      && existingSync !== undefined
-      && existingSync.syncedHeadSha === headSha
-      && existingSync.syncErrorCode === null
-    ) {
-      store.setBranchSync({
-        connectionId,
-        userId: requester.id,
-        syncedHeadSha: headSha,
-        lastSyncedAt: now(),
-        syncErrorCode: null,
-      });
-      return { synced: false, branch };
-    }
-
-    try {
-      const tree = await artifacts.listNamespaceTree(requester, connectionId, 'jobs', headSha);
-      const cachedShas = store.listCachedBlobShas(connectionId);
-      const keepPaths = new Set<string>();
-      const jobs: { blobSha: string; doc: JobYamlDocument }[] = [];
-      const versions: { blobSha: string; doc: JobVersionYamlDocument }[] = [];
-      const runs: { blobSha: string; doc: JobRunYamlDocument }[] = [];
-
-      for (const entry of tree.entries) {
-        const classified = classifyJobPath(entry.path);
-        if (!classified) continue;
-
-        keepPaths.add(entry.path);
-        if (cachedShas.get(entry.path) === entry.sha) {
-          continue;
-        }
-
-        const maxBytes = classified.kind === 'run' ? JOB_RUN_YAML_MAX_BYTES : JOB_YAML_MAX_BYTES;
-        if (entry.size > maxBytes) {
-          throw new ApiFailure('JOB_INVALID_YAML');
-        }
-
-        const bytes = await artifacts.readBlobBySha(requester, connectionId, entry.sha, maxBytes);
-        try {
-          if (classified.kind === 'job') {
-            const doc = parseJobYaml(bytes);
-            if (doc.id !== classified.jobId) {
-              throw new ApiFailure('JOB_INVALID_YAML');
-            }
-            jobs.push({ blobSha: entry.sha, doc });
-          } else if (classified.kind === 'version') {
-            const doc = parseJobVersionYaml(bytes);
-            if (doc.jobId !== classified.jobId || doc.version !== classified.version) {
-              throw new ApiFailure('JOB_INVALID_YAML');
-            }
-            versions.push({ blobSha: entry.sha, doc });
-          } else {
-            const doc = parseJobRunYaml(bytes);
-            if (doc.jobId !== classified.jobId || doc.runKey !== classified.runKey) {
-              throw new ApiFailure('JOB_INVALID_YAML');
-            }
-            runs.push({ blobSha: entry.sha, doc });
-          }
-        } catch (parseError) {
-          if (parseError instanceof ApiFailure) throw parseError;
-          throw new ApiFailure('JOB_INVALID_YAML');
-        }
+      let branch: ArtifactBranchStatus;
+      try {
+        branch = await artifacts.syncBranch(requester, connectionId);
+      } catch (error) {
+        recordSyncError(connectionId, requester.id, error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR');
+        throw error;
       }
 
-      store.replaceConnectionProjection(connectionId, requester.id, tree.commitSha, {
-        jobs,
-        versions,
-        runs,
-        keepPaths,
-        syncedAt: now(),
-        syncErrorCode: null,
-      });
+      if (branch.state !== 'ready' || branch.lastFactoryCommitSha === null) {
+        recordSyncError(connectionId, requester.id, branchSyncErrorCode(branch));
+        return { synced: false, branch };
+      }
 
-      return { synced: true, branch };
-    } catch (error) {
-      recordSyncError(connectionId, requester.id, error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR');
-      throw error;
+      if (store.projectionGeneration(connectionId) !== startGen) {
+        if (attempt === 0) continue;
+        return { synced: false, branch };
+      }
+
+      const headSha = branch.lastFactoryCommitSha;
+      const existingSync = store.getBranchSync(connectionId);
+      if (
+        !force
+        && existingSync !== undefined
+        && existingSync.syncedHeadSha === headSha
+        && existingSync.syncErrorCode === null
+      ) {
+        store.setBranchSync({
+          connectionId,
+          userId: requester.id,
+          syncedHeadSha: headSha,
+          lastSyncedAt: now(),
+          syncErrorCode: null,
+        });
+        return { synced: false, branch };
+      }
+
+      try {
+        const tree = await artifacts.listNamespaceTree(requester, connectionId, 'jobs', headSha);
+        const cachedShas = store.listCachedBlobShas(connectionId);
+        const cachedDocs = store.listCachedDocuments(connectionId);
+        const keepPaths = new Set<string>();
+        const mergedDocs = new Map<string, JobArtifactDocument>();
+        const jobs: { blobSha: string; doc: JobYamlDocument }[] = [];
+        const versions: { blobSha: string; doc: JobVersionYamlDocument }[] = [];
+        const runs: { blobSha: string; doc: JobRunYamlDocument }[] = [];
+
+        for (const entry of tree.entries) {
+          const classified = classifyJobPath(entry.path);
+          if (!classified) continue;
+
+          keepPaths.add(entry.path);
+          if (cachedShas.get(entry.path) === entry.sha) {
+            const cachedDoc = cachedDocs.get(entry.path);
+            if (cachedDoc) {
+              mergedDocs.set(entry.path, cachedDoc);
+              continue;
+            }
+          }
+
+          const maxBytes = classified.kind === 'run' ? JOB_RUN_YAML_MAX_BYTES : JOB_YAML_MAX_BYTES;
+          if (entry.size > maxBytes) {
+            throw new ApiFailure('JOB_INVALID_YAML');
+          }
+
+          const bytes = await artifacts.readBlobBySha(requester, connectionId, entry.sha, maxBytes);
+          try {
+            if (classified.kind === 'job') {
+              const doc = parseJobYaml(bytes);
+              if (doc.id !== classified.jobId) {
+                throw new ApiFailure('JOB_INVALID_YAML');
+              }
+              jobs.push({ blobSha: entry.sha, doc });
+              mergedDocs.set(entry.path, doc);
+            } else if (classified.kind === 'version') {
+              const doc = parseJobVersionYaml(bytes);
+              if (doc.jobId !== classified.jobId || doc.version !== classified.version) {
+                throw new ApiFailure('JOB_INVALID_YAML');
+              }
+              versions.push({ blobSha: entry.sha, doc });
+              mergedDocs.set(entry.path, doc);
+            } else {
+              const doc = parseJobRunYaml(bytes);
+              if (doc.jobId !== classified.jobId || doc.runKey !== classified.runKey) {
+                throw new ApiFailure('JOB_INVALID_YAML');
+              }
+              runs.push({ blobSha: entry.sha, doc });
+              mergedDocs.set(entry.path, doc);
+            }
+          } catch (parseError) {
+            if (parseError instanceof ApiFailure) throw parseError;
+            throw new ApiFailure('JOB_INVALID_YAML');
+          }
+        }
+
+        const integrity = validateJobTreeIntegrity(mergedDocs);
+        if (!integrity.valid) {
+          if (store.projectionGeneration(connectionId) !== startGen) {
+            if (attempt === 0) continue;
+            return { synced: false, branch };
+          }
+          recordSyncError(connectionId, requester.id, 'JOB_INVALID_YAML');
+          return { synced: false, branch };
+        }
+
+        const { applied } = store.replaceConnectionProjection(connectionId, requester.id, tree.commitSha, {
+          jobs,
+          versions,
+          runs,
+          keepPaths,
+          syncedAt: now(),
+          syncErrorCode: null,
+          expectedGeneration: startGen,
+        });
+        if (!applied) {
+          if (attempt === 0) continue;
+          return { synced: false, branch };
+        }
+
+        return { synced: true, branch };
+      } catch (error) {
+        recordSyncError(connectionId, requester.id, error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR');
+        throw error;
+      }
     }
+
+    /* c8 ignore next */
+    return { synced: false, branch: null };
+  }
+
+  async function syncConnection(
+    requester: Requester,
+    connectionId: string,
+    options?: { force?: boolean },
+  ): Promise<JobSyncConnectionResult> {
+    return withConnectionLock(connectionId, () => syncConnectionLocked(requester, connectionId, options));
   }
 
   async function syncAll(
