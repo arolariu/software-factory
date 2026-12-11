@@ -342,4 +342,105 @@ describe('GitHub documentation', () => {
     expect((await lru.index({ ...source, repositoryId: '33' }, 'example')).cache).toBe('hit');
     expect((await lru.index({ ...source, repositoryId: '1' }, 'example')).cache).toBe('miss');
   });
+
+  it('indexes an explicit branch ref separately from default_branch and invalidates all refs for the repository', async () => {
+    const f = fixture();
+    const releaseRoot = '8'.repeat(40);
+    const releaseDocs = '9'.repeat(40);
+    const releaseCommit = 'a'.repeat(40);
+    const releaseGuide = blob('# Release v2\n\nRelease branch documentation.');
+    f.data.set('/commits/release%2Fv2', { sha: releaseCommit, commit: { tree: { sha: releaseRoot } } });
+    f.data.set(`/git/trees/${releaseRoot}`, tree(releaseRoot, [dir('docs', releaseDocs)]));
+    f.data.set(`/git/trees/${releaseDocs}`, tree(releaseDocs, [file('release.md', releaseGuide)]));
+    f.data.set(`/git/blobs/${releaseGuide.sha}`, releaseGuide);
+
+    const service = createGitHubDocumentation({ fetcher: f.fetcher });
+    const defaultResult = await service.index(source, 'example');
+    expect(defaultResult.cache).toBe('miss');
+    expect(defaultResult.entries.map((entry) => entry.path)).toContain('docs/guide.md');
+
+    const releaseResult = await service.index({ ...source, ref: 'release/v2' }, 'example');
+    expect(releaseResult.cache).toBe('miss');
+    expect(releaseResult.entries.map(({ path, title }) => [path, title])).toEqual([
+      ['docs/release.md', 'Release v2'],
+    ]);
+
+    // Trimmed ref hits the same release/v2 cache entry while default_branch keeps its own entry.
+    expect((await service.index({ ...source, ref: ' release/v2 ' }, 'example')).cache).toBe('hit');
+    expect((await service.index(source, 'example')).cache).toBe('hit');
+
+    // Explicit ref 'main' is cached separately from omitted ref, even when default_branch is 'main'.
+    expect((await service.index({ ...source, ref: 'main' }, 'example')).cache).toBe('miss');
+    expect((await service.index({ ...source, ref: 'main' }, 'example')).cache).toBe('hit');
+
+    // Invalidating by (connectionId, repositoryId) clears every cached ref for that repository.
+    service.invalidate(source.connectionId, source.repositoryId);
+    expect((await service.index(source, 'example')).cache).toBe('miss');
+    expect((await service.index({ ...source, ref: 'release/v2' }, 'example')).cache).toBe('miss');
+  });
+
+  it('indexes *.ghe.com hosts against https://api.<host> and keeps cache entries isolated per host', async () => {
+    const gheRoot = 'b'.repeat(40);
+    const gheDocs = 'c'.repeat(40);
+    const gheCommit = 'd'.repeat(40);
+    const gheGuide = blob('# Enterprise Guide\n\nGHE docs.');
+    const gheData = new Map<string, unknown>([
+      ['', { id: 123, default_branch: 'main' }],
+      ['/commits/main', { sha: gheCommit, commit: { tree: { sha: gheRoot } } }],
+      ['/commits/release%2Fv2', { sha: gheCommit, commit: { tree: { sha: gheRoot } } }],
+      [`/git/trees/${gheRoot}`, tree(gheRoot, [dir('docs', gheDocs)])],
+      [`/git/trees/${gheDocs}`, tree(gheDocs, [file('ghe.md', gheGuide)])],
+      [`/git/blobs/${gheGuide.sha}`, gheGuide],
+    ]);
+    const gheSource = { ...source, host: 'tenant.ghe.com' };
+    const f = fixture();
+    const seenOrigins: string[] = [];
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const href = String(url);
+      if (href.startsWith('https://api.tenant.ghe.com/repositories/123')) {
+        seenOrigins.push('https://api.tenant.ghe.com');
+        const path = href.slice('https://api.tenant.ghe.com/repositories/123'.length);
+        return new Response(JSON.stringify(gheData.get(path) ?? {}), { status: gheData.has(path) ? 200 : 404 });
+      }
+      seenOrigins.push('https://api.github.com');
+      return f.fetcher(url, init);
+    });
+
+    const service = createGitHubDocumentation({ fetcher: fetcher as unknown as typeof fetch });
+    const gheResult = await service.index({ ...gheSource, ref: 'release/v2' }, 'example');
+    expect(gheResult.cache).toBe('miss');
+    expect(gheResult.entries.map(({ path, title }) => [path, title])).toEqual([
+      ['docs/ghe.md', 'Enterprise Guide'],
+    ]);
+    expect(seenOrigins.every((origin) => origin === 'https://api.tenant.ghe.com')).toBe(true);
+
+    // Same connectionId + repositoryId on github.com does not reuse tenant.ghe.com's cache entry.
+    const ghResult = await service.index(source, 'example');
+    expect(ghResult.cache).toBe('miss');
+    expect(ghResult.entries.map((entry) => entry.path)).toContain('docs/guide.md');
+    expect((await service.index({ ...gheSource, ref: 'release/v2' }, 'example')).cache).toBe('hit');
+  });
+
+  it('rejects invalid hosts and unsafe ref values without making any network requests', async () => {
+    const f = fixture();
+    const service = createGitHubDocumentation({ fetcher: f.fetcher });
+    for (const bad of [
+      { ...source, host: 'evil.example.com' },
+      { ...source, host: 'ghe.com' },
+      { ...source, host: 'sub.tenant.ghe.com' },
+      { ...source, ref: '' },
+      { ...source, ref: '   ' },
+      { ...source, ref: '.' },
+      { ...source, ref: '..' },
+      { ...source, ref: 'release/../main' },
+      { ...source, ref: 'release\\v2' },
+      { ...source, ref: 'main\0extra' },
+      { ...source, ref: 'main\nnext' },
+      { ...source, ref: 'a'.repeat(256) },
+      { ...source, ref: 123 as unknown as string },
+    ]) {
+      expect((await service.index(bad, 'example')).cache).toBe('unavailable');
+    }
+    expect(f.calls).not.toHaveBeenCalled();
+  });
 });

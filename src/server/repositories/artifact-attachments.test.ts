@@ -203,15 +203,49 @@ function createFixture() {
       return json({ ref, object: { sha } }, 201, { etag: `W/"etag-${refCounter}"` });
     }
     if (parsed.pathname === '/graphql' && method === 'POST') {
-      const vars = (body['variables'] ?? {}) as { refName?: string; beforeOid?: string; afterOid?: string };
-      const branch = String(vars.refName ?? '').replace(/^refs\/heads\//, '');
-      const sha = String(vars.afterOid ?? '');
       if (patchMode === 'rate-limit') {
         return json({ message: 'rate limit' }, 429, { 'retry-after': '5' });
       }
       if (patchMode === 'timeout-no-commit') {
         throw new Error('network timeout');
       }
+      const queryText = String(body['query'] ?? '');
+      if (queryText.includes('createCommitOnBranch')) {
+        const input = ((body['variables'] as Record<string, unknown> | undefined)?.['input'] ?? {}) as {
+          branch?: { branchName?: string };
+          message?: { headline?: string };
+          fileChanges?: { additions?: Array<{ path: string; contents: string }> };
+        };
+        const branch = String(input.branch?.branchName ?? '');
+        const currentHead = refs.get(branch);
+        const baseCommit = currentHead ? commits.get(currentHead) : undefined;
+        const files = new Map(baseCommit?.files ?? []);
+        for (const addition of input.fileChanges?.additions ?? []) {
+          const bytes = Buffer.from(String(addition.contents), 'base64');
+          const bSha = gitBlobSha(bytes);
+          blobs.set(bSha, bytes);
+          files.set(addition.path, bSha);
+        }
+        const treeSha = fakeSha(`tree:${[...files.entries()].sort().map(([k, v]) => `${k}=${v}`).join('|')}`);
+        trees.set(treeSha, files);
+        const commitSha = fakeSha(`commit:${treeSha}:${currentHead ?? ''}:${input.message?.headline ?? ''}:${commits.size}`);
+        commits.set(commitSha, {
+          sha: commitSha,
+          treeSha,
+          parents: currentHead ? [currentHead] : [],
+          message: String(input.message?.headline ?? ''),
+          files,
+        });
+        refs.set(branch, commitSha);
+        refCounter += 1;
+        if (patchMode === 'timeout-commit') {
+          throw new Error('network timeout after remote commit');
+        }
+        return json({ data: { createCommitOnBranch: { commit: { oid: commitSha } } } }, 200);
+      }
+      const vars = (body['variables'] ?? {}) as { refName?: string; beforeOid?: string; afterOid?: string };
+      const branch = String(vars.refName ?? '').replace(/^refs\/heads\//, '');
+      const sha = String(vars.afterOid ?? '');
       refs.set(branch, sha);
       refCounter += 1;
       if (patchMode === 'timeout-commit') {
@@ -251,7 +285,7 @@ function createFixture() {
     effects,
     resolve: async (requester, connectionId) => {
       if (requester.id !== 'alice' || connectionId !== 'conn-1') throw new ApiFailure('NOT_FOUND');
-      return { connection: octoConnection, token: 'ghu_test_token' };
+      return { connection: octoConnection, token: 'ghu_test_token', subject: '1' };
     },
     resolveOwnerAlias: async () => ({ ownerAlias: 'arolariu' }),
     fetcher,

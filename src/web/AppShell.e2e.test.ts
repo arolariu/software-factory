@@ -166,9 +166,27 @@ test('publishes the composer through real factory routes and a mocked private Gi
           return Response.json({ sha: pendingCommit }, { status: 201 });
         }
         if (url.pathname === '/graphql' && method === 'POST') {
-          const body = JSON.parse(String(init?.body)) as { variables: { beforeOid: string; afterOid: string } };
+          const body = JSON.parse(String(init?.body)) as {
+            variables: {
+              input?: {
+                expectedHeadOid: string;
+                fileChanges: { additions: Array<{ path: string; contents: string }> };
+              };
+              beforeOid?: string;
+              afterOid?: string;
+            };
+          };
+          if (body.variables.input) {
+            expect(body.variables.input.expectedHeadOid).toBe(headSha);
+            const addition = body.variables.input.fileChanges.additions[0]!;
+            expect(addition.contents).toBe(image.toString('base64'));
+            const nextCommit = commits[files.size]!;
+            headSha = nextCommit;
+            files.set(addition.path, nextCommit);
+            return Response.json({ data: { createCommitOnBranch: { commit: { oid: nextCommit } } } });
+          }
           expect(body.variables.beforeOid).toBe(headSha);
-          headSha = body.variables.afterOid;
+          headSha = body.variables.afterOid!;
           if (pendingPath && pendingCommit) files.set(pendingPath, pendingCommit);
           return Response.json({ data: { updateRefs: { clientMutationId: null } } });
         }

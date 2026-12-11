@@ -304,6 +304,8 @@ it('links the owner to the skill and MCP server stores', async () => {
   const section = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'Agent capabilities')?.parentElement;
   expect(section?.querySelector('a[href="/settings/skills"]')?.textContent).toBe('Skills');
   expect(section?.querySelector('a[href="/settings/mcp-servers"]')?.textContent).toBe('MCP servers');
+  const runnersSection = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'BYOC runners')?.parentElement;
+  expect(runnersSection?.querySelector('a[href="/settings/runners"]')?.textContent).toBe('Manage runners');
 });
 
 it('makes an unavailable setup visible without exposing the response body', async () => {

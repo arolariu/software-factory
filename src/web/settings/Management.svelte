@@ -575,6 +575,13 @@
       </div>
     </div>
     <div class="group">
+      <h2>BYOC runners</h2>
+      <p>Pair compute you control over iroh QUIC to run sessions with your skills and MCP servers.</p>
+      <div class="controls">
+        <a href="/settings/runners">Manage runners</a>
+      </div>
+    </div>
+    <div class="group">
       <h2>Team runs</h2>
       <p>Choose whether teams of Copilot cloud agents can work on issues in the connected GitHub repositories.</p>
       <form class="team-runs" onsubmit={(event) => { event.preventDefault(); saveTeamRuns(currentSettings); }}>

@@ -38,9 +38,12 @@ const migrations: readonly Migration[] = [
   { version: 27, sql: readMigration('./20261209083000-runs-insights-scope.sql') },
   { version: 28, sql: readMigration('./20261209170000-identity-login.sql') },
   { version: 29, sql: readMigration('./20261209170100-repositories-artifact-branch-store.sql') },
-  { version: 30, sql: readMigration('./20261210120000-management-factory-instance.sql') },
-  { version: 31, sql: readMigration('./20261210120100-repositories-branch-metadata-sync.sql') },
-  { version: 32, sql: readMigration('./20261210120200-runs-cross-device-ownership.sql') },
+  { version: 30, sql: readMigration('./20261210140000-byoc-runners-and-pairings.sql') },
+  { version: 31, sql: readMigration('./20261210140100-identity-runner-copilot-grants.sql') },
+  { version: 32, sql: readMigration('./20261210150000-jobs-store.sql') },
+  { version: 33, sql: readMigration('./20261211120000-management-factory-instance.sql') },
+  { version: 34, sql: readMigration('./20261211120100-repositories-branch-metadata-sync.sql') },
+  { version: 35, sql: readMigration('./20261211120200-runs-cross-device-ownership.sql') },
 ];
 
 const requiredTables = [
@@ -56,8 +59,11 @@ const requiredTables = [
   'repository_issue_updates',
   'artifact_branches', 'artifact_effects', 'attachment_batches',
   'work_item_metadata', 'synced_artifact_blobs', 'artifact_metadata_outbox',
+  'job_instance_meta', 'job_branch_sync', 'job_records', 'job_versions', 'job_runs',
+  'job_draft_publish_effects', 'job_github_launch_effects', 'job_pending_completions',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
+  'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_artifact_publications', 'runner_artifact_snapshots', 'runner_copilot_grants',
 ];
 const requiredIndexes = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',
@@ -70,6 +76,8 @@ const requiredIndexes = [
   'repository_issue_updates_unsettled',
   'artifact_effects_unsettled',
   'artifact_metadata_outbox_due',
+  'one_default_runner_per_user', 'one_active_copilot_flow_per_runner',
+  'job_runs_active',
 ];
 
 export const schemaVersion = migrations.length;

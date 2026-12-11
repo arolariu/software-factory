@@ -1,17 +1,76 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { lineDiff } from '../../shared/line-diff.js';
+  import { safeMarkdown } from '../markdown.js';
   import { readCopilotCatalog } from '../portal-read.js';
-  import { lineDiff } from '../settings/line-diff.js';
   import PageHeader from '../shell/PageHeader.svelte';
   import { icons } from '../shell/icons.js';
   import { pageTitles } from '../shell/routes.js';
   import StatusChip from '../status/StatusChip.svelte';
   import {
-    availableTimezones, createJobFromTemplate, describeCron, FACTORY_WIDE_REPO, formatDuration, formatShortDate,
-    healthMetaText, jobAttention, jobMetricsText, loadFactoryCatalogs, loadJobsState, nextScheduledRuns, outcomeLabel,
-    outputPolicyLabels, pendingDraftCount, runAriaLabel, runSummaryHeading, runtimeLabels, runTileMetric, runTileTone,
-    saveJobsState, schedulePresets, starterTemplates,
-    type JobContract, type JobExecution, type JobRuntime, type JobTemplate, type OutputPolicy, type ReasoningEffort,
+    acknowledgeBranchDrift,
+    createJob,
+    deleteJob,
+    discardJobDraft,
+    formatJobsError,
+    getBranchDrift,
+    initializeBranch,
+    JobsApiError,
+    listJobs,
+    publishJobDraft,
+    recheckBranch,
+    saveJobVersion,
+    setJobStatus,
+    syncJobs,
+    triggerJobRun,
+    updateJobContract,
+  } from './jobs-client.js';
+  import {
+    availableTimezones,
+    buildTemplateCreateInput,
+    canAcknowledgeDrift,
+    canInitializeRepoBranch,
+    canRecheckRepoBranch,
+    canReviewRepoDrift,
+    describeCron,
+    externalRefLinks,
+    formatDuration,
+    formatShortDate,
+    hasRunningExecution,
+    hasUnloadedDriftFiles,
+    healthMetaText,
+    isRepoReadyForJobs,
+    jobAttention,
+    jobKey,
+    jobMetricsText,
+    loadFactoryCatalogs,
+    nextScheduledRuns,
+    olderPendingRunLabel,
+    olderPendingRunsFor,
+    outcomeLabel,
+    outputPolicyLabels,
+    pendingDraftCount,
+    publishedDraftLabel,
+    repoBranchLabel,
+    repoBranchTone,
+    runAriaLabel,
+    runNowTitle,
+    runPendingDraftCount,
+    runSummaryHeading,
+    runtimeLabels,
+    runTileMetric,
+    runTileTone,
+    schedulePresets,
+    slugifyJobName,
+    starterTemplates,
+    type ArtifactBranchDrift,
+    type JobContract,
+    type JobExecution,
+    type JobRepositoryStatus,
+    type JobRuntime,
+    type JobTemplate,
+    type OutputPolicy,
+    type ReasoningEffort,
     type ScheduledJob,
   } from './jobs-model.js';
 
@@ -19,18 +78,25 @@
   type FilterMode = 'all' | 'decision' | 'active' | 'paused' | 'failed';
   type StudioTab = 'instructions' | 'diff' | 'output';
 
+  interface DriftReviewState {
+    connectionId: string;
+    repoName: string;
+    drift: ArtifactBranchDrift;
+  }
+
   const uid = $props.id();
   const runtimes: readonly JobRuntime[] = ['byoc', 'factory_managed', 'github_managed'];
   const efforts: readonly ReasoningEffort[] = ['low', 'medium', 'high'];
   const policies: readonly OutputPolicy[] = ['report_only', 'draft_issues', 'draft_pr'];
 
-  const initialJobs = loadJobsState();
-  let jobs = $state<ScheduledJob[]>(initialJobs);
+  let jobs = $state<ScheduledJob[]>([]);
+  let repositories = $state<JobRepositoryStatus[]>([]);
   let railMode = $state<RailMode>('jobs');
   let filterText = $state('');
   let filterStatus = $state<FilterMode>('all');
-  let selectedJobId = $state<string | null>(initialJobs[0]?.id ?? null);
+  let selectedJobKey = $state<string | null>(null);
   let selectedTemplateId = $state<string>(starterTemplates[0]!.id);
+  let templateConnectionId = $state('');
   let creating = $state(false);
   let studioTab = $state<StudioTab>('instructions');
   let editorExpanded = $state(false);
@@ -39,32 +105,44 @@
   let diffBaseVersion = $state<number | null>(null);
   let confirmingDelete = $state(false);
   let statusNotice = $state('');
+  let errorNotice = $state('');
+  let busy = $state(false);
+  let syncing = $state(false);
+  let driftReview = $state<DriftReviewState | null>(null);
 
   // Editable contract draft for the currently selected job
   let draftContract = $state<JobContract | null>(null);
   let draftInstructions = $state('');
   let changeNote = $state('');
+  let syncedBaseKey = '';
+  let syncedJobKey = '';
+  let syncedContract: JobContract | null = null;
+  let syncedInstructions = '';
 
   // New blank job form state
   let newName = $state('');
   let newDescription = $state('');
   let newCron = $state('30 7 * * 1-5');
   let newTimezone = $state('UTC');
-  let newRepo = $state(FACTORY_WIDE_REPO);
+  let newConnectionId = $state('');
   let newBranch = $state('main');
   let newModel = $state('');
   let newEffort = $state<ReasoningEffort>('medium');
-  let newRuntime = $state<JobRuntime>('byoc');
+  let newRuntime = $state<JobRuntime>('factory_managed');
   let newPolicy = $state<OutputPolicy>('draft_issues');
   let newInstructions = $state('# Scheduled Copilot Job\n\n1. Inspect the target repository state.\n2. Summarize findings with file paths and evidence.\n3. Stage outputs according to the configured policy without pushing directly.');
   let createError = $state('');
 
-  // Live catalogs loaded strictly from the factory's own APIs (no mock defaults)
-  let repoCatalog = $state<string[]>([FACTORY_WIDE_REPO]);
+  // Live catalogs loaded from the factory's own APIs
   let modelCatalog = $state<string[]>([]);
   let skillCatalog = $state<string[]>([]);
   let mcpCatalog = $state<string[]>([]);
   let catalogsLoaded = $state(false);
+
+  const githubRepos = $derived(repositories.filter((repo) => repo.provider === 'github'));
+  const readyRepos = $derived(githubRepos.filter(isRepoReadyForJobs));
+  const attentionRepos = $derived(githubRepos.filter((repo) => !isRepoReadyForJobs(repo)));
+  const initializableRepos = $derived(githubRepos.filter(canInitializeRepoBranch));
 
   const activeCount = $derived(jobs.filter((job) => job.status === 'active').length);
   const pausedCount = $derived(jobs.filter((job) => job.status === 'paused').length);
@@ -87,48 +165,61 @@
       if (filterStatus === 'active' && job.status !== 'active') return false;
       if (filterStatus === 'paused' && job.status !== 'paused') return false;
       if (filterStatus === 'failed' && attn.family !== 'failed') return false;
-      if (q && !`${job.name} ${job.description} ${job.targetRepo} ${job.model}`.toLowerCase().includes(q)) return false;
+      if (q && !`${job.name} ${job.description} ${job.targetRepo} ${job.contract.model}`.toLowerCase().includes(q)) return false;
       return true;
     });
   });
 
-  const selectedJob = $derived(jobs.find((job) => job.id === selectedJobId) ?? null);
+  function cloneContract(c: JobContract): JobContract {
+    return {
+      cron: c.cron,
+      timezone: c.timezone,
+      targetBranch: c.targetBranch,
+      model: c.model,
+      reasoningEffort: c.reasoningEffort,
+      runtime: c.runtime,
+      skills: [...c.skills],
+      mcpServers: [...c.mcpServers],
+      outputPolicy: c.outputPolicy,
+    };
+  }
+
+  function contractsEqual(a: JobContract, b: JobContract): boolean {
+    return (
+      a.cron === b.cron &&
+      a.timezone === b.timezone &&
+      a.targetBranch === b.targetBranch &&
+      a.model === b.model &&
+      a.reasoningEffort === b.reasoningEffort &&
+      a.runtime === b.runtime &&
+      a.outputPolicy === b.outputPolicy &&
+      a.skills.join(',') === b.skills.join(',') &&
+      a.mcpServers.join(',') === b.mcpServers.join(',')
+    );
+  }
+
+  const selectedJob = $derived(jobs.find((job) => jobKey(job) === selectedJobKey) ?? null);
   const selectedTemplate = $derived<JobTemplate>(starterTemplates.find((tpl) => tpl.id === selectedTemplateId)!);
 
-  const currentVersion = $derived(selectedJob ? selectedJob.versions.at(-1)! : null);
-  const latestExecutions = $derived(selectedJob ? selectedJob.executions.slice(-10) : []);
   const selectedRun = $derived.by<JobExecution | null>(() => {
     if (!selectedJob || selectedJob.executions.length === 0) return null;
     return selectedJob.executions.find((run) => run.number === selectedRunNumber) ?? selectedJob.executions.at(-1)!;
   });
-  const selectedRunPendingDrafts = $derived(
-    selectedRun?.drafts?.filter((draft) => draft.status === 'pending').length ?? 0,
-  );
+  const selectedRunPendingDrafts = $derived(selectedRun ? runPendingDraftCount(selectedRun) : 0);
+  const olderPendingRuns = $derived(selectedJob ? olderPendingRunsFor(selectedJob.executions) : []);
+  const anyRunning = $derived(hasRunningExecution(jobs));
 
-  const cronState = $derived(draftContract ? describeCron(draftContract.cron) : { valid: true, text: '' });
-  const upcomingRuns = $derived(draftContract && cronState.valid ? nextScheduledRuns(draftContract.cron, draftContract.timezone) : []);
+  const cronState = $derived(draftContract ? describeCron(draftContract.cron) : { valid: false, text: '' });
+  const upcomingRuns = $derived(
+    draftContract && cronState.valid ? nextScheduledRuns(draftContract.cron, draftContract.timezone) : [],
+  );
   const newCronState = $derived(describeCron(newCron));
   const newUpcomingRuns = $derived(newCronState.valid ? nextScheduledRuns(newCron, newTimezone) : []);
 
   const contractDirty = $derived.by(() => {
     if (!selectedJob || !draftContract) return false;
-    return (
-      draftContract.cron !== selectedJob.cron ||
-      draftContract.timezone !== selectedJob.timezone ||
-      draftContract.targetRepo !== selectedJob.targetRepo ||
-      draftContract.targetBranch !== selectedJob.targetBranch ||
-      draftContract.model !== selectedJob.model ||
-      draftContract.reasoningEffort !== selectedJob.reasoningEffort ||
-      draftContract.runtime !== selectedJob.runtime ||
-      draftContract.outputPolicy !== selectedJob.outputPolicy ||
-      draftContract.skills.join(',') !== selectedJob.skills.join(',') ||
-      draftContract.mcpServers.join(',') !== selectedJob.mcpServers.join(',')
-    );
+    return !contractsEqual(draftContract, selectedJob.contract);
   });
-
-  const instructionsDirty = $derived(
-    currentVersion !== null && inspectedVersion === currentVersion.version && draftInstructions !== currentVersion.body,
-  );
 
   const activeDiff = $derived.by(() => {
     if (!selectedJob || selectedJob.versions.length < 2) return null;
@@ -137,74 +228,214 @@
     return {
       from: baseVer.version,
       to: targetVer.version,
-      lines: lineDiff(baseVer.body, targetVer.body),
+      lines: lineDiff(baseVer.instructions, targetVer.instructions) ?? [],
     };
   });
 
-  function syncDraftFromJob(job: ScheduledJob | null) {
+  const timezoneOptions = $derived.by(() => {
+    const set = new Set(availableTimezones);
+    if (draftContract?.timezone) set.add(draftContract.timezone);
+    return [...set];
+  });
+  const modelOptions = $derived.by(() => {
+    const set = new Set(modelCatalog);
+    if (draftContract?.model) set.add(draftContract.model);
+    return [...set];
+  });
+  const skillOptions = $derived.by(() => {
+    const set = new Set(skillCatalog);
+    if (draftContract) {
+      for (const s of draftContract.skills) set.add(s);
+    }
+    return [...set];
+  });
+  const mcpOptions = $derived.by(() => {
+    const set = new Set(mcpCatalog);
+    if (draftContract) {
+      for (const m of draftContract.mcpServers) set.add(m);
+    }
+    return [...set];
+  });
+
+  function syncContractFromJob(job: ScheduledJob) {
+    draftContract = cloneContract(job.contract);
+    syncedContract = cloneContract(job.contract);
+  }
+
+  function syncInstructionsFromJob(job: ScheduledJob) {
+    const latest = job.versions.at(-1);
+    inspectedVersion = latest?.version ?? null;
+    diffBaseVersion = job.versions.length >= 2 ? job.versions.at(-2)!.version : null;
+    draftInstructions = latest?.instructions ?? '';
+    changeNote = '';
+    syncedInstructions = latest?.instructions ?? '';
+  }
+
+  function syncDraftFromJob(job: ScheduledJob | null, preserveUnsaved = false) {
     if (!job) {
       draftContract = null;
       draftInstructions = '';
+      changeNote = '';
       inspectedVersion = null;
       diffBaseVersion = null;
       selectedRunNumber = null;
+      syncedBaseKey = '';
+      syncedJobKey = '';
+      syncedContract = null;
+      syncedInstructions = '';
       return;
     }
-    draftContract = {
-      cron: job.cron,
-      timezone: job.timezone,
-      targetRepo: job.targetRepo,
-      targetBranch: job.targetBranch,
-      model: job.model,
-      reasoningEffort: job.reasoningEffort,
-      runtime: job.runtime,
-      skills: [...job.skills],
-      mcpServers: [...job.mcpServers],
-      outputPolicy: job.outputPolicy,
-    };
-    const latest = job.versions.at(-1)!;
-    inspectedVersion = latest.version;
-    diffBaseVersion = job.versions.length >= 2 ? job.versions.at(-2)!.version : null;
-    draftInstructions = latest.body;
-    selectedRunNumber = job.executions.at(-1)?.number ?? null;
-    changeNote = '';
+
+    const contractUnsaved = preserveUnsaved
+      && draftContract !== null
+      && syncedContract !== null
+      && !contractsEqual(draftContract, syncedContract);
+    if (!contractUnsaved) {
+      syncContractFromJob(job);
+    } else {
+      syncedContract = cloneContract(job.contract);
+    }
+
+    const instructionsUnsaved = preserveUnsaved
+      && (draftInstructions !== syncedInstructions || changeNote !== '');
+    if (!instructionsUnsaved) {
+      syncInstructionsFromJob(job);
+    } else {
+      syncedInstructions = job.versions.at(-1)?.instructions ?? '';
+    }
+
+    if (!preserveUnsaved || !job.executions.some((run) => run.number === selectedRunNumber)) {
+      selectedRunNumber = job.executions.at(-1)?.number ?? null;
+    }
     confirmingDelete = false;
+    syncedBaseKey = jobKey(job);
+    syncedJobKey = `${syncedBaseKey}:${job.updatedAt}:${job.currentVersion}`;
   }
 
   $effect(() => {
-    syncDraftFromJob(selectedJob);
+    if (!selectedJob) {
+      if (syncedJobKey !== '') syncDraftFromJob(null);
+      return;
+    }
+    const baseKey = jobKey(selectedJob);
+    const nextKey = `${baseKey}:${selectedJob.updatedAt}:${selectedJob.currentVersion}`;
+    if (nextKey !== syncedJobKey) {
+      syncDraftFromJob(selectedJob, syncedBaseKey === baseKey);
+    }
   });
 
-  function persist(next: ScheduledJob[]) {
-    jobs = next;
-    saveJobsState(next);
+  $effect(() => {
+    if (readyRepos.length === 0) {
+      newConnectionId = '';
+      templateConnectionId = '';
+      return;
+    }
+    if (!readyRepos.some((repo) => repo.connectionId === newConnectionId)) {
+      newConnectionId = readyRepos[0]!.connectionId;
+    }
+    if (!readyRepos.some((repo) => repo.connectionId === templateConnectionId)) {
+      templateConnectionId = readyRepos[0]!.connectionId;
+    }
+  });
+
+  // Poll GET /api/jobs every 5 seconds while any job has a running execution.
+  $effect(() => {
+    if (!anyRunning) return;
+    const controller = new AbortController();
+    const timer = setInterval(() => {
+      void listJobs(controller.signal)
+        .then((data) => {
+          if (controller.signal.aborted) return;
+          applySnapshot(data.items, data.repositories);
+        })
+        .catch(() => {
+          // Transient poll failures will retry on the next tick.
+        });
+    }, 5000);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  });
+
+  function applySnapshot(nextJobs: ScheduledJob[], nextRepos: JobRepositoryStatus[]) {
+    jobs = nextJobs;
+    repositories = nextRepos;
+    if (selectedJobKey === null || !nextJobs.some((job) => jobKey(job) === selectedJobKey)) {
+      selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
+    }
   }
 
-  function selectJob(id: string) {
+  function replaceJob(updated: ScheduledJob) {
+    const key = jobKey(updated);
+    jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
+  }
+
+  async function refreshJobs(signal?: AbortSignal) {
+    const data = await listJobs(signal);
+    if (signal?.aborted) return;
+    applySnapshot(data.items, data.repositories);
+  }
+
+  function selectJob(key: string) {
     railMode = 'jobs';
     creating = false;
-    selectedJobId = id;
+    selectedJobKey = key;
     studioTab = 'instructions';
     statusNotice = '';
+    errorNotice = '';
   }
 
-  function updateJob(id: string, mutate: (job: ScheduledJob) => ScheduledJob) {
-    persist(jobs.map((job) => (job.id === id ? mutate(job) : job)));
+  async function runAction(fallback: string, work: () => Promise<void>) {
+    busy = true;
+    errorNotice = '';
+    try {
+      await work();
+    } catch (error) {
+      errorNotice = formatJobsError(error, fallback);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleSync() {
+    syncing = true;
+    errorNotice = '';
+    try {
+      const result = await syncJobs();
+      applySnapshot(result.items, result.repositories);
+      statusNotice = result.syncedCount === 1
+        ? 'Synced 1 repository from GitHub.'
+        : `Synced ${result.syncedCount} repositories from GitHub.`;
+    } catch (error) {
+      errorNotice = formatJobsError(error, 'Could not sync jobs from GitHub.');
+    } finally {
+      syncing = false;
+    }
   }
 
   function saveContract(job: ScheduledJob, contract: JobContract) {
-    const saved = { ...contract, skills: [...contract.skills], mcpServers: [...contract.mcpServers] };
-    if (saved.runtime !== 'byoc') {
-      saved.skills = [];
-      saved.mcpServers = [];
-    }
-    updateJob(job.id, (current) => ({ ...current, ...saved }));
-    statusNotice = `Saved execution contract for ${job.name}.`;
+    return runAction(`Could not save execution contract for ${job.name}.`, async () => {
+      const payloadContract: JobContract = {
+        ...contract,
+        targetBranch: contract.targetBranch.trim() || 'main',
+        skills: contract.runtime === 'byoc' ? [...contract.skills] : [],
+        mcpServers: contract.runtime === 'byoc' ? [...contract.mcpServers] : [],
+      };
+      const updated = await updateJobContract(job.connectionId, job.id, {
+        expectedUpdatedAt: job.updatedAt,
+        contract: payloadContract,
+      });
+      syncContractFromJob(updated);
+      replaceJob(updated);
+      statusNotice = `Saved execution contract for ${updated.name}.`;
+    });
   }
 
   function revertContract(job: ScheduledJob) {
-    syncDraftFromJob(job);
+    syncContractFromJob(job);
     statusNotice = 'Reverted unsaved contract changes.';
+    errorNotice = '';
   }
 
   function toggleLoadoutItem(contract: JobContract, kind: 'skills' | 'mcpServers', item: string) {
@@ -213,91 +444,97 @@
   }
 
   function selectVersion(job: ScheduledJob, version: number) {
-    const entry = job.versions.find((v) => v.version === version)!;
+    const entry = job.versions.find((v) => v.version === version);
+    if (!entry) return;
     inspectedVersion = version;
-    draftInstructions = entry.body;
-    if (version < job.versions.at(-1)!.version) diffBaseVersion = version;
+    draftInstructions = entry.instructions;
+    const latestVersion = job.versions.at(-1)?.version ?? 0;
+    if (version < latestVersion) diffBaseVersion = version;
   }
 
   function saveNewVersion(job: ScheduledJob, latestVersion: number) {
-    const nextNum = latestVersion + 1;
-    const note = changeNote.trim() || `Updated instructions (v${nextNum})`;
-    updateJob(job.id, (current) => ({
-      ...current,
-      versions: [
-        ...current.versions,
-        { version: nextNum, savedAt: new Date().toISOString(), note, body: draftInstructions },
-      ],
-    }));
-    inspectedVersion = nextNum;
-    diffBaseVersion = latestVersion;
-    changeNote = '';
-    statusNotice = `Saved ${job.name} instructions as v${nextNum}.`;
+    return runAction(`Could not save new instruction version for ${job.name}.`, async () => {
+      const nextNum = latestVersion + 1;
+      const note = changeNote.trim() || `Updated instructions (v${nextNum})`;
+      const updated = await saveJobVersion(job.connectionId, job.id, {
+        expectedVersion: latestVersion,
+        note,
+        instructions: draftInstructions,
+      });
+      syncInstructionsFromJob(updated);
+      diffBaseVersion = latestVersion;
+      replaceJob(updated);
+      statusNotice = `Saved ${updated.name} instructions as v${updated.currentVersion}.`;
+    });
   }
-
-  const modelOptions = $derived.by(() => {
-    const set = new Set(modelCatalog);
-    if (draftContract?.model) set.add(draftContract.model);
-    return [...set];
-  });
-  const repoOptions = $derived.by(() => {
-    const set = new Set(repoCatalog);
-    if (draftContract?.targetRepo) set.add(draftContract.targetRepo);
-    return [...set];
-  });
-  const skillOptions = $derived.by(() => {
-    const set = new Set(skillCatalog);
-    if (draftContract) for (const s of draftContract.skills) set.add(s);
-    return [...set];
-  });
-  const mcpOptions = $derived.by(() => {
-    const set = new Set(mcpCatalog);
-    if (draftContract) for (const m of draftContract.mcpServers) set.add(m);
-    return [...set];
-  });
 
   function togglePause(job: ScheduledJob) {
-    const nextStatus = job.status === 'active' ? 'paused' : 'active';
-    updateJob(job.id, (current) => ({ ...current, status: nextStatus }));
-    statusNotice = nextStatus === 'paused' ? `Paused ${job.name}.` : `Resumed ${job.name}.`;
+    return runAction(`Could not update status for ${job.name}.`, async () => {
+      const nextStatus = job.status === 'active' ? 'paused' : 'active';
+      const updated = await setJobStatus(job.connectionId, job.id, {
+        expectedUpdatedAt: job.updatedAt,
+        status: nextStatus,
+      });
+      replaceJob(updated);
+      statusNotice = nextStatus === 'paused' ? `Paused ${updated.name}.` : `Resumed ${updated.name}.`;
+    });
   }
 
-  function resolveDraft(jobId: string, runNumber: number, draftId: string, resolution: 'published' | 'discarded') {
-    updateJob(jobId, (job) => ({
-      ...job,
-      executions: job.executions.map((run) => {
-        if (run.number !== runNumber || !run.drafts) return run;
-        const nextDrafts = run.drafts.map((d) => (d.id === draftId ? { ...d, status: resolution } : d));
-        const stillPending = nextDrafts.some((d) => d.status === 'pending');
-        return {
-          ...run,
-          drafts: nextDrafts,
-          outcome: stillPending ? 'needs_decision' : 'succeeded',
-          summary: stillPending ? run.summary : 'All staged outputs resolved by owner.',
-        };
-      }),
-    }));
-    statusNotice = resolution === 'published' ? 'Draft published to target repository.' : 'Draft discarded.';
+  function handleRunNow(job: ScheduledJob) {
+    return runAction(`Could not trigger a run for ${job.name}.`, async () => {
+      const execution = await triggerJobRun(job.connectionId, job.id);
+      const updated: ScheduledJob = {
+        ...job,
+        executions: [
+          ...job.executions.filter((run) => run.runKey !== execution.runKey),
+          execution,
+        ],
+      };
+      replaceJob(updated);
+      selectedRunNumber = execution.number;
+      statusNotice = `Started run #${execution.number} for ${job.name}.`;
+    });
+  }
+
+  function resolveDraft(job: ScheduledJob, run: JobExecution, draftId: string, resolution: 'published' | 'discarded') {
+    return runAction('Could not resolve draft.', async () => {
+      const updated = resolution === 'published'
+        ? await publishJobDraft(job.connectionId, job.id, run.runKey, draftId)
+        : await discardJobDraft(job.connectionId, job.id, run.runKey, draftId);
+      replaceJob(updated);
+      statusNotice = resolution === 'published' ? 'Draft published to target repository.' : 'Draft discarded.';
+    });
   }
 
   function deleteSelectedJob(job: ScheduledJob) {
-    const remaining = jobs.filter((item) => item.id !== job.id);
-    persist(remaining);
-    selectedJobId = remaining[0]?.id ?? null;
-    confirmingDelete = false;
-    statusNotice = `Deleted job ${job.name}.`;
+    return runAction(`Could not delete job ${job.name}.`, async () => {
+      await deleteJob(job.connectionId, job.id, { expectedUpdatedAt: job.updatedAt });
+      const deletedKey = jobKey(job);
+      const remaining = jobs.filter((item) => jobKey(item) !== deletedKey);
+      jobs = remaining;
+      selectedJobKey = remaining[0] ? jobKey(remaining[0]) : null;
+      confirmingDelete = false;
+      statusNotice = `Deleted job ${job.name}.`;
+    });
   }
 
-  function cloneTemplate(template: JobTemplate) {
-    const defaultRepo = repoCatalog[1] ?? FACTORY_WIDE_REPO;
-    const defaultModel = modelCatalog[0] ?? '';
-    const created = createJobFromTemplate(template, jobs.map((j) => j.name), defaultRepo, defaultModel);
-    persist([created, ...jobs]);
-    railMode = 'jobs';
-    creating = false;
-    selectedJobId = created.id;
-    studioTab = 'instructions';
-    statusNotice = `Created ${created.name} from ${template.name}. Customize its schedule, model, and instructions below.`;
+  function cloneTemplate(
+    template: JobTemplate,
+    target: { connectionId: string; targetBranch: string } = { connectionId: templateConnectionId, targetBranch: 'main' },
+  ) {
+    return runAction(`Could not create job from ${template.name}.`, async () => {
+      const sameRepoNames = jobs
+        .filter((job) => job.connectionId === target.connectionId)
+        .map((job) => job.name);
+      const input = buildTemplateCreateInput(template, sameRepoNames, modelCatalog[0] ?? '', target.targetBranch);
+      const created = await createJob(target.connectionId, input);
+      jobs = [created, ...jobs];
+      railMode = 'jobs';
+      creating = false;
+      selectedJobKey = jobKey(created);
+      studioTab = 'instructions';
+      statusNotice = `Created ${created.name} from ${template.name} on ${created.targetRepo}.`;
+    });
   }
 
   function openNewJobForm() {
@@ -307,58 +544,123 @@
     newName = '';
     newDescription = '';
     if (!newModel && modelCatalog[0]) newModel = modelCatalog[0];
-    if (newRepo === FACTORY_WIDE_REPO && repoCatalog[1]) newRepo = repoCatalog[1];
     statusNotice = '';
+    errorNotice = '';
   }
 
-  function submitNewJob(event: SubmitEvent) {
+  async function submitNewJob(event: SubmitEvent) {
     event.preventDefault();
-    const slug = newName.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '');
+    const slug = slugifyJobName(newName);
     if (!slug) {
       createError = 'Enter a job name (for example nightly-security-sweep).';
       return;
     }
-    if (jobs.some((j) => j.name.toLowerCase() === slug)) {
-      createError = `A job named "${slug}" already exists. Choose a distinct name.`;
+    if (jobs.some((j) => j.connectionId === newConnectionId && j.name.toLowerCase() === slug)) {
+      createError = `A job named "${slug}" already exists on this repository. Choose a distinct name.`;
       return;
     }
     if (!newCronState.valid) {
       createError = newCronState.text;
       return;
     }
-    const created: ScheduledJob = {
-      id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: slug,
-      description: newDescription.trim() || 'Scheduled Copilot session.',
-      status: 'active',
-      cron: newCron.trim(),
-      timezone: newTimezone,
-      targetRepo: newRepo,
-      targetBranch: newBranch.trim() || 'main',
-      model: newModel,
-      reasoningEffort: newEffort,
-      runtime: newRuntime,
-      skills: [],
-      mcpServers: [],
-      outputPolicy: newPolicy,
-      versions: [{
-        version: 1,
-        savedAt: new Date().toISOString(),
-        note: 'Initial version',
-        body: newInstructions.trim() || '# Instructions\n',
-      }],
-      executions: [],
-    };
-    persist([created, ...jobs]);
-    creating = false;
-    selectedJobId = created.id;
-    studioTab = 'instructions';
-    statusNotice = `Created scheduled job ${created.name} (v1).`;
+    busy = true;
+    createError = '';
+    try {
+      const created = await createJob(newConnectionId, {
+        name: slug,
+        description: newDescription.trim() || 'Scheduled Copilot session.',
+        contract: {
+          cron: newCron.trim(),
+          timezone: newTimezone,
+          targetBranch: newBranch.trim() || 'main',
+          model: newModel,
+          reasoningEffort: newEffort,
+          runtime: newRuntime,
+          skills: [],
+          mcpServers: [],
+          outputPolicy: newPolicy,
+        },
+        instructions: newInstructions.trim() || '# Instructions\n',
+        versionNote: 'Initial version',
+      });
+      jobs = [created, ...jobs];
+      creating = false;
+      selectedJobKey = jobKey(created);
+      studioTab = 'instructions';
+      statusNotice = `Created scheduled job ${created.name} (v1).`;
+    } catch (error) {
+      createError = formatJobsError(error, 'Could not create scheduled job.');
+    } finally {
+      busy = false;
+    }
+  }
+
+  function handleInitializeBranch(repo: JobRepositoryStatus) {
+    return runAction(`Could not initialize artifact branch for ${repo.name}.`, async () => {
+      const branch = await initializeBranch(repo.connectionId);
+      if (branch.state === 'ready') {
+        const result = await syncJobs(repo.connectionId);
+        applySnapshot(result.items, result.repositories);
+      } else {
+        await refreshJobs();
+      }
+      statusNotice = `Initialized artifact branch for ${repo.name}.`;
+    });
+  }
+
+  function handleRecheckBranch(repo: JobRepositoryStatus) {
+    return runAction(`Could not recheck artifact branch for ${repo.name}.`, async () => {
+      const branch = await recheckBranch(repo.connectionId);
+      if (branch.state === 'ready') {
+        const result = await syncJobs(repo.connectionId);
+        applySnapshot(result.items, result.repositories);
+      } else {
+        await refreshJobs();
+      }
+      statusNotice = `Rechecked artifact branch for ${repo.name}.`;
+    });
+  }
+
+  function handleOpenDriftReview(repo: JobRepositoryStatus) {
+    return runAction(`Could not load drift details for ${repo.name}.`, async () => {
+      const drift = await getBranchDrift(repo.connectionId);
+      driftReview = { connectionId: repo.connectionId, repoName: repo.name, drift };
+    });
+  }
+
+  function handleLoadMoreDrift(review: DriftReviewState) {
+    return runAction(`Could not load more drift files for ${review.repoName}.`, async () => {
+      const nextPage = await getBranchDrift(review.connectionId, { offset: review.drift.files.length });
+      driftReview = {
+        ...review,
+        drift: {
+          ...nextPage,
+          files: [...review.drift.files, ...nextPage.files],
+        },
+      };
+    });
+  }
+
+  function handleAcknowledgeDrift(review: DriftReviewState) {
+    return runAction(`Could not acknowledge drift for ${review.repoName}.`, async () => {
+      await acknowledgeBranchDrift(review.connectionId);
+      driftReview = null;
+      const result = await syncJobs(review.connectionId);
+      applySnapshot(result.items, result.repositories);
+      statusNotice = `Acknowledged artifact branch drift for ${review.repoName}.`;
+    });
+  }
+
+  function patchLineKind(line: string): 'added' | 'removed' | 'same' {
+    if (line.startsWith('+') && !line.startsWith('+++')) return 'added';
+    if (line.startsWith('-') && !line.startsWith('---')) return 'removed';
+    return 'same';
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape') return;
-    if (confirmingDelete) confirmingDelete = false;
+    if (driftReview) driftReview = null;
+    else if (confirmingDelete) confirmingDelete = false;
     else if (creating) creating = false;
     else if (editorExpanded) editorExpanded = false;
   }
@@ -366,9 +668,13 @@
   onMount(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    void refreshJobs(signal).catch((error) => {
+      if (signal.aborted) return;
+      if (error instanceof JobsApiError && (error.status === 401 || error.status === 403)) return;
+      errorNotice = formatJobsError(error, 'Could not load scheduled jobs.');
+    });
     void loadFactoryCatalogs(readCopilotCatalog, signal).then((loaded) => {
       if (signal.aborted) return;
-      repoCatalog = loaded.repos;
       skillCatalog = loaded.skills;
       mcpCatalog = loaded.mcpServers;
       modelCatalog = loaded.models;
@@ -385,10 +691,14 @@
   <PageHeader
     title={pageTitles.jobs}
     context={jobs.length === 0
-      ? 'Factory-wide scheduled Copilot sessions'
+      ? 'Scheduled Copilot sessions stored on repository artifact branches'
       : `${activeCount} active · ${pausedCount} paused${decisionCount > 0 ? ` · ${decisionCount} awaiting publish` : ''}`}
   >
     {#snippet actions()}
+      <button type="button" disabled={syncing || busy} onclick={handleSync}>
+        <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.refresh} vector-effect="non-scaling-stroke" /></svg>
+        {syncing ? 'Syncing…' : 'Sync'}
+      </button>
       <button type="button" class="primary" data-primary-action onclick={openNewJobForm}>
         <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.plus} vector-effect="non-scaling-stroke" /></svg>
         New job
@@ -396,11 +706,141 @@
     {/snippet}
   </PageHeader>
 
+  {#if errorNotice}
+    <p class="notice status-banner error-banner" role="alert">
+      <span>{errorNotice}</span>
+      <button type="button" class="quiet-action" onclick={() => { errorNotice = ''; }}>Dismiss</button>
+    </p>
+  {/if}
+
   {#if statusNotice}
     <p class="notice status-banner" role="status">
       <span>{statusNotice}</span>
       <button type="button" class="quiet-action" onclick={() => { statusNotice = ''; }}>Dismiss</button>
     </p>
+  {/if}
+
+  {#if attentionRepos.length > 0}
+    <section class="sheet branch-attention" aria-label="Artifact branch status">
+      {#each attentionRepos as repo (repo.connectionId)}
+        <div class="branch-row">
+          <div class="branch-copy">
+            <strong class="mono">{repo.name}</strong>
+            <StatusChip status={{ family: repoBranchTone(repo), label: repoBranchLabel(repo) }} />
+            {#if repo.artifactBranch?.reasonCode}
+              <span class="muted mono">{repo.artifactBranch.reasonCode}</span>
+            {/if}
+          </div>
+          <div class="foot-actions">
+            {#if canReviewRepoDrift(repo)}
+              <button type="button" class="primary" disabled={busy} onclick={() => handleOpenDriftReview(repo)}>
+                Review drift
+              </button>
+            {/if}
+            {#if canInitializeRepoBranch(repo)}
+              <button type="button" class="primary" disabled={busy} onclick={() => handleInitializeBranch(repo)}>
+                Initialize artifact branch
+              </button>
+            {/if}
+            {#if canRecheckRepoBranch(repo)}
+              <button type="button" disabled={busy} onclick={() => handleRecheckBranch(repo)}>
+                Recheck
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/each}
+    </section>
+  {/if}
+
+  {#if driftReview}
+    {@const driftCanAcknowledge = canAcknowledgeDrift(driftReview.drift)}
+    {@const driftHasUnloaded = hasUnloadedDriftFiles(driftReview.drift)}
+    <section class="sheet drift-panel" aria-label="Artifact branch drift review">
+      <div class="inspector-head">
+        <div>
+          <h2>{`Drift review · ${driftReview.repoName}`}</h2>
+          <p class="muted mono">
+            {`${driftReview.drift.baseSha?.slice(0, 7) ?? 'none'} → ${driftReview.drift.headSha?.slice(0, 7) ?? 'none'}`}
+          </p>
+        </div>
+        <div class="head-actions">
+          <StatusChip
+            status={{
+              family: driftReview.drift.valid ? 'ready' : 'failed',
+              label: driftReview.drift.valid ? 'All job files valid' : 'Invalid job YAML',
+            }}
+          />
+          <button
+            type="button"
+            class="primary"
+            disabled={!driftCanAcknowledge || busy}
+            onclick={() => handleAcknowledgeDrift(driftReview!)}
+          >
+            Acknowledge drift
+          </button>
+          <button type="button" onclick={() => { driftReview = null; }}>Close</button>
+        </div>
+      </div>
+
+      <div class="drift-body">
+        {#if !driftReview.drift.valid}
+          <p class="notice" role="alert">
+            One or more job YAML files on the drifted branch failed schema validation. Fix them on GitHub before acknowledging drift.
+          </p>
+        {/if}
+        {#if driftHasUnloaded}
+          <p class="notice" role="status">
+            Load all remaining changed files before acknowledging drift.
+          </p>
+        {/if}
+        {#if driftReview.drift.files.length === 0 && !driftReview.drift.hasMore}
+          <p class="muted">No changed job files found between base and head commits.</p>
+        {:else}
+          <div class="drift-pagination">
+            <span class="muted" data-numeric>
+              {`Showing ${driftReview.drift.files.length} of ${driftReview.drift.totalFiles} changed files`}
+            </span>
+            {#if driftReview.drift.hasMore}
+              <button type="button" disabled={busy} onclick={() => handleLoadMoreDrift(driftReview!)}>
+                Load more files
+              </button>
+            {/if}
+          </div>
+          <ul class="drift-file-list">
+            {#each driftReview.drift.files as file (file.path)}
+              <li class="drift-file">
+                <div class="drift-file-head">
+                  <span class="mono"><strong>{file.path}</strong></span>
+                  <div class="foot-actions">
+                    <span class="chip mono">{file.status}</span>
+                    <StatusChip
+                      status={{
+                        family: file.valid ? 'ready' : 'failed',
+                        label: file.valid ? 'Valid' : 'Invalid',
+                      }}
+                    />
+                  </div>
+                </div>
+                {#if file.validationError}
+                  <p class="field-hint error">{file.validationError}</p>
+                {/if}
+                {#if file.patch}
+                  <div class="diff-view" role="region" aria-label={`Diff for ${file.path}`}>
+                    {#each file.patch.split('\n') as line, idx (idx)}
+                      <div class="diff-line" data-kind={patchLineKind(line)}>
+                        <span class="diff-sign" aria-hidden="true"></span>
+                        <span>{line || ' '}</span>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    </section>
   {/if}
 
   <div class="workbench">
@@ -464,27 +904,28 @@
           </div>
         {:else}
           <ul class="job-list">
-            {#each filteredJobs as job (job.id)}
+            {#each filteredJobs as job (jobKey(job))}
               {@const attn = jobAttention(job)}
-              {@const current = !creating && selectedJobId === job.id}
+              {@const key = jobKey(job)}
+              {@const current = !creating && selectedJobKey === key}
               <li>
                 <button
                   type="button"
                   class="job-row"
                   class:selected={current}
                   aria-current={current ? 'true' : undefined}
-                  onclick={() => selectJob(job.id)}
+                  onclick={() => selectJob(key)}
                 >
                   <div class="row-top">
                     <span class="job-name">{job.name}</span>
                     <StatusChip status={{ family: attn.family, label: attn.label }} />
                   </div>
                   <div class="row-meta">
-                    <span>{describeCron(job.cron).text}</span>
-                    <span>{`${runtimeLabels[job.runtime]}${job.model ? ` · ${job.model}` : ''}`}</span>
+                    <span>{describeCron(job.contract.cron).text}</span>
+                    <span>{`${runtimeLabels[job.contract.runtime]}${job.contract.model ? ` · ${job.contract.model}` : ''}`}</span>
                   </div>
                   <div class="row-meta">
-                    <span><span class="mono">{`v${job.versions.at(-1)!.version}`}</span>{` · ${outputPolicyLabels[job.outputPolicy]}`}</span>
+                    <span><span class="mono">{`v${job.versions.at(-1)?.version ?? 0}`}</span>{` · ${job.targetRepo}`}</span>
                     <span data-numeric>{jobMetricsText(job)}</span>
                   </div>
                 </button>
@@ -499,7 +940,7 @@
         </div>
       {:else}
         <div class="template-intro">
-          <p class="muted">Select a tested recipe to inspect its full instructions and schedule, then clone it into your factory in one click.</p>
+          <p class="muted">Select a tested recipe to inspect its full instructions and schedule, then clone it onto a connected repository in one click.</p>
         </div>
         <ul class="job-list">
           {#each starterTemplates as template (template.id)}
@@ -536,11 +977,42 @@
             <p class="muted">{selectedTemplate.description}</p>
           </div>
           <div class="head-actions">
-            <button type="button" class="primary" onclick={() => cloneTemplate(selectedTemplate)}>
+            {#if readyRepos.length > 0}
+              <label class="sr-only" for={`${uid}-tpl-repo`}>Template target repository</label>
+              <select id={`${uid}-tpl-repo`} bind:value={templateConnectionId}>
+                {#each readyRepos as repo (repo.connectionId)}
+                  <option value={repo.connectionId}>{repo.name}</option>
+                {/each}
+              </select>
+            {/if}
+            <button
+              type="button"
+              class="primary"
+              disabled={!templateConnectionId || busy}
+              onclick={() => cloneTemplate(selectedTemplate)}
+            >
               Use this template
             </button>
           </div>
         </div>
+
+        {#if readyRepos.length === 0}
+          <div class="branch-guidance">
+            <p>
+              <strong>A connected GitHub repository with a ready artifact branch is required.</strong>
+              {#if initializableRepos.length > 0}
+                Initialize an artifact branch to store this job's YAML and run history.
+              {:else}
+                Connect a GitHub repository in <a href="/setup">Settings</a> first.
+              {/if}
+            </p>
+            {#if initializableRepos.length > 0}
+              <button type="button" class="primary" disabled={busy} onclick={() => handleInitializeBranch(initializableRepos[0]!)}>
+                Initialize artifact branch
+              </button>
+            {/if}
+          </div>
+        {/if}
 
         <div class="template-meta-strip">
           <div class="meta-cell">
@@ -574,8 +1046,13 @@
           </div>
           <pre class="code-preview">{selectedTemplate.instructions}</pre>
           <div class="template-cta">
-            <span class="muted">Cloning creates an active draft job in My Jobs with this contract pre-filled.</span>
-            <button type="button" class="primary" onclick={() => cloneTemplate(selectedTemplate)}>
+            <span class="muted">Cloning writes job.yaml and versions/v1.yaml to the selected repository's artifact branch.</span>
+            <button
+              type="button"
+              class="primary"
+              disabled={!templateConnectionId || busy}
+              onclick={() => cloneTemplate(selectedTemplate)}
+            >
               Create job from template
             </button>
           </div>
@@ -585,13 +1062,31 @@
           <div class="inspector-head">
             <div>
               <h2>New scheduled job</h2>
-              <p class="muted">Define when Copilot runs, which model and runtime execute it, and what instructions it follows.</p>
+              <p class="muted">Define when Copilot runs, which repository and runtime execute it, and what instructions it follows.</p>
             </div>
             <div class="head-actions">
               <button type="button" onclick={() => { creating = false; }}>Cancel</button>
-              <button type="submit" class="primary">Create job</button>
+              <button type="submit" class="primary" disabled={!newConnectionId || busy}>Create job</button>
             </div>
           </div>
+
+          {#if readyRepos.length === 0}
+            <div class="branch-guidance">
+              <p>
+                <strong>No repository has a ready artifact branch yet.</strong>
+                {#if initializableRepos.length > 0}
+                  Initialize the artifact branch for <span class="mono">{initializableRepos[0]!.name}</span> to persist scheduled jobs.
+                {:else}
+                  Connect a GitHub repository in <a href="/setup">Settings</a> to create scheduled jobs.
+                {/if}
+              </p>
+              {#if initializableRepos.length > 0}
+                <button type="button" class="primary" disabled={busy} onclick={() => handleInitializeBranch(initializableRepos[0]!)}>
+                  Initialize artifact branch
+                </button>
+              {/if}
+            </div>
+          {/if}
 
           {#if createError}
             <p class="notice" role="alert">{createError}</p>
@@ -653,8 +1148,14 @@
               <div class="field">
                 <label for={`${uid}-new-repo`}>Target repository &amp; branch</label>
                 <div class="field-pair">
-                  <select id={`${uid}-new-repo`} bind:value={newRepo}>
-                    {#each repoCatalog as repo (repo)}<option>{repo}</option>{/each}
+                  <select id={`${uid}-new-repo`} bind:value={newConnectionId} disabled={readyRepos.length === 0}>
+                    {#if readyRepos.length === 0}
+                      <option value="">No ready GitHub repositories</option>
+                    {:else}
+                      {#each readyRepos as repo (repo.connectionId)}
+                        <option value={repo.connectionId}>{repo.name}</option>
+                      {/each}
+                    {/if}
                   </select>
                   <input aria-label="New job target branch" class="mono-input" type="text" bind:value={newBranch} />
                 </div>
@@ -674,36 +1175,61 @@
                 <label for={`${uid}-new-inst`}>Session instructions (Markdown · saved as v1)</label>
                 <textarea id={`${uid}-new-inst`} class="instructions-area" bind:value={newInstructions}></textarea>
               </div>
-              <div class="quick-fill">
-                <span class="muted">Or start from a recipe:</span>
-                {#each starterTemplates.slice(0, 3) as tpl (tpl.id)}
-                  <button type="button" class="preset-btn" onclick={() => cloneTemplate(tpl)}>{tpl.name}</button>
-                {/each}
-              </div>
+              {#if readyRepos.length > 0}
+                <div class="quick-fill">
+                  <span class="muted">Or start from a recipe:</span>
+                  {#each starterTemplates.slice(0, 3) as tpl (tpl.id)}
+                    <button
+                      type="button"
+                      class="preset-btn"
+                      disabled={busy}
+                      onclick={() => cloneTemplate(tpl, { connectionId: newConnectionId, targetBranch: newBranch.trim() || 'main' })}
+                    >
+                      {tpl.name}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
             </div>
           </div>
         </form>
-      {:else if selectedJob && draftContract && currentVersion}
+      {:else if selectedJob && draftContract}
         {@const job = selectedJob}
         {@const contract = draftContract}
-        {@const latest = currentVersion}
+        {@const latest = job.versions.at(-1) ?? null}
+        {@const latestVersion = latest?.version ?? 0}
+        {@const latestInstructions = latest?.instructions ?? ''}
+        {@const latestExecutions = job.executions.slice(-10)}
+        {@const selectedJobRepo = repositories.find((repo) => repo.connectionId === job.connectionId) ?? null}
+        {@const selectedJobBranchReady = selectedJobRepo ? isRepoReadyForJobs(selectedJobRepo) : false}
+        {@const selectedJobRunning = job.executions.some((run) => run.outcome === 'running')}
+        {@const instructionsDirty = latest !== null && inspectedVersion === latestVersion && draftInstructions !== latestInstructions}
         <div class="inspector-head">
           <div class="title-block">
             <div class="title-line">
               <h2>{job.name}</h2>
-              <span class="chip mono">{`v${latest.version}`}</span>
+              <span class="chip mono">{`v${latestVersion}`}</span>
               <StatusChip status={{ family: job.status === 'active' ? 'ready' : 'waiting', label: job.status === 'active' ? 'Active' : 'Paused' }} />
             </div>
             <p class="muted">{job.description}</p>
           </div>
           <div class="head-actions">
-            <button type="button" disabled title="Scheduled job execution backend is not connected yet">Run now</button>
-            <button type="button" onclick={() => togglePause(job)}>{job.status === 'active' ? 'Pause' : 'Resume'}</button>
+            <button
+              type="button"
+              disabled={busy || selectedJobRunning || !selectedJobBranchReady}
+              title={runNowTitle(selectedJobRunning, selectedJobBranchReady)}
+              onclick={() => handleRunNow(job)}
+            >
+              Run now
+            </button>
+            <button type="button" disabled={busy} onclick={() => togglePause(job)}>
+              {job.status === 'active' ? 'Pause' : 'Resume'}
+            </button>
             {#if confirmingDelete}
-              <button type="button" class="confirm-delete" onclick={() => deleteSelectedJob(job)}>Confirm delete</button>
+              <button type="button" class="confirm-delete" disabled={busy} onclick={() => deleteSelectedJob(job)}>Confirm delete</button>
               <button type="button" onclick={() => { confirmingDelete = false; }}>Cancel</button>
             {:else}
-              <button type="button" class="danger-action" onclick={() => { confirmingDelete = true; }}>Delete</button>
+              <button type="button" class="danger-action" disabled={busy} onclick={() => { confirmingDelete = true; }}>Delete</button>
             {/if}
           </div>
         </div>
@@ -714,9 +1240,15 @@
             <span class="health-meta" data-numeric>{healthMetaText(job, upcomingRuns[0])}</span>
           </div>
 
+          {#if job.lastScheduleProblem}
+            <p class="schedule-problem" role="status">
+              {`Last scheduled slot skipped (${job.lastScheduleProblem.code} · ${formatShortDate(job.lastScheduleProblem.at)})`}
+            </p>
+          {/if}
+
           {#if latestExecutions.length > 0}
             <div class="health-bars" role="group" aria-label="Execution runs">
-              {#each latestExecutions as run (run.number)}
+              {#each latestExecutions as run (run.runKey)}
                 {@const isSelected = selectedRun?.number === run.number}
                 <button
                   type="button"
@@ -732,6 +1264,22 @@
                 </button>
               {/each}
             </div>
+
+            {#if olderPendingRuns.length > 0}
+              <div class="older-pending-strip" role="group" aria-label="Older runs awaiting decision">
+                <span class="muted">Older pending:</span>
+                {#each olderPendingRuns as run (run.runKey)}
+                  <button
+                    type="button"
+                    class="older-pending-btn"
+                    class:selected={selectedRun?.number === run.number}
+                    onclick={() => { selectedRunNumber = run.number; studioTab = 'output'; }}
+                  >
+                    {olderPendingRunLabel(run)}
+                  </button>
+                {/each}
+              </div>
+            {/if}
 
             {@const activeRun = selectedRun!}
             <div
@@ -755,7 +1303,7 @@
             </div>
           {:else}
             <div class="run-summary-bar">
-              <span>No executions recorded yet. Recent runs, credits, and staged outputs will appear here once the job scheduler backend runs this job.</span>
+              <span>No executions recorded yet. Click Run now or wait for the next scheduled slot.</span>
             </div>
           {/if}
         </div>
@@ -771,7 +1319,7 @@
                 <div class="field-pair">
                   <input id={`${uid}-cron`} class="mono-input" type="text" bind:value={contract.cron} />
                   <select aria-label="Timezone" bind:value={contract.timezone}>
-                    {#each availableTimezones as tz (tz)}<option>{tz}</option>{/each}
+                    {#each timezoneOptions as tz (tz)}<option>{tz}</option>{/each}
                   </select>
                 </div>
                 <div class="preset-row">
@@ -893,15 +1441,21 @@
 
               <div class="field">
                 <div class="field-top">
-                  <label for={`${uid}-repo`}>Target repository &amp; output policy</label>
+                  <label for={`${uid}-branch`}>Target repository &amp; output policy</label>
                   <span class="muted">Owner-gated writes</span>
                 </div>
-                <div class="field-pair">
-                  <select id={`${uid}-repo`} bind:value={contract.targetRepo}>
-                    {#each repoOptions as repo (repo)}<option>{repo}</option>{/each}
-                  </select>
-                  <input aria-label="Target branch" class="mono-input" type="text" bind:value={contract.targetBranch} />
+                <div class="repo-readonly-row">
+                  <span class="readonly-repo mono" data-testid="readonly-target-repo">{job.targetRepo}</span>
+                  {#if selectedJobRepo}
+                    <StatusChip
+                      status={{
+                        family: repoBranchTone(selectedJobRepo),
+                        label: repoBranchLabel(selectedJobRepo),
+                      }}
+                    />
+                  {/if}
                 </div>
+                <input id={`${uid}-branch`} aria-label="Target branch" class="mono-input" type="text" bind:value={contract.targetBranch} />
                 <div class="segmented" role="group" aria-label="Output policy">
                   {#each policies as pol (pol)}
                     <button
@@ -919,9 +1473,14 @@
                 <span class="muted">{contractDirty ? 'Unsaved contract changes' : 'Contract synced'}</span>
                 <div class="foot-actions">
                   {#if contractDirty}
-                    <button type="button" onclick={() => revertContract(job)}>Revert</button>
+                    <button type="button" disabled={busy} onclick={() => revertContract(job)}>Revert</button>
                   {/if}
-                  <button type="button" class="primary" disabled={!contractDirty || !cronState.valid} onclick={() => saveContract(job, contract)}>
+                  <button
+                    type="button"
+                    class="primary"
+                    disabled={!contractDirty || !cronState.valid || busy}
+                    onclick={() => saveContract(job, contract)}
+                  >
                     Save contract
                   </button>
                 </div>
@@ -939,7 +1498,7 @@
                 class:on={studioTab === 'instructions'}
                 onclick={() => { studioTab = 'instructions'; }}
               >
-                {`Instructions (v${latest.version})`}
+                {`Instructions (v${latestVersion})`}
               </button>
               <button
                 type="button"
@@ -992,9 +1551,9 @@
                   <span class="muted char-count" data-numeric>{`${draftInstructions.length} chars`}</span>
                 </div>
 
-                {#if inspectedVersion !== null && inspectedVersion < latest.version}
+                {#if inspectedVersion !== null && inspectedVersion < latestVersion}
                   <p class="notice" role="status">
-                    {`Viewing historical version v${inspectedVersion}. Editing and saving will create v${latest.version + 1} from this text.`}
+                    {`Viewing historical version v${inspectedVersion}. Editing and saving will create v${latestVersion + 1} from this text.`}
                   </p>
                 {/if}
 
@@ -1016,15 +1575,15 @@
                   />
                   <div class="foot-actions">
                     {#if instructionsDirty}
-                      <button type="button" onclick={() => { draftInstructions = latest.body; changeNote = ''; }}>Discard</button>
+                      <button type="button" onclick={() => { draftInstructions = latestInstructions; changeNote = ''; }}>Discard</button>
                     {/if}
                     <button
                       type="button"
                       class="primary"
-                      disabled={!draftInstructions.trim() || (inspectedVersion === latest.version && !instructionsDirty)}
-                      onclick={() => saveNewVersion(job, latest.version)}
+                      disabled={busy || latest === null || !draftInstructions.trim() || (inspectedVersion === latestVersion && !instructionsDirty)}
+                      onclick={() => saveNewVersion(job, latestVersion)}
                     >
-                      {`Save as v${latest.version + 1}`}
+                      {`Save as v${latestVersion + 1}`}
                     </button>
                   </div>
                 </div>
@@ -1046,7 +1605,7 @@
                   <span class="mono muted">{`→ v${diff.to} (current)`}</span>
                 </div>
                 <div class="diff-view" role="region" aria-label="Instruction line diff">
-                  {#each diff.lines ?? [] as line, idx (idx)}
+                  {#each diff.lines as line, idx (idx)}
                     <div class="diff-line" data-kind={line.kind}>
                       <span class="diff-sign" aria-hidden="true">{line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' '}</span>
                       <span>{line.text || ' '}</span>
@@ -1057,6 +1616,7 @@
             {:else}
               <div class="studio-body roomy">
                 {#if selectedRun}
+                  {@const refLinks = externalRefLinks(selectedRun.externalRef)}
                   <div class="output-meta">
                     <div>
                       <strong>{`Execution #${selectedRun.number}`}</strong>
@@ -1073,7 +1633,29 @@
                   {#if selectedRun.errorDetail}
                     <p class="notice" role="alert">{selectedRun.errorDetail}</p>
                   {/if}
-                  {#if selectedRun.drafts && selectedRun.drafts.length > 0}
+                  {#if selectedRun.inputSnapshot}
+                    <div class="run-context-box">
+                      <span class="meta-label">Input context</span>
+                      <span class="mono muted">{`branch ${selectedRun.inputSnapshot.targetBranch} · digest ${selectedRun.inputSnapshot.instructionsDigest.slice(0, 8)}`}</span>
+                      <p>{selectedRun.inputSnapshot.contextSummary}</p>
+                    </div>
+                  {/if}
+                  {#if refLinks.length > 0}
+                    <div class="external-links">
+                      {#each refLinks as link (link.url)}
+                        <a href={link.url} target="_blank" rel="noopener noreferrer">{link.label}</a>
+                      {/each}
+                    </div>
+                  {/if}
+                  {#if selectedRun.output?.reportMarkdown}
+                    <div class="report-markdown">
+                      {@html safeMarkdown(selectedRun.output.reportMarkdown)}
+                    </div>
+                    {#if selectedRun.output.truncated}
+                      <p class="field-hint">Report output was truncated to fit branch size limits.</p>
+                    {/if}
+                  {/if}
+                  {#if selectedRun.drafts.length > 0}
                     <ul class="draft-list">
                       {#each selectedRun.drafts as draft (draft.id)}
                         <li class="draft-item" data-status={draft.status}>
@@ -1083,29 +1665,49 @@
                           </div>
                           <p class="muted">{draft.summary}</p>
                           <div class="draft-foot">
-                            <span class="mono muted">{draft.repository}</span>
+                            <span class="mono muted">{job.targetRepo}</span>
                             {#if draft.status === 'pending'}
                               <div class="foot-actions">
-                                <button type="button" class="primary" onclick={() => resolveDraft(job.id, selectedRun.number, draft.id, 'published')}>
+                                <button
+                                  type="button"
+                                  class="primary"
+                                  disabled={busy}
+                                  onclick={() => resolveDraft(job, selectedRun, draft.id, 'published')}
+                                >
                                   Publish to GitHub
                                 </button>
-                                <button type="button" onclick={() => resolveDraft(job.id, selectedRun.number, draft.id, 'discarded')}>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onclick={() => resolveDraft(job, selectedRun, draft.id, 'discarded')}
+                                >
                                   Discard
                                 </button>
                               </div>
+                            {:else if draft.status === 'publishing'}
+                              <div class="foot-actions">
+                                <StatusChip status={{ family: 'working', label: 'Publishing…' }} />
+                              </div>
                             {:else}
-                              <StatusChip
-                                status={{
-                                  family: draft.status === 'published' ? 'ready' : 'waiting',
-                                  label: draft.status === 'published' ? 'Published' : 'Discarded',
-                                }}
-                              />
+                              <div class="foot-actions">
+                                {#if draft.status === 'published' && draft.publishedUrl}
+                                  <a href={draft.publishedUrl} target="_blank" rel="noopener noreferrer">
+                                    {publishedDraftLabel(draft)}
+                                  </a>
+                                {/if}
+                                <StatusChip
+                                  status={{
+                                    family: draft.status === 'published' ? 'ready' : 'waiting',
+                                    label: draft.status === 'published' ? 'Published' : 'Discarded',
+                                  }}
+                                />
+                              </div>
                             {/if}
                           </div>
                         </li>
                       {/each}
                     </ul>
-                  {:else}
+                  {:else if !selectedRun.output?.reportMarkdown}
                     <p class="muted">No staged work items or pull requests were produced by this execution.</p>
                   {/if}
                 {:else}
@@ -1148,6 +1750,81 @@
     border: 1px solid var(--line);
     border-radius: var(--radius);
   }
+  .error-banner {
+    background: var(--red-fill);
+    color: var(--red-ink);
+    border-color: color-mix(in srgb, var(--red-mark) 35%, transparent);
+  }
+  .branch-attention {
+    display: flex;
+    flex-direction: column;
+  }
+  .branch-row {
+    padding: var(--space-3) var(--space-4);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .branch-row:not(:first-child) { border-block-start: 1px solid var(--line); }
+  .branch-copy { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .branch-guidance {
+    padding: var(--space-3) var(--space-5);
+    border-block-end: 1px solid var(--line);
+    background: var(--quiet);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+  .branch-guidance p { margin: 0; font-size: var(--text-label); }
+  .drift-panel { display: flex; flex-direction: column; }
+  .drift-body { padding: var(--space-4) var(--space-5); display: flex; flex-direction: column; gap: var(--space-3); }
+  .drift-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    font-size: var(--text-label);
+  }
+  .drift-file-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-3); }
+  .drift-file { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
+  .drift-file-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+  .repo-readonly-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--quiet);
+  }
+  .readonly-repo { font-size: var(--text-label); font-weight: 600; color: var(--ink); }
+  .run-context-box {
+    padding: var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--canvas);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    font-size: var(--text-label);
+  }
+  .run-context-box p { margin: 0; }
+  .external-links { display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-label); font-weight: 600; }
+  .report-markdown {
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .report-markdown :global(:first-child) { margin-block-start: 0; }
+  .report-markdown :global(:last-child) { margin-block-end: 0; }
   .workbench {
     display: grid;
     grid-template-columns: clamp(236px, 23vw, 320px) minmax(0, 1fr);
@@ -1299,6 +1976,36 @@
     font-size: var(--text-label);
   }
   .health-meta { color: var(--muted); }
+  .schedule-problem {
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius);
+    border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent);
+    background: var(--amber-fill);
+    color: var(--amber-ink);
+    font-size: var(--text-label);
+  }
+  .older-pending-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--text-label);
+  }
+  .older-pending-btn {
+    min-height: var(--target);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius);
+    border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent);
+    background: var(--amber-fill);
+    color: var(--amber-ink);
+    font-size: var(--text-label);
+    font-weight: 600;
+  }
+  .older-pending-btn.selected {
+    outline: 2px solid var(--action);
+    outline-offset: 1px;
+  }
   .health-bars {
     display: grid;
     grid-template-columns: repeat(10, minmax(0, 1fr));

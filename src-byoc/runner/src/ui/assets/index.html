@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Software Factory Runner</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div class="workbench">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1>Software Factory Runner</h1>
+        <span id="runner-version" class="meta-chip mono">v0.0.0</span>
+      </div>
+      <div class="topbar-actions">
+        <span id="status-pill" class="status-pill">Loading…</span>
+        <button id="btn-shutdown" type="button" class="btn btn-secondary">Close UI</button>
+      </div>
+    </header>
+
+    <div id="global-banner" class="banner hidden" role="status" aria-live="polite"></div>
+
+    <main class="sheet">
+      <section class="panel" aria-labelledby="heading-connection">
+        <div class="panel-header">
+          <h2 id="heading-connection">Connection</h2>
+          <span id="connection-meta" class="meta-text"></span>
+        </div>
+        <div id="connection-body" class="panel-body"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="heading-service">
+        <div class="panel-header">
+          <h2 id="heading-service">Background Service</h2>
+          <div id="service-actions" class="action-group"></div>
+        </div>
+        <div id="service-body" class="panel-body"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="heading-doctor">
+        <div class="panel-header">
+          <h2 id="heading-doctor">Host Readiness (Doctor)</h2>
+          <div class="action-group">
+            <button id="btn-doctor-recheck" type="button" class="btn btn-secondary">Re-check</button>
+            <button id="btn-doctor-build" type="button" class="btn btn-secondary">Build image</button>
+          </div>
+        </div>
+        <div id="doctor-body" class="panel-body"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="heading-settings">
+        <div class="panel-header">
+          <div class="panel-title-group">
+            <h2 id="heading-settings">Settings</h2>
+            <span id="settings-path" class="meta-chip mono"></span>
+          </div>
+          <div class="action-group">
+            <button id="btn-settings-reset" type="button" class="btn btn-secondary">Reset defaults</button>
+            <button id="btn-settings-save" type="submit" form="settings-form" class="btn btn-primary">Save</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <form id="settings-form" class="settings-grid" novalidate>
+            <div class="field-group">
+              <label for="input-capacity">Capacity override</label>
+              <input id="input-capacity" name="capacity" type="number" min="1" max="256" step="1" placeholder="auto" aria-describedby="hint-capacity error-capacity">
+              <span id="hint-capacity" class="field-hint">Sessions at once (1–256), blank for automatic.</span>
+              <span id="error-capacity" class="field-error" role="alert"></span>
+            </div>
+
+            <div class="field-group">
+              <label for="input-cpus">CPUs per session</label>
+              <input id="input-cpus" name="cpusPerSession" type="number" min="0.5" max="64" step="0.5" placeholder="2.0" aria-describedby="hint-cpusPerSession error-cpusPerSession">
+              <span id="hint-cpusPerSession" class="field-hint">0.5 to 64 CPUs per container, blank for 2.0.</span>
+              <span id="error-cpusPerSession" class="field-error" role="alert"></span>
+            </div>
+
+            <div class="field-group">
+              <label for="input-memory">Memory per session (GiB)</label>
+              <input id="input-memory" name="memoryGibPerSession" type="number" min="1" max="256" step="1" placeholder="3" aria-describedby="hint-memoryGibPerSession error-memoryGibPerSession">
+              <span id="hint-memoryGibPerSession" class="field-hint">1 to 256 GiB per container, blank for 3 GiB.</span>
+              <span id="error-memoryGibPerSession" class="field-error" role="alert"></span>
+            </div>
+
+            <div class="field-group">
+              <label for="input-mount-paths">Mount path style</label>
+              <select id="input-mount-paths" name="mountPaths" aria-describedby="hint-mountPaths error-mountPaths">
+                <option value="">auto (engine default)</option>
+                <option value="native">native</option>
+                <option value="wsl-mnt">wsl-mnt</option>
+              </select>
+              <span id="hint-mountPaths" class="field-hint">How the container engine expects bind-mount paths.</span>
+              <span id="error-mountPaths" class="field-error" role="alert"></span>
+            </div>
+          </form>
+          <div id="settings-feedback" class="feedback-line" role="status" aria-live="polite"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Data directory:</span>
+      <span id="data-dir" class="mono"></span>
+    </footer>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

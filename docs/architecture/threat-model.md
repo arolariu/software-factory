@@ -73,34 +73,44 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   write-only `403` (missing permission or branch ruleset refusal) or `409`
   (0-commit empty repository) degrades only `artifact_branches` to
   `unavailable` and never breaks read connections or local run execution.
-- Attachment writes use Git Data API commits (`POST /git/blobs`,
-  `POST /git/trees`, `POST /git/commits` with
-  `parents: [last_factory_commit_sha]`) paired with an atomic GraphQL
-  `updateRefs` expected-head compare-and-swap (`beforeOid:
-  last_factory_commit_sha`, `afterOid: commitSha`, `force: false`). Coalesced
-  metadata batches (`work-items/`, `runs/`, and atomic `manifest.json` v1 → v2
-  upgrades) and explicit run takeovers use GitHub's GraphQL
-  `createCommitOnBranch` mutation (`expectedHeadOid`), producing
-  GitHub-verified signed commits (`verification.verified === true`) bound to
-  the authenticated owner's token.
-- Safe-namespace fast-forward vs. strict drift gate: when the remote branch
-  head moves ahead of `last_factory_commit_sha`, the factory verifies orphan
-  ancestry, a matching `manifest.json`, linear fast-forward compare history
-  (`status === 'ahead'`), and every touched path. Commits that touch only
-  valid schema-checked `work-items/<key>.json` (<= 64 KiB),
-  `runs/<run-id>.json` (<= 512 KiB), add-only `attachments/<uuid>.<ext>`, or a
-  valid `manifest.json` v1 → v2 upgrade fast-forward and hydrate deltas into
-  local SQLite. Any addition, modification or deletion under `jobs/` or
-  `workers/`, any attachment modification/deletion, any unexpected manifest
-  edit, invalid schema, unknown path, or non-linear history immediately
-  transitions `artifact_branches` to `drifted` (`EXTERNAL_COMMITS_DETECTED`);
-  unexpected pre-existing content marks `FOREIGN_BRANCH_CONTENT`; deletion
-  marks `BRANCH_DELETED`. All factory writes pause while `drifted` until the
-  owner explicitly acknowledges drift, cleans up a foreign branch or
-  re-initializes it. The factory never force-pushes, resets or deletes remote
-  branch history, and treats every remote read (`manifest.json`, metadata
-  blobs and attachment blobs) as untrusted data neutralized and capped before
-  storage.
+- Initial orphan branch creation uses REST Git Data API commits (`POST /git/blobs`,
+  `POST /git/trees`, `POST /git/commits` with `parents: []`, `POST /git/refs`).
+  Subsequent updates to existing artifact branches (`putArtifact`, multi-file
+  `commitArtifacts`, coalesced `work-items/`/`runs/` metadata batches, atomic
+  `manifest.json` v1 → v2 upgrades, and explicit run takeovers) use GitHub
+  GraphQL `createCommitOnBranch` with `expectedHeadOid: last_factory_commit_sha`
+  so user-to-server (`ghu_`) tokens produce GitHub-verified signed commits
+  (`verification.verified === true`) bound to the authenticated owner's token.
+  Any external forward commit, force-push, or rewind fails the expected-head
+  check atomically. When the remote head is ahead, `ArtifactStore` allows
+  **owner-verified fast-forward** ([ADR 0029][a0029]) only when the compare is
+  non-truncated (`status === 'ahead'`, ≤ 50 commits, < 300 files), every commit
+  carries a GitHub-verified signature (`verification.verified === true`) with
+  `author.id` matching the connection's authenticated owner `subject` and
+  `committer.id === connection.subject || committer.login === 'web-flow'`
+  (blocking collaborator GPG spoofing), immutable paths (`attachments/*`,
+  `workers/*`, `jobs/*/versions/v*.yaml`, and invalid `manifest.json` changes)
+  are preserved with zero deletions under `jobs/*`, and every added/changed file
+  passes strict schema validation (`work-items/<key>.json` ≤ 64 KiB,
+  `runs/<run-id>.json` ≤ 512 KiB, and YAML 1.2 core-schema `jobs/` files with
+  no alias expansion, explicit byte caps, and complete job/version referential
+  integrity). Branch adoption likewise verifies orphan-lineage provenance from
+  the root commit before marking `ready`. Any commit failing those checks
+  transitions the branch to `drifted` (`EXTERNAL_COMMITS_DETECTED`); unexpected
+  pre-existing content marks `FOREIGN_BRANCH_CONTENT`; deletion marks
+  `BRANCH_DELETED`. All factory writes and scheduled-job executions pause while
+  `drifted` until the owner loads and inspects all changed files through
+  paginated drift review (`GET /api/connections/:id/artifacts/branch/drift?offset=&limit=`)
+  and explicitly acknowledges drift (fail-closed until every changed file is
+  viewed and passes schema/referential validation), cleans up a foreign branch,
+  or re-initializes it. The factory never force-pushes, resets or deletes remote
+  branch history, and treats every remote read (`manifest.json`, metadata JSON,
+  `jobs/` YAML files, and attachment blobs) as untrusted data neutralized and
+  capped before storage. Scheduled-job outputs and staged drafts committed to
+  `jobs/<job-id>/runs/<run-key>.yaml` MUST pass `neutralizeGitHubText`, explicit
+  size caps, and secret-pattern redaction so secrets, tokens, vault material,
+  and raw Copilot transcripts never reach the contributor-readable artifact
+  branch.
 - Cross-device ownership and lazy takeover provenance: hydrated active runs
   from other devices remain read-only (`sync_mode = 'mirrored'`) and never
   execute automatically. Hydration rejects any remote snapshot whose `runId`
@@ -202,8 +212,9 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B6.10 | R | The owner can't tell what was written in their name | Ledger rows with markers; request ids; issuance records | [ADR 0018][a0018] | Proposed |
 | B6.11 | S | Device-code phishing: the owner approves a code someone else started | Only codes the portal shows; GitHub and Entra name the App | [ADR 0022][a0022] | Proposed |
 | B6.12 | T, I, D | A screenshot or artifact upload targets another repository, carries malformed bytes, or repeats blindly after an unknown write | Owner connection and CSRF checks; decoded image and batch limits (10 MiB / 10 images); POSIX path and namespace checks (`attachments/<uuid>.<ext>`); `artifact_effects` ledger and evidence-based reconciliation, never a blind retry | [Issue #91 decision](../plans/issue-91/adr.md) | Proposed |
-| B6.13 | T, I, E | External commits or foreign files on the artifact branch steer factory state, artifact commits trigger CI workflows, or secrets leak onto a contributor-readable branch | Orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`); non-secret payload allowlist (`additionalProperties: false`); 64 KiB `manifest.json`/`work-items/` and 512 KiB `runs/` schema-checked caps; strict drift halt (`drifted`) on any `jobs/`/`workers/`, attachment edit/delete, unknown path or non-linear history while allowing linear safe-namespace fast-forward; never force-push or auto-execute branch metadata | [Issue #91 decision](../plans/issue-91/adr.md); [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); [branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md) | Built |
-| B6.14 | S, T, I | A collaborator tampers with `runs/<run-id>.json` instructions/feedback, two online devices split-brain an active run, or public-repo run instructions expose private context | GraphQL `createCommitOnBranch` GitHub-signed commits (`verification.verified === true`); mirrored runs stay read-only until explicit owner Take over; lazy commit-provenance check (`GET /api/runs/:id/takeover-preview`) queries the exact reviewed commit SHA (`sha=<headSha>`), warns on unsigned/foreign commits or recent snapshot publication (< 5 min), and exposes `customInstructions`/feedback with a clear-on-takeover option; `POST /api/runs/:id/takeover` binds `resume` to the reviewed `expectedBlobSha` and persists durable `run_takeover_intents` before dispatch for lost-response reconciliation; pre-write conditional ETag ref guard steps down superseded devices before external mutations; UI warns on public repos that instructions/feedback publish to the artifact branch | [Branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md); ADR 0023 | Built |
+| B6.13 | T, I, E | External or spoofed commits, collaborator pushes, or foreign files on the artifact branch steer factory state or scheduled jobs, artifact commits trigger CI workflows, or secrets/transcripts leak onto a contributor-readable branch | Orphan branch `software-factory-artifacts-<owner-alias>` (`parents: []`, zero `.github/workflows/`); GraphQL `createCommitOnBranch` signed commits (`expectedHeadOid` CAS); non-secret payload allowlist (`additionalProperties: false`); 64 KiB `manifest.json`/`work-items/`, 512 KiB `runs/`, and strict YAML 1.2 `jobs/` caps; owner-verified fast-forward and orphan-lineage adoption require GitHub signature verification (`verified === true`), exact owner `author.id === subject`, `committer.id === subject \|\| committer.login === 'web-flow'` (blocking collaborator GPG spoofing), non-truncated compare, immutability of `attachments/*`/`workers/*`/`versions/v*.yaml`, valid `manifest.json` (v1 or v1→v2 upgrade), and complete job/version referential integrity; unverified/foreign commits fail closed as `drifted` until the owner completes paginated drift-diff review (`offset`/`limit`, fail-closed while files remain unloaded) and acknowledges drift; run outputs pass `neutralizeGitHubText`, byte caps, and secret-pattern redaction with zero raw transcripts or tokens | [Issue #91 decision](../plans/issue-91/adr.md); [ADR 0029][a0029]; [artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); [branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md) | Built (proposed ADR) |
+| B6.14 | T, S, R | A scheduled job double-fires across concurrent instances, leaks prompt-injected mentions/HTML when publishing a staged draft issue, or publishes duplicates after a crash | Deterministic Git-CAS slot claims (`expectedHeadOid` on `runs/sched-<slot>.yaml`) with 10-minute catch-up window and 45-minute lease; fenced repository context for `factory_managed` runs; cross-instance draft publication uses Git-CAS `'publishing'` claims on the run YAML, hidden draft markers (`<!-- software-factory:job-draft:... -->`) for crash reconciliation, owner-initiated Publish with `requestId` through `job_draft_publish_effects`, and `neutralizeGitHubText` | [ADR 0029][a0029]; [ADR 0018][a0018]; rule 8 | Built (proposed ADR) |
+| B6.15 | S, T, I | A collaborator tampers with `runs/<run-id>.json` instructions/feedback, two online devices split-brain an active run, or public-repo run instructions expose private context | GraphQL `createCommitOnBranch` GitHub-signed commits (`verification.verified === true`); mirrored runs stay read-only until explicit owner Take over; lazy commit-provenance check (`GET /api/runs/:id/takeover-preview`) queries the exact reviewed commit SHA (`sha=<headSha>`), warns on unsigned/foreign commits or recent snapshot publication (< 5 min), and exposes `customInstructions`/feedback with a clear-on-takeover option; `POST /api/runs/:id/takeover` binds `resume` to the reviewed `expectedBlobSha` and persists durable `run_takeover_intents` before dispatch for lost-response reconciliation; pre-write conditional ETag ref guard steps down superseded devices before external mutations; UI warns on public repos that instructions/feedback publish to the artifact branch | [Branch metadata sync design](../superpowers/specs/2026-12-10-branch-metadata-sync-design.md); ADR 0023 | Built |
 | B7.1 | S | A stranger's runner pairs | A single-use ticket valid 10 minutes; both keys verified | [ADR 0008][a0008] | Proposed |
 | B7.2 | S, E | A stolen runner key asks for tokens | Only for a lease held at its epoch in a live run; unpairing refuses the key and rotates its grant | [ADR 0009][a0009] | Proposed |
 | B7.3 | E | A runner asks for a push token for another branch | The push names branch and head; the broker checks the lease and reserves `push_branch` | [ADR 0015][a0015] rule 15 | Proposed |
@@ -350,6 +361,7 @@ AR1 and AR2 together are the largest exposure: a session can read a token that w
 [a0020]: ../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md
 [a0022]: ../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md
 [a0024]: ../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md
+[a0029]: ../adr/0029-scheduled-jobs-on-the-artifact-branch.md
 [s-rc]: ../superpowers/specs/2026-11-29-runtime-contract-design.md
 [s-gw]: ../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md
 [s-plug]: ../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md

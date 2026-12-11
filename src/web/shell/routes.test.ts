@@ -39,6 +39,7 @@ it.each([
   ['/settings/repository', settings],
   ['/settings/skills', route('skills', 'skills', 'Skills')],
   ['/settings/mcp-servers', route('mcp-servers', 'mcp-servers', 'MCP servers')],
+  ['/settings/runners', route('runners', 'runners', 'Runners')],
   ['/nowhere', missing],
   ['/connections/%E0%A4%A/issues', missing],
   ['/connections/github%2F123/issues', missing],
@@ -56,14 +57,14 @@ it('links each rail entry to its canonical control room route', () => {
     overview: '/overview', runs: '/runs', issues: '/issues',
     'pull-requests': '/pull-requests', insights: '/insights',
     information: '/information', jobs: '/jobs',
-    skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', settings: '/settings',
+    skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', runners: '/settings/runners', settings: '/settings',
   });
 });
 
 it('places Information and Jobs before Skills in the Factory group', () => {
   expect(railEntries.map(({ id, group }) => `${group}:${id}`)).toEqual([
     'work:overview', 'work:runs', 'work:issues', 'work:pull-requests', 'work:insights',
-    'factory:information', 'factory:jobs', 'factory:skills', 'factory:mcp-servers', 'factory:settings',
+    'factory:information', 'factory:jobs', 'factory:skills', 'factory:mcp-servers', 'factory:runners', 'factory:settings',
   ]);
 });
 
