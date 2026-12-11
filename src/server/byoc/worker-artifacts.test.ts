@@ -437,7 +437,7 @@ describe('createWorkerArtifactPublisher', () => {
     const commits = new Map<string, { sha: string; treeSha: string; parents: string[]; files: Map<string, string> }>();
     const refs = new Map<string, string>();
     let seq = 1;
-    let failBlobOnce = false;
+    let failCommitOnce = false;
     let failUpdateRefsOnce = false;
 
     const fetcher: typeof fetch = async (url, init) => {
@@ -459,10 +459,6 @@ describe('createWorkerArtifactPublisher', () => {
         return json({ ref: `refs/heads/${branch}`, object: { sha: head, type: 'commit' } }, 200);
       }
       if (path === '/git/blobs' && method === 'POST') {
-        if (failBlobOnce) {
-          failBlobOnce = false;
-          return new Response('bad gateway', { status: 502 });
-        }
         const bytes = Buffer.from(String(body?.['content'] ?? ''), 'base64');
         const bSha = gitBlobSha(bytes);
         blobs.set(bSha, bytes);
@@ -521,17 +517,37 @@ describe('createWorkerArtifactPublisher', () => {
         return json({ ref: refName, object: { sha: commitSha } }, 201);
       }
       if (parsed.pathname === '/graphql' && method === 'POST') {
+        if (failCommitOnce) {
+          failCommitOnce = false;
+          return json({ message: 'bad request' }, 400);
+        }
         if (failUpdateRefsOnce) {
           failUpdateRefsOnce = false;
           return new Response('gateway timeout', { status: 504 });
         }
-        const vars = (body?.['variables'] ?? {}) as { refName?: string; beforeOid?: string; afterOid?: string };
-        const branch = String(vars.refName ?? '').replace(/^refs\/heads\//, '');
-        if (refs.get(branch) !== vars.beforeOid) {
-          return json({ errors: [{ type: 'UNPROCESSABLE', message: 'beforeOid mismatch' }] }, 200);
+        const input = ((body?.['variables'] as Record<string, unknown> | undefined)?.['input'] ?? {}) as {
+          branch?: { branchName?: string };
+          expectedHeadOid?: string;
+          fileChanges?: { additions?: Array<{ path: string; contents: string }> };
+        };
+        const branch = String(input.branch?.branchName ?? '');
+        const currentHead = refs.get(branch);
+        if (!currentHead || currentHead !== input.expectedHeadOid) {
+          return json({ errors: [{ type: 'UNPROCESSABLE', message: 'expectedHeadOid mismatch' }] }, 200);
         }
-        refs.set(branch, String(vars.afterOid));
-        return json({ data: { updateRefs: { clientMutationId: null } } }, 200);
+        const nextFiles = new Map(commits.get(currentHead)?.files ?? []);
+        for (const addition of input.fileChanges?.additions ?? []) {
+          const bytes = Buffer.from(String(addition.contents), 'base64');
+          const bSha = gitBlobSha(bytes);
+          blobs.set(bSha, bytes);
+          nextFiles.set(addition.path, bSha);
+        }
+        const treeSha = fakeSha(`tree:${seq++}`);
+        trees.set(treeSha, nextFiles);
+        const commitSha = fakeSha(`commit:${seq++}`);
+        commits.set(commitSha, { sha: commitSha, treeSha, parents: [currentHead], files: nextFiles });
+        refs.set(branch, commitSha);
+        return json({ data: { createCommitOnBranch: { commit: { oid: commitSha } } } }, 200);
       }
       if (path.startsWith('/contents/') && method === 'GET') {
         const filePath = decodeURIComponent(path.slice('/contents/'.length));
@@ -558,7 +574,7 @@ describe('createWorkerArtifactPublisher', () => {
     const artifacts = createArtifactGitHubService({
       branches: branchStore,
       effects: effectStore,
-      resolve: async () => ({ connection, token: 'ghu_test_token' }),
+      resolve: async () => ({ connection, token: 'ghu_test_token', subject: '1' }),
       resolveOwnerAlias: async () => ({ ownerAlias: 'arolariu' }),
       fetcher,
       now,
@@ -591,10 +607,10 @@ describe('createWorkerArtifactPublisher', () => {
       return byocStore.unpairRunner(claimed.runner.id, 'u-1')!.runner;
     };
 
-    // Case 1: Transient 502 on /git/blobs -> 'failed' effect -> publishPending recovers cleanly with original snapshot bytes
+    // Case 1: Deterministic 400 on GraphQL createCommitOnBranch -> 'failed' effect -> publishPending recovers cleanly with original snapshot bytes
     const r1 = createUnpairedRunner('a', 'Runner Failed');
     expect(r1.metadataRevision).toBe(2);
-    failBlobOnce = true;
+    failCommitOnce = true;
     await publisher.publishRunner(requester, r1, 'gw-initial-1');
     expect(byocStore.getPublishedRevision(r1.id, 'conn-1')).toBe(0);
     expect(

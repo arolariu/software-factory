@@ -39,6 +39,7 @@ issue view from normalized close reasons, amending ADR 0015.
 | [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Owner-initiated in-portal pull request merge | accepted, 2026-12-03 | Amends 0011 rule 7 and 0012 rules 17 & 22 | — |
 | [0027](0027-byoc-runner-embedded-ui-and-per-user-service.md) | The BYOC runner ships as a single CLI binary with an embedded loopback UI and per-user OS service | proposed, 2026-12-10 | Amends 0007 | Accept with 0007; follow-on factory gateway and signing |
 | [0028](0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md) | Factory gateway uses private stdio NDJSON pipes and publishes immutable worker metadata | proposed, 2026-12-10 | Amends 0008; uses issue #91 artifact branch (`workers/` namespace) | Accept with 0008 and Wave 4 CI checks |
+| [0029](0029-scheduled-jobs-on-the-artifact-branch.md) | Scheduled Copilot jobs live on the repository artifact branch with owner-verified multi-instance sync and Git-CAS slot claims | proposed, 2026-12-10 | Amends 0004 and 0018; amends [2026-12-09 artifact branch design](../superpowers/specs/2026-12-09-artifact-branch-storage-design.md) and [issue #91 decision](../plans/issue-91/adr.md); aligns with 0010–0012, 0015, 0020–0024 | Owner review; Azure DevOps Phase 2 adapter and BYOC gateway follow-ups |
 
 The [issue 77 visual-evidence decision](../plans/issue-77/adr.md) is proposed:
 it amends 0014, 0018 and 0023 with draft placeholders and real PR completion evidence.
