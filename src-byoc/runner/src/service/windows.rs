@@ -417,19 +417,28 @@ impl WindowsServiceManager {
         Ok(Some(parsed))
     }
 
-    fn wait_for_task_stopped(&self, task_name: &str) {
-        for attempt in 0..self.stop_poll_attempts {
-            let Ok(Some(info)) = self.query_task(task_name) else {
-                break;
+    fn wait_for_task_stopped(&self, task_name: &str) -> Result<(), ServiceError> {
+        let attempts = self.stop_poll_attempts.max(1);
+        for attempt in 0..attempts {
+            let Some(info) = self.query_task(task_name)? else {
+                return Err(ServiceError::CommandFailed {
+                    program: "powershell.exe".to_owned(),
+                    message: "powershell.exe is unavailable to confirm scheduled task stopped"
+                        .to_owned(),
+                });
             };
             let still_running = info.exists && info.state == Some(TASK_STATE_RUNNING);
             if !still_running {
-                break;
+                return Ok(());
             }
-            if attempt + 1 < self.stop_poll_attempts && !self.stop_poll_interval.is_zero() {
+            if attempt + 1 < attempts && !self.stop_poll_interval.is_zero() {
                 thread::sleep(self.stop_poll_interval);
             }
         }
+        Err(ServiceError::CommandFailed {
+            program: "schtasks".to_owned(),
+            message: format!("scheduled task `{task_name}` remained running after stop request"),
+        })
     }
 }
 
@@ -464,11 +473,12 @@ impl ServiceManager for WindowsServiceManager {
         let xml_dir = bin_dir.parent().unwrap_or(&bin_dir);
         validate_service_path(xml_dir)?;
 
-        // Best-effort stop any running task only after all configuration paths are validated.
+        // Best-effort stop any running task only after all configuration paths are validated;
+        // once `/End` is accepted, require confirmation that the task stopped before staging.
         if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", &task_name])
             && end_output.success()
         {
-            self.wait_for_task_stopped(&task_name);
+            self.wait_for_task_stopped(&task_name)?;
         }
 
         let launcher_path = if in_place {
@@ -533,7 +543,7 @@ impl ServiceManager for WindowsServiceManager {
         let task_name = self.resolve_task_name()?;
         let end = self.run_schtasks(&["/End", "/TN", &task_name])?;
         if end.success() {
-            self.wait_for_task_stopped(&task_name);
+            self.wait_for_task_stopped(&task_name)?;
         }
         let current = self.status()?;
         if current.running {
@@ -599,7 +609,7 @@ impl ServiceManager for WindowsServiceManager {
                 message: command_error_message(&output),
             });
         }
-        self.wait_for_task_stopped(&task_name);
+        self.wait_for_task_stopped(&task_name)?;
         self.status()
     }
 
@@ -608,7 +618,7 @@ impl ServiceManager for WindowsServiceManager {
         if let Ok(end_output) = self.run_schtasks(&["/End", "/TN", &task_name])
             && end_output.success()
         {
-            self.wait_for_task_stopped(&task_name);
+            self.wait_for_task_stopped(&task_name)?;
         }
         self.require_schtasks(&["/Run", "/TN", &task_name])?;
         self.status()

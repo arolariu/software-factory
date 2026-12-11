@@ -1553,6 +1553,60 @@ fn windows_task_name_is_scoped_to_user_sid_via_whoami() {
 }
 
 #[test]
+fn windows_restart_and_install_fail_when_stop_poll_exhausts_or_query_fails() {
+    let temp = tempdir().expect("tempdir");
+    let bin_dir = temp.path().join("bin");
+    let exe = temp.path().join("src").join("factory-runner.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"runner-v2").unwrap();
+
+    // 1. Poll exhaustion (always state=4 Running) must fail restart() without calling /Run.
+    let stuck_runner = FakeCommandRunner::new(|program, args| match (program, args) {
+        ("schtasks", ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => ok_out(""),
+        ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", _]) => {
+            ok_out(r#"{"exists":true,"state":4,"execute":"C:\\bin\\factory-runnerw.exe"}"#)
+        }
+        ("schtasks", ["/Run", ..]) => panic!("/Run must not be called when stop poll exhausted"),
+        other => panic!("unexpected command: {other:?}"),
+    });
+    let stuck_mgr = windows::WindowsServiceManager::with_config(
+        stuck_runner,
+        bin_dir.clone(),
+        exe.clone(),
+        r"CORP\alice".to_owned(),
+    )
+    .with_retry_timing(3, Duration::ZERO, 1, Duration::ZERO);
+    let err = ServiceController::new(stuck_mgr)
+        .restart()
+        .expect_err("restart must fail when task remains running");
+    assert!(matches!(err, ServiceError::CommandFailed { .. }));
+
+    // 2. Query failure during stop wait must fail install() without staging or calling /Create.
+    let query_fail_runner = FakeCommandRunner::new(|program, args| match (program, args) {
+        ("schtasks", ["/End", "/TN", "SoftwareFactoryRunner-S-1-5-21-0-0-0-1001"]) => ok_out(""),
+        ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", _]) => {
+            err_out(1, "CIM query failed")
+        }
+        ("schtasks", ["/Create", ..]) => {
+            panic!("/Create must not be called when stop confirmation fails")
+        }
+        other => panic!("unexpected command: {other:?}"),
+    });
+    let fail_mgr = windows::WindowsServiceManager::with_config(
+        query_fail_runner,
+        bin_dir.clone(),
+        exe,
+        r"CORP\alice".to_owned(),
+    )
+    .with_retry_timing(3, Duration::ZERO, 1, Duration::ZERO);
+    assert!(matches!(
+        ServiceController::new(fail_mgr).install(false),
+        Err(ServiceError::CommandFailed { .. })
+    ));
+    assert!(!bin_dir.join("factory-runner.exe").exists());
+}
+
+#[test]
 fn windows_uninstall_handles_non_english_delete_error_when_task_is_absent() {
     let temp = tempdir().expect("tempdir");
     let queries = Arc::new(AtomicUsize::new(0));
