@@ -1200,10 +1200,10 @@ it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and
     if (url === '/api/setup/status') return Response.json({ state: 'claimed', signInAvailable: false, paired: true });
     if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
     if (url === '/api/settings/instance' && init?.method === 'PUT') {
-      return Response.json({ version: 2, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false });
+      return Response.json({ version: 2, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false, deviceLabel: 'Workstation' });
     }
     if (url === '/api/settings/instance') {
-      return Response.json({ version: 1, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: false });
+      return Response.json({ version: 1, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: false, deviceLabel: 'Workstation' });
     }
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url === '/api/connections') return Response.json({ items: [] });

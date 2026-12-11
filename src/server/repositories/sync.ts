@@ -6,6 +6,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { createCursorCodec } from './cursors.js';
 import { createIssueUpdates, issueUpdateFingerprint } from './issue-updates.js';
+import type { MetadataStore } from './metadata-store.js';
 import { classifyIssueView, type IssueRow, type PullRequestRow, type RepositoryAccess, type RepositoryProvider } from './provider.js';
 import type { IssueChanges, IssueEdit } from './provider.js';
 
@@ -28,6 +29,7 @@ interface Options {
   now?: () => number;
   automaticSync?: RepositoryAutoSyncPolicy;
   artifactBranchHooks?: ArtifactBranchSyncHooks;
+  metadata?: Pick<MetadataStore, 'listWorkItemKeysCreatedInFactory' | 'getWorkItem'>;
 }
 export interface RepositoryAutoSyncPolicy { enabled: boolean; cooldownMs: number }
 type Source = 'work_items' | 'pull_requests';
@@ -141,7 +143,7 @@ export function parseRepositoryAutoSyncPolicy(env: Partial<Pick<NodeJS.ProcessEn
 
 export function createRepositoryService({
   db, cursorKey, access, provider, now = Date.now, automaticSync = defaultRepositoryAutoSyncPolicy,
-  artifactBranchHooks,
+  artifactBranchHooks, metadata,
 }: Options) {
   const byJob = db.prepare<[string], Job>('SELECT * FROM repository_sync WHERE id=?');
   const hasArtifactBranch = db.prepare<[string, string], { found: number }>(
@@ -243,11 +245,17 @@ export function createRepositoryService({
     const after = position<number>(query.cursor, scope, meta.revision, -1);
     const rows = sourceRows.all(id, kind, query.state, after, limit + 1);
     const last = rows.length > limit ? rows[limit - 1] : undefined;
+    const factoryWorkItems = kind === 'work_items' && metadata
+      ? metadata.listWorkItemKeysCreatedInFactory(id)
+      : null;
     return {
       freshness: meta.failed ? 'stale' : 'current',
       items: rows.slice(0, limit).map((row) => {
         const payload = JSON.parse(row.payload) as Record<string, unknown>;
         if (kind === 'pull_requests') delete payload['checks'];
+        if (factoryWorkItems && typeof payload['key'] === 'string' && factoryWorkItems.has(payload['key'])) {
+          payload['createdInFactory'] = true;
+        }
         return payload as Row;
       }),
       fetchedAt: new Date(meta.fetched_at).toISOString(),
@@ -383,7 +391,12 @@ export function createRepositoryService({
         const after = position<string>(query.commentCursor, scope, 'comments', '');
         const detail = await client.issue(key, limit, after || null);
         const next = detail.comments.nextCursor;
-        return { ...detail, comments: { ...detail.comments, nextCursor: next === null ? null : cursor(scope, 'comments', next) } };
+        const createdInFactory = metadata?.getWorkItem(id, key)?.createdInFactory === true;
+        return {
+          ...detail,
+          issue: createdInFactory ? { ...detail.issue, createdInFactory: true } : detail.issue,
+          comments: { ...detail.comments, nextCursor: next === null ? null : cursor(scope, 'comments', next) },
+        };
       });
     },
     async updateIssue(requester: Requester, id: string, key: string, input: ApiDto<'updateIssue'>):

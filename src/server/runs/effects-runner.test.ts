@@ -764,3 +764,43 @@ it('handles malformed, pending-without-ref, skipped, and run-wide expired Copilo
   expect(find('request_copilot_review', 'bad:0:')).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
   expect(find('request_copilot_review', skippedSubject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
 });
+
+it('rejects perform() and settle() with RunStopping without reserving or dispatching when stepped down, epoch changes, or signal aborts', async () => {
+  const f1 = fixture();
+  const act1 = vi.fn(f1.createIssue());
+
+  // 1. Aborted signal blocks perform() before reserving or calling act()
+  const abortedController = new AbortController();
+  abortedController.abort();
+  await expect(f1.runner.perform({ ...f1.ctx, signal: abortedController.signal }, issueInput, act1))
+    .rejects.toBeInstanceOf(RunStopping);
+  expect(act1).not.toHaveBeenCalled();
+  expect(f1.find('create_issue', 'issue:p1')).toBeUndefined();
+
+  // 2. Ownership epoch change blocks perform() before reserving or calling act()
+  const f2 = fixture();
+  const act2 = vi.fn(f2.createIssue());
+  f2.store.hydrateMirroredRun({
+    run: { ...f2.run, ownershipEpoch: f2.run.ownershipEpoch + 1, ownerDeviceId: 'other-device', ownerDeviceName: 'Other' },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+  await expect(f2.runner.perform(f2.ctx, issueInput, act2)).rejects.toBeInstanceOf(RunStopping);
+  expect(act2).not.toHaveBeenCalled();
+  expect(f2.find('create_issue', 'issue:p1')).toBeUndefined();
+
+  // 3. Stepping down mid-settle lookup throws RunStopping and does not mutate the mirrored run
+  const f3 = fixture();
+  await f3.uncertain('github.createIssue', true, issueInput, f3.createIssue());
+  f3.clock.now += reconcileDelayMs;
+  vi.spyOn(f3.ports.github, 'findIssueByMarker').mockImplementationOnce(async () => {
+    f3.store.hydrateMirroredRun({
+      run: { ...f3.run, ownershipEpoch: f3.run.ownershipEpoch + 1, ownerDeviceId: 'other-device', ownerDeviceName: 'Other' },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    });
+    return { id: '100043', number: 43, url: 'https://github.com/org/repo/issues/43' };
+  });
+  await expect(f3.runner.settle(f3.ctx)).rejects.toBeInstanceOf(RunStopping);
+  expect(f3.store.activity(f3.run.id, 10).map((a) => a.label)).not.toContain('Created an issue');
+});

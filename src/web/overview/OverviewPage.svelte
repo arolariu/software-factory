@@ -1,7 +1,7 @@
 <script lang="ts">
   import When from '../format/When.svelte';
   import {
-    conflictStageLabel, formatCreditsCompact, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
+    conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
     stageLabel, timeRangeLabel, timeRanges, type ControlRoomRun, type RunStage, type RunsOverview, type TimeRange,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
@@ -276,7 +276,12 @@
               {#each scoped.queue as entry (`${entry.run.runId}:${entry.item.id}`)}
                 {@const btnClass = entry.item.kind === 'decision' ? 'primary action-btn' : 'control-link action-btn'}
                 <li class="queue-row">
-                  <StatusChip status={{ family: pendingFamily(entry.item.kind), label: entry.item.label }} />
+                  <span class="queue-chips">
+                    <StatusChip status={{ family: pendingFamily(entry.item.kind), label: entry.item.label }} />
+                    {#if isMirroredRun(entry.run.ownership, entry.run.state)}
+                      <span class="chip mirrored-badge">{mirroredDeviceLabel(entry.run.ownership)}</span>
+                    {/if}
+                  </span>
                   <a class="run-title" href={`/runs/${encodeURIComponent(entry.run.runId)}`}>
                     <span class="issue-key" data-numeric>{`#${entry.run.workItemKey}`}</span>
                     <span>{entry.run.title}</span>
@@ -340,7 +345,12 @@
                         <a href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title}</a>
                       </td>
                       {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
-                      <td><StatusChip status={runChip(run)} /></td>
+                      <td>
+                        <StatusChip status={runChip(run)} />
+                        {#if isMirroredRun(run.ownership, run.state)}
+                          <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
+                        {/if}
+                      </td>
                       <td><PiecesBar pieces={run.pieces} /></td>
                       <td class="pr-cell">
                         {#if run.pull}
@@ -532,6 +542,7 @@
     border-block-start: 1px solid var(--line);
   }
   .queue-row:first-child { border-block-start: 0; }
+  .queue-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
   .run-title {
     display: flex;
     align-items: baseline;

@@ -2732,3 +2732,2955 @@ it('reconciles an expired publishing job draft via portal findIssueByMarker with
     await world.close();
   }
 });
+
+it('records createdInFactory provenance when creating an issue via POST /api/connections/:id/issues and preserves it across snapshot refreshes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-issue-provenance-'));
+  const data = openDatabase(join(root, 'factory.sqlite'));
+  migrate(data);
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
+  const registry = createRegistry([{
+    hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: false,
+  }]);
+  const ownerId = '42';
+  const repoId = '91';
+  const repoUrl = 'https://github.com/me/widgets';
+  const transport = vi.fn<typeof fetch>(async (url, init) => {
+    const parsed = new URL(String(url));
+    const method = init?.method ?? 'GET';
+    if (parsed.pathname === '/user/installations') {
+      return Response.json({ installations: [{ id: 13, account: { id: 42 }, permissions: { issues: 'write', pull_requests: 'read' } }] });
+    }
+    if (parsed.pathname === '/user/installations/13/repositories') {
+      return Response.json({ repositories: [{ id: 91 }] });
+    }
+    if (parsed.pathname === '/repos/me/widgets' && method === 'GET') {
+      return Response.json({ id: 91, name: 'widgets', owner: { id: 42, login: 'me' }, permissions: { push: true } });
+    }
+    if (parsed.pathname === '/repos/me/widgets/issues' && method === 'POST') {
+      return Response.json({
+        number: 42,
+        title: 'Created in Software Factory',
+        body: 'Body text',
+        html_url: 'https://github.com/me/widgets/issues/42',
+        created_at: '2026-12-10T10:00:00.000Z',
+        updated_at: '2026-12-10T10:00:00.000Z',
+        user: { id: 42, login: 'me' },
+        assignees: [],
+      }, { status: 201 });
+    }
+    if (parsed.pathname === '/repositories/91/issues' && method === 'GET') {
+      return Response.json([
+        {
+          number: 42, state: 'open', title: 'Created in Software Factory',
+          html_url: 'https://github.com/me/widgets/issues/42',
+          user: { id: 42, login: 'me' }, assignees: [],
+          created_at: '2026-12-10T10:00:00.000Z', updated_at: '2026-12-10T10:00:00.000Z',
+        },
+        {
+          number: 43, state: 'open', title: 'Created directly on GitHub',
+          html_url: 'https://github.com/me/widgets/issues/43',
+          user: { id: 42, login: 'me' }, assignees: [],
+          created_at: '2026-12-10T09:00:00.000Z', updated_at: '2026-12-10T09:00:00.000Z',
+        },
+      ]);
+    }
+    if (parsed.pathname === '/repositories/91/pulls' && method === 'GET') {
+      return Response.json([]);
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const auth = createConfiguredPortal(
+    data,
+    { origin, registry },
+    openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+    randomBytes(32),
+    transport,
+  );
+  const server = await buildApp({
+    db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal,
+  });
+  try {
+    const identity = auth.identity;
+    const pre = identity.csrf(undefined).sessionId!;
+    const person = (purpose: string) => ({
+      subject: ownerId, label: 'me', avatarUrl: null,
+      tokens: { accessToken: `ghu_${purpose}`, refreshToken: null, expiresAt: null },
+    });
+    const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
+    const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person('portal')).sessionId!;
+    const principal = identity.resolveRequester(signed)!;
+    const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: repoUrl }, signed, principal);
+    identity.persistAuthorization(signed, connect.pending, connect.registration, {
+      ...person('repository'), repo: { id: repoId, scope: ownerId, name: 'widgets', host: 'github.com', url: repoUrl },
+    });
+    const connection = identity.connections(principal).items[0]!;
+    const headers = { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken };
+
+    const created = await server.inject({
+      method: 'POST',
+      url: `/api/connections/${connection.id}/issues`,
+      headers,
+      payload: { title: 'Created in Software Factory', body: 'Body text' },
+    });
+    expect(created.statusCode).toBe(201);
+    expect((created.json() as ApiDto<'issueCreated'>).issue.createdInFactory).toBe(true);
+
+    // Seed a ready artifact branch row to verify pendingMetadataCount surfaces on branch status & connections.
+    data.prepare(`INSERT INTO artifact_branches
+      (connection_id, user_id, host, owner_alias, branch_name, manifest_version, state,
+       last_factory_commit_sha, observed_head_sha, created_at, updated_at)
+      VALUES (?, ?, 'github.com', 'me', 'software-factory-artifacts-me', 2, 'ready', ?, ?, 1000, 1000)`)
+      .run(connection.id, principal.id, 'a'.repeat(40), 'a'.repeat(40));
+    const branchRes = await server.inject({
+      url: `/api/connections/${connection.id}/artifacts/branch`,
+      headers,
+    });
+    expect(branchRes.statusCode).toBe(200);
+    expect(branchRes.json()).toMatchObject({ pendingMetadataCount: 1 });
+    const connsRes = await server.inject({ url: '/api/connections', headers });
+    expect((connsRes.json() as ApiDto<'connections'>).items[0]?.artifactBranch).toMatchObject({ pendingMetadataCount: 1 });
+
+    // Run background sync to populate snapshots from GitHub API (which has no createdInFactory flag).
+    auth.start();
+    await vi.waitFor(async () => {
+      const listRes = await server.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers });
+      expect(listRes.statusCode).toBe(200);
+      const list = listRes.json() as ApiDto<'issues'>;
+      expect(list.freshness).toBe('current');
+      const issue42 = list.items?.find((item) => item.key === '42');
+      const issue43 = list.items?.find((item) => item.key === '43');
+      expect(issue42?.createdInFactory).toBe(true);
+      expect(issue43?.createdInFactory).toBeUndefined();
+    }, { timeout: 3000 });
+    auth.stop();
+  } finally {
+    await server.close();
+    await auth.close();
+    data.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('does not block acknowledgeArtifactBranchDrift on remote hydration and tracks background hydration under workerSignal', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, transport, principal, data, auth } = world;
+    data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    const treeSha = '3'.repeat(40);
+    const manifestBytes = Buffer.from(`${JSON.stringify(buildArtifactManifest({
+      ownerAlias: 'alice', provider: 'github', repositoryId: '91', createdAt: '2026-12-09T00:00:00.000Z',
+    }), null, 2)}\n`, 'utf8');
+    const manifestBlobSha = createHash('sha1').update(`blob ${manifestBytes.length}\0`).update(manifestBytes).digest('hex');
+    const workItemBytes = Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-work-item',
+      provider: 'github',
+      repositoryId: '91',
+      workItemKey: '77',
+      issueUrl: 'https://github.com/me/disposable/issues/77',
+      title: 'Hydrated in background',
+      createdInFactory: true,
+      origin: 'composer',
+      createdAt: '2026-12-10T10:00:00.000Z',
+      updatedAt: '2026-12-10T10:00:00.000Z',
+      createdBy: { ownerAlias: 'alice', deviceId: 'dev-remote', deviceName: 'Remote' },
+      attachments: [],
+      runs: [],
+    }), 'utf8');
+    const workItemBlobSha = createHash('sha1').update(`blob ${workItemBytes.length}\0`).update(workItemBytes).digest('hex');
+
+    data.prepare(`INSERT INTO artifact_branches
+      (connection_id, user_id, host, owner_alias, branch_name, manifest_version, state, reason_code,
+       root_commit_sha, last_factory_commit_sha, observed_head_sha, created_at, updated_at)
+      VALUES (?, ?, 'github.com', 'alice', 'software-factory-artifacts-alice', 2, 'drifted', 'EXTERNAL_COMMITS_DETECTED',
+       ?, ?, ?, 1000, 1000)`)
+      .run(connection.id, principal.id, commit1, commit1, commit2);
+
+    let releaseTreeFetch!: () => void;
+    const treeBlocked = new Promise<void>((resolve) => { releaseTreeFetch = resolve; });
+    let treeSignal: AbortSignal | null | undefined;
+    let treeStarted!: () => void;
+    const treeFetchStarted = new Promise<void>((resolve) => { treeStarted = resolve; });
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-alice') && method === 'GET') {
+        return Response.json({ object: { sha: commit2 } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${commit2}` && method === 'GET') {
+        return Response.json({ sha: commit2, tree: { sha: treeSha }, parents: [{ sha: commit1 }] });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit2}` && url.searchParams.get('recursive') === '1' && method === 'GET') {
+        treeSignal = init?.signal;
+        treeStarted();
+        await treeBlocked;
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: 'work-items/77.json', type: 'blob', sha: workItemBlobSha, size: workItemBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/blobs/${manifestBlobSha}` && method === 'GET') {
+        return Response.json({
+          sha: manifestBlobSha, size: manifestBytes.length, encoding: 'base64', content: manifestBytes.toString('base64'),
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/blobs/${workItemBlobSha}` && method === 'GET') {
+        return Response.json({
+          sha: workItemBlobSha, size: workItemBytes.length, encoding: 'base64', content: workItemBytes.toString('base64'),
+        });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // acknowledge-drift resolves immediately while remote tree hydration is still blocked.
+    const acked = await server.inject({
+      method: 'POST', url: `/api/connections/${connection.id}/artifacts/branch/acknowledge-drift`, headers,
+    });
+    expect(acked.statusCode).toBe(200);
+    expect(acked.json()).toMatchObject({
+      state: 'ready',
+      lastFactoryCommitSha: commit2,
+      observedHeadSha: commit2,
+    });
+
+    await treeFetchStarted;
+    expect(treeSignal).toBeInstanceOf(AbortSignal);
+    expect(treeSignal?.aborted).toBe(false);
+
+    // Unblock hydration and confirm background hydration completes.
+    releaseTreeFetch();
+    await vi.waitFor(() => {
+      const row = data.prepare('SELECT title, created_in_factory FROM work_item_metadata WHERE connection_id = ? AND work_item_key = ?')
+        .get(connection.id, '77') as { title: string; created_in_factory: number } | undefined;
+      expect(row).toEqual({ title: 'Hydrated in background', created_in_factory: 1 });
+    }, { timeout: 3000 });
+
+    // Stopping/closing aborts workerSignal cleanly.
+    auth.stop();
+    expect(treeSignal?.aborted).toBe(true);
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('still returns 201 from createIssue when recordCreatedWorkItem throws, without logging secrets or issue text', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const { server, headers, connection, transport, auth } = world;
+    transport.mockImplementation(async (href, init) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && String(href).endsWith('/repos/me/disposable')) return Response.json({ id: 91 });
+      if (method === 'POST' && String(href).endsWith('/repos/me/disposable/issues')) {
+        return Response.json({
+          number: 101,
+          title: 'Sensitive Issue Title',
+          body: 'Sensitive Issue Body',
+          html_url: 'https://github.com/me/disposable/issues/101',
+          created_at: '2026-12-10T10:00:00.000Z',
+          updated_at: '2026-12-10T10:00:00.000Z',
+          user: { id: 42, login: 'me' },
+          assignees: [],
+        }, { status: 201 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    vi.spyOn(auth.metadataSync, 'recordCreatedWorkItem').mockImplementationOnce(() => {
+      throw new Error('database busy');
+    });
+
+    const created = await server.inject({
+      method: 'POST',
+      url: `/api/connections/${connection.id}/issues`,
+      headers,
+      payload: { title: 'Sensitive Issue Title', body: 'Sensitive Issue Body' },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().issue).toMatchObject({ key: '101', title: 'Sensitive Issue Title', createdInFactory: true });
+    expect(errorSpy).toHaveBeenCalledWith('Work-item provenance capture failed.', {
+      connectionId: connection.id,
+      workItemKey: '101',
+    });
+    const serializedLogs = JSON.stringify(errorSpy.mock.calls);
+    expect(serializedLogs).not.toContain('Sensitive Issue');
+    expect(serializedLogs).not.toContain('ghu_');
+  } finally {
+    errorSpy.mockRestore();
+    await world.close();
+  }
+});
+
+it('hydrates cross-device runs across portal views, skips invalid sibling blobs, refreshes mirrored runs read-only, rejects mirrored writes, steps down owned runs, and runs startup backfill', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, transport, auth, data, principal: requester } = world;
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+
+    const makeRunBlob = (overrides: Record<string, unknown> = {}) => ({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId: 'run-remote-88',
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-mac',
+        deviceName: 'MacBook-Pro',
+        epoch: 2,
+        claimedAt: recentIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 1,
+      updatedAt: nowIso,
+      createdAt: recentIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: '88',
+        parentIssueNumber: 88,
+        title: 'Cross-device mirrored run',
+        issueUrl: 'https://github.com/me/disposable/issues/88',
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: 'Follow strict checks',
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'awaiting_approval',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: { number: 188, url: 'https://github.com/me/disposable/pull/188', headSha: 'a'.repeat(40), draft: true },
+      },
+      revisions: [{
+        revision: 1,
+        plan: {
+          schemaVersion: 2,
+          issueNumber: 88,
+          summary: 'Cross-device plan',
+          pieces: [{ id: 'p1', title: 'Implement change', scope: 'core', acceptanceChecks: ['tests'], dependsOn: [] }],
+        },
+        headSha: 'a'.repeat(40),
+        outsideFiles: 0,
+        decision: null,
+        feedback: null,
+        decidedAt: null,
+        createdAt: recentIso,
+      }],
+      pieces: [],
+      sessions: [{
+        id: 'sess-remote-planner',
+        pieceId: null,
+        role: 'planner',
+        workMode: 'github_managed',
+        model: 'claude-sonnet-5',
+        modelSource: 'configured',
+        reasoningEffort: null,
+        sessionId: 'task-remote-88',
+        sessionUrl: 'https://github.com/me/disposable/copilot/tasks/task-remote-88',
+        headSha: 'a'.repeat(40),
+        pendingTurnId: null,
+        providerState: 'completed',
+        observedAt: nowIso,
+        readMarker: null,
+        turnEndedAt: nowIso,
+        active: false,
+        usageSource: 'tasks_api',
+        usage: { aiCredits: 4.5, premiumRequests: 2 },
+        createdAt: recentIso,
+        updatedAt: nowIso,
+      }],
+      reviewRounds: [],
+      costCheckpoints: [{
+        stage: 'planning',
+        runSessionId: 'sess-remote-planner',
+        source: 'tasks_api',
+        sourceId: 'task-remote-88',
+        usage: { aiCredits: 4.5, premiumRequests: 2 },
+        sourceCoverage: { aiCredits: 4.5, premiumRequests: 2 },
+        observationMarker: 1,
+        createdAt: recentIso,
+        updatedAt: nowIso,
+      }],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [{
+        id: 'eff-remote-1',
+        pieceId: null,
+        kind: 'post_comment',
+        subject: 'plan:1',
+        state: 'in_flight',
+        providerRef: null,
+        problemCode: null,
+        attempts: 1,
+        reservedAt: recentIso,
+        updatedAt: nowIso,
+      }],
+      activity: [{ pieceId: null, kind: 'note', label: 'Opened plan', occurredAt: nowIso }],
+      ...overrides,
+    });
+
+    // Seed artifact branch ready + cached issue #88 so Issues endpoint returns it.
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    const treeSha = '3'.repeat(40);
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const run1Bytes = Buffer.from(JSON.stringify(makeRunBlob()), 'utf8');
+    const run1BlobSha = gitBlobSha(run1Bytes);
+    const badJsonBytes = Buffer.from('{malformed json', 'utf8');
+    const badJsonSha = gitBlobSha(badJsonBytes);
+    const wrongRepoBytes = Buffer.from(JSON.stringify(makeRunBlob({
+      runId: 'run-wrong-repo',
+      repository: { repositoryId: '999', owner: 'other', name: 'other', defaultBranch: 'main' },
+    })), 'utf8');
+    const wrongRepoSha = gitBlobSha(wrongRepoBytes);
+    const oversizedSha = 'f'.repeat(40);
+
+    // Seed a locally owned run that will later be stepped down AND another unsynced owned run for startup backfill.
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare('SELECT repo_id, identity_id FROM repo_connections WHERE id = ?')
+      .get(connection.id) as { repo_id: string; identity_id: string };
+    const localSteppedRunId = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId: 'copilot-1',
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '90',
+      parentIssueNumber: 90,
+      title: 'Local run to step down',
+      issueUrl: 'https://github.com/me/disposable/issues/90',
+      workMode: 'github_managed',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'local-device',
+      ownerDeviceName: 'Local-PC',
+    });
+    auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, localSteppedRunId, 1, { urgent: true });
+
+    const localBackfillRunId = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId: 'copilot-1',
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '91',
+      parentIssueNumber: 91,
+      title: 'Pre-existing local run',
+      issueUrl: 'https://github.com/me/disposable/issues/91',
+      workMode: 'github_managed',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'local-device',
+      ownerDeviceName: 'Local-PC',
+    });
+
+    const stepDownBytes = Buffer.from(JSON.stringify(makeRunBlob({
+      runId: localSteppedRunId,
+      workItem: { key: '90', parentIssueNumber: 90, title: 'Taken over run 90', issueUrl: 'https://github.com/me/disposable/issues/90' },
+      ownership: {
+        deviceId: 'device-remote-mac',
+        deviceName: 'MacBook-Pro',
+        epoch: 2,
+        claimedAt: nowIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 2,
+      status: {
+        state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      },
+      revisions: [],
+      sessions: [],
+      costCheckpoints: [],
+      effects: [],
+    })), 'utf8');
+    const stepDownSha = gitBlobSha(stepDownBytes);
+
+    const run1UpdatedBytes = Buffer.from(JSON.stringify(makeRunBlob({
+      snapshotVersion: 2,
+      status: {
+        state: 'ready_for_review',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: { number: 188, url: 'https://github.com/me/disposable/pull/188', headSha: 'a'.repeat(40), draft: false },
+      },
+    })), 'utf8');
+    const run1UpdatedSha = gitBlobSha(run1UpdatedBytes);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, commit1, commit1, commit1, Date.now(), Date.now());
+
+    // Seed cached open issue #88 in repository_sources / repository_rows for GET /issues.
+    data.prepare(`
+      INSERT OR REPLACE INTO repository_sources (connection_id, source, generation, revision, fetched_at, failed)
+      VALUES (?, 'work_items', 1, 'rev-1', ?, 0)
+    `).run(connection.id, Date.now());
+    data.prepare(`
+      INSERT INTO repository_rows (connection_id, source, view_state, ordinal, payload)
+      VALUES (?, 'work_items', 'open', 0, ?)
+    `).run(connection.id, JSON.stringify({
+      key: '88', title: 'Cross-device mirrored run', url: 'https://github.com/me/disposable/issues/88',
+      state: 'open', author: null, createdAt: recentIso, assignees: [], revision: null, taskId: null, linkedPr: null,
+      launch: { available: true },
+    }));
+
+    let remoteHead = commit1;
+    let pullEndpointCalls = 0;
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [run1BlobSha, run1Bytes],
+      [badJsonSha, badJsonBytes],
+      [wrongRepoSha, wrongRepoBytes],
+      [stepDownSha, stepDownBytes],
+      [run1UpdatedSha, run1UpdatedBytes],
+    ]);
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = init?.method ?? 'GET';
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.includes('/pulls/')) {
+        pullEndpointCalls += 1;
+        return new Response('', { status: 500 });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: remoteHead } }, { headers: { etag: `"etag-${remoteHead.slice(0, 4)}"` } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${remoteHead}` && method === 'GET') {
+        return Response.json({ sha: remoteHead, tree: { sha: treeSha }, parents: [{ sha: commit1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${commit1}...${commit2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead',
+          ahead_by: 1,
+          behind_by: 0,
+          total_commits: 1,
+          base_commit: { sha: commit1 },
+          commits: [{ sha: commit2, parents: [{ sha: commit1 }] }],
+          files: [{ filename: 'runs/run-remote-88.json', status: 'modified', sha: run1UpdatedSha }],
+        });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({
+          sha: treeSha, truncated: false,
+          tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit1}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: 'runs/run-remote-88.json', type: 'blob', sha: run1BlobSha, size: run1Bytes.length },
+            { path: 'runs/run-bad-json.json', type: 'blob', sha: badJsonSha, size: badJsonBytes.length },
+            { path: 'runs/run-wrong-repo.json', type: 'blob', sha: wrongRepoSha, size: wrongRepoBytes.length },
+            { path: 'runs/run-oversized.json', type: 'blob', sha: oversizedSha, size: 600 * 1024 },
+            { path: `runs/${localSteppedRunId}.json`, type: 'blob', sha: stepDownSha, size: stepDownBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit2}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: 'runs/run-remote-88.json', type: 'blob', sha: run1UpdatedSha, size: run1UpdatedBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        const requestedSha = url.searchParams.get('sha') ?? remoteHead;
+        return Response.json([{
+          sha: requestedSha,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. Hydrate connection: valid runs hydrate, invalid sibling blobs skipped without crashing, local run steps down & cancels outbox.
+    const hydrated = await auth.metadataSync.hydrateConnection(requester, connection.id, commit1);
+    expect(hydrated).toEqual({ workItemsHydrated: 0, runsHydrated: 2, skippedInvalid: 3 });
+
+    // Invalid sibling runs were never written to SQLite.
+    expect(runStore.run('run-bad-json')).toBeUndefined();
+    expect(runStore.run('run-wrong-repo')).toBeUndefined();
+    expect(runStore.run('run-oversized')).toBeUndefined();
+
+    // Locally owned run stepped down to mirrored and its queued local outbox item was cancelled!
+    expect(runStore.run(localSteppedRunId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    const remainingOutbox = data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, localSteppedRunId);
+    expect(remainingOutbox).toEqual([]);
+
+    // 2. Verify hydrated mirrored run appears across Runs Overview, Run Detail, Connection Runs, Insights (with costs!), and Issues.
+    const overviewRes = await server.inject({ url: '/api/runs?range=7d', headers });
+    expect(overviewRes.statusCode).toBe(200);
+    expect(overviewRes.json().runs).toContainEqual(expect.objectContaining({
+      runId: 'run-remote-88',
+      ownership: { syncMode: 'mirrored', deviceId: 'device-remote-mac', deviceName: 'MacBook-Pro', epoch: 2 },
+    }));
+
+    const detailRes = await server.inject({ url: '/api/runs/run-remote-88', headers });
+    expect(detailRes.statusCode).toBe(200);
+    expect(detailRes.json()).toMatchObject({
+      ownership: { syncMode: 'mirrored', deviceId: 'device-remote-mac', deviceName: 'MacBook-Pro', epoch: 2 },
+      duplicateCollisionRunId: null,
+      costTotals: { aiCredits: 4.5, premiumRequests: 2, unmeasuredSessions: 0 },
+    });
+
+    const insightsRes = await server.inject({ url: '/api/insights?range=7d', headers });
+    expect(insightsRes.statusCode).toBe(200);
+    expect(insightsRes.json().totals).toMatchObject({ runs: 1, credits: 4.5, premiumRequests: 2 });
+
+    const issuesRes = await server.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers });
+    expect(issuesRes.statusCode).toBe(200);
+    expect(issuesRes.json().items[0]).toMatchObject({
+      key: '88',
+      run: { runId: 'run-remote-88', relation: 'parent' },
+      launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
+    });
+
+    // 3. Mutating commands on a mirrored run return 409 RUN_MIRRORED.
+    const decideRes = await server.inject({
+      method: 'POST', url: '/api/runs/run-remote-88/plan-decisions', headers,
+      payload: { requestId: 'mirrored-dec', revision: 1, decision: 'approve' },
+    });
+    expect(decideRes.statusCode).toBe(409);
+    expect(decideRes.json().code).toBe('RUN_MIRRORED');
+
+    const actRes = await server.inject({
+      method: 'POST', url: '/api/runs/run-remote-88/actions', headers,
+      payload: { requestId: 'mirrored-act', action: 'recheck' },
+    });
+    expect(actRes.statusCode).toBe(409);
+    expect(actRes.json().code).toBe('RUN_MIRRORED');
+
+    const stopRes = await server.inject({
+      method: 'POST', url: '/api/runs/run-remote-88/stop', headers,
+      payload: { confirmed: true },
+    });
+    expect(stopRes.statusCode).toBe(409);
+    expect(stopRes.json().code).toBe('RUN_MIRRORED');
+
+    const mergeRes = await server.inject({
+      method: 'POST', url: '/api/runs/run-remote-88/merge', headers,
+      payload: { requestId: 'mirrored-merge', method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    });
+    expect(mergeRes.statusCode).toBe(409);
+    expect(mergeRes.json().code).toBe('RUN_MIRRORED');
+
+    // 4. POST /api/runs/:id/refresh on mirrored run refreshes read-only from artifact branch without invoking engine/PR APIs.
+    remoteHead = commit2;
+    const refreshRes = await server.inject({ method: 'POST', url: '/api/runs/run-remote-88/refresh', headers });
+    expect(refreshRes.statusCode).toBe(200);
+    expect(refreshRes.json().run.state).toBe('ready_for_review');
+    expect(pullEndpointCalls).toBe(0);
+
+    // 5. Startup backfill enqueues pre-existing unsynced owned run (localBackfillRunId) and ignores mirrored runs.
+    auth.start();
+    const backfilled = data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run'",
+    ).all(connection.id) as Array<{ entity_key: string }>;
+    expect(backfilled.map((r) => r.entity_key)).toEqual([localBackfillRunId]);
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('guards owned runs with pre-write conditional ETag checks, steps down automatically on takeover, cancels outbox, and fails open on branch outages', async () => {
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, transport, auth, data, principal: requester } = world;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare('SELECT repo_id, identity_id FROM repo_connections WHERE id = ?')
+      .get(connection.id) as { repo_id: string; identity_id: string };
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const headSha = 'a'.repeat(40);
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    const commit3 = '3'.repeat(40);
+    const commit4 = '5'.repeat(40);
+    const treeSha = '4'.repeat(40);
+
+    const seedOwnedReadyRun = (issueNumber: number, pullNumber: number) => {
+      const runId = runStore.createRun({
+        requesterId: requester.id,
+        connectionId: connection.id,
+        repoId: ownedRow.repo_id,
+        identityId: ownedRow.identity_id,
+        connectionGeneration: 1,
+        copilotAccountId,
+        repoOwner: 'me',
+        repoName: 'disposable',
+        providerRepoId: '91',
+        defaultBranch: 'main',
+        requesterLogin: 'me',
+        requesterGithubId: '42',
+        workItemKey: String(issueNumber),
+        parentIssueNumber: issueNumber,
+        title: `Owned issue ${issueNumber}`,
+        issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+        workMode: 'github_managed',
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        ownerDeviceId: 'local-device',
+        ownerDeviceName: 'Local-PC',
+      });
+      runStore.setPull(runId, {
+        number: pullNumber,
+        url: `https://github.com/me/disposable/pull/${pullNumber}`,
+        headSha,
+        draft: false,
+      });
+      runStore.transition(runId, ['planning'], 'ready_for_review');
+      runStore.startConflictStage(runId, headSha);
+      runStore.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: headSha });
+      return runId;
+    };
+
+    const runStepDownMerge = seedOwnedReadyRun(101, 201);
+    const runStepDownRefresh = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId,
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '102',
+      parentIssueNumber: 102,
+      title: 'Owned planning run 102',
+      issueUrl: 'https://github.com/me/disposable/issues/102',
+      workMode: 'github_managed',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'local-device',
+      ownerDeviceName: 'Local-PC',
+    });
+    const runFailOpenMerge = seedOwnedReadyRun(103, 203);
+    const runNotModifiedMerge = seedOwnedReadyRun(104, 204);
+    const runMovedOtherMerge = seedOwnedReadyRun(105, 205);
+    const runDriftedBranchMerge = seedOwnedReadyRun(106, 206);
+
+    auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runStepDownMerge, 1, { urgent: true });
+    auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runStepDownRefresh, 1, { urgent: true });
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const makeTakeoverBlob = (runId: string, issueNumber: number, state: 'ready_for_review' | 'working', pullNumber: number | null) =>
+      Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-run',
+        runId,
+        provider: 'github',
+        repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+        ownership: {
+          deviceId: 'device-remote-mac',
+          deviceName: 'MacBook-Pro',
+          epoch: 2,
+          claimedAt: nowIso,
+          lastHeartbeatAt: nowIso,
+        },
+        snapshotVersion: 2,
+        updatedAt: nowIso,
+        createdAt: recentIso,
+        requester: { login: 'me', githubId: '42' },
+        workItem: {
+          key: String(issueNumber),
+          parentIssueNumber: issueNumber,
+          title: `Taken over ${issueNumber}`,
+          issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+        },
+        config: {
+          workMode: 'github_managed',
+          customInstructions: null,
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'auto', reasoningEffort: null },
+          reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        },
+        status: {
+          state,
+          resumeState: null,
+          attentionCode: null,
+          attentionNote: null,
+          pendingFeedback: null,
+          planCorrectionUsed: false,
+          pull: pullNumber === null
+            ? null
+            : { number: pullNumber, url: `https://github.com/me/disposable/pull/${pullNumber}`, headSha, draft: false },
+        },
+        revisions: [],
+        pieces: [],
+        sessions: [],
+        reviewRounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [{ pieceId: null, kind: 'note', label: 'Taken over by MacBook-Pro (epoch 2)', occurredAt: nowIso }],
+      }), 'utf8');
+
+    const mergeTakeoverBytes = makeTakeoverBlob(runStepDownMerge, 101, 'ready_for_review', 201);
+    const mergeTakeoverSha = gitBlobSha(mergeTakeoverBytes);
+    const refreshTakeoverBytes = makeTakeoverBlob(runStepDownRefresh, 102, 'working', null);
+    const refreshTakeoverSha = gitBlobSha(refreshTakeoverBytes);
+    const unrelatedRunBytes = makeTakeoverBlob('some-other-run', 999, 'working', null);
+    const unrelatedRunSha = gitBlobSha(unrelatedRunBytes);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, commit1, commit1, commit1, commit1, Date.now(), Date.now());
+
+    type RefMode = 'not_modified' | 'moved_merge' | 'moved_refresh' | 'moved_unrelated' | 'outage_503';
+    let refMode: RefMode = 'not_modified';
+    const refIfNoneMatch: Array<string | null> = [];
+    const pullCalls: string[] = [];
+    const mergeCalls: string[] = [];
+    const issueWriteCalls: string[] = [];
+
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [mergeTakeoverSha, mergeTakeoverBytes],
+      [refreshTakeoverSha, refreshTakeoverBytes],
+      [unrelatedRunSha, unrelatedRunBytes],
+    ]);
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        const header = new Headers(init?.headers).get('if-none-match');
+        refIfNoneMatch.push(header);
+        if (refMode === 'not_modified') {
+          return new Response(null, { status: 304, headers: { etag: '"etag-1"' } });
+        }
+        if (refMode === 'outage_503') {
+          return new Response('upstream unavailable', { status: 503 });
+        }
+        const sha = refMode === 'moved_merge' ? commit2 : refMode === 'moved_refresh' ? commit3 : commit4;
+        return Response.json({ object: { sha } }, { headers: { etag: `"etag-${sha.slice(0, 4)}"` } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${commit2}` && method === 'GET') {
+        return Response.json({ sha: commit2, tree: { sha: treeSha }, parents: [{ sha: commit1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${commit3}` && method === 'GET') {
+        return Response.json({ sha: commit3, tree: { sha: treeSha }, parents: [{ sha: commit2 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${commit4}` && method === 'GET') {
+        return Response.json({ sha: commit4, tree: { sha: treeSha }, parents: [{ sha: commit3 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${commit1}...${commit2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: commit1 }, commits: [{ sha: commit2, parents: [{ sha: commit1 }] }],
+          files: [{ filename: `runs/${runStepDownMerge}.json`, status: 'modified', sha: mergeTakeoverSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${commit2}...${commit3}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: commit2 }, commits: [{ sha: commit3, parents: [{ sha: commit2 }] }],
+          files: [{ filename: `runs/${runStepDownRefresh}.json`, status: 'modified', sha: refreshTakeoverSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${commit3}...${commit4}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: commit3 }, commits: [{ sha: commit4, parents: [{ sha: commit3 }] }],
+          files: [{ filename: 'runs/some-other-run.json', status: 'added', sha: unrelatedRunSha }],
+        });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({ sha: treeSha, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit2}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha, truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: `runs/${runStepDownMerge}.json`, type: 'blob', sha: mergeTakeoverSha, size: mergeTakeoverBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit3}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha, truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: `runs/${runStepDownRefresh}.json`, type: 'blob', sha: refreshTakeoverSha, size: refreshTakeoverBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit4}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha, truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: 'runs/some-other-run.json', type: 'blob', sha: unrelatedRunSha, size: unrelatedRunBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        const requestedSha = url.searchParams.get('sha') ?? commit2;
+        return Response.json([{
+          sha: requestedSha,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      const pullMatch = /^\/repos\/me\/disposable\/pulls\/(\d+)$/.exec(url.pathname);
+      if (pullMatch && method === 'GET') {
+        const num = Number(pullMatch[1]);
+        pullCalls.push(`${method} ${url.pathname}`);
+        return Response.json({
+          number: num, html_url: `https://github.com/me/disposable/pull/${num}`, title: `PR #${num}`,
+          body: 'Done', state: 'open', draft: false, merged: false, mergeable: true, mergeable_state: 'clean',
+          base: { ref: 'main', sha: 'b'.repeat(40) },
+          head: { ref: `branch-${num}`, sha: headSha, repo: { id: 91 } },
+        });
+      }
+      if (/^\/repos\/me\/disposable\/pulls\/\d+\/files$/.test(url.pathname) && method === 'GET') {
+        return Response.json([{ filename: 'src/server/a.ts' }]);
+      }
+      const mergeMatch = /^\/repos\/me\/disposable\/pulls\/(\d+)\/merge$/.exec(url.pathname);
+      if (mergeMatch && method === 'PUT') {
+        mergeCalls.push(`${method} ${url.pathname}`);
+        return Response.json({ merged: true, sha: '9'.repeat(40) });
+      }
+      if (url.pathname.includes('/issues/') && method !== 'GET') {
+        issueWriteCalls.push(`${method} ${url.pathname}`);
+        return Response.json({});
+      }
+      if (/^\/repos\/me\/disposable\/issues\/\d+$/.test(url.pathname) && method === 'GET') {
+        const num = Number(url.pathname.split('/').at(-1));
+        return Response.json({
+          number: num, id: 500 + num, html_url: `https://github.com/me/disposable/issues/${num}`,
+          state: 'open', title: `Owned issue ${num}`, body: '', labels: [], user: { login: 'me' },
+          assignees: [], created_at: recentIso,
+        });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. 304 Not Modified -> 0 quota check passes and merge completes normally.
+    refMode = 'not_modified';
+    const okMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runNotModifiedMerge}/merge`, headers,
+      payload: { requestId: 'req-304-merge', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(okMerge.statusCode).toBe(200);
+    expect(refIfNoneMatch).toContain('"etag-1"');
+    expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/204/merge']);
+
+    // 2. 200 OK (moved) on merge -> hydrates epoch 2, steps down run, cancels outbox, returns 409 RUN_MIRRORED with ZERO pull/merge calls.
+    pullCalls.length = 0;
+    mergeCalls.length = 0;
+    refMode = 'moved_merge';
+    const steppedMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runStepDownMerge}/merge`, headers,
+      payload: { requestId: 'req-moved-merge', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(steppedMerge.statusCode).toBe(409);
+    expect(steppedMerge.json().code).toBe('RUN_MIRRORED');
+    expect(pullCalls).toEqual([]);
+    expect(mergeCalls).toEqual([]);
+    expect(runStore.run(runStepDownMerge)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, runStepDownMerge)).toEqual([]);
+
+    // 3. 200 OK (moved) on refresh of an owned planning run -> steps down, cancels outbox, aborts tick with ZERO GitHub mutations.
+    issueWriteCalls.length = 0;
+    refMode = 'moved_refresh';
+    const steppedRefresh = await server.inject({
+      method: 'POST', url: `/api/runs/${runStepDownRefresh}/refresh`, headers,
+    });
+    expect(steppedRefresh.statusCode).toBe(200);
+    expect(steppedRefresh.json()).toMatchObject({
+      run: { runId: runStepDownRefresh, state: 'working' },
+      ownership: { syncMode: 'mirrored', deviceId: 'device-remote-mac', deviceName: 'MacBook-Pro', epoch: 2 },
+    });
+    expect(issueWriteCalls).toEqual([]);
+    expect(runStore.run(runStepDownRefresh)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, runStepDownRefresh)).toEqual([]);
+
+    // 4. 200 OK (moved) for an unrelated entity -> refreshes branch, run remains owned, merge completes normally.
+    mergeCalls.length = 0;
+    refMode = 'moved_unrelated';
+    const unrelatedMovedMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runMovedOtherMerge}/merge`, headers,
+      payload: { requestId: 'req-unrelated-moved', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(unrelatedMovedMerge.statusCode).toBe(200);
+    expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/205/merge']);
+
+    // 5. 503 outage on artifact branch ref check -> logs bounded warning (zero tokens) and fails open so merge still completes.
+    mergeCalls.length = 0;
+    warnSpy.mockClear();
+    refMode = 'outage_503';
+    const failOpenMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runFailOpenMerge}/merge`, headers,
+      payload: { requestId: 'req-503-merge', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(failOpenMerge.statusCode).toBe(200);
+    expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/203/merge']);
+    expect(warnSpy).toHaveBeenCalled();
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('ghu_');
+
+    // 6. Non-ready (drifted) artifact branch -> skips ref check completely (0 ref calls) and fails open so merge completes.
+    data.prepare("UPDATE artifact_branches SET state = 'drifted', reason_code = 'EXTERNAL_COMMITS_DETECTED' WHERE connection_id = ?")
+      .run(connection.id);
+    mergeCalls.length = 0;
+    const refCountBeforeDrifted = refIfNoneMatch.length;
+    const driftedMerge = await server.inject({
+      method: 'POST', url: `/api/runs/${runDriftedBranchMerge}/merge`, headers,
+      payload: { requestId: 'req-drifted-merge', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(driftedMerge.statusCode).toBe(200);
+    expect(refIfNoneMatch.length).toBe(refCountBeforeDrifted);
+    expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/206/merge']);
+  } finally {
+    warnSpy.mockRestore();
+    await world.close();
+  }
+}, 15_000);
+
+it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover with CAS commit, and non-deadlocking duplicate collision stop (Review Focus #5)', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const r1Id = 'run-remote-collision-1';
+    const r3Id = 'run-remote-resume-3';
+
+    const makeSnapBytes = (runId: string, issueNumber: number, epoch: number, workMode: 'github_managed' | 'factory_managed') =>
+      Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-run',
+        runId,
+        provider: 'github',
+        repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+        ownership: {
+          deviceId: 'device-remote-b',
+          deviceName: 'Work-Laptop',
+          epoch,
+          claimedAt: recentIso,
+          lastHeartbeatAt: nowIso,
+        },
+        snapshotVersion: 2,
+        updatedAt: nowIso,
+        createdAt: recentIso,
+        requester: { login: 'me', githubId: '42' },
+        workItem: {
+          key: String(issueNumber),
+          parentIssueNumber: issueNumber,
+          title: `Remote run #${issueNumber}`,
+          issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+        },
+        config: {
+          workMode,
+          customInstructions: 'Run strict checks',
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        },
+        status: {
+          state: 'working',
+          resumeState: null,
+          attentionCode: null,
+          attentionNote: null,
+          pendingFeedback: 'Tighten validation',
+          planCorrectionUsed: false,
+          pull: null,
+        },
+        revisions: [],
+        pieces: [{
+          pieceId: 'p1', ordinal: 1, title: 'Piece 1', scope: 'scope', acceptanceChecks: [], dependsOn: [],
+          state: 'implementing', blocker: null, issueNumber: null, issueId: null, issueUrl: null,
+          prNumber: null, prUrl: null, headSha: null, headRef: null, roundsUsed: 0, openFindings: null,
+          checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null, assignedAt: null,
+          attempts: 1, retryGuidance: 'Keep logs clean', closedPrs: [], updatedAt: nowIso,
+        }],
+        sessions: [{
+          id: `${runId}-sess`, pieceId: 'p1', role: 'implementer', workMode, model: 'gpt-5', reasoningEffort: null,
+          sessionId: 'sdk-remote-1', sessionUrl: null, headSha: null, pendingTurnId: null, providerState: 'in_progress',
+          observedAt: nowIso, active: true, usageSource: null, usage: null, createdAt: recentIso, updatedAt: nowIso,
+        }],
+        reviewRounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [],
+      }), 'utf8');
+
+    // Local active owned run R2 on issue #42
+    const r2Id = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId,
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '42',
+      parentIssueNumber: 42,
+      title: 'Local owned run R2 on #42',
+      issueUrl: 'https://github.com/me/disposable/issues/42',
+      workMode: 'github_managed',
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'local-device',
+      ownerDeviceName: 'Local-PC',
+    });
+
+    // Hydrate colliding mirrored R1 (issue #42) and non-colliding mirrored R3 (issue #55, factory_managed)
+    const r1Bytes = makeSnapBytes(r1Id, 42, 1, 'github_managed');
+    const r3Bytes = makeSnapBytes(r3Id, 55, 1, 'factory_managed');
+    const r1Sha = gitBlobSha(r1Bytes);
+    const r3Sha = gitBlobSha(r3Bytes);
+
+    const hydrateLocal = (runId: string, issueNumber: number, workMode: 'github_managed' | 'factory_managed', blobSha: string) => {
+      runStore.hydrateMirroredRun({
+        run: {
+          id: runId, requesterId: requester.id, connectionId: connection.id, repoId: ownedRow.repo_id,
+          identityId: ownedRow.identity_id, connectionGeneration: 1, copilotAccountId: '',
+          repoOwner: 'me', repoName: 'disposable', providerRepoId: '91', defaultBranch: 'main',
+          requesterLogin: 'me', requesterGithubId: '42', workItemKey: String(issueNumber), parentIssueNumber: issueNumber,
+          title: `Remote run #${issueNumber}`, issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+          workMode, customInstructions: 'Run strict checks',
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+          state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+          pendingFeedback: 'Tighten validation', planCorrectionUsed: false, pull: null,
+          nextPollAt: Date.now(), createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+          ownerDeviceId: 'device-remote-b', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+          snapshotVersion: 2, remoteBlobSha: blobSha,
+        },
+        revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+        conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+      });
+    };
+    hydrateLocal(r1Id, 42, 'github_managed', r1Sha);
+    hydrateLocal(r3Id, 55, 'factory_managed', r3Sha);
+
+    let headSha = '1'.repeat(40);
+    let nextCommitNum = 2;
+    const filesByPath = new Map<string, { sha: string; bytes: Buffer }>([
+      ['manifest.json', { sha: manifestBlobSha, bytes: manifestBytes }],
+      [`runs/${r1Id}.json`, { sha: r1Sha, bytes: r1Bytes }],
+      [`runs/${r3Id}.json`, { sha: r3Sha, bytes: r3Bytes }],
+    ]);
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [r1Sha, r1Bytes],
+      [r3Sha, r3Bytes],
+    ]);
+    let commitVerified = false;
+    const provenanceShas: Array<string | null> = [];
+    const graphqlCommits: Array<{ path: string; payload: Record<string, unknown> }> = [];
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, headSha, headSha, headSha, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: headSha } }, { headers: { etag: `"etag-${headSha.slice(0, 4)}"` } });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        provenanceShas.push(url.searchParams.get('sha'));
+        return Response.json([{
+          sha: headSha,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: commitVerified, reason: commitVerified ? 'valid' : 'unsigned' } },
+        }]);
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${headSha}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: '9'.repeat(40),
+          truncated: false,
+          tree: [...filesByPath.entries()].map(([path, entry]) => ({
+            path, type: 'blob', sha: entry.sha, size: entry.bytes.length,
+          })),
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as {
+          variables: { input: { expectedHeadOid: string; fileChanges: { additions: Array<{ path: string; contents: string }> } } };
+        };
+        const additions = body.variables.input.fileChanges.additions;
+        const newCommitSha = String(nextCommitNum++).repeat(40).slice(0, 40);
+        headSha = newCommitSha;
+        for (const addition of additions) {
+          const bytes = Buffer.from(addition.contents, 'base64');
+          const blobSha = gitBlobSha(bytes);
+          filesByPath.set(addition.path, { sha: blobSha, bytes });
+          blobs.set(blobSha, bytes);
+          graphqlCommits.push({ path: addition.path, payload: JSON.parse(bytes.toString('utf8')) as Record<string, unknown> });
+        }
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: newCommitSha } } } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // Review Focus #1: spoofed unsigned commit (verified: false, even with author.id === 42)
+    commitVerified = false;
+    const unsignedPreview = await server.inject({ url: `/api/runs/${r3Id}/takeover-preview`, headers });
+    expect(unsignedPreview.statusCode).toBe(200);
+    expect(provenanceShas).toEqual([headSha]);
+    expect(unsignedPreview.json()).toMatchObject({
+      runId: r3Id,
+      ownerDeviceName: 'Work-Laptop',
+      epoch: 1,
+      snapshotBlobSha: r3Sha,
+      lastSnapshotAt: nowIso,
+      liveDeviceWarning: true,
+      provenanceVerified: false,
+      provenanceReason: 'UNSIGNED_COMMIT',
+      customInstructions: 'Run strict checks',
+      pendingFeedback: 'Tighten validation',
+      pieceRetryGuidance: [{ pieceId: 'p1', title: 'Piece 1', guidance: 'Keep logs clean' }],
+    });
+
+    // Verified owner commit -> provenanceVerified: true
+    commitVerified = true;
+    const verifiedPreview = await server.inject({ url: `/api/runs/${r3Id}/takeover-preview`, headers });
+    expect(verifiedPreview.statusCode).toBe(200);
+    expect(verifiedPreview.json()).toMatchObject({
+      snapshotBlobSha: r3Sha,
+      provenanceVerified: true,
+      provenanceReason: null,
+    });
+
+    // Tampering with runs/<id>.json at the SAME epoch between preview and POST -> 409 RUN_STATE_CHANGED
+    const tamperedBytes = Buffer.from(
+      r3Bytes.toString('utf8').replace('Run strict checks', 'Injected unreviewed instructions'),
+      'utf8',
+    );
+    const tamperedSha = gitBlobSha(tamperedBytes);
+    filesByPath.set(`runs/${r3Id}.json`, { sha: tamperedSha, bytes: tamperedBytes });
+    blobs.set(tamperedSha, tamperedBytes);
+    const tamperedTakeover = await server.inject({
+      method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers,
+      payload: { requestId: 'takeover-tampered', expectedEpoch: 1, expectedBlobSha: r3Sha, copilotAccountId, intent: 'resume' },
+    });
+    expect(tamperedTakeover.statusCode).toBe(409);
+    expect(tamperedTakeover.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(graphqlCommits).toHaveLength(0);
+    // Restore original reviewed blob for the rest of the test
+    filesByPath.set(`runs/${r3Id}.json`, { sha: r3Sha, bytes: r3Bytes });
+
+    // Stale expectedEpoch -> 409 RUN_STATE_CHANGED
+    const staleTakeover = await server.inject({
+      method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers,
+      payload: { requestId: 'takeover-stale', expectedEpoch: 9, expectedBlobSha: r3Sha, copilotAccountId, intent: 'resume' },
+    });
+    expect(staleTakeover.statusCode).toBe(409);
+    expect(staleTakeover.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(graphqlCommits).toHaveLength(0);
+
+    // Takeover R3 (factory_managed + clearGuidance: true) -> GraphQL CAS commit, transitions to needs_attention (LOCAL_SESSION_TRANSFERRED), flips to owned
+    const takeoverBody = {
+      requestId: 'takeover-r3', expectedEpoch: 1, expectedBlobSha: r3Sha, copilotAccountId, intent: 'resume', clearGuidance: true,
+    };
+    const r3Taken = await server.inject({
+      method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers, payload: takeoverBody,
+    });
+    expect(r3Taken.statusCode).toBe(200);
+    expect(r3Taken.json()).toMatchObject({
+      run: { runId: r3Id, state: 'needs_attention' },
+      ownership: { syncMode: 'owned', epoch: 2 },
+      attention: { code: 'LOCAL_SESSION_TRANSFERRED' },
+    });
+    expect(graphqlCommits).toHaveLength(1);
+    expect(graphqlCommits[0]!.path).toBe(`runs/${r3Id}.json`);
+    expect(graphqlCommits[0]!.payload).toMatchObject({
+      ownership: { epoch: 2 },
+      config: { customInstructions: null },
+      status: { state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', pendingFeedback: null },
+    });
+
+    // Idempotent replay on repeated requestId does NOT issue a second GraphQL commit
+    const r3Replay = await server.inject({
+      method: 'POST', url: `/api/runs/${r3Id}/takeover`, headers, payload: takeoverBody,
+    });
+    expect(r3Replay.statusCode).toBe(200);
+    expect(graphqlCommits).toHaveLength(1);
+
+    // Review Focus #5: R2 (owned, active) and R1 (mirrored, active) collide on issue #42.
+    // Stopping remote R1 via takeover(intent: 'stop') succeeds without violating one_active_run_per_issue!
+    const r2DetailBefore = await server.inject({ url: `/api/runs/${r2Id}`, headers });
+    expect(r2DetailBefore.statusCode).toBe(200);
+    expect(r2DetailBefore.json().duplicateCollisionRunId).toBe(r1Id);
+
+    const stopRemote = await server.inject({
+      method: 'POST', url: `/api/runs/${r1Id}/takeover`, headers,
+      payload: { requestId: 'stop-r1', expectedEpoch: 1, copilotAccountId, intent: 'stop' },
+    });
+    expect(stopRemote.statusCode).toBe(200);
+    expect(stopRemote.json()).toMatchObject({
+      run: { runId: r1Id, state: 'stopping' },
+      ownership: { syncMode: 'owned', epoch: 2 },
+    });
+    expect(graphqlCommits).toHaveLength(2);
+    expect(graphqlCommits[1]!.path).toBe(`runs/${r1Id}.json`);
+    expect(graphqlCommits[1]!.payload).toMatchObject({
+      ownership: { epoch: 2 },
+      status: { state: 'stopping' },
+    });
+    expect(runStore.run(r2Id)).toMatchObject({ syncMode: 'owned', state: 'planning' });
+    expect(runStore.run(r1Id)).toMatchObject({ syncMode: 'owned', state: 'stopping', ownershipEpoch: 2 });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('handles GraphQL 422 onFastForward conflict without deadlocking and rejects TOCTOU expectedHeadSha mismatch with 409 RUN_STATE_CHANGED', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const rConflictId = 'run-remote-ff-conflict';
+    const rToctouId = 'run-remote-toctou-cas';
+
+    const makeSnapBytes = (runId: string, issueNumber: number, epoch: number, deviceId: string, deviceName: string, version: number) =>
+      Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        kind: 'software-factory-run',
+        runId,
+        provider: 'github',
+        repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+        ownership: {
+          deviceId,
+          deviceName,
+          epoch,
+          claimedAt: recentIso,
+          lastHeartbeatAt: nowIso,
+        },
+        snapshotVersion: version,
+        updatedAt: nowIso,
+        createdAt: recentIso,
+        requester: { login: 'me', githubId: '42' },
+        workItem: {
+          key: String(issueNumber),
+          parentIssueNumber: issueNumber,
+          title: `Remote run #${issueNumber}`,
+          issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+        },
+        config: {
+          workMode: 'github_managed',
+          customInstructions: null,
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        },
+        status: {
+          state: 'working',
+          resumeState: null,
+          attentionCode: null,
+          attentionNote: null,
+          pendingFeedback: null,
+          planCorrectionUsed: false,
+          pull: null,
+        },
+        revisions: [],
+        pieces: [],
+        sessions: [],
+        reviewRounds: [],
+        costCheckpoints: [],
+        conflictStage: null,
+        conflictAttempts: [],
+        effects: [],
+        activity: [],
+      }), 'utf8');
+
+    const conflictV1Bytes = makeSnapBytes(rConflictId, 61, 1, 'device-remote-b', 'Work-Laptop', 1);
+    const conflictV2Bytes = makeSnapBytes(rConflictId, 61, 2, 'device-remote-c', 'Other-Device', 2);
+    const toctouV1Bytes = makeSnapBytes(rToctouId, 62, 1, 'device-remote-b', 'Work-Laptop', 1);
+    const toctouV2Bytes = makeSnapBytes(rToctouId, 62, 2, 'device-remote-d', 'Concurrent-Device', 2);
+    const conflictV1Sha = gitBlobSha(conflictV1Bytes);
+    const conflictV2Sha = gitBlobSha(conflictV2Bytes);
+    const toctouV1Sha = gitBlobSha(toctouV1Bytes);
+    const toctouV2Sha = gitBlobSha(toctouV2Bytes);
+
+    const hydrateLocal = (runId: string, issueNumber: number, blobSha: string) => {
+      runStore.hydrateMirroredRun({
+        run: {
+          id: runId, requesterId: requester.id, connectionId: connection.id, repoId: ownedRow.repo_id,
+          identityId: ownedRow.identity_id, connectionGeneration: 1, copilotAccountId: '',
+          repoOwner: 'me', repoName: 'disposable', providerRepoId: '91', defaultBranch: 'main',
+          requesterLogin: 'me', requesterGithubId: '42', workItemKey: String(issueNumber), parentIssueNumber: issueNumber,
+          title: `Remote run #${issueNumber}`, issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+          workMode: 'github_managed', customInstructions: null,
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'gpt-5', reasoningEffort: null },
+          reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+          state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+          pendingFeedback: null, planCorrectionUsed: false, pull: null,
+          nextPollAt: Date.now(), createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+          ownerDeviceId: 'device-remote-b', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+          snapshotVersion: 1, remoteBlobSha: blobSha,
+        },
+        revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+        conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+      });
+    };
+    hydrateLocal(rConflictId, 61, conflictV1Sha);
+    hydrateLocal(rToctouId, 62, toctouV1Sha);
+
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+    const head3 = '3'.repeat(40);
+    const treeSha = '9'.repeat(40);
+
+    let remoteHead = head1;
+    let graphqlCalls = 0;
+    let simulateToctouAdvance = false;
+
+    const treeByHead = new Map<string, Array<{ path: string; sha: string; size: number }>>([
+      [head1, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${rConflictId}.json`, sha: conflictV1Sha, size: conflictV1Bytes.length },
+        { path: `runs/${rToctouId}.json`, sha: toctouV1Sha, size: toctouV1Bytes.length },
+      ]],
+      [head2, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${rConflictId}.json`, sha: conflictV2Sha, size: conflictV2Bytes.length },
+        { path: `runs/${rToctouId}.json`, sha: toctouV1Sha, size: toctouV1Bytes.length },
+      ]],
+      [head3, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${rConflictId}.json`, sha: conflictV2Sha, size: conflictV2Bytes.length },
+        { path: `runs/${rToctouId}.json`, sha: toctouV2Sha, size: toctouV2Bytes.length },
+      ]],
+    ]);
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [conflictV1Sha, conflictV1Bytes],
+      [conflictV2Sha, conflictV2Bytes],
+      [toctouV1Sha, toctouV1Bytes],
+      [toctouV2Sha, toctouV2Bytes],
+    ]);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: remoteHead } }, { headers: { etag: `"etag-${remoteHead.slice(0, 4)}"` } });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${head2}` && method === 'GET') {
+        return Response.json({ sha: head2, tree: { sha: treeSha }, parents: [{ sha: head1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({ sha: treeSha, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${head1}...${head2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: head1 },
+          commits: [{ sha: head2, parents: [{ sha: head1 }] }],
+          files: [{ filename: `runs/${rConflictId}.json`, status: 'modified', sha: conflictV2Sha }],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && url.searchParams.get('recursive') === '1') {
+        const sha = url.pathname.split('/').at(-1)!;
+        const entries = treeByHead.get(sha);
+        if (!entries) return new Response('', { status: 404 });
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: entries.map((entry) => ({ ...entry, type: 'blob' })),
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        if (simulateToctouAdvance && sha === toctouV1Sha) {
+          // Simulate background sync / concurrent takeover advancing local artifact_branches head between readRemoteSnapshot and putMetadataBatch!
+          simulateToctouAdvance = false;
+          remoteHead = head3;
+          data.prepare(
+            'UPDATE artifact_branches SET last_factory_commit_sha = ?, observed_head_sha = ? WHERE connection_id = ?',
+          ).run(head3, head3, connection.id);
+        }
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        graphqlCalls += 1;
+        // Another device pushed commit head2 touching runs/<rConflictId>.json just before our commit!
+        remoteHead = head2;
+        return Response.json({ errors: [{ message: `Expected branch to point to ${head1}, got ${head2}` }] });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. GraphQL 422 onFastForward conflict touching runs/<rConflictId>.json -> 409 RUN_STATE_CHANGED WITHOUT DEADLOCK, hydrating remote epoch 2
+    const ffConflictRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rConflictId}/takeover`, headers,
+      payload: { requestId: 'takeover-ff-conflict', expectedEpoch: 1, expectedBlobSha: conflictV1Sha, copilotAccountId, intent: 'resume' },
+    });
+    expect(ffConflictRes.statusCode).toBe(409);
+    expect(ffConflictRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(graphqlCalls).toBe(1);
+    expect(runStore.run(rConflictId)).toMatchObject({
+      syncMode: 'mirrored',
+      ownershipEpoch: 2,
+      ownerDeviceId: 'device-remote-c',
+      ownerDeviceName: 'Other-Device',
+    });
+
+    // 2. TOCTOU expectedHeadSha mismatch between readRemoteSnapshot (head2) and putMetadataBatch (head3) -> 409 RUN_STATE_CHANGED with ZERO new GraphQL calls, hydrating remote epoch 2
+    simulateToctouAdvance = true;
+    const toctouRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rToctouId}/takeover`, headers,
+      payload: { requestId: 'takeover-toctou', expectedEpoch: 1, expectedBlobSha: toctouV1Sha, copilotAccountId, intent: 'resume' },
+    });
+    expect(toctouRes.statusCode).toBe(409);
+    expect(toctouRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(graphqlCalls).toBe(1);
+    expect(runStore.run(rToctouId)).toMatchObject({
+      syncMode: 'mirrored',
+      ownershipEpoch: 2,
+      ownerDeviceId: 'device-remote-d',
+      ownerDeviceName: 'Concurrent-Device',
+    });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('hydrates intervening remote run takeovers after putArtifact fast-forwards so ETag checks never miss step-downs', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, transport, data, principal: requester } = world;
+    const runStore = createRunStore(data);
+    const ownedRunId = world.seed(71);
+    expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
+
+    const image = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const nowIso = new Date().toISOString();
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: nowIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+    const remoteTakeoverBytes = Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId: ownedRunId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-laptop',
+        deviceName: 'Remote-Laptop',
+        epoch: 2,
+        claimedAt: nowIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 3,
+      updatedAt: nowIso,
+      createdAt: nowIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: '71',
+        parentIssueNumber: 71,
+        title: 'Taken over while uploading screenshot',
+        issueUrl: 'https://github.com/me/disposable/issues/71',
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'working',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: null,
+      },
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      reviewRounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+    }), 'utf8');
+    const remoteTakeoverBlobSha = gitBlobSha(remoteTakeoverBytes);
+
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+    const head3 = '3'.repeat(40);
+    const tree1 = 'a'.repeat(40);
+    const tree2 = 'b'.repeat(40);
+    const tree3 = 'c'.repeat(40);
+    let remoteHead = head1;
+    let remoteEtag = '"etag-1"';
+    let updateRefsCalls = 0;
+    let uploadedPath = '';
+    let uploadedBlobSha = '';
+
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [remoteTakeoverBlobSha, remoteTakeoverBytes],
+    ]);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, node_id: 'R_kgDO91', private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: remoteHead } }, { headers: { etag: remoteEtag } });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/contents/') && method === 'GET') {
+        const relPath = decodeURIComponent(url.pathname.slice('/repos/me/disposable/contents/'.length));
+        const ref = url.searchParams.get('ref');
+        if (relPath === 'manifest.json') return Response.json({ type: 'file', sha: manifestBlobSha });
+        if (relPath === uploadedPath && ref === head3) return Response.json({ type: 'file', sha: uploadedBlobSha });
+        return new Response('', { status: 404 });
+      }
+      if (url.pathname === '/repos/me/disposable/git/blobs' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { content: string };
+        const buf = Buffer.from(body.content, 'base64');
+        const sha = gitBlobSha(buf);
+        blobs.set(sha, buf);
+        uploadedBlobSha = sha;
+        return Response.json({ sha }, { status: 201 });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/') && method === 'GET') {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/repos/me/disposable/git/trees' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { tree: Array<{ path: string }> };
+        uploadedPath = body.tree[0]!.path;
+        return Response.json({ sha: tree3 }, { status: 201 });
+      }
+      if (url.pathname === '/repos/me/disposable/git/commits' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as { parents: string[] };
+        const commitSha = body.parents[0] === head2 ? head3 : '4'.repeat(40);
+        return Response.json({ sha: commitSha }, { status: 201 });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as {
+          variables?: {
+            input?: {
+              expectedHeadOid?: string;
+              fileChanges?: { additions?: Array<{ path: string; contents: string }> };
+            };
+          };
+        };
+        updateRefsCalls += 1;
+        if (updateRefsCalls === 1) {
+          // Intervening remote device took over ownedRunId at head2!
+          remoteHead = head2;
+          remoteEtag = '"etag-2"';
+          return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'expectedHeadOid mismatch' }] });
+        }
+        const addition = body.variables?.input?.fileChanges?.additions?.[0];
+        if (addition) {
+          uploadedPath = addition.path;
+          const buf = Buffer.from(addition.contents, 'base64');
+          uploadedBlobSha = gitBlobSha(buf);
+          blobs.set(uploadedBlobSha, buf);
+        }
+        remoteHead = head3;
+        remoteEtag = '"etag-3"';
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: head3 } } } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${head2}` && method === 'GET') {
+        return Response.json({ sha: head2, tree: { sha: tree2 }, parents: [{ sha: head1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${tree2}` && method === 'GET') {
+        return Response.json({
+          sha: tree2,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha },
+            { path: 'runs', type: 'tree', sha: 'd'.repeat(40) },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${head1}...${head2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead',
+          base_commit: { sha: head1 },
+          total_commits: 1,
+          commits: [{
+            sha: head2,
+            parents: [{ sha: head1 }],
+            author: { id: 42, login: 'me' },
+            committer: { id: 19864447, login: 'web-flow' },
+            commit: { verification: { verified: true, reason: 'valid' } },
+          }],
+          files: [{ filename: `runs/${ownedRunId}.json`, status: 'added', sha: remoteTakeoverBlobSha }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${head3}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: tree3,
+          truncated: false,
+          tree: [
+            { path: 'manifest.json', type: 'blob', sha: manifestBlobSha, size: manifestBytes.length },
+            { path: `runs/${ownedRunId}.json`, type: 'blob', sha: remoteTakeoverBlobSha, size: remoteTakeoverBytes.length },
+            { path: uploadedPath, type: 'blob', sha: uploadedBlobSha, size: image.length },
+          ],
+        });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        const requestedSha = url.searchParams.get('sha') ?? head3;
+        return Response.json([{
+          sha: requestedSha,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${tree1}` && method === 'GET') {
+        return Response.json({ sha: tree1, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const upload = await server.inject({
+      method: 'POST',
+      url: `/api/connections/${connection.id}/attachments`,
+      headers,
+      payload: {
+        requestId: 'req-ff-stepdown',
+        batchId: 'batch-ff-stepdown',
+        displayName: 'shot.png',
+        mimeType: 'image/png',
+        contentBase64: image.toString('base64'),
+      },
+    });
+    expect(upload.statusCode).toBe(201);
+    expect(updateRefsCalls).toBe(2);
+
+    // Background hydration triggered after putArtifact released its lock MUST step ownedRunId down to mirrored!
+    await vi.waitFor(() => {
+      expect(runStore.run(ownedRunId)).toMatchObject({
+        syncMode: 'mirrored',
+        ownershipEpoch: 2,
+        ownerDeviceId: 'device-remote-laptop',
+        ownerDeviceName: 'Remote-Laptop',
+      });
+    }, { timeout: 3000 });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned epoch 2 while stepping down remotely taken-over r2', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    // Local active owned run r2 on issue #82 (epoch 1)
+    const r2Id = world.seed(82);
+    expect(runStore.run(r2Id)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
+
+    const r1Id = 'run-mirrored-cas-race-r1';
+    const makeSnapBytes = (
+      runId: string,
+      issueNumber: number,
+      epoch: number,
+      deviceId: string,
+      deviceName: string,
+      version: number,
+    ) => Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId,
+        deviceName,
+        epoch,
+        claimedAt: recentIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: version,
+      updatedAt: nowIso,
+      createdAt: recentIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: String(issueNumber),
+        parentIssueNumber: issueNumber,
+        title: `Run #${issueNumber}`,
+        issueUrl: `https://github.com/me/disposable/issues/${issueNumber}`,
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'working',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: null,
+      },
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      reviewRounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+    }), 'utf8');
+
+    const r1V1Bytes = makeSnapBytes(r1Id, 81, 1, 'device-remote-b', 'Work-Laptop', 1);
+    const r2RemoteTakeoverBytes = makeSnapBytes(r2Id, 82, 2, 'device-remote-c', 'Remote-Desktop', 3);
+    const r1V1Sha = gitBlobSha(r1V1Bytes);
+    const r2RemoteTakeoverSha = gitBlobSha(r2RemoteTakeoverBytes);
+
+    runStore.hydrateMirroredRun({
+      run: {
+        id: r1Id, requesterId: requester.id, connectionId: connection.id, repoId: ownedRow.repo_id,
+        identityId: ownedRow.identity_id, connectionGeneration: 1, copilotAccountId: '',
+        repoOwner: 'me', repoName: 'disposable', providerRepoId: '91', defaultBranch: 'main',
+        requesterLogin: 'me', requesterGithubId: '42', workItemKey: '81', parentIssueNumber: 81,
+        title: 'Run #81', issueUrl: 'https://github.com/me/disposable/issues/81',
+        workMode: 'github_managed', customInstructions: null,
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false, pull: null,
+        nextPollAt: Date.now(), createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+        ownerDeviceId: 'device-remote-b', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+        snapshotVersion: 1, remoteBlobSha: r1V1Sha,
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    });
+
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+    const head3 = '3'.repeat(40);
+    const treeSha = '9'.repeat(40);
+
+    let remoteHead = head1;
+    let graphqlCalls = 0;
+    const treeByHead = new Map<string, Array<{ path: string; sha: string; size: number }>>([
+      [head1, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${r1Id}.json`, sha: r1V1Sha, size: r1V1Bytes.length },
+      ]],
+      [head2, [
+        { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+        { path: `runs/${r1Id}.json`, sha: r1V1Sha, size: r1V1Bytes.length },
+        { path: `runs/${r2Id}.json`, sha: r2RemoteTakeoverSha, size: r2RemoteTakeoverBytes.length },
+      ]],
+    ]);
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [r1V1Sha, r1V1Bytes],
+      [r2RemoteTakeoverSha, r2RemoteTakeoverBytes],
+    ]);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: remoteHead } }, { headers: { etag: `"etag-${remoteHead.slice(0, 4)}"` } });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      if (url.pathname === `/repos/me/disposable/git/commits/${head2}` && method === 'GET') {
+        return Response.json({ sha: head2, tree: { sha: treeSha }, parents: [{ sha: head1 }] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({ sha: treeSha, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      if (url.pathname === `/repos/me/disposable/compare/${head1}...${head2}` && method === 'GET') {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: head1 },
+          commits: [{ sha: head2, parents: [{ sha: head1 }] }],
+          files: [{ filename: `runs/${r2Id}.json`, status: 'added', sha: r2RemoteTakeoverSha }],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && url.searchParams.get('recursive') === '1') {
+        const sha = url.pathname.split('/').at(-1)!;
+        const entries = treeByHead.get(sha);
+        if (!entries) return new Response('', { status: 404 });
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: entries.map((entry) => ({ ...entry, type: 'blob' })),
+        });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        const requestedSha = url.searchParams.get('sha') ?? head2;
+        return Response.json([{
+          sha: requestedSha,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        graphqlCalls += 1;
+        const body = JSON.parse(String(init?.body)) as {
+          variables: { input: { expectedHeadOid: string; fileChanges: { additions: Array<{ path: string; contents: string }> } } };
+        };
+        if (graphqlCalls === 1) {
+          expect(body.variables.input.expectedHeadOid).toBe(head1);
+          // Another device took over unrelated r2 at head2!
+          remoteHead = head2;
+          return Response.json({ errors: [{ message: `Expected branch to point to ${head1}, got ${head2}` }] });
+        }
+        expect(body.variables.input.expectedHeadOid).toBe(head2);
+        const addition = body.variables.input.fileChanges.additions[0]!;
+        const r1V2Bytes = Buffer.from(addition.contents, 'base64');
+        const r1V2Sha = gitBlobSha(r1V2Bytes);
+        blobs.set(r1V2Sha, r1V2Bytes);
+        treeByHead.set(head3, [
+          { path: 'manifest.json', sha: manifestBlobSha, size: manifestBytes.length },
+          { path: `runs/${r1Id}.json`, sha: r1V2Sha, size: r1V2Bytes.length },
+          { path: `runs/${r2Id}.json`, sha: r2RemoteTakeoverSha, size: r2RemoteTakeoverBytes.length },
+        ]);
+        remoteHead = head3;
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: head3 } } } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const res = await server.inject({
+      method: 'POST',
+      url: `/api/runs/${r1Id}/takeover`,
+      headers,
+      payload: { requestId: 'takeover-r1-cas-race', expectedEpoch: 1, expectedBlobSha: r1V1Sha, copilotAccountId, intent: 'resume' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      run: { runId: r1Id, state: 'working' },
+      ownership: { syncMode: 'owned', epoch: 2 },
+    });
+    expect(graphqlCalls).toBe(2);
+
+    expect(runStore.run(r1Id)).toMatchObject({
+      syncMode: 'owned',
+      ownershipEpoch: 2,
+    });
+    expect(runStore.run(r2Id)).toMatchObject({
+      syncMode: 'mirrored',
+      ownershipEpoch: 2,
+      ownerDeviceId: 'device-remote-c',
+      ownerDeviceName: 'Remote-Desktop',
+    });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('verifies signed owner commit provenance before stepping down a locally owned run and avoids /commits calls on normal mirror hydration', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, connection, transport, principal: requester } = world;
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const ownedRunId = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId,
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '301',
+      parentIssueNumber: 301,
+      title: 'Protected local run',
+      issueUrl: 'https://github.com/me/disposable/issues/301',
+      workMode: 'github_managed',
+      planner: { model: 'gpt-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'device-local-a',
+      ownerDeviceName: 'Local-Desktop',
+    });
+    auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, ownedRunId, 1, { urgent: true });
+
+    const nowIso = new Date().toISOString();
+    const makeRunBlob = (runId: string, issueNum: number, epoch: number) => Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-x',
+        deviceName: 'Remote-Box',
+        epoch,
+        claimedAt: nowIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 2,
+      updatedAt: nowIso,
+      createdAt: nowIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: String(issueNum),
+        parentIssueNumber: issueNum,
+        title: `Run ${issueNum}`,
+        issueUrl: `https://github.com/me/disposable/issues/${issueNum}`,
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'gpt-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'working',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: null,
+      },
+      revisions: [],
+      pieces: [],
+      sessions: [],
+      reviewRounds: [],
+      costCheckpoints: [],
+      conflictStage: null,
+      conflictAttempts: [],
+      effects: [],
+      activity: [],
+    }), 'utf8');
+
+    const mirrorOnlyBytes = makeRunBlob('run-mirror-only', 302, 1);
+    const mirrorOnlySha = gitBlobSha(mirrorOnlyBytes);
+    const stepDownBytes = makeRunBlob(ownedRunId, 301, 2);
+    const stepDownSha = gitBlobSha(stepDownBytes);
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+    const head3 = '3'.repeat(40);
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, Date.now(), Date.now());
+
+    const commitQueries: Array<{ sha: string | null; path: string | null }> = [];
+    let commitProvenance: 'unsigned' | 'collaborator' | 'provider_error' | 'verified_owner' = 'unsigned';
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${head1}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: '9'.repeat(40),
+          truncated: false,
+          tree: [{ path: 'runs/run-mirror-only.json', type: 'blob', sha: mirrorOnlySha, size: mirrorOnlyBytes.length }],
+        });
+      }
+      if (
+        (url.pathname === `/repos/me/disposable/git/trees/${head2}` || url.pathname === `/repos/me/disposable/git/trees/${head3}`)
+        && url.searchParams.get('recursive') === '1'
+      ) {
+        return Response.json({
+          sha: '9'.repeat(40),
+          truncated: false,
+          tree: [
+            { path: 'runs/run-mirror-only.json', type: 'blob', sha: mirrorOnlySha, size: mirrorOnlyBytes.length },
+            { path: `runs/${ownedRunId}.json`, type: 'blob', sha: stepDownSha, size: stepDownBytes.length },
+          ],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/')) {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = sha === mirrorOnlySha ? mirrorOnlyBytes : sha === stepDownSha ? stepDownBytes : undefined;
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        commitQueries.push({ sha: url.searchParams.get('sha'), path: url.searchParams.get('path') });
+        if (commitProvenance === 'provider_error') {
+          return new Response('upstream unavailable', { status: 503 });
+        }
+        if (commitProvenance === 'unsigned') {
+          return Response.json([{
+            sha: url.searchParams.get('sha') ?? head2,
+            author: { id: 42, login: 'me' },
+            committer: { id: 42, login: 'me' },
+            commit: { verification: { verified: false, reason: 'unsigned' } },
+          }]);
+        }
+        if (commitProvenance === 'collaborator') {
+          return Response.json([{
+            sha: url.searchParams.get('sha') ?? head2,
+            author: { id: 99999, login: 'collab' },
+            committer: { id: 19864447, login: 'web-flow' },
+            commit: { verification: { verified: true, reason: 'valid' } },
+          }]);
+        }
+        return Response.json([{
+          sha: url.searchParams.get('sha') ?? head3,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. Normal mirror hydration makes ZERO /commits calls.
+    expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head1)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 1, skippedInvalid: 0,
+    });
+    expect(commitQueries).toEqual([]);
+    expect(runStore.run('run-mirror-only')?.syncMode).toBe('mirrored');
+
+    // 2. Unsigned higher-epoch commit does NOT step down owned run, preserves local state/outbox, does not sync blob, flags branch drifted.
+    commitProvenance = 'unsigned';
+    expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head2)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1,
+    });
+    expect(commitQueries).toEqual([{ sha: head2, path: `runs/${ownedRunId}.json` }]);
+    expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1, title: 'Protected local run' });
+    expect(data.prepare(
+      "SELECT state, reason_code, observed_head_sha, last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?",
+    ).get(connection.id)).toEqual({
+      state: 'drifted',
+      reason_code: 'EXTERNAL_COMMITS_DETECTED',
+      observed_head_sha: head2,
+      last_hydrated_commit_sha: head1,
+    });
+    expect(data.prepare(
+      'SELECT blob_sha FROM synced_artifact_blobs WHERE connection_id = ? AND repository_path = ?',
+    ).get(connection.id, `runs/${ownedRunId}.json`)).toBeUndefined();
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, ownedRunId)).toHaveLength(1);
+
+    // 3. Collaborator-signed commit is also rejected without stepping down.
+    commitProvenance = 'collaborator';
+    expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head2)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1,
+    });
+    expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
+
+    // 3b. Transient provenance provider_error (503) throws TEMPORARILY_UNAVAILABLE, preserves owned run AND keeps branch ready with unadvanced last_hydrated_commit_sha!
+    data.prepare("UPDATE artifact_branches SET state = 'ready', reason_code = NULL WHERE connection_id = ?").run(connection.id);
+    commitProvenance = 'provider_error';
+    await expect(auth.metadataSync.hydrateConnection(requester, connection.id, head2)).rejects.toMatchObject({
+      code: 'TEMPORARILY_UNAVAILABLE',
+    });
+    expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
+    expect(data.prepare(
+      'SELECT state, reason_code, last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
+    ).get(connection.id)).toEqual({
+      state: 'ready',
+      reason_code: null,
+      last_hydrated_commit_sha: head1,
+    });
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, ownedRunId)).toHaveLength(1);
+
+    // 4. GitHub-signed owner commit DOES step down the locally owned run cleanly, cancels outbox, and advances hydration watermark.
+    commitProvenance = 'verified_owner';
+    expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head3)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 1, skippedInvalid: 0,
+    });
+    expect(commitQueries.at(-1)).toEqual({ sha: head3, path: `runs/${ownedRunId}.json` });
+    expect(runStore.run(ownedRunId)).toMatchObject({
+      syncMode: 'mirrored',
+      ownershipEpoch: 2,
+      ownerDeviceId: 'device-remote-x',
+    });
+    expect(data.prepare(
+      "SELECT entity_key FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).all(connection.id, ownedRunId)).toEqual([]);
+    expect(data.prepare(
+      'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
+    ).get(connection.id)).toEqual({ last_hydrated_commit_sha: head3 });
+  } finally {
+    warnSpy.mockRestore();
+    await world.close();
+  }
+}, 15_000);
+
+it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified before permitting writes', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const headSha = 'a'.repeat(40);
+    const runId = runStore.createRun({
+      requesterId: requester.id,
+      connectionId: connection.id,
+      repoId: ownedRow.repo_id,
+      identityId: ownedRow.identity_id,
+      connectionGeneration: 1,
+      copilotAccountId,
+      repoOwner: 'me',
+      repoName: 'disposable',
+      providerRepoId: '91',
+      defaultBranch: 'main',
+      requesterLogin: 'me',
+      requesterGithubId: '42',
+      workItemKey: '401',
+      parentIssueNumber: 401,
+      title: 'Lagging hydration merge run',
+      issueUrl: 'https://github.com/me/disposable/issues/401',
+      workMode: 'github_managed',
+      planner: { model: 'gpt-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      ownerDeviceId: 'device-local-a',
+      ownerDeviceName: 'Local-Desktop',
+    });
+    runStore.transition(runId, ['planning'], 'ready_for_review');
+    runStore.setPull(runId, { number: 401, url: 'https://github.com/me/disposable/pull/401', headSha, draft: false });
+
+    const nowIso = new Date().toISOString();
+    const takeoverBytes = Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-b',
+        deviceName: 'Remote-Mac',
+        epoch: 2,
+        claimedAt: nowIso,
+        lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 2,
+      updatedAt: nowIso,
+      createdAt: nowIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: '401',
+        parentIssueNumber: 401,
+        title: 'Lagging hydration merge run',
+        issueUrl: 'https://github.com/me/disposable/issues/401',
+      },
+      config: {
+        workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'gpt-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'ready_for_review',
+        resumeState: null,
+        attentionCode: null,
+        attentionNote: null,
+        pendingFeedback: null,
+        planCorrectionUsed: false,
+        pull: { number: 401, url: 'https://github.com/me/disposable/pull/401', headSha, draft: false },
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    }), 'utf8');
+    const takeoverSha = createHash('sha1').update(`blob ${takeoverBytes.length}\0`).update(takeoverBytes).digest('hex');
+
+    const commit1 = '1'.repeat(40);
+    const commit2 = '2'.repeat(40);
+    // Simulate a previous poll that advanced last_factory_commit_sha to commit2, while hydration failed (watermark still at commit1).
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-2"', ?, ?)
+    `).run(connection.id, requester.id, commit1, commit2, commit1, commit2, Date.now(), Date.now());
+
+    const mergeCalls: string[] = [];
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        // Branch ref has NOT moved since commit2 -> 304 Not Modified!
+        return new Response(null, { status: 304, headers: { etag: '"etag-2"' } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${commit2}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: '9'.repeat(40),
+          truncated: false,
+          tree: [{ path: `runs/${runId}.json`, type: 'blob', sha: takeoverSha, size: takeoverBytes.length }],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/blobs/${takeoverSha}` && method === 'GET') {
+        return Response.json({
+          sha: takeoverSha,
+          size: takeoverBytes.length,
+          encoding: 'base64',
+          content: takeoverBytes.toString('base64'),
+        });
+      }
+      if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
+        return Response.json([{
+          sha: commit2,
+          author: { id: 42, login: 'me' },
+          committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      if (url.pathname.endsWith('/merge') && method === 'PUT') {
+        mergeCalls.push(`${method} ${url.pathname}`);
+        return Response.json({ merged: true, sha: '9'.repeat(40) });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const mergeRes = await server.inject({
+      method: 'POST',
+      url: `/api/runs/${runId}/merge`,
+      headers,
+      payload: { requestId: 'req-lagging-304', method: 'squash', expectedHeadSha: headSha },
+    });
+    expect(mergeRes.statusCode).toBe(409);
+    expect(mergeRes.json().code).toBe('RUN_MIRRORED');
+    expect(mergeCalls).toEqual([]);
+    expect(runStore.run(runId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    expect(data.prepare(
+      'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
+    ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit2 });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('recovers and publishes a synced run mutated before crash via durable snapshot_version > synced_snapshot_version on startup backfill', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, connection, transport, principal: requester } = world;
+  try {
+    const runStore = createRunStore(data);
+    const runId = world.seed(405);
+    const initialSha = 'a'.repeat(40);
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+
+    // Mark the run as already synced at v1, then simulate a local state transition committed to SQLite
+    // right before process crash (before enqueueRunSnapshot ran -> zero outbox rows!).
+    runStore.markSnapshotSynced(runId, initialSha, 1);
+    runStore.transition(runId, ['planning'], 'awaiting_approval');
+    expect(runStore.run(runId)).toMatchObject({
+      state: 'awaiting_approval',
+      snapshotVersion: 2,
+      syncedSnapshotVersion: 1,
+      remoteBlobSha: initialSha,
+    });
+    expect(data.prepare('SELECT COUNT(*) AS n FROM artifact_metadata_outbox').get()).toEqual({ n: 0 });
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, head1, head1, head1, head1, Date.now(), Date.now());
+
+    let committedSnapshot: Record<string, unknown> | null = null;
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: head1 } }, { headers: { etag: '"etag-1"' } });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body)) as {
+          variables?: { input?: { fileChanges?: { additions?: Array<{ path: string; contents: string }> } } };
+        };
+        const addition = parsed.variables?.input?.fileChanges?.additions?.find((f) => f.path === `runs/${runId}.json`);
+        if (addition) {
+          committedSnapshot = JSON.parse(Buffer.from(addition.contents, 'base64').toString('utf8')) as Record<string, unknown>;
+        }
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: head2 } } } });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // Startup backfill detects snapshot_version (2) > synced_snapshot_version (1) and enqueues the dirty run
+    auth.start();
+    const outboxRow = data.prepare(
+      "SELECT target_version FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).get(connection.id, runId) as { target_version: number } | undefined;
+    expect(outboxRow).toEqual({ target_version: 2 });
+
+    // Force immediate due and flush -> commits v2 snapshot and advances synced_snapshot_version to 2
+    data.prepare('UPDATE artifact_metadata_outbox SET next_attempt_at = 0').run();
+    await auth.metadataSync.flushDueOutbox();
+
+    expect(committedSnapshot).toMatchObject({
+      runId,
+      snapshotVersion: 2,
+      status: { state: 'awaiting_approval' },
+    });
+    expect(runStore.run(runId)).toMatchObject({
+      snapshotVersion: 2,
+      syncedSnapshotVersion: 2,
+    });
+    expect(runStore.listRunsPendingBackfill()).toEqual([]);
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry and background hydrateConnection with zero extra epoch bumps', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { auth, data, server, connection, headers, transport, principal: requester } = world;
+  try {
+    const copilotAccountId = auth.identity.copilotAccounts(requester).items[0]!.id;
+    const runStore = createRunStore(data);
+    const ownedRow = data.prepare<[string], { repo_id: string; identity_id: string }>(
+      'SELECT repo_id, identity_id FROM repo_connections WHERE id = ?',
+    ).get(connection.id)!;
+
+    const nowIso = new Date().toISOString();
+    const recentIso = new Date(Date.now() - 60_000).toISOString();
+    const gitBlobSha = (bytes: Buffer) =>
+      createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+    const manifestBytes = Buffer.from(
+      `${JSON.stringify(buildArtifactManifest({ ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: recentIso }), null, 2)}\n`,
+      'utf8',
+    );
+    const manifestBlobSha = gitBlobSha(manifestBytes);
+
+    const makeSnap = (runId: string, issueNum: number) => Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      kind: 'software-factory-run',
+      runId,
+      provider: 'github',
+      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+      ownership: {
+        deviceId: 'device-remote-b', deviceName: 'Work-Laptop', epoch: 1,
+        claimedAt: recentIso, lastHeartbeatAt: nowIso,
+      },
+      snapshotVersion: 2,
+      updatedAt: nowIso,
+      createdAt: recentIso,
+      requester: { login: 'me', githubId: '42' },
+      workItem: {
+        key: String(issueNum), parentIssueNumber: issueNum, title: `Run #${issueNum}`,
+        issueUrl: `https://github.com/me/disposable/issues/${issueNum}`,
+      },
+      config: {
+        workMode: 'github_managed', customInstructions: null,
+        planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+        implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      },
+      status: {
+        state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    }), 'utf8');
+
+    const rRetryId = 'run-lost-retry';
+    const rHydrateId = 'run-lost-hydrate';
+    const rRetryBytes = makeSnap(rRetryId, 501);
+    const rHydrateBytes = makeSnap(rHydrateId, 502);
+    const rRetrySha = gitBlobSha(rRetryBytes);
+    const rHydrateSha = gitBlobSha(rHydrateBytes);
+
+    const seedMirrored = (runId: string, issueNum: number, blobSha: string) => {
+      runStore.hydrateMirroredRun({
+        run: {
+          id: runId, requesterId: requester.id, connectionId: connection.id, repoId: ownedRow.repo_id,
+          identityId: ownedRow.identity_id, connectionGeneration: 1, copilotAccountId: '',
+          repoOwner: 'me', repoName: 'disposable', providerRepoId: '91', defaultBranch: 'main',
+          requesterLogin: 'me', requesterGithubId: '42', workItemKey: String(issueNum), parentIssueNumber: issueNum,
+          title: `Run #${issueNum}`, issueUrl: `https://github.com/me/disposable/issues/${issueNum}`,
+          workMode: 'github_managed', customInstructions: null,
+          planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+          implementer: { model: 'auto', reasoningEffort: null },
+          reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+          merger: { model: 'gpt-5', reasoningEffort: null },
+          conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+          state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+          pendingFeedback: null, planCorrectionUsed: false, pull: null,
+          nextPollAt: Date.now(), createdAt: Date.now() - 60_000, updatedAt: Date.now(),
+          ownerDeviceId: 'device-remote-b', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+          snapshotVersion: 2, remoteBlobSha: blobSha,
+        },
+        revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+        conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+      });
+    };
+    seedMirrored(rRetryId, 501, rRetrySha);
+    seedMirrored(rHydrateId, 502, rHydrateSha);
+
+    let headSha = '1'.repeat(40);
+    let nextCommitNum = 2;
+    const filesByPath = new Map<string, { sha: string; bytes: Buffer }>([
+      ['manifest.json', { sha: manifestBlobSha, bytes: manifestBytes }],
+      [`runs/${rRetryId}.json`, { sha: rRetrySha, bytes: rRetryBytes }],
+      [`runs/${rHydrateId}.json`, { sha: rHydrateSha, bytes: rHydrateBytes }],
+    ]);
+    const blobs = new Map<string, Buffer>([
+      [manifestBlobSha, manifestBytes],
+      [rRetrySha, rRetryBytes],
+      [rHydrateSha, rHydrateBytes],
+    ]);
+    const treeSha = '9'.repeat(40);
+    const parentByCommit = new Map<string, string>();
+    const changedPathByCommit = new Map<string, { path: string; sha: string }>();
+    let graphqlCalls = 0;
+
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-1"', ?, ?)
+    `).run(connection.id, requester.id, headSha, headSha, headSha, headSha, Date.now(), Date.now());
+
+    transport.mockImplementation(async (href, init) => {
+      const url = new URL(String(href));
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.pathname === '/repos/me/disposable' && method === 'GET') {
+        return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      }
+      if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
+        return Response.json({ object: { sha: headSha } }, { headers: { etag: `"etag-${headSha.slice(0, 4)}"` } });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json') && method === 'GET') {
+        return Response.json({ type: 'file', sha: manifestBlobSha });
+      }
+      const commitMatch = /^\/repos\/me\/disposable\/git\/commits\/([0-9a-f]{40})$/.exec(url.pathname);
+      if (commitMatch && method === 'GET') {
+        const sha = commitMatch[1]!;
+        const parent = parentByCommit.get(sha);
+        return Response.json({ sha, tree: { sha: treeSha }, parents: parent ? [{ sha: parent }] : [] });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${treeSha}` && method === 'GET') {
+        return Response.json({ sha: treeSha, truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestBlobSha }] });
+      }
+      const compareMatch = /^\/repos\/me\/disposable\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
+      if (compareMatch && method === 'GET') {
+        const [, base, head] = compareMatch;
+        const changed = changedPathByCommit.get(head!);
+        return Response.json({
+          status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1,
+          base_commit: { sha: base },
+          commits: [{ sha: head, parents: [{ sha: base }] }],
+          files: changed ? [{ filename: changed.path, status: 'modified', sha: changed.sha }] : [],
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/trees/') && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: treeSha,
+          truncated: false,
+          tree: [...filesByPath.entries()].map(([path, entry]) => ({
+            path, type: 'blob', sha: entry.sha, size: entry.bytes.length,
+          })),
+        });
+      }
+      if (url.pathname.startsWith('/repos/me/disposable/git/blobs/') && method === 'GET') {
+        const sha = url.pathname.split('/').at(-1)!;
+        const buf = blobs.get(sha);
+        if (!buf) return new Response('', { status: 404 });
+        return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        graphqlCalls += 1;
+        const body = JSON.parse(String(init?.body)) as {
+          variables: { input: { expectedHeadOid: string; fileChanges: { additions: Array<{ path: string; contents: string }> } } };
+        };
+        const prevHead = headSha;
+        const newCommitSha = String(nextCommitNum++).repeat(40).slice(0, 40);
+        headSha = newCommitSha;
+        parentByCommit.set(newCommitSha, prevHead);
+        for (const addition of body.variables.input.fileChanges.additions) {
+          const bytes = Buffer.from(addition.contents, 'base64');
+          const blobSha = gitBlobSha(bytes);
+          filesByPath.set(addition.path, { sha: blobSha, bytes });
+          blobs.set(blobSha, bytes);
+          changedPathByCommit.set(newCommitSha, { path: addition.path, sha: blobSha });
+        }
+        // Simulate lost response after GitHub already committed the new epoch!
+        return new Response('upstream gateway timeout', { status: 502 });
+      }
+      return new Response('', { status: 404 });
+    });
+
+    // 1. First POST lands on GitHub, but response is lost (502); run_takeover_intents persists!
+    const retryPayload = {
+      requestId: 'req-lost-http-retry', expectedEpoch: 1, expectedBlobSha: rRetrySha, copilotAccountId, intent: 'resume',
+    };
+    const firstRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rRetryId}/takeover`, headers, payload: retryPayload,
+    });
+    expect(firstRes.statusCode).toBeGreaterThanOrEqual(500);
+    expect(graphqlCalls).toBe(1);
+    expect(runStore.run(rRetryId)?.syncMode).toBe('mirrored');
+    expect(runStore.getTakeoverIntent(rRetryId)).toBeDefined();
+
+    // Retrying reconciles cleanly with ZERO second GraphQL commit and ZERO second epoch bump!
+    const retriedRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rRetryId}/takeover`, headers, payload: retryPayload,
+    });
+    expect(retriedRes.statusCode).toBe(200);
+    expect(retriedRes.json()).toMatchObject({
+      run: { runId: rRetryId, state: 'working' },
+      ownership: { syncMode: 'owned', epoch: 2 },
+    });
+    expect(graphqlCalls).toBe(1);
+    expect(runStore.getTakeoverIntent(rRetryId)).toBeUndefined();
+
+    // 2. Second lost-response takeover is reconciled purely by background hydrateConnection()!
+    const hydratePayload = {
+      requestId: 'req-lost-bg-hydrate', expectedEpoch: 1, expectedBlobSha: rHydrateSha, copilotAccountId, intent: 'resume',
+    };
+    const lostRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rHydrateId}/takeover`, headers, payload: hydratePayload,
+    });
+    expect(lostRes.statusCode).toBeGreaterThanOrEqual(500);
+    expect(graphqlCalls).toBe(2);
+    expect(runStore.run(rHydrateId)?.syncMode).toBe('mirrored');
+    expect(runStore.getTakeoverIntent(rHydrateId)).toBeDefined();
+
+    await auth.metadataSync.hydrateConnection(requester, connection.id, headSha);
+    expect(graphqlCalls).toBe(2);
+    expect(runStore.run(rHydrateId)).toMatchObject({
+      syncMode: 'owned', ownershipEpoch: 2, copilotAccountId,
+    });
+    expect(runStore.getTakeoverIntent(rHydrateId)).toBeUndefined();
+
+    // 3. Third lost-response takeover is reconciled immediately on portal.start() via eager background refreshConnection!
+    const rStartupId = 'run-lost-startup';
+    const rStartupBytes = makeSnap(rStartupId, 503);
+    const rStartupSha = gitBlobSha(rStartupBytes);
+    seedMirrored(rStartupId, 503, rStartupSha);
+    filesByPath.set(`runs/${rStartupId}.json`, { sha: rStartupSha, bytes: rStartupBytes });
+    blobs.set(rStartupSha, rStartupBytes);
+
+    const startupPayload = {
+      requestId: 'req-lost-startup', expectedEpoch: 1, expectedBlobSha: rStartupSha, copilotAccountId, intent: 'resume',
+    };
+    const startupLostRes = await server.inject({
+      method: 'POST', url: `/api/runs/${rStartupId}/takeover`, headers, payload: startupPayload,
+    });
+    expect(startupLostRes.statusCode).toBeGreaterThanOrEqual(500);
+    expect(graphqlCalls).toBe(3);
+    expect(runStore.run(rStartupId)?.syncMode).toBe('mirrored');
+    expect(runStore.getTakeoverIntent(rStartupId)).toBeDefined();
+
+    auth.start();
+    await vi.waitFor(() => {
+      expect(runStore.run(rStartupId)).toMatchObject({
+        syncMode: 'owned', ownershipEpoch: 2, copilotAccountId,
+      });
+    }, { timeout: 3_000 });
+    expect(graphqlCalls).toBe(3);
+    expect(runStore.getTakeoverIntent(rStartupId)).toBeUndefined();
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+

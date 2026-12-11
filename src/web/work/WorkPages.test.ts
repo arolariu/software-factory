@@ -858,9 +858,14 @@ it('updates the run action when the overview arrives and disables it after a fai
   const name = 'Open run for PR contoso/catalog-api#84';
   await expect.element(page.getByRole('button', { name })).toBeDisabled();
   delayedRuns.resolve(Response.json({ runs: [
-    { runId: 'run-84', connectionId: 'c1', pull: { number: 84, url: samplePull.url }, createdAt: '2026-12-02', updatedAt: '2026-12-02' },
+    {
+      runId: 'run-84', connectionId: 'c1', state: 'working',
+      pull: { number: 84, url: samplePull.url }, createdAt: '2026-12-02', updatedAt: '2026-12-02',
+      ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+    },
   ] }));
   await expect.element(page.getByRole('link', { name })).toHaveAttribute('href', '/runs/run-84');
+  await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Closed', exact: true }).click();
   await expect.element(page.getByRole('button', { name })).toBeDisabled();
@@ -3253,4 +3258,127 @@ it('creates an issue, edits it alongside existing rows, and handles issue detail
   // Opening #43 when detail fetch fails renders detailError cleanly.
   await page.getByRole('button', { name: 'Second open issue' }).click();
   await expect.element(page.getByText(/Issue details could not be loaded|unavailable/i)).toBeVisible();
+});
+
+it('displays a Created in Factory badge and filters issues created in Software Factory', async () => {
+  const factoryIssue = { ...sampleIssue, key: '42', title: 'Factory created issue', createdInFactory: true };
+  const externalIssue = { ...sampleIssue, key: '43', title: 'External GitHub issue', run: null };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.includes('/issues?')) {
+      return Response.json({
+        freshness: 'current',
+        fetchedAt: '2026-12-10T10:00:00.000Z',
+        items: [factoryIssue, externalIssue],
+        nextCursor: null,
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Factory created issue' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'External GitHub issue' })).toBeVisible();
+
+  // Only the Factory-created row displays the badge.
+  const badges = target.querySelectorAll('.factory-badge');
+  expect(badges).toHaveLength(1);
+  expect(badges[0]?.textContent).toBe('Created in Factory');
+
+  // Filter toggle shows only Factory-created issues.
+  const filterButton = page.getByRole('button', { name: /Created in Factory/ });
+  await filterButton.click();
+  await expect.element(filterButton).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByRole('button', { name: 'Factory created issue' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'External GitHub issue' })).not.toBeInTheDocument();
+
+  // Toggling off restores both issues.
+  await filterButton.click();
+  await expect.element(page.getByRole('button', { name: 'External GitHub issue' })).toBeVisible();
+});
+
+it('displays a duplicate-run collision banner offering Stop local run and Stop remote run', async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  let issueListLoads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/copilot/accounts') {
+      return Response.json({
+        defaultAccountId: 'acc-1',
+        items: [{ id: 'acc-1', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+      });
+    }
+    if (url.includes('/issues?')) {
+      issueListLoads += 1;
+      return Response.json({
+        freshness: 'current',
+        fetchedAt: '2026-12-10T10:00:00.000Z',
+        items: [sampleIssue],
+        nextCursor: null,
+      });
+    }
+    if (url.startsWith('/api/runs?')) {
+      return Response.json({
+        days: 7, range: '7d', repositories: [], unchecked: [],
+        runs: [
+          {
+            runId: 'run-local-2', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api',
+            workItemKey: '42', title: 'Add cursor pagination', issueUrl: sampleIssue.url,
+            state: 'working', workMode: 'github_managed', stage: 'build',
+            attention: null, pendingItems: [], pull: null, pieces: [], liveSessions: 1,
+            plannerModel: 'claude-sonnet-5', usage: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+            hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
+            createdAt: '2026-12-10T10:00:00.000Z', updatedAt: '2026-12-10T10:05:00.000Z',
+            ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Home-PC', epoch: 1 },
+          },
+          {
+            runId: 'run-remote-1', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api',
+            workItemKey: '42', title: 'Add cursor pagination', issueUrl: sampleIssue.url,
+            state: 'working', workMode: 'github_managed', stage: 'build',
+            attention: null, pendingItems: [], pull: null, pieces: [], liveSessions: 1,
+            plannerModel: 'claude-sonnet-5', usage: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+            hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
+            createdAt: '2026-12-10T09:50:00.000Z', updatedAt: '2026-12-10T10:04:00.000Z',
+            ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+          },
+        ],
+        summary: {
+          runsInFlight: 2, activeSessions: 2, needsYouRuns: 0, needsYouHasDecision: false,
+          oldestWaitAt: null, prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
+          credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+          dailyCredits: [], dailyRunsInFlight: [], models: [],
+          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+        },
+      });
+    }
+    if (url === '/api/runs/run-remote-1/takeover-preview') {
+      return Response.json({
+        runId: 'run-remote-1', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
+        epoch: 2, snapshotBlobSha: 'd'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
+        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
+        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
+      });
+    }
+    if (init?.method === 'POST') {
+      posts.push({ url, body: init.body ? JSON.parse(String(init.body)) : {} });
+      return Response.json(url.endsWith('/takeover') ? { run: { runId: 'run-remote-1', state: 'stopping' } } : { operationId: 'op-1' }, { status: url.endsWith('/takeover') ? 200 : 202 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Stop remote run' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Stop remote run' }).click();
+  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-remote-1/takeover' && (p.body as { intent?: string }).intent === 'stop')).toBe(true));
+  await vi.waitFor(() => expect(issueListLoads).toBeGreaterThanOrEqual(2));
+
+  const loadsBeforeLocalStop = issueListLoads;
+  await page.getByRole('button', { name: 'Stop local run' }).click();
+  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-local-2/stop')).toBe(true));
+  await vi.waitFor(() => expect(issueListLoads).toBeGreaterThan(loadsBeforeLocalStop));
 });

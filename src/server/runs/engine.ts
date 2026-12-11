@@ -15,7 +15,7 @@ import { githubPlanning } from './github-managed/planning.js';
 import { githubWatch } from './github-managed/pull.js';
 import { mention, retire } from './github-managed/mentions.js';
 import { classifyMergeability, conflictEvidenceCurrent } from './github/mergeability.js';
-import type { Phase, PhaseContext, WorkModeStrategy } from './phase.js';
+import type { FiledPieceIssue, Phase, PhaseContext, WorkModeStrategy } from './phase.js';
 import { filing } from './phases/filing.js';
 import { implementing } from './phases/implementing.js';
 import { planning } from './phases/planning.js';
@@ -81,12 +81,16 @@ const accessLossProblem: Record<AccessLostCode, ApiFailure['code']> = {
 export function createRunEngine(deps: {
   store: RunStore; effects: RunEffects; access: RunAccess; workModes?: (mode: WorkMode) => WorkModeStrategy;
   offered?: (run: RunRecord) => boolean; visualEvidenceEnabled?: () => boolean;
+  onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean }) => void;
+  onPieceIssueFiled?: (run: RunRecord, issue: FiledPieceIssue) => void;
+  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
   requestKey?: Uint8Array; now?: () => number; newId?: () => string;
   phases?: Partial<Record<PhaseName, Phase>>;
 }): {
   runNext(signal?: AbortSignal): Promise<void>;
   refreshRun(runId: string, signal?: AbortSignal): Promise<void>;
   mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal): Promise<MergeRunResult>;
+  cancelRun(runId: string): void;
   recoverInterrupted(): void;
 } {
   const {
@@ -105,10 +109,128 @@ export function createRunEngine(deps: {
     ready_for_review: phases.githubWatch,
   };
   let running: Promise<void> | undefined;
+  const activeRunControllers = new Map<string, Set<AbortController>>();
+  const STEPPED_DOWN_ABORT = Symbol('run_stepped_down');
+
+  function cancelRun(runId: string): void {
+    const controllers = activeRunControllers.get(runId);
+    if (!controllers) return;
+    for (const controller of controllers) {
+      if (!controller.signal.aborted) controller.abort(STEPPED_DOWN_ABORT);
+    }
+  }
+
+  function createRunScope(runId: string, parentSignal: AbortSignal | undefined): {
+    controller: AbortController;
+    isSteppedDown: () => boolean;
+    dispose: () => void;
+  } {
+    const controller = new AbortController();
+    let controllers = activeRunControllers.get(runId);
+    if (!controllers) {
+      controllers = new Set();
+      activeRunControllers.set(runId, controllers);
+    }
+    controllers.add(controller);
+
+    const onParentAbort = () => {
+      if (!controller.signal.aborted) controller.abort(parentSignal?.reason);
+    };
+    if (parentSignal) {
+      if (parentSignal.aborted) {
+        controller.abort(parentSignal.reason);
+      } else {
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+      }
+    }
+
+    return {
+      controller,
+      isSteppedDown: () => controller.signal.aborted && controller.signal.reason === STEPPED_DOWN_ABORT,
+      dispose: () => {
+        parentSignal?.removeEventListener('abort', onParentAbort);
+        const set = activeRunControllers.get(runId);
+        if (set) {
+          set.delete(controller);
+          if (set.size === 0) activeRunControllers.delete(runId);
+        }
+      },
+    };
+  }
+
+  function isOwnershipCurrent(runId: string, expectedEpoch: number): boolean {
+    const live = store.run(runId);
+    return live !== undefined && live.syncMode === 'owned' && live.ownershipEpoch === expectedEpoch;
+  }
+
+  type RunChangeFingerprint = { state: RunState; snapshotVersion: number; milestone: string; routine: string };
+
+  function captureFingerprint(runId: string): RunChangeFingerprint | null {
+    const run = store.run(runId);
+    if (!run || run.syncMode !== 'owned') return null;
+    const revisions = store.revisions(runId);
+    const pieces = store.pieces(runId);
+    const rounds = pieces.map((piece) => store.rounds(runId, piece.pieceId));
+    const stage = store.conflictStage(runId) ?? null;
+    const attempts = store.conflictAttempts(runId);
+    const sessions = store.sessions(runId);
+    const costs = store.costCheckpoints(runId);
+    const allEffects = effects.all(runId);
+
+    const milestone = JSON.stringify({
+      state: run.state,
+      resumeState: run.resumeState,
+      attentionCode: run.attentionCode,
+      attentionNote: run.attentionNote,
+      pendingFeedback: run.pendingFeedback,
+      planCorrectionUsed: run.planCorrectionUsed,
+      pull: run.pull,
+      revisions: revisions.map((r) => [r.revision, r.decision, r.headSha, r.decidedAt]),
+      pieces: pieces.map((p) => [
+        p.pieceId, p.state, p.blocker, p.issueNumber, p.issueId, p.prNumber, p.headSha,
+        p.roundsUsed, p.openFindings, p.attempts, p.retryGuidance,
+      ]),
+      rounds: rounds.map((pieceRounds) =>
+        pieceRounds.map((r) => [r.attempt, r.state, r.counted, r.verdict?.verdict ?? null, r.commentId, r.apiReviewStatus])),
+      conflictStage: stage
+        ? [stage.outcome, stage.attempts, stage.expectedBaseSha, stage.expectedHeadSha, stage.problemCode, stage.manualRecheck]
+        : null,
+      conflictAttempts: attempts.map((a) => [a.attempt, a.state, a.outcome, a.problemCode]),
+    });
+
+    const routine = JSON.stringify({
+      checks: pieces.map((p) => [p.pieceId, p.checks, p.checksPassed, p.checksTotal]),
+      sessions: sessions.map((s) => [
+        s.id, s.pieceId, s.role, s.model, s.modelSource ?? null, s.sessionId, s.sessionUrl, s.headSha,
+        s.pendingTurnId, s.providerState, s.readMarker, s.turnEndedAt, s.active, s.usageSource,
+        s.usage?.aiCredits ?? null, s.usage?.premiumRequests ?? null,
+      ]),
+      costs: costs.map((c) => [
+        c.stage, c.runSessionId, c.source, c.sourceId, c.usage.aiCredits, c.usage.premiumRequests,
+        c.sourceCoverage?.aiCredits ?? null, c.sourceCoverage?.premiumRequests ?? null,
+      ]),
+      effects: allEffects.map((e) => [e.id, e.state, e.providerRef, e.problemCode, e.attempts]),
+    });
+
+    return { state: run.state, snapshotVersion: run.snapshotVersion, milestone, routine };
+  }
+
+  function notifyIfChanged(runId: string, before: RunChangeFingerprint | null): void {
+    if (!before || !deps.onRunChanged) return;
+    const after = captureFingerprint(runId);
+    if (!after) return;
+    const versionBumped = after.snapshotVersion !== before.snapshotVersion;
+    if (after.milestone !== before.milestone) {
+      deps.onRunChanged(runId, { urgent: true, stateChanged: after.state !== before.state, versionBumped });
+    } else if (after.routine !== before.routine) {
+      deps.onRunChanged(runId, { urgent: false, stateChanged: false, versionBumped });
+    }
+  }
 
   const context = (run: RunRecord, ports: RunPorts, signal: AbortSignal | undefined): PhaseContext =>
     ({ run, ports, store, effects: runner, workMode: workModes(run.workMode), now, newId, signal,
-      visualEvidenceEnabled: visualEvidenceEnabled() });
+      visualEvidenceEnabled: visualEvidenceEnabled(),
+      ...(deps.onPieceIssueFiled && { onPieceIssueFiled: (issue: FiledPieceIssue) => deps.onPieceIssueFiled!(run, issue) }) });
 
   function end(runId: string, to: 'failed' | 'stopped', code: string) {
     store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null });
@@ -181,7 +303,8 @@ export function createRunEngine(deps: {
   async function settled(ctx: PhaseContext): Promise<boolean> {
     const unknown = await runner.settle(ctx);
     return store.atomic(() => {
-      const run = store.run(ctx.run.id) as RunRecord;
+      const run = store.run(ctx.run.id);
+      if (!run || run.syncMode === 'mirrored' || run.ownershipEpoch !== ctx.run.ownershipEpoch) return false;
       if (!blockableStates.includes(run.state)) return true;
       for (const { pieceId } of unknown) {
         if (pieceId !== null) store.updatePiece(run.id, pieceId, { blocker: 'effect_uncertain' });
@@ -238,15 +361,18 @@ export function createRunEngine(deps: {
     const { run, ports } = ctx;
     try {
       if (!(await ports.github.issue(run.parentIssueNumber))) {
+        if (!isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
         end(run.id, 'failed', 'ISSUE_GONE');
         return false;
       }
       await ports.tasks.tasksSince(run.requesterGithubId, now());
     } catch (error) {
+      if (!isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
       if (!lostAccess(error)) throw error;
       if (!endStopping(run.id)) schedule(run.id, now() + pollMs.auth);
       return false;
     }
+    if (!isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
     store.resume(run.id);
     return true;
   }
@@ -532,25 +658,89 @@ export function createRunEngine(deps: {
     return true;
   }
 
-  async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
-    if (expireConflict(due.id)) return;
-    schedule(due.id, now() + cadence(due));
+  async function ensureOwnedBeforeWrite(run: RunRecord, signal: AbortSignal | undefined): Promise<'owned' | 'stepped_down'> {
+    const current = store.run(run.id);
+    if (!current || current.syncMode === 'mirrored') return 'stepped_down';
+    if (!deps.verifyOwnershipBeforeWrite) return 'owned';
+    signal?.throwIfAborted();
     try {
-      const opened = await open(due, signal);
-      if (!opened) return;
-      if (due.state === 'needs_auth' && !(await reauthorized(opened.ctx))) return;
-      if (!offer(due.id)) return;
-      if (expireConflict(due.id)) return;
-      // The run as it is now: a stop may have landed while the tick awaited the provider.
-      const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
-      if (opened.settled || await settled(current())) await dispatch(current());
+      const result = await deps.verifyOwnershipBeforeWrite(current, signal);
+      if (result === 'stepped_down') return 'stepped_down';
     } catch (error) {
-      recover(due.id, error, signal);
-      if (propagateErrors && !(error instanceof RunStopping) && !signal?.aborted) {
-        if (error instanceof RunAccessLost) throw new ApiFailure(accessLossProblem[error.code]);
-        if (error instanceof ApiFailure) throw error;
-        throw new ApiFailure('PROVIDER_ERROR');
+      if (signal?.aborted) throw error;
+      return 'owned';
+    }
+    const after = store.run(run.id);
+    return after && after.syncMode !== 'mirrored' ? 'owned' : 'stepped_down';
+  }
+
+  async function advanceOne(due: RunRecord, signal: AbortSignal | undefined, propagateErrors = false) {
+    if (due.syncMode === 'mirrored') return;
+    const before = deps.onRunChanged ? captureFingerprint(due.id) : null;
+    const scope = createRunScope(due.id, signal);
+    const linkedSignal = scope.controller.signal;
+    let expectedEpoch = due.ownershipEpoch;
+    let steppedDown = false;
+    try {
+      try {
+        if ((await ensureOwnedBeforeWrite(due, linkedSignal)) === 'stepped_down') {
+          steppedDown = true;
+          return;
+        }
+        const active = store.run(due.id);
+        if (scope.isSteppedDown() || !active || active.syncMode === 'mirrored') {
+          steppedDown = true;
+          return;
+        }
+        expectedEpoch = active.ownershipEpoch;
+        if (expireConflict(due.id)) return;
+        schedule(due.id, now() + cadence(active));
+        const opened = await open(active, linkedSignal);
+        if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
+          steppedDown = true;
+          return;
+        }
+        if (!opened) return;
+        if (active.state === 'needs_auth') {
+          const ok = await reauthorized(opened.ctx);
+          if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
+            steppedDown = true;
+            return;
+          }
+          if (!ok) return;
+        }
+        if (!offer(due.id)) return;
+        if (expireConflict(due.id)) return;
+        // The run as it is now: a stop or step-down may have landed while the tick awaited the provider.
+        const current = () => ({ ...opened.ctx, run: store.run(due.id) as RunRecord });
+        if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
+          steppedDown = true;
+          return;
+        }
+        if (!opened.settled && !(await settled(current()))) return;
+        if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
+          steppedDown = true;
+          return;
+        }
+        await dispatch(current());
+        if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
+          steppedDown = true;
+        }
+      } catch (error) {
+        if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
+          steppedDown = true;
+          return;
+        }
+        recover(due.id, error, linkedSignal);
+        if (propagateErrors && !(error instanceof RunStopping) && !linkedSignal.aborted) {
+          if (error instanceof RunAccessLost) throw new ApiFailure(accessLossProblem[error.code]);
+          if (error instanceof ApiFailure) throw error;
+          throw new ApiFailure('PROVIDER_ERROR');
+        }
       }
+    } finally {
+      scope.dispose();
+      if (!steppedDown) notifyIfChanged(due.id, before);
     }
   }
 
@@ -626,18 +816,47 @@ export function createRunEngine(deps: {
     if (replay) return { status: store.run(runId)?.state === 'completed' ? 'merged' : 'uncertain' };
 
     const run = store.run(runId);
-    if (!run || run.state !== 'ready_for_review' || run.pull === null) throw new ApiFailure('ACTION_UNAVAILABLE');
+    if (!run) throw new ApiFailure('ACTION_UNAVAILABLE');
+    if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
+    if (run.state !== 'ready_for_review' || run.pull === null) throw new ApiFailure('ACTION_UNAVAILABLE');
     const pendingMerge = effects.unsettled(runId).some(({ kind, state }) =>
       (kind === 'mark_ready' || kind === 'merge_pull') && (state === 'in_flight' || state === 'uncertain'));
     if (pendingMerge) throw new ApiFailure('ACTION_UNAVAILABLE');
 
+    const before = deps.onRunChanged ? captureFingerprint(runId) : null;
+    const scope = createRunScope(runId, signal);
+    const linkedSignal = scope.controller.signal;
+    let expectedEpoch = run.ownershipEpoch;
+    let steppedDown = false;
+    const assertStillOwned = (): RunRecord => {
+      const live = store.run(runId);
+      if (scope.isSteppedDown() || !live || live.syncMode === 'mirrored' || live.ownershipEpoch !== expectedEpoch) {
+        steppedDown = true;
+        throw new ApiFailure('RUN_MIRRORED');
+      }
+      return live;
+    };
     try {
-      const opened = await openForMerge(run, signal);
+      if ((await ensureOwnedBeforeWrite(run, linkedSignal)) === 'stepped_down') {
+        steppedDown = true;
+        throw new ApiFailure('RUN_MIRRORED');
+      }
+      const currentRun = store.run(runId);
+      if (scope.isSteppedDown() || !currentRun || currentRun.syncMode === 'mirrored') {
+        steppedDown = true;
+        throw new ApiFailure('RUN_MIRRORED');
+      }
+      expectedEpoch = currentRun.ownershipEpoch;
+      if (currentRun.state !== 'ready_for_review' || currentRun.pull === null) throw new ApiFailure('ACTION_UNAVAILABLE');
+      const opened = await openForMerge(currentRun, linkedSignal);
+      const liveAfterOpen = assertStillOwned();
       if (!opened) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
-      const ctx = { ...opened.ctx, run: store.run(runId) as RunRecord };
+      const ctx = { ...opened.ctx, run: liveAfterOpen };
       const pull = await ctx.ports.github.pull(run.pull.number);
+      assertStillOwned();
       if (pull?.merged === true) {
         const problem = await visualEvidenceProblem(ctx, pull);
+        assertStillOwned();
         if (problem !== null) {
           holdVisualEvidence(ctx, problem);
           throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -671,6 +890,7 @@ export function createRunEngine(deps: {
         throw new ApiFailure('ACTION_UNAVAILABLE');
       }
       const visualProblem = await visualEvidenceProblem(ctx, pull);
+      assertStillOwned();
       if (visualProblem !== null) {
         holdVisualEvidence(ctx, visualProblem);
         throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -682,11 +902,13 @@ export function createRunEngine(deps: {
       releaseFailed(runId, 'merge_pull', mergeSubject);
 
       if (pull.draft) {
+        assertStillOwned();
         const readyEffect = { pieceId: null, kind: 'mark_ready', subject: readySubject } as const;
         const marked = await runner.perform(ctx, readyEffect, async () => {
           await ctx.ports.github.markReadyForReview(pull.number);
           return 'ready';
         });
+        assertStillOwned();
         if (marked.status === 'failed') {
           store.addActivity(runId, 'note', refusal(readyEffect, marked.code));
           throw new ApiFailure(marked.code as ApiFailure['code']);
@@ -700,6 +922,7 @@ export function createRunEngine(deps: {
         }
         if (marked.status === 'deferred') throw new ApiFailure('RATE_LIMITED', marked.retryAfter);
         const current = await ctx.ports.github.pull(pull.number);
+        assertStillOwned();
         if (current?.state === 'open') store.setPullDraft(runId, current.draft);
         if (!current || current.state !== 'open' || current.headSha !== input.expectedHeadSha ||
           classifyMergeability(current) !== 'clean' ||
@@ -711,17 +934,20 @@ export function createRunEngine(deps: {
           throw new ApiFailure(current?.headSha !== input.expectedHeadSha ? 'PULL_HEAD_CHANGED' : 'ACTION_UNAVAILABLE');
         }
         const problem = await visualEvidenceProblem(ctx, current);
+        assertStillOwned();
         if (problem !== null) {
           holdVisualEvidence(ctx, problem);
           throw new ApiFailure('ACTION_UNAVAILABLE');
         }
       }
 
+      assertStillOwned();
       const mergeEffect = { pieceId: null, kind: 'merge_pull', subject: mergeSubject } as const;
       const merged = await runner.perform(ctx, mergeEffect, async () => {
         await ctx.ports.github.mergePull(pull.number, { method: input.method, sha: input.expectedHeadSha });
         return 'merged';
       });
+      assertStillOwned();
       if (merged.status === 'confirmed') return finishMerged(runId, requesterId, input.requestId, signed);
       if (merged.status === 'uncertain') {
         store.atomic(() => {
@@ -734,12 +960,23 @@ export function createRunEngine(deps: {
       store.addActivity(runId, 'note', refusal(mergeEffect, merged.code));
       throw new ApiFailure(merged.code as ApiFailure['code']);
     } catch (error) {
+      if (error instanceof ApiFailure && error.code === 'RUN_MIRRORED') {
+        steppedDown = true;
+        throw error;
+      }
+      if (scope.isSteppedDown() || !isOwnershipCurrent(runId, expectedEpoch)) {
+        steppedDown = true;
+        throw new ApiFailure('RUN_MIRRORED');
+      }
       if (error instanceof RunStopping) throw new ApiFailure('ACTION_UNAVAILABLE');
       if (error instanceof RunAccessLost) {
         accessLost(runId, error.code);
         throw new ApiFailure(accessLossProblem[error.code]);
       }
       throw error;
+    } finally {
+      scope.dispose();
+      if (!steppedDown) notifyIfChanged(runId, before);
     }
   }
 
@@ -751,7 +988,7 @@ export function createRunEngine(deps: {
     async refreshRun(runId: string, signal?: AbortSignal) {
       await serialize(async () => {
         const run = store.run(runId);
-        if (!run || isTerminal(run.state)) return;
+        if (!run || isTerminal(run.state) || run.syncMode === 'mirrored') return;
         store.schedule(runId, now());
         await advanceOne(store.run(runId) as RunRecord, signal, true);
       });
@@ -759,6 +996,7 @@ export function createRunEngine(deps: {
     mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
       return serialize(() => executeMerge(requesterId, runId, input, signal));
     },
+    cancelRun,
     recoverInterrupted() {
       effects.recoverInterrupted();
       for (const run of store.incompatiblePlanRuns()) {
@@ -769,12 +1007,15 @@ export function createRunEngine(deps: {
         if (!approved || !isAdaptableApprovedPlan(approved)) continue;
         const pieceIds = new Set(approved.pieces.map(({ id }) => id));
         if (!pieces.every(({ pieceId }) => pieceIds.has(pieceId))) continue;
+        let resumed = false;
         store.atomic(() => {
           if (store.transition(run.id, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null })) {
             store.addActivity(run.id, 'note', 'Resumed legacy plan run');
             store.schedule(run.id, now());
+            resumed = true;
           }
         });
+        if (resumed) deps.onRunChanged?.(run.id, { urgent: true, stateChanged: true, versionBumped: true });
       }
     },
   };

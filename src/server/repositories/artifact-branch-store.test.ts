@@ -58,11 +58,12 @@ describe('artifact-branch-store', () => {
       host: 'github.com',
       ownerAlias: 'arolariu',
       branchName: 'software-factory-artifacts-arolariu',
-      manifestVersion: 1,
+      manifestVersion: 2,
       state: 'pending',
       reasonCode: null,
       rootCommitSha: null,
       lastFactoryCommitSha: null,
+      lastHydratedCommitSha: null,
       observedHeadSha: null,
       etag: null,
       lastVerifiedAt: null,
@@ -160,11 +161,12 @@ describe('artifact-branch-store', () => {
       host: 'github.com',
       ownerAlias: null,
       branchName: null,
-      manifestVersion: 1,
+      manifestVersion: 2,
       state: 'needs_recovery',
       reasonCode: 'OWNER_ALIAS_UNAVAILABLE',
       rootCommitSha: null,
       lastFactoryCommitSha: null,
+      lastHydratedCommitSha: null,
       observedHeadSha: null,
       etag: null,
       lastVerifiedAt: null,
@@ -397,6 +399,56 @@ describe('artifact-branch-store', () => {
     });
   });
 
+  it('advanceHead upgrades manifestVersion from 1 to 2 alongside advancing head SHAs', () => {
+    const { db, store, clock } = fixture();
+    store.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
+    store.markReady('conn-1', {
+      rootCommitSha: sha('1'),
+      lastFactoryCommitSha: sha('1'),
+      observedHeadSha: sha('1'),
+      etag: '"etag-1"',
+    });
+    // Simulate a pre-existing v1 branch record
+    db.exec("UPDATE artifact_branches SET manifest_version = 1 WHERE connection_id = 'conn-1'");
+    expect(store.get('conn-1')?.manifestVersion).toBe(1);
+
+    clock.now = 4_500;
+    const upgraded = store.advanceHead('conn-1', {
+      commitSha: sha('2'),
+      etag: '"etag-2"',
+      manifestVersion: 2,
+    });
+    expect(upgraded).toMatchObject({
+      state: 'ready',
+      manifestVersion: 2,
+      rootCommitSha: sha('1'),
+      lastFactoryCommitSha: sha('2'),
+      observedHeadSha: sha('2'),
+      etag: '"etag-2"',
+      lastVerifiedAt: 4_500,
+      updatedAt: 4_500,
+    });
+
+    // Calling advanceHead without manifestVersion preserves current manifestVersion
+    clock.now = 5_500;
+    const kept = store.advanceHead('conn-1', { commitSha: sha('3'), etag: '"etag-3"' });
+    expect(kept).toMatchObject({
+      manifestVersion: 2,
+      lastFactoryCommitSha: sha('3'),
+      observedHeadSha: sha('3'),
+      etag: '"etag-3"',
+      lastVerifiedAt: 5_500,
+      updatedAt: 5_500,
+    });
+
+    // Rejects invalid commitSha, invalid manifestVersion, and non-ready rows
+    expect(store.advanceHead('conn-1', { commitSha: 'bad' })).toBeUndefined();
+    expect(store.advanceHead('conn-1', { commitSha: sha('4'), manifestVersion: 0 })).toBeUndefined();
+    expect(store.advanceHead('conn-1', { commitSha: sha('4'), manifestVersion: 1.5 })).toBeUndefined();
+    store.markDrifted('conn-1', { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: sha('4') });
+    expect(store.advanceHead('conn-1', { commitSha: sha('5'), manifestVersion: 2 })).toBeUndefined();
+  });
+
   it('enforces SQLite CHECK constraints on owner_alias, branch_name, state, and SHAs', () => {
     const { db } = fixture();
     const insert = db.prepare(`INSERT INTO artifact_branches
@@ -422,5 +474,37 @@ describe('artifact-branch-store', () => {
 
     // Invalid SHA rejected
     expect(() => insert.run('conn-1', 'arolariu', 'software-factory-artifacts-arolariu', 'ready', null, 'short', sha('a'), sha('a'))).toThrow(/CHECK/);
+  });
+
+  it('markHydrated persists lastHydratedCommitSha independently from lastFactoryCommitSha and validates SHAs', () => {
+    const { store, clock } = fixture();
+    store.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
+    store.markReady('conn-1', {
+      rootCommitSha: sha('1'),
+      lastFactoryCommitSha: sha('2'),
+      observedHeadSha: sha('2'),
+      etag: '"etag-2"',
+    });
+    expect(store.get('conn-1')?.lastHydratedCommitSha).toBeNull();
+
+    expect(store.markHydrated('conn-1', 'not-a-sha')).toBeUndefined();
+    expect(store.markHydrated('missing', sha('2'))).toBeUndefined();
+
+    clock.now = 6_000;
+    const hydrated = store.markHydrated('conn-1', sha('2'));
+    expect(hydrated).toMatchObject({
+      connectionId: 'conn-1',
+      lastFactoryCommitSha: sha('2'),
+      lastHydratedCommitSha: sha('2'),
+      updatedAt: 6_000,
+    });
+
+    // Advancing head leaves lastHydratedCommitSha behind until markHydrated is called again
+    clock.now = 7_000;
+    const advanced = store.advanceHead('conn-1', { commitSha: sha('3'), etag: '"etag-3"' });
+    expect(advanced).toMatchObject({
+      lastFactoryCommitSha: sha('3'),
+      lastHydratedCommitSha: sha('2'),
+    });
   });
 });

@@ -2,10 +2,18 @@ import type { RunStore } from '../persistence/run-store.js';
 import type { EffectsRunner } from './effects-runner.js';
 import type { PieceRecord, PullInfo, RunPorts, RunRecord } from './types.js';
 
+export interface FiledPieceIssue {
+  workItemKey: string;
+  issueUrl: string;
+  title: string;
+  pieceId: string;
+  createdAt: number;
+}
 export interface PhaseContext {
   run: RunRecord; ports: RunPorts; store: RunStore; effects: EffectsRunner; workMode: WorkModeStrategy;
   now: () => number; newId: () => string; signal: AbortSignal | undefined;
   visualEvidenceEnabled?: boolean;
+  onPieceIssueFiled?: (issue: FiledPieceIssue) => void;
 }
 export type Phase = (ctx: PhaseContext) => Promise<void>;
 export type ImplementerObservation =

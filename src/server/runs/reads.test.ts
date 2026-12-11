@@ -114,6 +114,7 @@ it('pages active runs with a signed cursor', () => {
     runId: newest, workItemKey: '44', title: 'Issue 44', issueUrl: 'https://github.com/org/repo/issues/44', state: 'planning',
     workMode: 'factory_managed', pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 },
     updatedAt: '1970-01-01T00:00:03.000Z',
+    ownership: { syncMode: 'owned', deviceId: null, deviceName: null, epoch: 1 },
   });
   const cursor = first.nextCursor;
   expect(cursor).toEqual(expect.any(String));
@@ -503,6 +504,165 @@ it('shows attention only while the run needs the requester', () => {
   store.resume(runId);
   store.transition(runId, ['working'], 'failed', { attentionCode: 'ISSUE_GONE' });
   expect(reads.detail(alice, runId).attention).toBeNull();
+});
+
+it('surfaces hydrated mirrored runs with ownership, duplicate collision id, issue linkage, and insights cost totals', () => {
+  const { store, reads, create } = fixture();
+  const now = 5_000;
+  const mirroredId = 'run-mirrored-42';
+  store.hydrateMirroredRun({
+    run: {
+      id: mirroredId,
+      requesterId: 'alice',
+      connectionId: 'conn',
+      repoId: 'repo',
+      identityId: 'identity',
+      connectionGeneration: 1,
+      copilotAccountId: '',
+      repoOwner: 'org',
+      repoName: 'repo',
+      providerRepoId: '7',
+      defaultBranch: 'main',
+      requesterLogin: 'alice',
+      requesterGithubId: '14',
+      workItemKey: '42',
+      parentIssueNumber: 42,
+      title: 'Mirrored issue 42',
+      issueUrl: 'https://github.com/org/repo/issues/42',
+      workMode: 'github_managed',
+      customInstructions: null,
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'awaiting_approval',
+      resumeState: null,
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: null,
+      planCorrectionUsed: false,
+      pull: { number: 84, url: 'https://github.com/org/repo/pull/84', headSha: 'a'.repeat(40), draft: true },
+      nextPollAt: now,
+      createdAt: now - 1_000,
+      updatedAt: now,
+      ownerDeviceId: 'device-b',
+      ownerDeviceName: 'MacBook-Pro',
+      ownershipEpoch: 2,
+      snapshotVersion: 3,
+      remoteBlobSha: 'c'.repeat(40),
+    },
+    revisions: [{
+      runId: mirroredId, revision: 1, plan, headSha: 'a'.repeat(40), outsideFiles: 0,
+      decision: null, feedback: null, decidedAt: null, createdAt: now - 500,
+    }],
+    pieces: [],
+    sessions: [{
+      id: 'sess-mirrored-1', runId: mirroredId, pieceId: null, role: 'planner', workMode: 'github_managed',
+      model: 'claude-sonnet-5', modelSource: 'configured', reasoningEffort: null, sessionId: 'task-m-1',
+      sessionUrl: 'https://github.com/org/repo/copilot/tasks/task-m-1', headSha: 'a'.repeat(40),
+      pendingTurnId: null, providerState: 'completed', observedAt: now, readMarker: null, turnEndedAt: now,
+      active: false, usageSource: 'tasks_api', usage: { aiCredits: 3.5, premiumRequests: 1 },
+      createdAt: now - 800, updatedAt: now,
+    }],
+    reviewRounds: [],
+    costCheckpoints: [{
+      runId: mirroredId, stage: 'planning', runSessionId: 'sess-mirrored-1', source: 'tasks_api',
+      sourceId: 'task-m-1', usage: { aiCredits: 3.5, premiumRequests: 1 },
+      sourceCoverage: { aiCredits: 3.5, premiumRequests: 1 }, observationMarker: 1,
+      createdAt: now, updatedAt: now,
+    }],
+    conflictStage: null,
+    conflictAttempts: [],
+    effects: [],
+    activity: [],
+  });
+
+  // List, detail, overview, issueRuns, and statistics include the mirrored run with ownership metadata.
+  const listed = reads.list(alice, 'conn', { state: 'active' });
+  expect(Value.Check(ApiSchemas.runs, listed)).toBe(true);
+  expect(listed.items[0]?.ownership).toEqual({
+    syncMode: 'mirrored',
+    deviceId: 'device-b',
+    deviceName: 'MacBook-Pro',
+    epoch: 2,
+  });
+
+  const detail = reads.detail(alice, mirroredId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.ownership).toEqual({
+    syncMode: 'mirrored',
+    deviceId: 'device-b',
+    deviceName: 'MacBook-Pro',
+    epoch: 2,
+  });
+  expect(detail.duplicateCollisionRunId).toBeNull();
+  expect(detail.actions.approve).toEqual({ available: false, reasonCode: 'RUN_MIRRORED' });
+  expect(detail.actions.stop).toEqual({ available: false, reasonCode: 'RUN_MIRRORED' });
+  expect(detail.costTotals).toEqual({ aiCredits: 3.5, premiumRequests: 1, unmeasuredSessions: 0 });
+
+  const overview = reads.overview(alice, { range: '7d' });
+  expect(Value.Check(ApiSchemas.runsOverview, overview)).toBe(true);
+  expect(overview.runs.find((r) => r.runId === mirroredId)?.ownership).toEqual({
+    syncMode: 'mirrored',
+    deviceId: 'device-b',
+    deviceName: 'MacBook-Pro',
+    epoch: 2,
+  });
+
+  // Issue linkage recognizes the active mirrored run and blocks duplicate starts.
+  expect(reads.issueRuns(alice, 'conn', 'repo')('42')).toEqual({
+    reasonCode: 'RUN_ALREADY_ACTIVE',
+    run: { runId: mirroredId, relation: 'parent' },
+  });
+
+  // Offline duplicate active-run collision reports duplicateCollisionRunId and duplicateCollisionSyncMode on both runs.
+  const localId = create(42, now + 100);
+  expect(reads.detail(alice, mirroredId)).toMatchObject({
+    duplicateCollisionRunId: localId,
+    duplicateCollisionSyncMode: 'owned',
+  });
+  expect(reads.detail(alice, localId)).toMatchObject({
+    duplicateCollisionRunId: mirroredId,
+    duplicateCollisionSyncMode: 'mirrored',
+  });
+  store.transition(localId, ['planning'], 'stopped');
+  expect(reads.detail(alice, mirroredId)).toMatchObject({
+    duplicateCollisionRunId: null,
+    duplicateCollisionSyncMode: null,
+  });
+
+  // Two mirrored active runs colliding on the same issue report duplicateCollisionSyncMode: 'mirrored'.
+  const secondMirroredId = 'run-remote-2';
+  store.hydrateMirroredRun({
+    run: {
+      id: secondMirroredId, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+      defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
+      title: 'Mirrored issue 42 from device C', issueUrl: 'https://github.com/org/repo/issues/42',
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'claude-sonnet-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: now, createdAt: now + 50, updatedAt: now + 50,
+      ownerDeviceId: 'device-c', ownerDeviceName: 'Linux-Box',
+      ownershipEpoch: 1, snapshotVersion: 1, remoteBlobSha: 'e'.repeat(40),
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+  expect(reads.detail(alice, mirroredId)).toMatchObject({
+    duplicateCollisionRunId: secondMirroredId,
+    duplicateCollisionSyncMode: 'mirrored',
+  });
+  expect(reads.detail(alice, secondMirroredId)).toMatchObject({
+    duplicateCollisionRunId: mirroredId,
+    duplicateCollisionSyncMode: 'mirrored',
+  });
 });
 
 it('lists a plan awaiting approval as attention', () => {

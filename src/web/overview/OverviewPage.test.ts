@@ -323,3 +323,48 @@ it('surfaces cross-repository needs-you notice when narrowed and retries on serv
   await page.getByRole('button', { name: 'Show all repositories', exact: true }).click();
   expect(setScope).toHaveBeenCalledWith(null);
 });
+
+it('renders Active on <deviceName> badges for active mirrored runs in Needs you and Runs in flight', async () => {
+  const mirroredOverview: RunsOverview = {
+    ...sampleOverview,
+    runs: [
+      {
+        ...sampleOverview.runs[0]!,
+        runId: 'run-mirrored-named',
+        workItemKey: '101',
+        title: 'Mirrored plan awaiting approval',
+        ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+      },
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'run-mirrored-anon',
+        workItemKey: '102',
+        title: 'Mirrored run working',
+        ownership: { syncMode: 'mirrored', deviceId: 'dev-c', deviceName: null, epoch: 1 },
+      },
+      {
+        ...sampleOverview.runs[1]!,
+        runId: 'run-owned-local',
+        workItemKey: '103',
+        title: 'Owned run working',
+        ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Desktop-A', epoch: 1 },
+      },
+    ],
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(mirroredOverview)));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+
+  await expect.element(page.getByText('Active on Work-Laptop', { exact: true }).first()).toBeVisible();
+  await expect.element(page.getByText('Active on another device', { exact: true })).toBeVisible();
+
+  const needsRow = target.querySelector('.queue-row');
+  expect(needsRow?.textContent).toContain('Active on Work-Laptop');
+
+  const inFlightRows = [...target.querySelectorAll('.runs-table tbody tr')];
+  expect(inFlightRows.find((row) => row.textContent?.includes('Mirrored plan awaiting approval'))?.textContent)
+    .toContain('Active on Work-Laptop');
+  expect(inFlightRows.find((row) => row.textContent?.includes('Mirrored run working'))?.textContent)
+    .toContain('Active on another device');
+  expect(inFlightRows.find((row) => row.textContent?.includes('Owned run working'))?.textContent)
+    .not.toContain('Active on');
+});

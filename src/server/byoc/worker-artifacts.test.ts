@@ -41,6 +41,7 @@ function makeBranch(overrides: Partial<ArtifactBranchRecord> & { connectionId: s
     rootCommitSha: 'a'.repeat(40),
     lastFactoryCommitSha: 'b'.repeat(40),
     observedHeadSha: 'b'.repeat(40),
+    lastHydratedCommitSha: null,
     etag: null,
     lastVerifiedAt: 1_700_000_000_000,
     createdAt: 1_700_000_000_000,

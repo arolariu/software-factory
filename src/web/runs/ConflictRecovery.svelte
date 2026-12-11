@@ -2,10 +2,11 @@
   import type { ApiDto } from '../../shared/api/schemas.js';
 
   type Detail = ApiDto<'runDetail'>;
-  let { detail, busy, pending, onretry }: {
+  let { detail, busy, pending, readonly = false, onretry }: {
     detail: Detail;
     busy: boolean;
     pending: boolean;
+    readonly?: boolean;
     onretry: (guidance: string, accepted: () => void) => void;
   } = $props();
 
@@ -13,7 +14,7 @@
   let open = $state(false);
   let guidance = $state('');
   const available = $derived(
-    detail.run.state === 'needs_attention' && detail.attention?.code.startsWith('CONFLICT_')
+    !readonly && detail.run.state === 'needs_attention' && detail.attention?.code.startsWith('CONFLICT_')
     && detail.pull !== null && detail.actions.retryConflicts?.available === true,
   );
 

@@ -4,6 +4,7 @@ export const runLimits = {
 } as const;
 export const workModes = ['github_managed', 'factory_managed'] as const;
 export type WorkMode = (typeof workModes)[number];
+export type RunSyncMode = 'owned' | 'mirrored';
 export const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
   'ready_for_review', 'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped',
   'failed'] as const;
@@ -94,6 +95,9 @@ export interface RunRecord {
   state: RunState; resumeState: RunState | null; attentionCode: string | null; attentionNote: string | null;
   pendingFeedback: string | null; planCorrectionUsed: boolean; pull: PullRef | null; nextPollAt: number; createdAt: number;
   updatedAt: number;
+  syncMode: RunSyncMode; ownerDeviceId: string | null; ownerDeviceName: string | null;
+  ownershipEpoch: number; snapshotVersion: number; syncedSnapshotVersion: number;
+  legacyFreeTextRedacted: boolean; remoteBlobSha: string | null;
 }
 // A revision read from the run's pull request keeps the head commit it was read at and how many files outside the plan
 // documents the pull request changed then; a factory-managed revision has neither.

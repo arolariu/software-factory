@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { readPortal, requestVersion } from '../portal-read.js';
-  import { readRunsOverview, resolvePullRequestRun, type ControlRoomRun } from '../runs/control-room-client.js';
+  import {
+    isMirroredRun, mirroredDeviceLabel, readRunsOverview, resolvePullRequestRun, type ControlRoomRun,
+  } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import Coverage from '../shell/Coverage.svelte';
   import { useShell } from '../shell/context.js';
@@ -283,6 +285,9 @@
                   <td>
                     {#if run}
                       <a class="control-link" href={`/runs/${encodeURIComponent(run.runId)}`} aria-label={runLabel} title="Open Software Factory run">Open run</a>
+                      {#if isMirroredRun(run.ownership, run.state)}
+                        <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
+                      {/if}
                     {:else}
                       <button type="button" class="run-unavailable" disabled aria-label={runLabel} aria-describedby={`${uid}-no-run-${key}`} title="No Software Factory run is associated with this pull request">Open run</button>
                       <span class="run-explanation muted" id={`${uid}-no-run-${key}`}>No Software Factory run is associated with this pull request.</span>
