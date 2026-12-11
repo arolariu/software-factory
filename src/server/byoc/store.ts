@@ -2,14 +2,19 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault, Tokens } from '../identity/credentials.js';
+import {
+  createRunnerCopilotGrantStore,
+  type RunnerCopilotGrantState,
+  type RunnerCopilotGrantStore,
+} from '../identity/runner-grants.js';
 
+export type { RunnerCopilotGrantState };
 export type RunnerPlatform = 'windows' | 'macos' | 'linux';
 export type RunnerArch = 'x64' | 'arm64';
 export type LinkPath = 'direct' | 'relay';
 export type RelayMode = 'none' | 'n0' | 'url';
 export type RunnerState = 'needs_copilot' | 'paired' | 'unpaired';
 export type PairingState = 'waiting' | 'needs_copilot' | 'paired' | 'expired';
-export type RunnerCopilotGrantState = 'active' | 'needs_reauth' | 'revoked';
 export type RunnerCopilotFlowState = 'pending' | 'ready' | 'complete' | 'cancelled' | 'expired' | 'failed';
 
 export interface ByocSettingsRecord {
@@ -69,20 +74,6 @@ export interface RunnerCopilotFlowRecord {
   intervalMs: number;
 }
 
-export interface RunnerCopilotGrantRecord {
-  id: string;
-  runnerId: string;
-  userId: string;
-  identityId: string;
-  hostId: string;
-  registrationBinding: string;
-  credentialRef: string | null;
-  state: RunnerCopilotGrantState;
-  createdAt: number;
-  updatedAt: number;
-  revokedAt: number | null;
-}
-
 export type PendingCopilotFlowSecret =
   | { userCode: string; deviceCode: string }
   | { userCode: string; tokens: Tokens };
@@ -122,6 +113,8 @@ export interface ByocStore {
   listAllRunnersForUser(userId: string): RunnerRecord[];
   getPublishedRevision(runnerId: string, connectionId: string): number;
   recordPublishedRevision(runnerId: string, connectionId: string, revision: number): void;
+  saveArtifactSnapshot(runnerId: string, revision: number, payloadJson: string): string;
+  getArtifactSnapshot(runnerId: string, revision: number): string | null;
   getRunner(userId: string, runnerId: string): RunnerRecord | undefined;
   getRunnerByKey(publicKey: string): RunnerRecord | undefined;
   policyKeys(): { allowedKeys: string[]; revokedKeys: string[]; allowPairing: boolean };
@@ -141,7 +134,9 @@ export interface ByocStore {
   unpairRunner(
     runnerId: string,
     userId?: string,
-  ): { runner: RunnerRecord; priorTokens: Tokens | null; canceledFlowCount: number } | undefined;
+  ):
+    | { runner: RunnerRecord; priorTokens: Tokens | null; canceledFlowCount: number; canceledFlowTokens: Tokens[] }
+    | undefined;
   createCopilotFlow(input: {
     id: string;
     runnerId: string;
@@ -151,7 +146,7 @@ export interface ByocStore {
     nextPoll: number;
     intervalMs: number;
     secret: { userCode: string; deviceCode: string };
-  }): RunnerCopilotFlowRecord;
+  }): { flow: RunnerCopilotFlowRecord; replacedTokens: Tokens | null };
   getCopilotFlow(userId: string, runnerId: string, flowId: string): RunnerCopilotFlowRecord | undefined;
   getActiveCopilotFlowForRunner(runnerId: string): { flow: RunnerCopilotFlowRecord; userCode: string } | undefined;
   listDueCopilotFlows(): { flow: RunnerCopilotFlowRecord; secret: PendingCopilotFlowSecret }[];
@@ -161,8 +156,11 @@ export interface ByocStore {
     flowId: string,
     readySecret: { userCode: string; tokens: Tokens; identity: { subject: string; host: string } },
   ): boolean;
-  finishCopilotFlow(flowId: string, state: 'cancelled' | 'expired' | 'failed'): boolean;
-  sweepExpiredCopilotFlows(): number;
+  finishCopilotFlow(
+    flowId: string,
+    state: 'cancelled' | 'expired' | 'failed',
+  ): { finished: boolean; orphanedTokens: Tokens | null };
+  sweepExpiredCopilotFlows(): { count: number; orphanedTokens: Tokens[] };
   completeCopilotGrant(input: {
     userId: string;
     runnerId: string;
@@ -206,7 +204,6 @@ interface RunnerRow {
   created_at: number;
   updated_at: number;
   unpaired_at: number | null;
-  copilot_grant_state: RunnerCopilotGrantState | null;
 }
 
 interface PairingRow {
@@ -232,29 +229,8 @@ interface FlowRow {
   interval_ms: number;
 }
 
-interface GrantRow {
-  id: string;
-  runner_id: string;
-  user_id: string;
-  identity_id: string;
-  host_id: string;
-  registration_binding: string;
-  credential_ref: string | null;
-  state: RunnerCopilotGrantState;
-  created_at: number;
-  updated_at: number;
-  revoked_at: number | null;
-}
-
 const gatewayKeyBinding = JSON.stringify(['byoc', 'gateway-key', 'v1']);
 const copilotFlowBinding = (flowId: string) => `runner-copilot-flow:${flowId}`;
-const copilotGrantBinding = (
-  userId: string,
-  hostId: string,
-  identityId: string,
-  registrationBinding: string,
-  grantId: string,
-) => JSON.stringify([userId, 'runner_copilot', hostId, identityId, registrationBinding, grantId]);
 
 const defaultSettings: ByocSettingsRecord = {
   version: 0,
@@ -279,7 +255,7 @@ function mapSettings(row: SettingsRow | undefined): ByocSettingsRecord {
   };
 }
 
-function mapRunner(row: RunnerRow): RunnerRecord {
+function mapRunner(row: RunnerRow, copilotGrantState: RunnerCopilotGrantState | null): RunnerRecord {
   return {
     id: row.id,
     userId: row.user_id,
@@ -301,7 +277,7 @@ function mapRunner(row: RunnerRow): RunnerRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     unpairedAt: row.unpaired_at,
-    copilotGrantState: row.copilot_grant_state,
+    copilotGrantState,
   };
 }
 
@@ -332,27 +308,31 @@ function mapFlow(row: FlowRow): RunnerCopilotFlowRecord {
   };
 }
 
-const runnerSelect = `
-  SELECT r.*, g.state AS copilot_grant_state
-  FROM runners r
-  LEFT JOIN runner_copilot_grants g ON g.runner_id = r.id
-`;
-
-export function createByocStore(db: SQLite.Database, vault: CredentialVault, now: () => number = Date.now): ByocStore {
+export function createByocStore(
+  db: SQLite.Database,
+  vault: CredentialVault,
+  now: () => number = Date.now,
+  runnerGrants: RunnerCopilotGrantStore = createRunnerCopilotGrantStore(db, vault, now),
+): ByocStore {
   const selectSettings = db.prepare<[], SettingsRow>(
     'SELECT version, gateway_key_ref, gateway_port, relay_mode, relay_url, account_session_limit, updated_at FROM byoc_settings WHERE singleton = 1',
   );
-  const selectRunnerById = db.prepare<[string], RunnerRow>(`${runnerSelect} WHERE r.id = ?`);
-  const selectRunnerByUserAndId = db.prepare<[string, string], RunnerRow>(`${runnerSelect} WHERE r.user_id = ? AND r.id = ?`);
-  const selectRunnerByKey = db.prepare<[string], RunnerRow>(`${runnerSelect} WHERE r.public_key = ?`);
+  const selectRunnerById = db.prepare<[string], RunnerRow>('SELECT * FROM runners WHERE id = ?');
+  const selectRunnerByUserAndId = db.prepare<[string, string], RunnerRow>(
+    'SELECT * FROM runners WHERE user_id = ? AND id = ?',
+  );
+  const selectRunnerByKey = db.prepare<[string], RunnerRow>('SELECT * FROM runners WHERE public_key = ?');
   const selectRunnersByUser = db.prepare<[string], RunnerRow>(
-    `${runnerSelect} WHERE r.user_id = ? AND r.state <> 'unpaired' ORDER BY r.is_default DESC, r.created_at ASC, r.id ASC`,
+    "SELECT * FROM runners WHERE user_id = ? AND state <> 'unpaired' ORDER BY is_default DESC, created_at ASC, id ASC",
   );
   const selectAllRunnersByUser = db.prepare<[string], RunnerRow>(
-    `${runnerSelect} WHERE r.user_id = ? ORDER BY r.is_default DESC, r.created_at ASC, r.id ASC`,
+    'SELECT * FROM runners WHERE user_id = ? ORDER BY is_default DESC, created_at ASC, id ASC',
   );
   const selectPublishedRevision = db.prepare<[string, string], { published_revision: number }>(
     'SELECT published_revision FROM runner_artifact_publications WHERE runner_id = ? AND connection_id = ?',
+  );
+  const selectArtifactSnapshot = db.prepare<[string, number], { payload_json: string }>(
+    'SELECT payload_json FROM runner_artifact_snapshots WHERE runner_id = ? AND revision = ?',
   );
   const selectPairingByIdAndUser = db.prepare<[string, string], PairingRow>(
     'SELECT * FROM runner_pairings WHERE id = ? AND user_id = ?',
@@ -379,23 +359,34 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
     return row !== undefined;
   }
 
-  function sweepExpiredCopilotFlows(): number {
+  function extractFlowTokens(flowId: string, credentialRef: string | null): Tokens | null {
+    if (!credentialRef) return null;
+    const secret = vault.get<{ tokens?: Tokens }>(credentialRef, copilotFlowBinding(flowId));
+    return secret?.tokens ?? null;
+  }
+
+  function sweepExpiredCopilotFlows(): { count: number; orphanedTokens: Tokens[] } {
     const outcome = db.transaction(() => {
       const at = now();
-      const rows = db.prepare<[number], { credential_ref: string | null }>(
-        "SELECT credential_ref FROM runner_copilot_flows WHERE state IN ('pending', 'ready') AND expires_at <= ?",
+      const rows = db.prepare<[number], { id: string; credential_ref: string | null }>(
+        "SELECT id, credential_ref FROM runner_copilot_flows WHERE state IN ('pending', 'ready') AND expires_at <= ?",
       ).all(at);
-      if (rows.length === 0) return { count: 0, refs: [] as string[] };
+      if (rows.length === 0) return { count: 0, entries: [] as Array<{ id: string; ref: string }> };
       const result = db.prepare(
         "UPDATE runner_copilot_flows SET state = 'expired', credential_ref = NULL WHERE state IN ('pending', 'ready') AND expires_at <= ?",
       ).run(at);
-      const refs = rows
-        .map((r) => r.credential_ref)
-        .filter((ref): ref is string => ref !== null);
-      return { count: result.changes, refs };
+      const entries = rows
+        .filter((r): r is { id: string; credential_ref: string } => r.credential_ref !== null)
+        .map((r) => ({ id: r.id, ref: r.credential_ref }));
+      return { count: result.changes, entries };
     }).immediate();
-    for (const ref of outcome.refs) vault.delete(ref);
-    return outcome.count;
+    const orphanedTokens: Tokens[] = [];
+    for (const entry of outcome.entries) {
+      const tokens = extractFlowTokens(entry.id, entry.ref);
+      if (tokens) orphanedTokens.push(tokens);
+      vault.delete(entry.ref);
+    }
+    return { count: outcome.count, orphanedTokens };
   }
 
   function deleteVaultRef(ref: string | null): void {
@@ -512,7 +503,7 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
           if (matchedPairing) {
             return {
               kind: 'already_claimed',
-              runner: mapRunner(existingRunner),
+              runner: mapRunner(existingRunner, runnerGrants.getState(existingRunner.id)),
               pairingId: matchedPairing.id,
             };
           }
@@ -554,18 +545,20 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
 
         return {
           kind: 'claimed',
-          runner: mapRunner(selectRunnerById.get(runnerId)!),
+          runner: mapRunner(selectRunnerById.get(runnerId)!, runnerGrants.getState(runnerId)),
           pairingId: pairing.id,
         };
       }).immediate();
     },
 
     listRunners(userId: string): RunnerRecord[] {
-      return selectRunnersByUser.all(userId).map(mapRunner);
+      const grantStates = runnerGrants.listStatesForUser(userId);
+      return selectRunnersByUser.all(userId).map((row) => mapRunner(row, grantStates.get(row.id) ?? null));
     },
 
     listAllRunnersForUser(userId: string): RunnerRecord[] {
-      return selectAllRunnersByUser.all(userId).map(mapRunner);
+      const grantStates = runnerGrants.listStatesForUser(userId);
+      return selectAllRunnersByUser.all(userId).map((row) => mapRunner(row, grantStates.get(row.id) ?? null));
     },
 
     getPublishedRevision(runnerId: string, connectionId: string): number {
@@ -582,14 +575,27 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
       `).run(runnerId, connectionId, revision, now());
     },
 
+    saveArtifactSnapshot(runnerId: string, revision: number, payloadJson: string): string {
+      db.prepare(`
+        INSERT INTO runner_artifact_snapshots (runner_id, revision, payload_json, created_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(runner_id, revision) DO NOTHING
+      `).run(runnerId, revision, payloadJson, now());
+      return selectArtifactSnapshot.get(runnerId, revision)!.payload_json;
+    },
+
+    getArtifactSnapshot(runnerId: string, revision: number): string | null {
+      return selectArtifactSnapshot.get(runnerId, revision)?.payload_json ?? null;
+    },
+
     getRunner(userId: string, runnerId: string): RunnerRecord | undefined {
       const row = selectRunnerByUserAndId.get(userId, runnerId);
-      return row ? mapRunner(row) : undefined;
+      return row ? mapRunner(row, runnerGrants.getState(row.id)) : undefined;
     },
 
     getRunnerByKey(publicKey: string): RunnerRecord | undefined {
       const row = selectRunnerByKey.get(publicKey);
-      return row ? mapRunner(row) : undefined;
+      return row ? mapRunner(row, runnerGrants.getState(row.id)) : undefined;
     },
 
     policyKeys(): { allowedKeys: string[]; revokedKeys: string[]; allowPairing: boolean } {
@@ -611,7 +617,7 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
         WHERE id = ? AND state <> 'unpaired'
       `).run(patch.version, patch.platform, patch.arch, patch.capacity, patch.linkPath, at, at, at, runnerId);
       if (result.changes === 0) return undefined;
-      return mapRunner(selectRunnerById.get(runnerId)!);
+      return mapRunner(selectRunnerById.get(runnerId)!, runnerGrants.getState(runnerId));
     },
 
     recordHeartbeat(runnerId, patch): RunnerRecord | undefined {
@@ -623,7 +629,7 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
         WHERE id = ? AND state <> 'unpaired'
       `).run(patch.capacity, patch.runningSessions, patch.parkedSessions, patch.linkPath, at, at, runnerId);
       if (result.changes === 0) return undefined;
-      return mapRunner(selectRunnerById.get(runnerId)!);
+      return mapRunner(selectRunnerById.get(runnerId)!, runnerGrants.getState(runnerId));
     },
 
     updateRunner(userId, runnerId, patch): RunnerRecord | undefined {
@@ -648,11 +654,12 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
           'UPDATE runners SET name = ?, is_default = ?, metadata_revision = ?, updated_at = ? WHERE id = ? AND user_id = ?',
         ).run(nextName, nextDefault, nextRevision, at, runnerId, userId);
 
-        return mapRunner(selectRunnerByUserAndId.get(userId, runnerId)!);
+        return mapRunner(selectRunnerByUserAndId.get(userId, runnerId)!, runnerGrants.getState(runnerId));
       }).immediate();
     },
 
     unpairRunner(runnerId: string, userId?: string) {
+      const revoke = runnerGrants.prepareRevoke(runnerId);
       const outcome = db.transaction(() => {
         const existing = userId !== undefined
           ? selectRunnerByUserAndId.get(userId, runnerId)
@@ -661,35 +668,23 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
 
         if (existing.state === 'unpaired') {
           return {
-            runner: mapRunner(existing),
+            runner: mapRunner(existing, runnerGrants.getState(existing.id)),
+            didUnpair: false,
             priorTokens: null as Tokens | null,
             canceledFlowCount: 0,
-            vaultRefsToDelete: [] as (string | null)[],
+            activeFlowEntries: [] as Array<{ id: string; ref: string }>,
           };
         }
 
         const at = now();
-        const vaultRefsToDelete: (string | null)[] = [];
-        let priorTokens: Tokens | null = null;
+        revoke.applyInTransaction(at);
 
-        const grant = db.prepare<[string], GrantRow>(
-          "SELECT * FROM runner_copilot_grants WHERE runner_id = ? AND state <> 'revoked'",
-        ).get(runnerId);
-        if (grant?.credential_ref) {
-          priorTokens = vault.get<Tokens>(
-            grant.credential_ref,
-            copilotGrantBinding(grant.user_id, grant.host_id, grant.identity_id, grant.registration_binding, grant.id),
-          );
-          vaultRefsToDelete.push(grant.credential_ref);
-          db.prepare(
-            "UPDATE runner_copilot_grants SET state = 'revoked', credential_ref = NULL, revoked_at = ?, updated_at = ? WHERE id = ?",
-          ).run(at, at, grant.id);
-        }
-
-        const activeFlows = db.prepare<[string], { credential_ref: string | null }>(
-          "SELECT credential_ref FROM runner_copilot_flows WHERE runner_id = ? AND state IN ('pending', 'ready')",
+        const activeFlows = db.prepare<[string], { id: string; credential_ref: string | null }>(
+          "SELECT id, credential_ref FROM runner_copilot_flows WHERE runner_id = ? AND state IN ('pending', 'ready')",
         ).all(runnerId);
-        for (const flow of activeFlows) vaultRefsToDelete.push(flow.credential_ref);
+        const activeFlowEntries = activeFlows
+          .filter((flow): flow is { id: string; credential_ref: string } => flow.credential_ref !== null)
+          .map((flow) => ({ id: flow.id, ref: flow.credential_ref }));
 
         const flowResult = db.prepare(
           "UPDATE runner_copilot_flows SET state = 'cancelled', credential_ref = NULL WHERE runner_id = ? AND state IN ('pending', 'ready')",
@@ -702,44 +697,71 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
         `).run(at, at, runnerId);
 
         return {
-          runner: mapRunner(selectRunnerById.get(runnerId)!),
-          priorTokens,
+          runner: mapRunner(selectRunnerById.get(runnerId)!, runnerGrants.getState(runnerId)),
+          didUnpair: true,
+          priorTokens: revoke.priorTokens,
           canceledFlowCount: flowResult.changes,
-          vaultRefsToDelete,
+          activeFlowEntries,
         };
       }).immediate();
 
       if (!outcome) return undefined;
-      for (const ref of outcome.vaultRefsToDelete) deleteVaultRef(ref);
+      if (outcome.didUnpair) {
+        revoke.cleanupAfterCommit();
+      }
+      const canceledFlowTokens: Tokens[] = [];
+      for (const entry of outcome.activeFlowEntries) {
+        const tokens = extractFlowTokens(entry.id, entry.ref);
+        if (tokens) canceledFlowTokens.push(tokens);
+        vault.delete(entry.ref);
+      }
       return {
         runner: outcome.runner,
         priorTokens: outcome.priorTokens,
         canceledFlowCount: outcome.canceledFlowCount,
+        canceledFlowTokens,
       };
     },
 
-    createCopilotFlow(input): RunnerCopilotFlowRecord {
-      sweepExpiredCopilotFlows();
+    createCopilotFlow(input): { flow: RunnerCopilotFlowRecord; replacedTokens: Tokens | null } {
       const credentialRef = vault.put(copilotFlowBinding(input.id), input.secret);
-      let outcome: { flow: RunnerCopilotFlowRecord; replacedRefs: (string | null)[] };
+      let outcome: { flow: RunnerCopilotFlowRecord; replacedEntries: Array<{ id: string; ref: string }> };
       try {
         outcome = db.transaction(() => {
+          const at = now();
           const runner = selectRunnerByUserAndId.get(input.userId, input.runnerId);
           if (!runner) throw new ApiFailure('NOT_FOUND');
+          const grantState = runnerGrants.getState(runner.id);
           const allowed =
             runner.state === 'needs_copilot'
-            || (runner.state === 'paired' && runner.copilot_grant_state === 'needs_reauth');
+            || (runner.state === 'paired' && grantState === 'needs_reauth');
           if (!allowed) throw new ApiFailure('ACTION_UNAVAILABLE');
 
-          const activeRows = db.prepare<[string], { session_hash: string; credential_ref: string | null }>(
-            "SELECT session_hash, credential_ref FROM runner_copilot_flows WHERE runner_id = ? AND state IN ('pending', 'ready')",
+          const activeRows = db.prepare<
+            [string],
+            { id: string; session_hash: string; credential_ref: string | null; expires_at: number }
+          >(
+            "SELECT id, session_hash, credential_ref, expires_at FROM runner_copilot_flows WHERE runner_id = ? AND state IN ('pending', 'ready')",
           ).all(input.runnerId);
-          if (activeRows.some((row) => row.session_hash === input.sessionHash)) {
+          const expiredRows = activeRows.filter((row) => row.expires_at <= at);
+          const liveRows = activeRows.filter((row) => row.expires_at > at);
+          if (liveRows.some((row) => row.session_hash === input.sessionHash)) {
             throw new ApiFailure('AUTH_FLOW_ACTIVE');
           }
-          const replacedRefs: (string | null)[] = [];
-          if (activeRows.length > 0) {
-            for (const row of activeRows) replacedRefs.push(row.credential_ref);
+
+          const replacedEntries: Array<{ id: string; ref: string }> = [];
+          if (expiredRows.length > 0) {
+            for (const row of expiredRows) {
+              if (row.credential_ref) replacedEntries.push({ id: row.id, ref: row.credential_ref });
+            }
+            db.prepare(
+              "UPDATE runner_copilot_flows SET state = 'expired', credential_ref = NULL WHERE runner_id = ? AND state IN ('pending', 'ready') AND expires_at <= ?",
+            ).run(input.runnerId, at);
+          }
+          if (liveRows.length > 0) {
+            for (const row of liveRows) {
+              if (row.credential_ref) replacedEntries.push({ id: row.id, ref: row.credential_ref });
+            }
             db.prepare(
               "UPDATE runner_copilot_flows SET state = 'cancelled', credential_ref = NULL WHERE runner_id = ? AND state IN ('pending', 'ready') AND session_hash <> ?",
             ).run(input.runnerId, input.sessionHash);
@@ -761,7 +783,7 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
           );
           return {
             flow: mapFlow(selectFlowById.get(input.id, input.runnerId, input.userId)!),
-            replacedRefs,
+            replacedEntries,
           };
         }).immediate();
       } catch (error) {
@@ -769,18 +791,25 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
         throw error;
       }
 
-      for (const ref of outcome.replacedRefs) deleteVaultRef(ref);
-      return outcome.flow;
+      let replacedTokens: Tokens | null = null;
+      for (const entry of outcome.replacedEntries) {
+        const tokens = extractFlowTokens(entry.id, entry.ref);
+        if (tokens && !replacedTokens) replacedTokens = tokens;
+        vault.delete(entry.ref);
+      }
+      return { flow: outcome.flow, replacedTokens };
     },
 
     getCopilotFlow(userId: string, runnerId: string, flowId: string): RunnerCopilotFlowRecord | undefined {
-      sweepExpiredCopilotFlows();
       const row = selectFlowById.get(flowId, runnerId, userId);
-      return row ? mapFlow(row) : undefined;
+      if (!row) return undefined;
+      if ((row.state === 'pending' || row.state === 'ready') && row.expires_at <= now()) {
+        return { ...mapFlow(row), state: 'expired', credentialRef: null };
+      }
+      return mapFlow(row);
     },
 
     getActiveCopilotFlowForRunner(runnerId: string): { flow: RunnerCopilotFlowRecord; userCode: string } | undefined {
-      sweepExpiredCopilotFlows();
       const row = db.prepare<[string, number], FlowRow>(
         "SELECT * FROM runner_copilot_flows WHERE runner_id = ? AND state IN ('pending', 'ready') AND expires_at > ?",
       ).get(runnerId, now());
@@ -791,7 +820,6 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
     },
 
     listDueCopilotFlows(): { flow: RunnerCopilotFlowRecord; secret: PendingCopilotFlowSecret }[] {
-      sweepExpiredCopilotFlows();
       const at = now();
       const rows = db.prepare<[number, number], FlowRow>(`
         SELECT * FROM runner_copilot_flows
@@ -867,31 +895,39 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
       return true;
     },
 
-    finishCopilotFlow(flowId: string, state: 'cancelled' | 'expired' | 'failed'): boolean {
+    finishCopilotFlow(
+      flowId: string,
+      state: 'cancelled' | 'expired' | 'failed',
+    ): { finished: boolean; orphanedTokens: Tokens | null } {
       const outcome = db.transaction(() => {
         const row = db.prepare<[string], { credential_ref: string | null }>(
           "SELECT credential_ref FROM runner_copilot_flows WHERE id = ? AND state IN ('pending', 'ready')",
         ).get(flowId);
-        if (!row) return { updated: false, oldRef: null };
+        if (!row) return { finished: false, oldRef: null as string | null };
         const result = db.prepare(
           "UPDATE runner_copilot_flows SET state = ?, credential_ref = NULL WHERE id = ? AND state IN ('pending', 'ready')",
         ).run(state, flowId);
-        return { updated: result.changes === 1, oldRef: row.credential_ref };
+        return { finished: result.changes === 1, oldRef: row.credential_ref };
       }).immediate();
 
-      if (outcome.updated) deleteVaultRef(outcome.oldRef);
-      return outcome.updated;
+      if (!outcome.finished) return { finished: false, orphanedTokens: null };
+      const orphanedTokens = extractFlowTokens(flowId, outcome.oldRef);
+      deleteVaultRef(outcome.oldRef);
+      return { finished: true, orphanedTokens };
     },
 
     sweepExpiredCopilotFlows,
 
     completeCopilotGrant(input): RunnerRecord {
-      const grantId = randomUUID();
-      const newGrantRef = vault.put(
-        copilotGrantBinding(input.userId, input.hostId, input.identityId, input.registrationBinding, grantId),
-        input.tokens,
-      );
-      let outcome: { runner: RunnerRecord; replacedGrantRef: string | null; flowRef: string | null };
+      const upsert = runnerGrants.prepareUpsert({
+        runnerId: input.runnerId,
+        userId: input.userId,
+        identityId: input.identityId,
+        hostId: input.hostId,
+        registrationBinding: input.registrationBinding,
+        tokens: input.tokens,
+      });
+      let outcome: { runner: RunnerRecord; flowRef: string | null };
       try {
         outcome = db.transaction(() => {
           const at = now();
@@ -904,36 +940,7 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
             throw new ApiFailure('AUTH_FLOW_NOT_READY');
           }
 
-          const priorGrant = db.prepare<[string], { credential_ref: string | null }>(
-            'SELECT credential_ref FROM runner_copilot_grants WHERE runner_id = ?',
-          ).get(input.runnerId);
-
-          db.prepare(`
-            INSERT INTO runner_copilot_grants (
-              id, runner_id, user_id, identity_id, host_id, registration_binding,
-              credential_ref, state, created_at, updated_at, revoked_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, NULL)
-            ON CONFLICT(runner_id) DO UPDATE SET
-              id = excluded.id,
-              user_id = excluded.user_id,
-              identity_id = excluded.identity_id,
-              host_id = excluded.host_id,
-              registration_binding = excluded.registration_binding,
-              credential_ref = excluded.credential_ref,
-              state = 'active',
-              updated_at = excluded.updated_at,
-              revoked_at = NULL
-          `).run(
-            grantId,
-            input.runnerId,
-            input.userId,
-            input.identityId,
-            input.hostId,
-            input.registrationBinding,
-            newGrantRef,
-            at,
-            at,
-          );
+          upsert.applyInTransaction(at);
 
           db.prepare("UPDATE runner_copilot_flows SET state = 'complete', credential_ref = NULL WHERE id = ? AND state = 'ready'")
             .run(input.flowId);
@@ -949,17 +956,19 @@ export function createByocStore(db: SQLite.Database, vault: CredentialVault, now
           ).run(at, input.runnerId);
 
           return {
-            runner: mapRunner(selectRunnerByUserAndId.get(input.userId, input.runnerId)!),
-            replacedGrantRef: priorGrant?.credential_ref ?? null,
+            runner: mapRunner(
+              selectRunnerByUserAndId.get(input.userId, input.runnerId)!,
+              runnerGrants.getState(input.runnerId),
+            ),
             flowRef: flow.credential_ref,
           };
         }).immediate();
       } catch (error) {
-        vault.delete(newGrantRef);
+        upsert.compensate();
         throw error;
       }
 
-      deleteVaultRef(outcome.replacedGrantRef);
+      upsert.cleanupAfterCommit();
       deleteVaultRef(outcome.flowRef);
       return outcome.runner;
     },

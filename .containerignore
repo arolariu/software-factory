@@ -225,6 +225,8 @@ src/server/identity/**
 !src/server/identity/module.ts
 !src/server/identity/module.test.ts
 !src/server/identity/records.ts
+!src/server/identity/runner-grants.ts
+!src/server/identity/runner-grants.test.ts
 !src/server/identity/store.ts
 !src/server/identity/portal.ts
 !src/server/identity/portal.test.ts

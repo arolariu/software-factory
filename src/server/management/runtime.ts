@@ -9,6 +9,7 @@ import { createSkillGenerator } from '../capabilities/skill-generation.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import { createConfiguredPortal } from '../identity/portal.js';
+import { createRunnerCopilotGrantStore } from '../identity/runner-grants.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { createAuthorizationService } from './authorization.js';
@@ -115,9 +116,11 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
          ORDER BY CASE WHEN issuer = ? THEN 0 ELSE 1 END
          LIMIT 1`,
       );
+      const runnerGrants = createRunnerCopilotGrantStore(db, vault);
       return createByocModule({
         db,
         vault,
+        runnerGrants,
         setup,
         artifactDir: options.artifactDir ?? dataDir,
         ...(!options.container && options.artifactDir ? { repoRoot: resolve(options.artifactDir, '..') } : {}),

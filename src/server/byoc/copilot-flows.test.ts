@@ -177,7 +177,11 @@ describe('createRunnerCopilotFlows', () => {
 
   it('rejects missing/unpaired runners, owner mismatch during poll and complete, and handles cancel/expired/denied/rate-limit', async () => {
     const runner = h.claimRunner('pub-2');
-    const tokens: Tokens = { accessToken: 'ghu_other_user', refreshToken: null, expiresAt: null };
+    const tokens: Tokens = {
+      accessToken: 'ghu_other_user',
+      refreshToken: 'ghr_other_user',
+      expiresAt: h.now() + 3_600_000,
+    };
 
     let pollResult:
       | { kind: 'pending' | 'slow_down' | 'expired' | 'denied' }
@@ -199,6 +203,14 @@ describe('createRunnerCopilotFlows', () => {
     };
 
     const logs: string[] = [];
+    const rotated: string[] = [];
+    const bgTasks: Promise<void>[] = [];
+    const fetcher: typeof fetch = async (_input, init) => {
+      const body = init?.body instanceof URLSearchParams ? init.body : null;
+      const rt = body?.get('refresh_token');
+      if (rt) rotated.push(rt);
+      return new Response(JSON.stringify({ access_token: 'ghu_rot' }), { status: 200 });
+    };
     const flows = createRunnerCopilotFlows({
       store: h.store,
       setup: h.setup,
@@ -207,7 +219,9 @@ describe('createRunnerCopilotFlows', () => {
       device,
       verifyIdentity: async () => ({ subject: verifiedSubject }),
       resolveIdentityId: () => 'ident-owner',
+      fetcher,
       now: h.now,
+      onBackground: (p) => { bgTasks.push(p); },
       onLog: (_lvl, msg) => logs.push(msg),
     });
 
@@ -215,14 +229,16 @@ describe('createRunnerCopilotFlows', () => {
     await expect(flows.start(owner, 'sess-1', 'nonexistent')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(flows.start(otherUser, 'sess-1', runner.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-    // Owner mismatch during poll -> marks flow failed
+    // Owner mismatch during poll -> marks flow failed AND rotates issued token
     const mismatchFlow = await flows.start(owner, 'sess-1', runner.id);
     h.advance(5_000);
     await flows.pollNext();
+    await Promise.allSettled(bgTasks);
     expect(flows.status(owner, 'sess-1', runner.id, mismatchFlow.flowId)).toEqual({ state: 'failed' });
+    expect(rotated).toEqual(['ghr_other_user']);
 
-    // Owner mismatch detected at complete() (e.g., ready flow with non-owner identity) -> marks failed and throws ACCESS_DENIED
-    const directFlow = h.store.createCopilotFlow({
+    // Owner mismatch detected at complete() (e.g., ready flow with non-owner identity) -> marks failed, rotates token, throws ACCESS_DENIED
+    const { flow: directFlow } = h.store.createCopilotFlow({
       id: '11111111-1111-4111-8111-111111111111',
       runnerId: runner.id,
       userId: owner.id,
@@ -240,7 +256,9 @@ describe('createRunnerCopilotFlows', () => {
     expect(() => flows.complete(owner, 'sess-1', runner.id, directFlow.id)).toThrowError(
       expect.objectContaining({ code: 'ACCESS_DENIED' }),
     );
+    await Promise.allSettled(bgTasks);
     expect(flows.status(owner, 'sess-1', runner.id, directFlow.id)).toEqual({ state: 'failed' });
+    expect(rotated).toEqual(['ghr_other_user', 'ghr_other_user']);
 
     // Denied -> failed
     pollResult = { kind: 'denied' };
@@ -287,7 +305,7 @@ describe('createRunnerCopilotFlows', () => {
     pollThrows = null;
 
     // Missing vault secret during complete -> AUTH_FLOW_NOT_READY
-    const missingSecretFlow = h.store.createCopilotFlow({
+    const { flow: missingSecretFlow } = h.store.createCopilotFlow({
       id: '22222222-2222-4222-8222-222222222222',
       runnerId: runner.id,
       userId: owner.id,
@@ -309,7 +327,7 @@ describe('createRunnerCopilotFlows', () => {
     );
     flows.cancel(owner, 'sess-1', runner.id, missingSecretFlow.id);
 
-    // Unresolvable identityId during complete -> marks failed and throws ACCESS_DENIED
+    // Unresolvable identityId during complete -> marks failed, rotates token, and throws ACCESS_DENIED
     const noIdentFlows = createRunnerCopilotFlows({
       store: h.store,
       setup: h.setup,
@@ -318,8 +336,10 @@ describe('createRunnerCopilotFlows', () => {
       device,
       verifyIdentity: async () => ({ subject: '42' }),
       resolveIdentityId: () => null,
+      fetcher,
+      onBackground: (p) => { bgTasks.push(p); },
     });
-    const noIdentFlow = h.store.createCopilotFlow({
+    const { flow: noIdentFlow } = h.store.createCopilotFlow({
       id: '33333333-3333-4333-8333-333333333333',
       runnerId: runner.id,
       userId: owner.id,
@@ -337,7 +357,9 @@ describe('createRunnerCopilotFlows', () => {
     expect(() => noIdentFlows.complete(owner, 'sess-1', runner.id, noIdentFlow.id)).toThrowError(
       expect.objectContaining({ code: 'ACCESS_DENIED' }),
     );
+    await Promise.allSettled(bgTasks);
     expect(noIdentFlows.status(owner, 'sess-1', runner.id, noIdentFlow.id)).toEqual({ state: 'failed' });
+    expect(rotated).toEqual(['ghr_other_user', 'ghr_other_user', 'ghr_other_user']);
 
     // Unpaired runner -> ACTION_UNAVAILABLE
     h.store.unpairRunner(runner.id, owner.id);
@@ -482,10 +504,16 @@ describe('createRunnerCopilotFlows', () => {
     expect(paired.state).toBe('paired');
   });
 
-  it('aborts cleanly if flow is cancelled concurrently before checkpointCopilotFlowTokens commits', async () => {
+  it('aborts cleanly and rotates issued tokens if flow is cancelled concurrently before checkpointCopilotFlowTokens commits', async () => {
     const runner = h.claimRunner('pub-5');
-    const tokens: Tokens = { accessToken: 'ghu_cancelled', refreshToken: null, expiresAt: null };
+    const tokens: Tokens = {
+      accessToken: 'ghu_cancelled',
+      refreshToken: 'ghr_cancelled_mid_poll',
+      expiresAt: h.now() + 3_600_000,
+    };
     let flowIdToCancel = '';
+    const rotated: string[] = [];
+    const bgTasks: Promise<void>[] = [];
 
     const device: ReturnType<typeof createGitHubDeviceFlow> = {
       start: vi.fn(async () => ({
@@ -509,15 +537,223 @@ describe('createRunnerCopilotFlows', () => {
       device,
       verifyIdentity,
       resolveIdentityId: () => 'ident-owner',
+      fetcher: async (_input, init) => {
+        const body = init?.body instanceof URLSearchParams ? init.body : null;
+        if (body?.get('refresh_token')) rotated.push(body.get('refresh_token')!);
+        return new Response(JSON.stringify({ access_token: 'ghu_rot' }), { status: 200 });
+      },
       now: h.now,
+      onBackground: (p) => { bgTasks.push(p); },
     });
 
     const flow = await flows.start(owner, 'sess-1', runner.id);
     flowIdToCancel = flow.flowId;
     h.advance(5_000);
     await flows.pollNext();
+    await Promise.allSettled(bgTasks);
     expect(verifyIdentity).not.toHaveBeenCalled();
     expect(flows.status(owner, 'sess-1', runner.id, flow.flowId)).toEqual({ state: 'cancelled' });
+    expect(rotated).toEqual(['ghr_cancelled_mid_poll']);
+  });
+
+  it('rejects non-expiring and refresh-token-less grants in both pollNext() and complete()', async () => {
+    const runner = h.claimRunner('pub-6');
+    const logs: string[] = [];
+    const rotated: string[] = [];
+    const bgTasks: Promise<void>[] = [];
+    let pollTokens: Tokens = { accessToken: 'ghu_no_refresh', refreshToken: null, expiresAt: h.now() + 3_600_000 };
+
+    const device: ReturnType<typeof createGitHubDeviceFlow> = {
+      start: vi.fn(async () => ({
+        deviceCode: 'dev-code-nonrot',
+        userCode: 'NROT-1234',
+        expiresAt: h.now() + 900_000,
+        intervalMs: 5_000,
+      })),
+      poll: vi.fn(async () => ({ kind: 'authorized' as const, tokens: pollTokens })),
+    };
+    const verifyIdentity = vi.fn(async () => ({ subject: '42' }));
+
+    const flows = createRunnerCopilotFlows({
+      store: h.store,
+      setup: h.setup,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device,
+      verifyIdentity,
+      resolveIdentityId: () => 'ident-owner',
+      fetcher: async (_input, init) => {
+        const body = init?.body instanceof URLSearchParams ? init.body : null;
+        if (body?.get('refresh_token')) rotated.push(body.get('refresh_token')!);
+        return new Response(JSON.stringify({ access_token: 'ghu_rot' }), { status: 200 });
+      },
+      now: h.now,
+      onBackground: (p) => { bgTasks.push(p); },
+      onLog: (_lvl, msg) => logs.push(msg),
+    });
+
+    // 1. Missing refreshToken -> pollNext marks failed, logs warning, never calls verifyIdentity
+    const f1 = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, f1.flowId)).toEqual({ state: 'failed' });
+    expect(verifyIdentity).not.toHaveBeenCalled();
+    expect(logs.at(-1)).toBe('Runner Copilot grant requires an expiring rotatable token');
+
+    // 2. Empty refreshToken -> rejected
+    pollTokens = { accessToken: 'ghu_empty_refresh', refreshToken: '', expiresAt: h.now() + 3_600_000 };
+    const f2 = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, f2.flowId)).toEqual({ state: 'failed' });
+
+    // 3. Missing expiresAt (with refreshToken) -> rejected, marks failed, AND rotates the issued refresh token
+    pollTokens = { accessToken: 'ghu_no_expiry', refreshToken: 'ghr_no_expiry', expiresAt: null };
+    const f3 = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    await Promise.allSettled(bgTasks);
+    expect(flows.status(owner, 'sess-1', runner.id, f3.flowId)).toEqual({ state: 'failed' });
+    expect(verifyIdentity).not.toHaveBeenCalled();
+    expect(rotated).toEqual(['ghr_no_expiry']);
+
+    // 4. complete() guard rejects non-rotatable ready secret, marks failed, throws AUTH_FLOW_NOT_READY
+    const { flow: directNonRot } = h.store.createCopilotFlow({
+      id: '44444444-4444-4444-8444-444444444444',
+      runnerId: runner.id,
+      userId: owner.id,
+      sessionHash: sessionHash('sess-1'),
+      expiresAt: h.now() + 60_000,
+      nextPoll: h.now() + 5_000,
+      intervalMs: 5_000,
+      secret: { userCode: 'COMP-NROT', deviceCode: 'dc-comp-nrot' },
+    });
+    h.store.markCopilotFlowReady(directNonRot.id, {
+      userCode: 'COMP-NROT',
+      tokens: { accessToken: 'ghu_non_exp_ready', refreshToken: 'ghr_non_exp_ready', expiresAt: null },
+      identity: { subject: '42', host: 'github.com' },
+    });
+    expect(() => flows.complete(owner, 'sess-1', runner.id, directNonRot.id)).toThrowError(
+      expect.objectContaining({ code: 'AUTH_FLOW_NOT_READY' }),
+    );
+    await Promise.allSettled(bgTasks);
+    expect(flows.status(owner, 'sess-1', runner.id, directNonRot.id)).toEqual({ state: 'failed' });
+    expect(rotated).toEqual(['ghr_no_expiry', 'ghr_non_exp_ready']);
+  });
+
+  it('rotates issued tokens when ready/checkpointed flows are cancelled, expired, replaced, or fail/race during verifyIdentity', async () => {
+    const runner = h.claimRunner('pub-7');
+    const rotated: string[] = [];
+    const bgTasks: Promise<void>[] = [];
+    let tokenSeq = 0;
+    const nextTokenPair = (): Tokens => {
+      tokenSeq += 1;
+      return {
+        accessToken: `ghu_seq_${tokenSeq}`,
+        refreshToken: `ghr_seq_${tokenSeq}`,
+        expiresAt: h.now() + 3_600_000,
+      };
+    };
+
+    let pollTokens = nextTokenPair();
+    let verifyHook: ((tokens: Tokens) => Promise<{ subject: string }>) = async () => ({ subject: '42' });
+
+    const device: ReturnType<typeof createGitHubDeviceFlow> = {
+      start: vi.fn(async () => ({
+        deviceCode: `dev-code-rot-${tokenSeq}`,
+        userCode: `ROTA-000${tokenSeq + 1}`,
+        expiresAt: h.now() + 60_000,
+        intervalMs: 5_000,
+      })),
+      poll: vi.fn(async () => ({ kind: 'authorized' as const, tokens: pollTokens })),
+    };
+
+    const flows = createRunnerCopilotFlows({
+      store: h.store,
+      setup: h.setup,
+      githubClientId: 'Iv1.client123',
+      registrationBinding: 'reg-binding-1',
+      device,
+      verifyIdentity: (t) => verifyHook(t),
+      resolveIdentityId: () => 'ident-owner',
+      fetcher: async (_input, init) => {
+        const body = init?.body instanceof URLSearchParams ? init.body : null;
+        if (body?.get('refresh_token')) rotated.push(body.get('refresh_token')!);
+        return new Response(JSON.stringify({ access_token: 'ghu_rot' }), { status: 200 });
+      },
+      now: h.now,
+      onBackground: (p) => { bgTasks.push(p); },
+    });
+
+    // 1. Cancelling a ready flow rotates its refresh token
+    const cancelFlow = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, cancelFlow.flowId)).toEqual({ state: 'ready' });
+    flows.cancel(owner, 'sess-1', runner.id, cancelFlow.flowId);
+    await Promise.allSettled(bgTasks);
+    expect(rotated).toEqual(['ghr_seq_1']);
+
+    // 2. Expiring a ready flow rotates its refresh token on pollNext() sweep
+    pollTokens = nextTokenPair();
+    const expireFlow = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, expireFlow.flowId)).toEqual({ state: 'ready' });
+    h.advance(60_000);
+    await flows.pollNext();
+    await Promise.allSettled(bgTasks);
+    expect(flows.status(owner, 'sess-1', runner.id, expireFlow.flowId)).toEqual({ state: 'expired' });
+    expect(rotated).toEqual(['ghr_seq_1', 'ghr_seq_2']);
+
+    // 3. Replacing a ready flow from another session rotates its refresh token
+    pollTokens = nextTokenPair();
+    const replacedFlow = await flows.start(owner, 'sess-1', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    expect(flows.status(owner, 'sess-1', runner.id, replacedFlow.flowId)).toEqual({ state: 'ready' });
+    const replacementFlow = await flows.start(owner, 'sess-2', runner.id);
+    await Promise.allSettled(bgTasks);
+    expect(flows.status(owner, 'sess-1', runner.id, replacedFlow.flowId)).toEqual({ state: 'cancelled' });
+    expect(rotated).toEqual(['ghr_seq_1', 'ghr_seq_2', 'ghr_seq_3']);
+
+    // 4. Cancellation while verifyIdentity is in flight (markCopilotFlowReady returns false) rotates tokens
+    pollTokens = nextTokenPair();
+    verifyHook = async () => {
+      // Simulate concurrent expiry/cancellation directly on DB while verifyIdentity is in flight
+      h.db.prepare("UPDATE runner_copilot_flows SET state = 'cancelled', credential_ref = NULL WHERE id = ?").run(replacementFlow.flowId);
+      return { subject: '42' };
+    };
+    h.advance(5_000);
+    await flows.pollNext();
+    await Promise.allSettled(bgTasks);
+    expect(rotated).toEqual(['ghr_seq_1', 'ghr_seq_2', 'ghr_seq_3', 'ghr_seq_4']);
+
+    // 5. Non-rate-limit error during verifyIdentity after checkpointing rotates tokens
+    pollTokens = nextTokenPair();
+    verifyHook = async () => {
+      throw new ApiFailure('PROVIDER_ERROR');
+    };
+    const errFlow = await flows.start(owner, 'sess-2', runner.id);
+    h.advance(5_000);
+    await flows.pollNext();
+    await Promise.allSettled(bgTasks);
+    expect(flows.status(owner, 'sess-2', runner.id, errFlow.flowId)).toEqual({ state: 'failed' });
+    expect(rotated).toEqual(['ghr_seq_1', 'ghr_seq_2', 'ghr_seq_3', 'ghr_seq_4', 'ghr_seq_5']);
+
+    // 6. Owner mismatch racing with concurrent cancellation still falls back to rotating tokens
+    pollTokens = nextTokenPair();
+    let raceFlowId = '';
+    verifyHook = async () => {
+      h.db.prepare("UPDATE runner_copilot_flows SET state = 'cancelled', credential_ref = NULL WHERE id = ?").run(raceFlowId);
+      return { subject: '999' };
+    };
+    const raceFlow = await flows.start(owner, 'sess-2', runner.id);
+    raceFlowId = raceFlow.flowId;
+    h.advance(5_000);
+    await flows.pollNext();
+    await Promise.allSettled(bgTasks);
+    expect(rotated).toEqual(['ghr_seq_1', 'ghr_seq_2', 'ghr_seq_3', 'ghr_seq_4', 'ghr_seq_5', 'ghr_seq_6']);
   });
 
   it('rotateTokensBestEffort posts refresh_token rotation with timeout and swallows network failures without logging secrets', async () => {

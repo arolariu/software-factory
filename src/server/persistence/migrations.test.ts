@@ -29,7 +29,7 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
   }
 });
 
-const dropByocTables = 'DROP TABLE runner_copilot_grants; DROP TABLE runner_artifact_publications; DROP TABLE runner_copilot_flows; DROP TABLE runner_pairings; DROP TABLE runners; DROP TABLE byoc_settings';
+const dropByocTables = 'DROP TABLE runner_copilot_grants; DROP TABLE runner_artifact_snapshots; DROP TABLE runner_artifact_publications; DROP TABLE runner_copilot_flows; DROP TABLE runner_pairings; DROP TABLE runners; DROP TABLE byoc_settings';
 
 it('upgrades existing sessions without inventing model provenance', () => {
   const db = migrated();
@@ -137,11 +137,13 @@ it('migrations 30 and 31 upgrade v29 to v31 with all BYOC and runner grant table
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare<[], { name: string }>(
       `SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN (
-        'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_artifact_publications', 'runner_copilot_grants'
+        'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows',
+        'runner_artifact_publications', 'runner_artifact_snapshots', 'runner_copilot_grants'
       ) ORDER BY name`,
     ).all().map(({ name }) => name)).toEqual([
       'byoc_settings',
       'runner_artifact_publications',
+      'runner_artifact_snapshots',
       'runner_copilot_flows',
       'runner_copilot_grants',
       'runner_pairings',
@@ -154,6 +156,14 @@ it('migrations 30 and 31 upgrade v29 to v31 with all BYOC and runner grant table
       'connection_id',
       'published_revision',
       'updated_at',
+    ]);
+    expect(db.prepare<[string], { name: string }>(
+      'SELECT name FROM pragma_table_info(?) ORDER BY cid',
+    ).all('runner_artifact_snapshots').map(({ name }) => name)).toEqual([
+      'runner_id',
+      'revision',
+      'payload_json',
+      'created_at',
     ]);
     expect(db.prepare<[], { name: string }>(
       `SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN (

@@ -489,7 +489,7 @@ describe('BYOC store', () => {
     h.db.exec('DROP TRIGGER fail_flow_insert');
 
     // Create a pending Copilot flow
-    const flow1 = h.store.createCopilotFlow({
+    const { flow: flow1, replacedTokens: replacedNone } = h.store.createCopilotFlow({
       id: 'flow-1',
       runnerId,
       userId: 'u1',
@@ -499,6 +499,7 @@ describe('BYOC store', () => {
       intervalMs: 5_000,
       secret: { userCode: 'ABCD-1234', deviceCode: 'dev-secret-1' },
     });
+    expect(replacedNone).toBeNull();
     expect(flow1.state).toBe('pending');
     expect(flow1.credentialRef).toBeTruthy();
     expect(h.store.getCopilotFlow('u1', runnerId, 'flow-1')).toEqual(flow1);
@@ -527,7 +528,7 @@ describe('BYOC store', () => {
     expect(h.vaultIds()).toEqual(vaultBeforeDup);
 
     // A DIFFERENT session can replace the inaccessible active flow; the old flow is cancelled and its vault ref deleted post-commit
-    const flowReplaced = h.store.createCopilotFlow({
+    const { flow: flowReplaced, replacedTokens: replacedDeviceOnly } = h.store.createCopilotFlow({
       id: 'flow-replaced',
       runnerId,
       userId: 'u1',
@@ -537,11 +538,21 @@ describe('BYOC store', () => {
       intervalMs: 5_000,
       secret: { userCode: 'REPL-1111', deviceCode: 'dev-secret-repl' },
     });
+    expect(replacedDeviceOnly).toBeNull();
     expect(h.store.getCopilotFlow('u1', runnerId, 'flow-1')).toMatchObject({ state: 'cancelled', credentialRef: null });
     expect(h.vaultIds()).toEqual([flowReplaced.credentialRef!]);
 
-    // Switch back to sess-hash-1 to continue the rest of the lifecycle test
-    const flow1Active = h.store.createCopilotFlow({
+    // Checkpoint tokens on flowReplaced, then switch back to sess-hash-1 -> returns replacedTokens before deleting vault ref
+    const replacedCheckpointedTokens: Tokens = {
+      accessToken: 'ghu_replaced_checkpoint',
+      refreshToken: 'ghr_replaced_checkpoint',
+      expiresAt: h.now() + 3_600_000,
+    };
+    expect(h.store.checkpointCopilotFlowTokens(flowReplaced.id, {
+      userCode: 'REPL-1111',
+      tokens: replacedCheckpointedTokens,
+    })).toBe(true);
+    const { flow: flow1Active, replacedTokens } = h.store.createCopilotFlow({
       id: 'flow-1b',
       runnerId,
       userId: 'u1',
@@ -551,6 +562,7 @@ describe('BYOC store', () => {
       intervalMs: 5_000,
       secret: { userCode: 'ABCD-1234', deviceCode: 'dev-secret-1' },
     });
+    expect(replacedTokens).toEqual(replacedCheckpointedTokens);
     expect(h.store.getCopilotFlow('u1', runnerId, 'flow-replaced')).toMatchObject({ state: 'cancelled', credentialRef: null });
     const vaultBeforePoll = h.vaultIds();
     expect(vaultBeforePoll).toEqual([flow1Active.credentialRef!]);
@@ -699,7 +711,7 @@ describe('BYOC store', () => {
 
     // Reauth flow (once grant is needs_reauth) replaces existing grant and deletes the replaced grant vault ref + flow ref post-commit
     h.db.prepare("UPDATE runner_copilot_grants SET state = 'needs_reauth' WHERE runner_id = ?").run(runnerId);
-    const flow2 = h.store.createCopilotFlow({
+    const { flow: flow2 } = h.store.createCopilotFlow({
       id: 'flow-2',
       runnerId,
       userId: 'u1',
@@ -729,8 +741,9 @@ describe('BYOC store', () => {
     expect(grant2VaultIds).toHaveLength(1);
     expect(grant2VaultIds[0]).not.toBe(grant1Ref);
 
-    // Start another active reauth flow before unpairing to verify unpair cancels flows AND cleans both grant & flow vault entries
+    // Start another active reauth flow (and checkpoint tokens) before unpairing to verify unpair cancels flows, returns canceledFlowTokens, and cleans both grant & flow vault entries
     h.db.prepare("UPDATE runner_copilot_grants SET state = 'needs_reauth' WHERE runner_id = ?").run(runnerId);
+    const flow3Tokens: Tokens = { accessToken: 'ghu_flow3_active', refreshToken: 'ghr_flow3_active', expiresAt: h.now() + 3_600_000 };
     h.store.createCopilotFlow({
       id: 'flow-3',
       runnerId,
@@ -741,6 +754,7 @@ describe('BYOC store', () => {
       intervalMs: 5_000,
       secret: { userCode: 'CANC-0001', deviceCode: 'dev-secret-3' },
     });
+    expect(h.store.checkpointCopilotFlowTokens('flow-3', { userCode: 'CANC-0001', tokens: flow3Tokens })).toBe(true);
     expect(h.vaultIds()).toHaveLength(2);
 
     // Secret hygiene: tokens and device codes never appear in factory.sqlite
@@ -752,16 +766,18 @@ describe('BYOC store', () => {
     expect(rawDb).not.toContain('ghr_refresh_two');
     expect(rawDb).not.toContain('dev-secret-1');
     expect(rawDb).not.toContain('dev-secret-3');
+    expect(rawDb).not.toContain('ghr_flow3_active');
 
     // Wrong userId returns undefined without touching state
     expect(h.store.unpairRunner(runnerId, 'u2')).toBeUndefined();
     expect(h.store.unpairRunner('nonexistent')).toBeUndefined();
 
-    // Unpair returns priorTokens (tokens2), cancels active flow, revokes grant, and empties vault post-commit
+    // Unpair returns priorTokens (tokens2), canceledFlowTokens ([flow3Tokens]), cancels active flow, revokes grant, and empties vault post-commit
     const unpaired = h.store.unpairRunner(runnerId, 'u1');
     expect(unpaired).toBeDefined();
     expect(unpaired?.priorTokens).toEqual(tokens2);
     expect(unpaired?.canceledFlowCount).toBe(1);
+    expect(unpaired?.canceledFlowTokens).toEqual([flow3Tokens]);
     expect(unpaired?.runner).toMatchObject({
       id: runnerId,
       state: 'unpaired',
@@ -774,7 +790,7 @@ describe('BYOC store', () => {
 
     // Second unpair is an idempotent no-op
     const secondUnpair = h.store.unpairRunner(runnerId, 'u1');
-    expect(secondUnpair).toMatchObject({ priorTokens: null, canceledFlowCount: 0 });
+    expect(secondUnpair).toMatchObject({ priorTokens: null, canceledFlowCount: 0, canceledFlowTokens: [] });
     expect(secondUnpair?.runner.metadataRevision).toBe(4);
 
     // completeCopilotGrant rejects missing or unpaired runners (and compensates vault)
@@ -819,7 +835,7 @@ describe('BYOC store', () => {
     if (c1.kind !== 'claimed') throw new Error('expected claimed');
     const runnerId = c1.runner.id;
 
-    // finishCopilotFlow cancels and cleans vault
+    // finishCopilotFlow cancels and cleans vault (returns orphanedTokens when present)
     h.store.createCopilotFlow({
       id: 'flow-cancel',
       runnerId,
@@ -831,12 +847,36 @@ describe('BYOC store', () => {
       secret: { userCode: 'CODE-1', deviceCode: 'dev-1' },
     });
     expect(h.vaultIds()).toHaveLength(1);
-    expect(h.store.finishCopilotFlow('flow-cancel', 'cancelled')).toBe(true);
+    expect(h.store.finishCopilotFlow('flow-cancel', 'cancelled')).toEqual({ finished: true, orphanedTokens: null });
     expect(h.store.getCopilotFlow('u1', runnerId, 'flow-cancel')).toMatchObject({ state: 'cancelled', credentialRef: null });
     expect(h.vaultIds()).toEqual([]);
-    expect(h.store.finishCopilotFlow('flow-cancel', 'failed')).toBe(false);
+    expect(h.store.finishCopilotFlow('flow-cancel', 'failed')).toEqual({ finished: false, orphanedTokens: null });
 
-    // sweepExpiredCopilotFlows expires overdue flows and cleans vault
+    // finishCopilotFlow on a ready flow returns its orphanedTokens before deleting vault ref
+    const cancelReadyTokens: Tokens = { accessToken: 'ghu_cancel_ready', refreshToken: 'ghr_cancel_ready', expiresAt: h.now() + 3_600_000 };
+    h.store.createCopilotFlow({
+      id: 'flow-cancel-ready',
+      runnerId,
+      userId: 'u1',
+      sessionHash: 'sess-1b',
+      expiresAt: h.now() + 60_000,
+      nextPoll: h.now() + 5_000,
+      intervalMs: 5_000,
+      secret: { userCode: 'CODE-1B', deviceCode: 'dev-1b' },
+    });
+    h.store.markCopilotFlowReady('flow-cancel-ready', {
+      userCode: 'CODE-1B',
+      tokens: cancelReadyTokens,
+      identity: { subject: '42', host: 'github.com' },
+    });
+    expect(h.store.finishCopilotFlow('flow-cancel-ready', 'cancelled')).toEqual({
+      finished: true,
+      orphanedTokens: cancelReadyTokens,
+    });
+    expect(h.vaultIds()).toEqual([]);
+
+    // sweepExpiredCopilotFlows expires overdue flows, returns orphanedTokens, and cleans vault
+    const expiredReadyTokens: Tokens = { accessToken: 'ghu_exp_ready', refreshToken: 'ghr_exp_ready', expiresAt: h.now() + 3_600_000 };
     h.store.createCopilotFlow({
       id: 'flow-expire',
       runnerId,
@@ -847,16 +887,51 @@ describe('BYOC store', () => {
       intervalMs: 500,
       secret: { userCode: 'CODE-2', deviceCode: 'dev-2' },
     });
+    h.store.markCopilotFlowReady('flow-expire', {
+      userCode: 'CODE-2',
+      tokens: expiredReadyTokens,
+      identity: { subject: '42', host: 'github.com' },
+    });
     expect(h.vaultIds()).toHaveLength(1);
-    expect(h.store.sweepExpiredCopilotFlows()).toBe(0);
+    expect(h.store.sweepExpiredCopilotFlows()).toEqual({ count: 0, orphanedTokens: [] });
     h.setNow(h.now() + 1_000);
-    expect(h.store.sweepExpiredCopilotFlows()).toBe(1);
+    // Reading flow before sweep reports expired without prematurely discarding its vault tokens
+    expect(h.store.getCopilotFlow('u1', runnerId, 'flow-expire')).toMatchObject({ state: 'expired', credentialRef: null });
+    expect(h.store.sweepExpiredCopilotFlows()).toEqual({ count: 1, orphanedTokens: [expiredReadyTokens] });
     expect(h.store.getCopilotFlow('u1', runnerId, 'flow-expire')).toMatchObject({ state: 'expired', credentialRef: null });
     expect(h.vaultIds()).toEqual([]);
     expect(h.store.getActiveCopilotFlowForRunner(runnerId)).toBeUndefined();
 
+    // Creating a new flow on a runner with an expired checkpointed flow expires it and returns its replacedTokens
+    const expiredReplacedTokens: Tokens = { accessToken: 'ghu_exp_rep', refreshToken: 'ghr_exp_rep', expiresAt: h.now() + 3_600_000 };
+    h.store.createCopilotFlow({
+      id: 'flow-exp-rep',
+      runnerId,
+      userId: 'u1',
+      sessionHash: 'sess-exp',
+      expiresAt: h.now() + 1_000,
+      nextPoll: h.now() + 500,
+      intervalMs: 500,
+      secret: { userCode: 'EXPR-1', deviceCode: 'dev-exp-rep' },
+    });
+    h.store.checkpointCopilotFlowTokens('flow-exp-rep', { userCode: 'EXPR-1', tokens: expiredReplacedTokens });
+    h.setNow(h.now() + 1_000);
+    const { flow: afterExpired, replacedTokens: expReplaced } = h.store.createCopilotFlow({
+      id: 'flow-after-exp',
+      runnerId,
+      userId: 'u1',
+      sessionHash: 'sess-exp',
+      expiresAt: h.now() + 60_000,
+      nextPoll: h.now(),
+      intervalMs: 5_000,
+      secret: { userCode: 'AFTR-1', deviceCode: 'dev-after' },
+    });
+    expect(expReplaced).toEqual(expiredReplacedTokens);
+    expect(h.store.getCopilotFlow('u1', runnerId, 'flow-exp-rep')).toMatchObject({ state: 'expired', credentialRef: null });
+    expect(h.store.finishCopilotFlow(afterExpired.id, 'cancelled')).toEqual({ finished: true, orphanedTokens: null });
+
     // Missing vault entry for an active flow is handled safely by readers
-    const orphan = h.store.createCopilotFlow({
+    const { flow: orphan } = h.store.createCopilotFlow({
       id: 'flow-orphan',
       runnerId,
       userId: 'u1',
@@ -983,5 +1058,41 @@ describe('BYOC store', () => {
     expect(h.store.getPublishedRevision(c1.runner.id, 'conn-1')).toBe(3);
     h.store.recordPublishedRevision(c1.runner.id, 'conn-1', 5);
     expect(h.store.getPublishedRevision(c1.runner.id, 'conn-1')).toBe(5);
+  });
+
+  it('saveArtifactSnapshot and getArtifactSnapshot keep persisted (runnerId, revision) payloads immutable', () => {
+    const p1 = h.store.createPairing('u1', '9'.repeat(64), h.now() + 60_000);
+    const c1 = h.store.claimPairing({
+      secretHash: p1.secretHash,
+      publicKey: 'pk-snap-1',
+      name: 'Snap Runner',
+      platform: 'linux',
+      arch: 'x64',
+      version: '1.0.0',
+      protocolVersion: 1,
+    });
+    if (c1.kind !== 'claimed') throw new Error('expected claimed');
+    const runnerId = c1.runner.id;
+
+    expect(h.store.getArtifactSnapshot(runnerId, 1)).toBeNull();
+
+    const firstJson = JSON.stringify({ revision: 1, name: 'Snap Runner', state: 'needs_copilot' });
+    const conflictingJson = JSON.stringify({ revision: 1, name: 'Tampered Name', state: 'paired' });
+    const rev2Json = JSON.stringify({ revision: 2, name: 'Snap Runner', state: 'paired' });
+
+    expect(h.store.saveArtifactSnapshot(runnerId, 1, firstJson)).toBe(firstJson);
+    expect(h.store.getArtifactSnapshot(runnerId, 1)).toBe(firstJson);
+
+    // Second write with different payload for the same (runnerId, revision) returns original immutable bytes
+    expect(h.store.saveArtifactSnapshot(runnerId, 1, conflictingJson)).toBe(firstJson);
+    expect(h.store.getArtifactSnapshot(runnerId, 1)).toBe(firstJson);
+
+    // Distinct revision persists independently
+    expect(h.store.saveArtifactSnapshot(runnerId, 2, rev2Json)).toBe(rev2Json);
+    expect(h.store.getArtifactSnapshot(runnerId, 2)).toBe(rev2Json);
+
+    // Schema CHECK constraints reject invalid JSON and revision < 1
+    expect(() => h.store.saveArtifactSnapshot(runnerId, 3, '{not-json')).toThrow(/CHECK/);
+    expect(() => h.store.saveArtifactSnapshot(runnerId, 0, firstJson)).toThrow(/CHECK/);
   });
 });

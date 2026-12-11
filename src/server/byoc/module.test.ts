@@ -485,7 +485,7 @@ describe('createByocModule', () => {
     const flow = await h.module.startCopilotGrant(owner, 'sess-1', runnerId);
     h.setPollResult({
       kind: 'authorized',
-      tokens: { accessToken: 'ghu_self', refreshToken: 'ghr_self_rotate', expiresAt: null },
+      tokens: { accessToken: 'ghu_self', refreshToken: 'ghr_self_rotate', expiresAt: h.now() + 3_600_000 },
     });
     h.advance(5_000);
     await h.module.pollCopilotFlows();
@@ -719,7 +719,10 @@ describe('createByocModule', () => {
 
     // Complete Copilot approval -> pairing.updated delivered live on conn-new (NOT conn-old)
     const flow = await h.module.startCopilotGrant(owner, 'sess-1', runnerId);
-    h.setPollResult({ kind: 'authorized', tokens: { accessToken: 'ghu_rc', refreshToken: null, expiresAt: null } });
+    h.setPollResult({
+      kind: 'authorized',
+      tokens: { accessToken: 'ghu_rc', refreshToken: 'ghr_rc', expiresAt: h.now() + 3_600_000 },
+    });
     h.advance(5_000);
     await h.module.pollCopilotFlows();
     h.module.completeCopilotGrant(owner, 'sess-1', runnerId, flow.flowId);
@@ -1399,7 +1402,7 @@ describe('createByocModule', () => {
       });
       const runnerId = (sendCommandsFor(child, 'c-pair-1')[0]!['result'] as { runnerId: string }).runnerId;
 
-      // Retry pair.claim on an unauthenticated connection with the same key & secret -> idempotent recovery
+      // Retry pair.claim on an unauthenticated connection with the same key & secret -> idempotent recovery + graceful close
       child.emitStdout({ type: 'conn_opened', connId: 'c-pair-retry', remoteKey: runnerKey, path: 'direct', authenticated: false });
       child.emitStdout({
         type: 'frame',
@@ -1411,11 +1414,28 @@ describe('createByocModule', () => {
           params: { secret, runnerName: 'Recoverable', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
         }),
       });
-      expect(sendCommandsFor(child, 'c-pair-retry')[0]).toEqual({
-        jsonrpc: '2.0',
-        id: 2,
-        result: { instanceName: 'My Factory', runnerId, state: 'needs_copilot' },
+      // Repeated claim frames on the unauthenticated pairing connection while close is pending are ignored
+      child.emitStdout({
+        type: 'frame',
+        connId: 'c-pair-retry',
+        line: JSON.stringify({
+          jsonrpc: '2.0',
+          id: '2b',
+          method: 'pair.claim',
+          params: { secret, runnerName: 'Recoverable', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+        }),
       });
+      expect(sendCommandsFor(child, 'c-pair-retry')).toEqual([
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          result: { instanceName: 'My Factory', runnerId, state: 'needs_copilot' },
+        },
+      ]);
+      // Both fresh (c-pair-1) and idempotent (c-pair-retry) unauthenticated pairing connections schedule graceful close
+      await wait(80);
+      expect(closeCommandsFor(child, 'c-pair-1')).toEqual([{ type: 'close', connId: 'c-pair-1', refused: false }]);
+      expect(closeCommandsFor(child, 'c-pair-retry')).toEqual([{ type: 'close', connId: 'c-pair-retry', refused: false }]);
 
       // Finding #6: authenticated hello with empty runnerId succeeds and returns canonical runnerId
       child.emitStdout({ type: 'conn_opened', connId: 'c-empty-id', remoteKey: runnerKey, path: 'direct', authenticated: true });
@@ -1749,5 +1769,99 @@ describe('createByocModule', () => {
       db.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('rotates active ready flow tokens on owner unpair, runner-initiated unpair, and flow cancellation and awaits rotations on close()', async () => {
+    h.module.start();
+    const child = h.latestChild();
+    child.emitStdout({
+      type: 'ready',
+      boundPort: 49700,
+      addr: { id: 'gw-rot', direct: ['127.0.0.1:49700'], relay: null },
+    });
+
+    // Pair Runner A and get a ready Copilot flow, then owner-unpair -> rotates canceled flow token
+    const p1 = h.module.createPairing(owner);
+    const s1 = decodePairingTicket(p1.ticket).secret;
+    const key1 = 'a'.repeat(64);
+    child.emitStdout({ type: 'conn_opened', connId: 'c-a', remoteKey: key1, path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-a',
+      line: JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'pair.claim',
+        params: { secret: s1, runnerName: 'Runner A', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+      }),
+    });
+    const runnerA = (sendCommandsFor(child, 'c-a')[0]!['result'] as { runnerId: string }).runnerId;
+
+    await h.module.startCopilotGrant(owner, 'sess-a', runnerA);
+    h.setPollResult({
+      kind: 'authorized',
+      tokens: { accessToken: 'ghu_a_ready', refreshToken: 'ghr_a_ready_flow', expiresAt: h.now() + 3_600_000 },
+    });
+    h.advance(5_000);
+    await h.module.pollCopilotFlows();
+    h.module.unpairRunner(owner, runnerA);
+
+    // Pair Runner B, get a ready Copilot flow, then runner-initiated runner.unpair -> rotates canceled flow token
+    const p2 = h.module.createPairing(owner);
+    const s2 = decodePairingTicket(p2.ticket).secret;
+    const key2 = 'b'.repeat(64);
+    child.emitStdout({ type: 'conn_opened', connId: 'c-b', remoteKey: key2, path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-b',
+      line: JSON.stringify({
+        jsonrpc: '2.0', id: 2, method: 'pair.claim',
+        params: { secret: s2, runnerName: 'Runner B', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+      }),
+    });
+    const runnerB = (sendCommandsFor(child, 'c-b')[0]!['result'] as { runnerId: string }).runnerId;
+
+    await h.module.startCopilotGrant(owner, 'sess-b', runnerB);
+    h.setPollResult({
+      kind: 'authorized',
+      tokens: { accessToken: 'ghu_b_ready', refreshToken: 'ghr_b_ready_flow', expiresAt: h.now() + 3_600_000 },
+    });
+    h.advance(5_000);
+    await h.module.pollCopilotFlows();
+    child.emitStdout({ type: 'conn_opened', connId: 'c-b-auth', remoteKey: key2, path: 'direct', authenticated: true });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-b-auth',
+      line: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'runner.unpair', params: { runnerId: runnerB } }),
+    });
+
+    // Pair Runner C, get a ready Copilot flow, then cancel via module -> tracked & awaited on close()
+    const p3 = h.module.createPairing(owner);
+    const s3 = decodePairingTicket(p3.ticket).secret;
+    const key3 = 'c'.repeat(64);
+    child.emitStdout({ type: 'conn_opened', connId: 'c-c', remoteKey: key3, path: 'direct', authenticated: false });
+    child.emitStdout({
+      type: 'frame',
+      connId: 'c-c',
+      line: JSON.stringify({
+        jsonrpc: '2.0', id: 4, method: 'pair.claim',
+        params: { secret: s3, runnerName: 'Runner C', platform: 'linux', arch: 'x64', version: '0.1.0', protocolVersions: [1] },
+      }),
+    });
+    const runnerC = (sendCommandsFor(child, 'c-c')[0]!['result'] as { runnerId: string }).runnerId;
+
+    const flowC = await h.module.startCopilotGrant(owner, 'sess-c', runnerC);
+    h.setPollResult({
+      kind: 'authorized',
+      tokens: { accessToken: 'ghu_c_ready', refreshToken: 'ghr_c_ready_flow', expiresAt: h.now() + 3_600_000 },
+    });
+    h.advance(5_000);
+    await h.module.pollCopilotFlows();
+    h.module.cancelCopilotGrant(owner, 'sess-c', runnerC, flowC.flowId);
+
+    await h.module.close();
+    expect(h.rotations.map((r) => r.refreshToken)).toEqual([
+      'ghr_a_ready_flow',
+      'ghr_b_ready_flow',
+      'ghr_c_ready_flow',
+    ]);
   });
 });

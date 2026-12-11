@@ -79,3 +79,11 @@ CREATE TABLE runner_artifact_publications (
   updated_at INTEGER NOT NULL CHECK (updated_at >= 0),
   PRIMARY KEY (runner_id, connection_id)
 ) STRICT;
+
+CREATE TABLE runner_artifact_snapshots (
+  runner_id TEXT NOT NULL REFERENCES runners(id),
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+  created_at INTEGER NOT NULL CHECK (created_at >= 0),
+  PRIMARY KEY (runner_id, revision)
+) STRICT;

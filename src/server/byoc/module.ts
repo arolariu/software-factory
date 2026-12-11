@@ -16,6 +16,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault, Tokens } from '../identity/credentials.js';
 import { githubDeviceApproval, type createGitHubDeviceFlow } from '../identity/device-flow.js';
+import type { RunnerCopilotGrantStore } from '../identity/runner-grants.js';
 import { sessionHash, type SetupStore } from '../management/setup.js';
 import type { ArtifactBranchStore } from '../repositories/artifact-branch-store.js';
 import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
@@ -58,6 +59,7 @@ interface ActiveConnection {
 export interface ByocModuleOptions {
   db: SQLite.Database;
   vault: CredentialVault;
+  runnerGrants?: RunnerCopilotGrantStore;
   setup: Pick<SetupStore, 'owner'>;
   artifactDir: string;
   repoRoot?: string;
@@ -150,7 +152,20 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
   const instanceName = options.instanceName ?? DEFAULT_INSTANCE_NAME;
   const onLog = options.onLog;
 
-  const store = createByocStore(options.db, options.vault, now);
+  const store = createByocStore(options.db, options.vault, now, options.runnerGrants);
+  const backgroundTasks = new Set<Promise<void>>();
+
+  function trackBackground(promise: Promise<void>): void {
+    const wrapped = promise
+      .catch(() => {
+        // Non-fatal background tasks log their own sanitized warnings.
+      })
+      .finally(() => {
+        backgroundTasks.delete(wrapped);
+      });
+    backgroundTasks.add(wrapped);
+  }
+
   const selectOwnerUserId = options.db.prepare<[string, string, string, string, string], { user_id: string }>(
     `SELECT user_id FROM identities
      WHERE provider = ? AND issuer IN (?, ?) AND subject = ?
@@ -180,6 +195,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
     verifyIdentity: options.verifyIdentity,
     resolveIdentityId: options.resolveIdentityId,
     now,
+    onBackground: trackBackground,
     ...omitUndefined({
       hostId: options.hostId,
       fetcher: options.fetcher,
@@ -202,7 +218,6 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
   const activeConnections = new Map<string, ActiveConnection>();
   const runnerConnections = new Map<string, string>();
   const pendingCloses = new Map<string, ReturnType<typeof setTimeout>>();
-  const backgroundTasks = new Set<Promise<void>>();
 
   let started = false;
   let lastAllowPairing = false;
@@ -212,15 +227,13 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
   let pollPending: Promise<void> | undefined;
   let artifactRetryPending: Promise<void> | undefined;
 
-  function trackBackground(promise: Promise<void>): void {
-    const wrapped = promise
-      .catch(() => {
-        // Non-fatal background tasks log their own sanitized warnings.
-      })
-      .finally(() => {
-        backgroundTasks.delete(wrapped);
-      });
-    backgroundTasks.add(wrapped);
+  function rotateUnpairedTokens(priorTokens: Tokens | null, canceledFlowTokens: readonly Tokens[]): void {
+    if (priorTokens) {
+      trackBackground(copilotFlows.rotateTokensBestEffort(priorTokens));
+    }
+    for (const tokens of canceledFlowTokens) {
+      trackBackground(copilotFlows.rotateTokensBestEffort(tokens));
+    }
   }
 
   function cancelPendingClose(connId: string): void {
@@ -371,6 +384,9 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
               state: claimed.runner.state,
             }),
           );
+          if (!conn.authenticated) {
+            scheduleClose(connId, false);
+          }
           return;
         }
         if (conn.authenticated) {
@@ -395,6 +411,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
             state: 'needs_copilot',
           }),
         );
+        scheduleClose(connId, false);
         publishRunnerAsync({ id: claimed.runner.userId }, claimed.runner);
         return;
       }
@@ -528,9 +545,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         pushPolicy();
         gateway.send(connId, jsonRpcResult(parsed.id, { ok: true }));
         scheduleClose(connId, false);
-        if (unpaired.priorTokens) {
-          trackBackground(copilotFlows.rotateTokensBestEffort(unpaired.priorTokens));
-        }
+        rotateUnpairedTokens(unpaired.priorTokens, unpaired.canceledFlowTokens);
         publishRunnerAsync({ id: unpaired.runner.userId }, unpaired.runner);
         return;
       }
@@ -785,9 +800,7 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
         gateway.send(activeConnId, jsonRpcNotification('runner.unpaired', { runnerId }));
         scheduleClose(activeConnId, true);
       }
-      if (result.priorTokens) {
-        trackBackground(copilotFlows.rotateTokensBestEffort(result.priorTokens));
-      }
+      rotateUnpairedTokens(result.priorTokens, result.canceledFlowTokens);
       if (!wasUnpaired) {
         publishRunnerAsync(requester, result.runner);
       }
