@@ -1063,4 +1063,238 @@ describe('RunnersPage', () => {
     await expect.element(page.getByText('Online · direct', { exact: true })).toBeVisible();
     expect(refreshSummary).toHaveBeenCalledTimes(1);
   });
+
+  it('re-targets the Copilot polling timer when a background refresh replaces a runner flow', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const now = Date.now();
+    const flowA: FlowStart = {
+      flowId: FLOW_1,
+      expiresAt: now + 300_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'FLOW-AAAA' },
+    };
+    const flowB: FlowStart = {
+      flowId: FLOW_2,
+      expiresAt: now + 300_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'FLOW-BBBB' },
+    };
+
+    let currentFlow: FlowStart | null = flowA;
+    let paired = false;
+    let flowAPolls = 0;
+    let flowBPolls = 0;
+    let flowBCompletes = 0;
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-replace' });
+      if (url === '/api/runners') {
+        return Response.json(makePayload({
+          runners: [makeRunner({
+            id: RUNNER_2,
+            name: 'multi-tab-runner',
+            state: paired ? 'paired' : 'needs_copilot',
+            activeCopilotFlow: paired ? null : currentFlow,
+            copilotGrantState: paired ? 'active' : null,
+          })],
+        }));
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}` && !init?.method) {
+        flowAPolls += 1;
+        return Response.json({ state: 'pending' });
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_2}` && !init?.method) {
+        flowBPolls += 1;
+        return Response.json({ state: 'ready' });
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_2}/complete` && init?.method === 'POST') {
+        flowBCompletes += 1;
+        paired = true;
+        currentFlow = null;
+        return Response.json(makeRunner({ id: RUNNER_2, name: 'multi-tab-runner', state: 'paired', activeCopilotFlow: null }));
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    // Hydrates flow A and polls flow A
+    await expect.element(page.getByText('FLOW-AAAA', { exact: true })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(flowAPolls).toBe(1);
+    expect(flowBPolls).toBe(0);
+
+    // Another tab replaces flow A with flow B; 10s list refresh picks up flow B
+    currentFlow = flowB;
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect.element(page.getByText('FLOW-BBBB', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('FLOW-AAAA', { exact: true })).not.toBeInTheDocument();
+
+    const flowAPollsAtReplacement = flowAPolls;
+
+    // Next 2s poll hits flow B and completes it automatically without polling flow A again
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(() => expect(flowBCompletes).toBe(1));
+    expect(flowBPolls).toBe(1);
+    expect(flowAPolls).toBe(flowAPollsAtReplacement);
+    await expect.element(page.getByText('FLOW-BBBB', { exact: true })).not.toBeInTheDocument();
+    expect(showToast).toHaveBeenCalledWith('Copilot approved for runner.');
+  });
+
+  it('pins draftSettingsVersion across background refreshes while the settings form is dirty', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let serverSettings: ByocSettingsDto = { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 };
+    const patchBodies: unknown[] = [];
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-ver' });
+      if (url === '/api/runners') {
+        return Response.json(makePayload({ settings: serverSettings }));
+      }
+      if (url === '/api/settings/byoc' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { version: number };
+        patchBodies.push(body);
+        if (body.version !== serverSettings.version) {
+          return new Response(JSON.stringify({
+            type: 'about:blank', title: 'Instance settings have changed', status: 409, code: 'SETTINGS_CHANGED', requestId: 'r-conflict',
+          }), { status: 409 });
+        }
+        return Response.json(serverSettings);
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    const limitInput = page.getByLabelText('Account session limit');
+    await expect.element(limitInput).toHaveValue(3);
+
+    // Edit accountSessionLimit locally (form is now dirty at version 1)
+    await userEvent.clear(limitInput);
+    await userEvent.type(limitInput, '5');
+
+    // Another tab updates settings to version 2 before our 10s background refresh
+    serverSettings = { version: 2, relayMode: 'n0', relayUrl: null, accountSessionLimit: 8 };
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    // Local dirty inputs stay untouched
+    await expect.element(limitInput).toHaveValue(5);
+
+    // Saving must still send draftSettingsVersion (1), triggering SETTINGS_CHANGED instead of overwriting version 2
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Settings changed elsewhere. Reload and try again.');
+    expect(patchBodies).toEqual([{
+      version: 1,
+      relayMode: 'none',
+      relayUrl: null,
+      accountSessionLimit: 5,
+    }]);
+  });
+
+  it('keeps pairing polling and countdown running across transient errors, recovers cleanly, and halts on terminal errors', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    const startMs = Date.now();
+    let createCalls = 0;
+    let pairing1Polls = 0;
+    let pairing2Polls = 0;
+    let currentRunners: RunnerSummaryDto[] = [];
+    const flow: FlowStart = {
+      flowId: FLOW_1,
+      expiresAt: startMs + 300_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'RECV-7777' },
+    };
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-transient' });
+      if (url === '/api/runners') return Response.json(makePayload({ runners: currentRunners }));
+      if (url === '/api/runners/pairings' && init?.method === 'POST') {
+        createCalls += 1;
+        const pairingId = createCalls === 1 ? PAIRING_1 : PAIRING_2;
+        return Response.json({ pairingId, ticket: `sf-pair-1.t${createCalls}`, expiresAt: Date.now() + 60_000 }, { status: 201 });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_1}` && !init?.method) {
+        pairing1Polls += 1;
+        if (pairing1Polls === 1) {
+          return new Response(JSON.stringify({
+            type: 'about:blank', title: 'Gateway temporarily unavailable', status: 503, code: 'INTERNAL_ERROR', requestId: 'r-503',
+          }), { status: 503 });
+        }
+        if (pairing1Polls === 2) {
+          throw new TypeError('Failed to fetch');
+        }
+        if (pairing1Polls === 3) {
+          return Response.json({ pairingId: PAIRING_1, state: 'waiting', expiresAt: startMs + 60_000, runnerId: null });
+        }
+        currentRunners = [makeRunner({
+          id: RUNNER_2,
+          name: 'recovered-box',
+          state: 'needs_copilot',
+          isDefault: false,
+          copilotGrantState: null,
+        })];
+        return Response.json({ pairingId: PAIRING_1, state: 'needs_copilot', expiresAt: startMs + 60_000, runnerId: RUNNER_2 });
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant` && init?.method === 'POST') {
+        return Response.json(flow);
+      }
+      if (url === `/api/runners/${RUNNER_2}/copilot-grant/${FLOW_1}` && !init?.method) {
+        return Response.json({ state: 'pending' });
+      }
+      if (url === `/api/runners/pairings/${PAIRING_2}` && !init?.method) {
+        pairing2Polls += 1;
+        return new Response(JSON.stringify({
+          type: 'about:blank', title: 'Pairing ticket not found', status: 404, code: 'NOT_FOUND', requestId: 'r-404',
+        }), { status: 404 });
+      }
+      return new Response(null, { status: 404 });
+    }));
+
+    mountPage();
+
+    const addButton = page.getByRole('button', { name: 'Add runner', exact: true });
+    await addButton.click();
+    await expect.element(page.getByText('expires in 01:00', { exact: true })).toBeVisible();
+    await expect.element(addButton).toBeDisabled();
+
+    // Poll 1: transient 503 -> error shown, countdown & polling stay alive
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pairing1Polls).toBe(1);
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Gateway temporarily unavailable');
+    await expect.element(page.getByText('Waiting for runner to connect…')).toBeVisible();
+    await expect.element(page.getByText('expires in 00:58', { exact: true })).toBeVisible();
+
+    // Countdown continues ticking even while error is displayed
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect.element(page.getByText('expires in 00:57', { exact: true })).toBeVisible();
+
+    // Poll 2: transient network error -> fallback error shown, timers stay alive
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pairing1Polls).toBe(2);
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Pairing status could not be checked.');
+    await expect.element(page.getByText('expires in 00:56', { exact: true })).toBeVisible();
+
+    // Poll 3: recovers with waiting -> clears pairingError
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pairing1Polls).toBe(3);
+    await vi.waitFor(() => expect(target.querySelector('[role="alert"]')).toBeNull());
+    await expect.element(page.getByText('expires in 00:54', { exact: true })).toBeVisible();
+
+    // Poll 4: transitions cleanly to needs_copilot and starts Copilot grant flow
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pairing1Polls).toBe(4);
+    await expect.element(page.getByText('RECV-7777', { exact: true })).toBeVisible();
+    await expect.element(page.getByText('Waiting for runner to connect…')).not.toBeInTheDocument();
+    await expect.element(addButton).toBeEnabled();
+
+    // Terminal 404 error halts polling, clears activePairing, and re-enables Add runner
+    await addButton.click();
+    await expect.element(page.getByText('sf-pair-1.t2', { exact: true })).toBeVisible();
+    await expect.element(addButton).toBeDisabled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pairing2Polls).toBe(1);
+    await expect.element(page.getByRole('alert')).toHaveTextContent('Pairing ticket not found');
+    await expect.element(page.getByText('sf-pair-1.t2', { exact: true })).not.toBeInTheDocument();
+    await expect.element(addButton).toBeEnabled();
+
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(pairing2Polls).toBe(1);
+  });
 });

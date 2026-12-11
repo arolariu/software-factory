@@ -92,6 +92,7 @@
   let relayMode = $state<RelayMode>('none');
   let relayUrl = $state('');
   let accountSessionLimit = $state(3);
+  let draftSettingsVersion = $state(0);
   let settingsDirty = $state(false);
   let savingSettings = $state(false);
   let settingsError = $state('');
@@ -116,7 +117,7 @@
   let pairingTimer: ReturnType<typeof setInterval> | undefined;
   let countdownTimer: ReturnType<typeof setInterval> | undefined;
   let lastOnlineCount: number | null = null;
-  const copilotTimers = new Map<string, ReturnType<typeof setInterval>>();
+  const copilotTimers = new Map<string, { flowId: string; timer: ReturnType<typeof setInterval> }>();
   const pairingPollsInFlight = new Set<string>();
   const copilotPollsInFlight = new Set<string>();
 
@@ -144,9 +145,15 @@
     countdownTimer = undefined;
   }
 
-  function removeCopilotFlow(runnerId: string) {
-    clearInterval(copilotTimers.get(runnerId));
+  function clearCopilotTimer(runnerId: string) {
+    const existing = copilotTimers.get(runnerId);
+    if (!existing) return;
+    clearInterval(existing.timer);
     copilotTimers.delete(runnerId);
+  }
+
+  function removeCopilotFlow(runnerId: string) {
+    clearCopilotTimer(runnerId);
     const { [runnerId]: _removed, ...rest } = copilotFlows;
     copilotFlows = rest;
   }
@@ -161,16 +168,22 @@
   }
 
   function ensureCopilotPoll(runnerId: string, flowId: string) {
-    if (copilotTimers.has(runnerId)) return;
-    copilotTimers.set(runnerId, setInterval(() => {
-      void pollCopilotFlow(runnerId, flowId);
-    }, 2_000));
+    const existing = copilotTimers.get(runnerId);
+    if (existing?.flowId === flowId) return;
+    clearCopilotTimer(runnerId);
+    copilotTimers.set(runnerId, {
+      flowId,
+      timer: setInterval(() => {
+        void pollCopilotFlow(runnerId, flowId);
+      }, 2_000),
+    });
   }
 
   function applyResponse(data: RunnersResponseDto) {
     gateway = data.gateway;
     settings = data.settings;
     if (!settingsDirty) {
+      draftSettingsVersion = data.settings.version;
       relayMode = data.settings.relayMode;
       relayUrl = data.settings.relayUrl ?? '';
       accountSessionLimit = data.settings.accountSessionLimit;
@@ -189,8 +202,7 @@
         nextFlows[runner.id] = runner.activeCopilotFlow;
         ensureCopilotPoll(runner.id, runner.activeCopilotFlow.flowId);
       } else if (runner.state === 'paired' && runner.id in nextFlows) {
-        clearInterval(copilotTimers.get(runner.id));
-        copilotTimers.delete(runner.id);
+        clearCopilotTimer(runner.id);
         delete nextFlows[runner.id];
       }
     }
@@ -215,8 +227,7 @@
         const status = await readRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
         if (copilotFlows[runnerId]?.flowId !== flowId) return;
         if (status.state === 'ready') {
-          clearInterval(copilotTimers.get(runnerId));
-          copilotTimers.delete(runnerId);
+          clearCopilotTimer(runnerId);
           await completeRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
           removeCopilotFlow(runnerId);
           clearCopilotError(runnerId);
@@ -252,8 +263,7 @@
   }
 
   async function handleCancelCopilotGrant(runnerId: string, flowId: string) {
-    clearInterval(copilotTimers.get(runnerId));
-    copilotTimers.delete(runnerId);
+    clearCopilotTimer(runnerId);
     await withRunner(runnerId, async () => {
       await cancelRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
       removeCopilotFlow(runnerId);
@@ -271,6 +281,7 @@
       await guarded(async () => {
         const status = await readRunnerPairing(pairingId, lifetime.signal);
         if (activePairing?.pairingId !== pairingId) return;
+        pairingError = '';
         if (status.state === 'waiting') return;
         stopPairingTimers();
         if (status.state === 'expired') {
@@ -287,7 +298,11 @@
         }
       }, (error) => {
         if (activePairing?.pairingId !== pairingId) return;
-        stopPairingTimers();
+        const terminal = error instanceof RunnerApiError && (error.status === 404 || error.status === 401);
+        if (terminal) {
+          stopPairingTimers();
+          activePairing = null;
+        }
         pairingError = messageFor(error, 'Pairing status could not be checked.');
       });
     } finally {
@@ -353,19 +368,20 @@
     }
   }
 
-  async function saveSettings(event: SubmitEvent, current: ByocSettingsDto) {
+  async function saveSettings(event: SubmitEvent) {
     event.preventDefault();
     savingSettings = true;
     settingsError = '';
     try {
       await guarded(async () => {
         const updated = await updateByocSettings({
-          version: current.version,
+          version: draftSettingsVersion,
           relayMode,
           relayUrl: relayMode === 'url' ? relayUrl.trim() : null,
           accountSessionLimit: Number(accountSessionLimit),
         }, lifetime.signal);
         settings = updated;
+        draftSettingsVersion = updated.version;
         relayMode = updated.relayMode;
         relayUrl = updated.relayUrl ?? '';
         accountSessionLimit = updated.accountSessionLimit;
@@ -431,7 +447,7 @@
       lifetime.abort();
       clearInterval(listTimer);
       stopPairingTimers();
-      for (const timer of copilotTimers.values()) clearInterval(timer);
+      for (const entry of copilotTimers.values()) clearInterval(entry.timer);
       copilotTimers.clear();
     };
   });
@@ -459,7 +475,6 @@
   {:else if !gateway || !settings}
     <p class="notice" role="status">Loading runners…</p>
   {:else}
-    {@const currentSettings = settings}
     <div class="group">
       <h2>Gateway &amp; Relay</h2>
       <div class="gateway-row">
@@ -487,7 +502,7 @@
         </p>
       {/if}
 
-      <form class="relay-form" onsubmit={(event) => void saveSettings(event, currentSettings)}>
+      <form class="relay-form" onsubmit={(event) => void saveSettings(event)}>
         <fieldset>
           <legend>Relay mode</legend>
           <label class="radio">
