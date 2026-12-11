@@ -3423,4 +3423,168 @@ describe('artifact-github', () => {
     });
     expect(f.refs.get(branchName)).toBe(headBefore);
   });
+
+  it('PR #112 r4884890606: scopes worker auto-abandonment strictly to older snapshots of the SAME runner', async () => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+
+    // Seed an uncertain snapshot for runner-a (rev 3) that never landed on GitHub
+    const runnerABytes = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 3, runnerId: 'runner-a' }), 'utf8');
+    const runnerAEffect = f.effects.reserve({
+      userId: 'alice',
+      connectionId: 'conn-1',
+      scopeId: 'runner:runner-a',
+      namespace: 'workers',
+      operation: 'put_artifact',
+      requestId: 'runner-meta:runner-a:3',
+      repositoryPath: 'workers/runner-a/meta-3.json',
+      branchName,
+      displayName: 'meta-3.json',
+      mimeType: 'application/json',
+      sizeBytes: runnerABytes.length,
+      contentDigest: sha256(runnerABytes),
+      host: 'github.com',
+    });
+    f.effects.begin(runnerAEffect.id, branchName);
+    f.effects.uncertain(runnerAEffect.id, {
+      kind: 'provider_unavailable',
+      providerRef: branchName,
+      path: null,
+      blobSha: null,
+      commitSha: null,
+      observedAt: f.clock.now,
+    });
+
+    // Runner B publishes its own meta-1.json -> succeeds cleanly AND must NOT abandon runner A's effect!
+    const runnerBBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 1, runnerId: 'runner-b' }), 'utf8');
+    const runnerBRes = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:runner-b',
+      namespace: 'workers',
+      requestId: 'runner-meta:runner-b:1',
+      repositoryPath: 'workers/runner-b/meta-1.json',
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      bytes: runnerBBytes,
+      commitMessage: 'chore(byoc): record runner metadata rev 1',
+    });
+    expect(runnerBRes.effect.state).toBe('confirmed');
+    expect(f.effects.get(runnerAEffect.id)?.state).toBe('uncertain');
+
+    // Runner A retries its own rev 3 with the exact same requestId -> recovers via path absence and confirms cleanly!
+    const runnerARetry = await f.service.putArtifact(alice, 'conn-1', {
+      scopeId: 'runner:runner-a',
+      namespace: 'workers',
+      requestId: 'runner-meta:runner-a:3',
+      repositoryPath: 'workers/runner-a/meta-3.json',
+      displayName: 'meta-3.json',
+      mimeType: 'application/json',
+      bytes: runnerABytes,
+      commitMessage: 'chore(byoc): record runner metadata rev 3',
+    });
+    expect(runnerARetry.effect).toMatchObject({
+      id: runnerAEffect.id,
+      state: 'confirmed',
+      attempts: 2,
+    });
+    expect(f.commits.get(runnerARetry.effect.commitSha!)?.parents).toEqual([runnerBRes.effect.commitSha]);
+  });
+
+  it('PR #112 r4884890540: recovers failed and non-landed uncertain workers/ effects on retry via evidence-based absence verification', async () => {
+    // Case A: transient blob creation 502 -> effect becomes 'failed' -> same requestId retry releases & confirms
+    const fFailed = createFixture();
+    await fFailed.service.ensureBranch(alice, 'conn-1');
+    const bytesA = Buffer.from(JSON.stringify({ schemaVersion: 1, revision: 1, runnerId: 'r1', state: 'unpaired' }), 'utf8');
+    const inputA = {
+      scopeId: 'runner:r1',
+      namespace: 'workers' as const,
+      requestId: 'runner-meta:r1:1',
+      repositoryPath: 'workers/r1/meta-1.json',
+      displayName: 'meta-1.json',
+      mimeType: 'application/json',
+      bytes: bytesA,
+      commitMessage: 'chore(byoc): record runner metadata rev 1',
+    };
+
+    fFailed.hooks.onPostBlob = () => new Response('bad gateway', { status: 502 });
+    await expect(fFailed.service.putArtifact(alice, 'conn-1', inputA))
+      .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    fFailed.hooks.onPostBlob = undefined;
+
+    const failedEff = fFailed.effects.findByKey('alice', 'conn-1', 'runner:r1', 'put_artifact', 'runner-meta:r1:1')!;
+    expect(failedEff.state).toBe('failed');
+    expect(failedEff.attempts).toBe(1);
+
+    const recoveredA = await fFailed.service.putArtifact(alice, 'conn-1', inputA);
+    expect(recoveredA.effect).toMatchObject({
+      id: failedEff.id,
+      state: 'confirmed',
+      attempts: 2,
+    });
+    expect(await fFailed.service.readArtifactBlob(alice, 'conn-1', recoveredA.effect)).toEqual(bytesA);
+
+    // Exhausted retry budget (3 failed attempts) refuses a 4th write with ATTACHMENT_CONFLICT
+    const fExhausted = createFixture();
+    await fExhausted.service.ensureBranch(alice, 'conn-1');
+    fExhausted.hooks.onPostBlob = () => new Response('bad gateway', { status: 502 });
+    for (let i = 0; i < 3; i += 1) {
+      await expect(fExhausted.service.putArtifact(alice, 'conn-1', inputA))
+        .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    }
+    fExhausted.hooks.onPostBlob = undefined;
+    await expect(fExhausted.service.putArtifact(alice, 'conn-1', inputA))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_CONFLICT' });
+
+    // Case B: uncertain CAS updateRefs timeout that never landed -> same requestId retry verifies path absence, releases & confirms
+    const fUncertain = createFixture();
+    await fUncertain.service.ensureBranch(alice, 'conn-1');
+    fUncertain.hooks.onPatchRef = () => new Response('gateway timeout', { status: 504 });
+    await expect(fUncertain.service.putArtifact(alice, 'conn-1', inputA))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    fUncertain.hooks.onPatchRef = undefined;
+
+    const uncEff = fUncertain.effects.findByKey('alice', 'conn-1', 'runner:r1', 'put_artifact', 'runner-meta:r1:1')!;
+    expect(uncEff.state).toBe('uncertain');
+    expect(uncEff.attempts).toBe(1);
+
+    const recoveredB = await fUncertain.service.putArtifact(alice, 'conn-1', inputA);
+    expect(recoveredB.effect).toMatchObject({
+      id: uncEff.id,
+      state: 'confirmed',
+      attempts: 2,
+    });
+    expect(await fUncertain.service.readArtifactBlob(alice, 'conn-1', recoveredB.effect)).toEqual(bytesA);
+
+    // Case C: uncertain CAS updateRefs timeout that ACTUALLY landed -> same requestId retry confirms without creating a duplicate commit
+    const fLanded = createFixture();
+    await fLanded.service.ensureBranch(alice, 'conn-1');
+    let landedSha = '';
+    fLanded.hooks.onPatchRef = (b, body) => {
+      landedSha = String(body['sha']);
+      fLanded.refs.set(b, landedSha);
+      return new Response('gateway timeout', { status: 504 });
+    };
+    await expect(fLanded.service.putArtifact(alice, 'conn-1', inputA))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    fLanded.hooks.onPatchRef = undefined;
+
+    const recoveredC = await fLanded.service.putArtifact(alice, 'conn-1', inputA);
+    expect(recoveredC.effect).toMatchObject({
+      state: 'confirmed',
+      commitSha: landedSha,
+      attempts: 1,
+    });
+    expect(fLanded.refs.get(branchName)).toBe(landedSha);
+
+    // Exhausted uncertain retry budget (3 uncertain attempts) throws ATTACHMENT_UNCERTAIN without a 4th write
+    const fUncExhausted = createFixture();
+    await fUncExhausted.service.ensureBranch(alice, 'conn-1');
+    fUncExhausted.hooks.onPatchRef = () => new Response('gateway timeout', { status: 504 });
+    for (let i = 0; i < 3; i += 1) {
+      await expect(fUncExhausted.service.putArtifact(alice, 'conn-1', inputA))
+        .rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+    }
+    fUncExhausted.hooks.onPatchRef = undefined;
+    await expect(fUncExhausted.service.putArtifact(alice, 'conn-1', inputA))
+      .rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+  });
 });

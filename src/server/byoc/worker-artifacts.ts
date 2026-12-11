@@ -6,7 +6,11 @@ import type { ByocStore, RunnerRecord } from './store.js';
 
 export type WorkerArtifactPublicationStore = Pick<
   ByocStore,
-  'listAllRunnersForUser' | 'getPublishedRevision' | 'recordPublishedRevision'
+  | 'listAllRunnersForUser'
+  | 'getPublishedRevision'
+  | 'recordPublishedRevision'
+  | 'saveArtifactSnapshot'
+  | 'getArtifactSnapshot'
 >;
 
 export interface WorkerArtifactPublisherOptions {
@@ -18,12 +22,42 @@ export interface WorkerArtifactPublisherOptions {
 }
 
 export interface WorkerArtifactPublisher {
+  captureSnapshot?(runner: RunnerRecord, gatewayId: string | null): Buffer;
   publishRunner(requester: Requester, runner: RunnerRecord, gatewayId: string | null): Promise<void>;
   publishPending(requester: Requester, gatewayId: string | null): Promise<void>;
 }
 
+// Strict allowlist: never include direct IPs, relay URLs, tokens, or secrets in workers/ commits.
+export function buildWorkerArtifactSnapshotJson(runner: RunnerRecord, gatewayId: string | null): string {
+  const payload = {
+    schemaVersion: 1,
+    revision: runner.metadataRevision,
+    runnerId: runner.id,
+    name: runner.name,
+    publicKey: runner.publicKey,
+    gatewayId,
+    platform: runner.platform,
+    arch: runner.arch,
+    version: runner.version,
+    state: runner.state,
+    pairedAt: new Date(runner.createdAt).toISOString(),
+    updatedAt: new Date(runner.updatedAt).toISOString(),
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
+}
+
 export function createWorkerArtifactPublisher(options: WorkerArtifactPublisherOptions): WorkerArtifactPublisher {
   const { store, branches, artifacts, onError } = options;
+
+  function ensureSnapshotBytes(runner: RunnerRecord, gatewayId: string | null): Buffer {
+    const existing = store.getArtifactSnapshot(runner.id, runner.metadataRevision);
+    if (existing !== null) {
+      return Buffer.from(existing, 'utf8');
+    }
+    const json = buildWorkerArtifactSnapshotJson(runner, gatewayId);
+    const persisted = store.saveArtifactSnapshot(runner.id, runner.metadataRevision, json);
+    return Buffer.from(persisted, 'utf8');
+  }
 
   function readyBranchesFor(userId: string): ArtifactBranchRecord[] {
     return branches
@@ -42,22 +76,7 @@ export function createWorkerArtifactPublisher(options: WorkerArtifactPublisherOp
     );
     if (pendingBranches.length === 0) return;
 
-    // Strict allowlist: never include direct IPs, relay URLs, tokens, or secrets in workers/ commits.
-    const payload = {
-      schemaVersion: 1,
-      revision: runner.metadataRevision,
-      runnerId: runner.id,
-      name: runner.name,
-      publicKey: runner.publicKey,
-      gatewayId,
-      platform: runner.platform,
-      arch: runner.arch,
-      version: runner.version,
-      state: runner.state,
-      pairedAt: new Date(runner.createdAt).toISOString(),
-      updatedAt: new Date(runner.updatedAt).toISOString(),
-    };
-    const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    const bytes = ensureSnapshotBytes(runner, gatewayId);
     const displayName = `meta-${runner.metadataRevision}.json`;
     const repositoryPath = `workers/${runner.id}/${displayName}`;
     const scopeId = `runner:${runner.id}`;
@@ -92,7 +111,13 @@ export function createWorkerArtifactPublisher(options: WorkerArtifactPublisherOp
   }
 
   return {
+    captureSnapshot(runner, gatewayId): Buffer {
+      return ensureSnapshotBytes(runner, gatewayId);
+    },
+
     async publishRunner(requester, runner, gatewayId): Promise<void> {
+      // Persist the immutable revision snapshot synchronously before checking branches or awaiting I/O.
+      ensureSnapshotBytes(runner, gatewayId);
       const readyBranches = readyBranchesFor(requester.id);
       if (readyBranches.length === 0) return;
       await publishRunnerToBranches(requester, runner, gatewayId, readyBranches);

@@ -40,7 +40,11 @@ import {
   sanitizeVersion,
 } from './protocol.js';
 import { createByocStore, type ByocSettingsRecord, type RunnerRecord } from './store.js';
-import { createWorkerArtifactPublisher, type WorkerArtifactPublisher } from './worker-artifacts.js';
+import {
+  buildWorkerArtifactSnapshotJson,
+  createWorkerArtifactPublisher,
+  type WorkerArtifactPublisher,
+} from './worker-artifacts.js';
 
 const DEFAULT_CLOSE_DELAY_MS = 50;
 const DEFAULT_PAIRING_SWEEP_INTERVAL_MS = 10_000;
@@ -285,8 +289,17 @@ export function createByocModule(options: ByocModuleOptions): ByocModule {
   }
 
   function publishRunnerAsync(requester: Requester, runner: RunnerRecord): void {
-    if (!workerArtifacts) return;
     const gatewayId = gateway.status().endpointId;
+    if (workerArtifacts?.captureSnapshot) {
+      workerArtifacts.captureSnapshot(runner, gatewayId);
+    } else {
+      store.saveArtifactSnapshot(
+        runner.id,
+        runner.metadataRevision,
+        buildWorkerArtifactSnapshotJson(runner, gatewayId),
+      );
+    }
+    if (!workerArtifacts) return;
     trackBackground(workerArtifacts.publishRunner(requester, runner, gatewayId));
   }
 

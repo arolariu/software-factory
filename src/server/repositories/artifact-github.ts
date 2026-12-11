@@ -1207,6 +1207,7 @@ export function createArtifactGitHubService({
     connection: RepositoryAccess,
     token: string,
     requester: Requester,
+    options?: { releaseOnAbsence?: boolean },
   ): Promise<ArtifactEffect> {
     if (effect.state !== 'uncertain' && effect.state !== 'in_flight' && effect.state !== 'failed') {
       return effect;
@@ -1252,7 +1253,22 @@ export function createArtifactGitHubService({
       }
 
       const found = await observeEffect(effect, api, remote.sha);
-      if (!found) return effect;
+      if (!found) {
+        if (options?.releaseOnAbsence) {
+          const existing = await api.pathBlob(effect.repositoryPath, remote.sha);
+          if (existing === null) {
+            return effects.releaseAfterAbsence(effect.id, {
+              kind: 'path_absent',
+              providerRef: `${effect.branchName}@${remote.sha}`,
+              path: effect.repositoryPath,
+              blobSha: null,
+              commitSha: null,
+              observedAt: now(),
+            }) ?? effect;
+          }
+        }
+        return effect;
+      }
 
       const branch = branches.getForUser(connection.id, requester.id);
       if (!branch || branch.ownerAlias === null) return effect;
@@ -1312,6 +1328,7 @@ export function createArtifactGitHubService({
     token: string,
     excludeEffectId?: string,
     targetNamespace?: ArtifactEffectNamespace,
+    targetScopeId?: string,
   ): Promise<void> {
     const blocksTarget = (item: ArtifactEffect): boolean => {
       if (targetNamespace === 'workers') return false;
@@ -1341,6 +1358,8 @@ export function createArtifactGitHubService({
       if (
         targetNamespace === 'workers'
         && item.namespace === 'workers'
+        && targetScopeId !== undefined
+        && item.scopeId === targetScopeId
         && (conflicted || reconciled.state === 'in_flight' || reconciled.state === 'uncertain')
       ) {
         effects.abandon(item.id);
@@ -1467,7 +1486,14 @@ export function createArtifactGitHubService({
           'put_artifact',
           input.requestId,
         );
-        await reconcilePriorUnsettled(requester, connection, token, existingSelf?.id, input.namespace);
+        await reconcilePriorUnsettled(
+          requester,
+          connection,
+          token,
+          existingSelf?.id,
+          input.namespace,
+          input.scopeId,
+        );
 
         let branch = branches.getForUser(connectionId, requester.id);
         if (!branch || branch.state === 'pending') {
@@ -1526,14 +1552,26 @@ export function createArtifactGitHubService({
 
         if (effect.state === 'confirmed') return { effect, branch, connection };
         if (effect.state === 'abandoned') throw effectFailure('ATTACHMENT_ABANDONED', effect.id);
-        if (effect.state === 'uncertain' || effect.state === 'in_flight') {
-          effect = await reconcileEffectLocked(effect, connection, token, requester);
-          if (effect.state === 'confirmed') {
-            return { effect, branch: branches.getForUser(connectionId, requester.id) ?? branch, connection };
+        if (input.namespace === 'workers') {
+          if (effect.state === 'failed' || effect.state === 'uncertain' || effect.state === 'in_flight') {
+            effect = await reconcileEffectLocked(effect, connection, token, requester, { releaseOnAbsence: true });
+            if (effect.state === 'confirmed') {
+              return { effect, branch: branches.getForUser(connectionId, requester.id) ?? branch, connection };
+            }
+            if (effect.state !== 'reserved') {
+              throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
+            }
           }
-          throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
+        } else {
+          if (effect.state === 'uncertain' || effect.state === 'in_flight') {
+            effect = await reconcileEffectLocked(effect, connection, token, requester);
+            if (effect.state === 'confirmed') {
+              return { effect, branch: branches.getForUser(connectionId, requester.id) ?? branch, connection };
+            }
+            throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
+          }
+          if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
         }
-        if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
 
         const api = client(connection, token, requester, connectionId, responseLimit(effect.sizeBytes));
         let repoNodeId: string | null = null;
