@@ -659,8 +659,46 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   }
   function resolveOwnerRequester(): Requester | null {
     if (!db.open) return null;
-    const row = db.prepare<[], { id: string }>('SELECT id FROM users ORDER BY rowid ASC LIMIT 1').get();
-    return row ? { id: row.id } : null;
+    const managed = db.prepare<[], { provider: string; host: string; subject: string; registration_id: string }>(
+      'SELECT provider, host, subject, registration_id FROM management_owner LIMIT 1',
+    ).get();
+    if (managed) {
+      const owner = db.prepare<[string, string, string, string], { id: string }>(`
+        SELECT i.user_id AS id
+        FROM identities i
+        JOIN delegated_grants g
+          ON g.identity_id = i.id
+         AND g.purpose = 'portal'
+         AND g.registration_binding = ?
+         AND g.revoked_at IS NULL
+        WHERE i.provider = ? AND i.issuer = ? AND i.subject = ?
+        LIMIT 1
+      `).get(managed.registration_id, managed.provider, `portal:${managed.host}`, managed.subject);
+      return owner ? { id: owner.id } : null;
+    }
+    const legacy = db.prepare<[], { id: string }>(
+      'SELECT i.user_id AS id FROM legacy_portal_claims c JOIN identities i ON i.id = c.identity_id ORDER BY c.rowid ASC LIMIT 1',
+    ).get();
+    if (legacy) return { id: legacy.id };
+    const users = db.prepare<[], { id: string }>('SELECT id FROM users ORDER BY rowid ASC LIMIT 2').all();
+    if (users.length === 1) return { id: users[0]!.id };
+    if (users.length > 1) {
+      const portalGrants = db.prepare<[], { id: string }>(
+        "SELECT DISTINCT user_id AS id FROM delegated_grants WHERE purpose = 'portal' AND revoked_at IS NULL LIMIT 2",
+      ).all();
+      if (portalGrants.length === 1) return { id: portalGrants[0]!.id };
+    }
+    return null;
+  }
+
+  async function runOwnerJobsTask(owner: Requester, task: (owner: Requester) => Promise<void>): Promise<void> {
+    try {
+      await checkAccess(owner, null);
+    } catch {
+      if (!worker.signal.aborted) console.warn('Jobs background access check failed.');
+    }
+    if (worker.signal.aborted) return;
+    await task(owner);
   }
 
   const jobsModule = createJobsModule({
@@ -706,6 +744,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         connectionId: input.connectionId,
         repositoryId: input.repositoryId,
         host: input.host,
+        ref: input.targetBranch,
       }, token, signal));
       return index.entries;
     },
@@ -806,7 +845,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         if (worker.signal.aborted) return;
         const owner = resolveOwnerRequester();
         if (!owner) return;
-        jobsRecovering = workerSignal.run(worker.signal, () => jobsModule.recoverInterrupted(owner))
+        jobsRecovering = workerSignal.run(worker.signal, () => runOwnerJobsTask(owner, jobsModule.recoverInterrupted))
           .catch(() => { console.error('Jobs startup recovery failed.'); })
           .finally(() => { jobsRecovering = undefined; });
       }).unref();
@@ -839,7 +878,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         if (jobsTicking || worker.signal.aborted) return;
         const owner = resolveOwnerRequester();
         if (!owner) return;
-        jobsTicking = workerSignal.run(worker.signal, () => jobsModule.tick(owner))
+        jobsTicking = workerSignal.run(worker.signal, () => runOwnerJobsTask(owner, jobsModule.tick))
           .catch(() => { console.error('Jobs scheduler tick failed.'); })
           .finally(() => { jobsTicking = undefined; });
       }, jobsTickIntervalMs).unref();
