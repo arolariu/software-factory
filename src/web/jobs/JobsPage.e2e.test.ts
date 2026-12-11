@@ -221,6 +221,18 @@ function createFakeGitHubArtifactRepo() {
         parents: entry.parentSha ? [{ sha: entry.parentSha }] : [],
       });
     }
+    if (url.pathname.startsWith('/repos/me/factory-demo/commits/') && method === 'GET') {
+      const sha = url.pathname.slice('/repos/me/factory-demo/commits/'.length);
+      const entry = commits.get(sha);
+      if (!entry) return new Response('', { status: 404 });
+      return Response.json({
+        sha: entry.sha,
+        parents: entry.parentSha ? [{ sha: entry.parentSha }] : [],
+        author: { id: entry.authorId, login: entry.authorId === 42 ? 'me' : 'collaborator' },
+        committer: { id: entry.authorId, login: entry.authorId === 42 ? 'me' : 'collaborator' },
+        commit: { verification: { verified: entry.verified } },
+      });
+    }
     if (url.pathname.startsWith('/repos/me/factory-demo/git/trees/') && method === 'GET') {
       const treeSha = url.pathname.slice('/repos/me/factory-demo/git/trees/'.length);
       const commitSha = treeToCommit.get(treeSha);
@@ -296,6 +308,7 @@ function createFakeGitHubArtifactRepo() {
           sha: c.sha,
           parents: c.parentSha ? [{ sha: c.parentSha }] : [],
           author: { id: c.authorId, login: c.authorId === 42 ? 'me' : 'collaborator' },
+          committer: { id: c.authorId, login: c.authorId === 42 ? 'me' : 'collaborator' },
           commit: { verification: { verified: c.verified } },
         })),
         files: [...byFile.values()],

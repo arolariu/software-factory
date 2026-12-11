@@ -19,6 +19,8 @@ import {
   serializeJobVersionYaml,
   serializeJobYaml,
   validateJobArtifactFile,
+  validateJobTreeIntegrity,
+  type JobArtifactDocument,
   type JobRunYamlDocument,
   type JobVersionYamlDocument,
   type JobYamlDocument,
@@ -434,6 +436,88 @@ describe('jobs-schema', () => {
     ).toEqual({
       valid: false,
       reason: 'Job YAML contains a forbidden secret pattern.',
+    });
+  });
+
+  it('validates job/version/run tree referential integrity via validateJobTreeIntegrity', () => {
+    const validTree = new Map<string, JobArtifactDocument>([
+      ['jobs/nightly-ci-triage/job.yaml', makeJobDoc({ currentVersion: 2 })],
+      ['jobs/nightly-ci-triage/versions/v1.yaml', makeVersionDoc({ version: 1 })],
+      ['jobs/nightly-ci-triage/versions/v2.yaml', makeVersionDoc({ version: 2 })],
+      ['jobs/nightly-ci-triage/runs/sched-20261210T0730Z.yaml', makeRunDoc()],
+      ['jobs/retired-job/job.yaml', makeJobDoc({
+        id: 'retired-job',
+        status: 'deleted',
+        deletedAt: '2026-12-10T10:00:00.000Z',
+        currentVersion: 3,
+      })],
+    ]);
+    expect(validateJobTreeIntegrity(validTree)).toEqual({ valid: true });
+    expect(validateJobTreeIntegrity(new Map())).toEqual({ valid: true });
+
+    // Non-deleted job.yaml missing its currentVersion v2.yaml fails integrity
+    const missingCurrentVersion = new Map<string, JobArtifactDocument>([
+      ['jobs/nightly-ci-triage/job.yaml', makeJobDoc({ currentVersion: 2 })],
+      ['jobs/nightly-ci-triage/versions/v1.yaml', makeVersionDoc({ version: 1 })],
+    ]);
+    expect(validateJobTreeIntegrity(missingCurrentVersion)).toEqual({
+      valid: false,
+      offendingPath: 'jobs/nightly-ci-triage/job.yaml',
+      reason: expect.stringMatching(/v2/),
+    });
+
+    // Orphan version file without job.yaml fails integrity
+    const orphanVersion = new Map<string, JobArtifactDocument>([
+      ['jobs/nightly-ci-triage/versions/v1.yaml', makeVersionDoc({ version: 1 })],
+    ]);
+    expect(validateJobTreeIntegrity(orphanVersion)).toEqual({
+      valid: false,
+      offendingPath: 'jobs/nightly-ci-triage/versions/v1.yaml',
+      reason: expect.stringMatching(/orphan/i),
+    });
+
+    // Orphan run file without job.yaml fails integrity
+    const orphanRun = new Map<string, JobArtifactDocument>([
+      ['jobs/nightly-ci-triage/runs/sched-20261210T0730Z.yaml', makeRunDoc()],
+    ]);
+    expect(validateJobTreeIntegrity(orphanRun)).toEqual({
+      valid: false,
+      offendingPath: 'jobs/nightly-ci-triage/runs/sched-20261210T0730Z.yaml',
+      reason: expect.stringMatching(/orphan/i),
+    });
+
+    // Deleted tombstoned job.yaml retains ownership of historical versions/runs
+    const deletedWithHistory = new Map<string, JobArtifactDocument>([
+      ['jobs/nightly-ci-triage/job.yaml', makeJobDoc({
+        status: 'deleted',
+        deletedAt: '2026-12-10T10:00:00.000Z',
+        currentVersion: 2,
+      })],
+      ['jobs/nightly-ci-triage/versions/v1.yaml', makeVersionDoc({ version: 1 })],
+      ['jobs/nightly-ci-triage/runs/sched-20261210T0730Z.yaml', makeRunDoc()],
+    ]);
+    expect(validateJobTreeIntegrity(deletedWithHistory)).toEqual({ valid: true });
+
+    // Unrecognized path or mismatched document kind/id fails integrity
+    expect(validateJobTreeIntegrity(new Map([['jobs/stray.txt', makeJobDoc()]]))).toEqual({
+      valid: false,
+      offendingPath: 'jobs/stray.txt',
+      reason: expect.stringMatching(/unrecognized/i),
+    });
+    expect(validateJobTreeIntegrity(new Map([['jobs/other/job.yaml', makeJobDoc()]]))).toEqual({
+      valid: false,
+      offendingPath: 'jobs/other/job.yaml',
+      reason: expect.stringMatching(/does not match/i),
+    });
+    expect(validateJobTreeIntegrity(new Map([['jobs/nightly-ci-triage/versions/v2.yaml', makeVersionDoc({ version: 1 })]]))).toEqual({
+      valid: false,
+      offendingPath: 'jobs/nightly-ci-triage/versions/v2.yaml',
+      reason: expect.stringMatching(/does not match/i),
+    });
+    expect(validateJobTreeIntegrity(new Map([['jobs/nightly-ci-triage/runs/sched-20261210T0800Z.yaml', makeRunDoc()]]))).toEqual({
+      valid: false,
+      offendingPath: 'jobs/nightly-ci-triage/runs/sched-20261210T0800Z.yaml',
+      reason: expect.stringMatching(/does not match/i),
     });
   });
 });

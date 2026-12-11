@@ -2129,6 +2129,12 @@ it('exposes jobs port and getArtifactBranchDrift on portal and runs startup reco
       headSha,
       files: [],
       valid: true,
+      totalFiles: 0,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      truncated: false,
+      omittedCount: 0,
     });
 
     // Seed branch sync + a factory_managed job so runNow exercises resolveRepository and resolveCopilotToken.

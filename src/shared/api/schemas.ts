@@ -7,6 +7,7 @@ import {
 } from '../artifacts.js';
 import { ATTACHMENT_MAX_COUNT } from '../attachment-limits.js';
 import {
+  ArtifactBranchDriftQuery,
   ArtifactBranchDriftResponse,
   CreateJobRequest,
   DeleteJobRequest,
@@ -694,6 +695,7 @@ export const ApiSchemas = {
   deleteJobResponse: DeleteJobResponse,
   triggerJobRun: TriggerJobRunRequest,
   resolveJobDraft: ResolveJobDraftRequest,
+  artifactBranchDriftQuery: ArtifactBranchDriftQuery,
   artifactBranchDrift: ArtifactBranchDriftResponse,
 } as const;
 

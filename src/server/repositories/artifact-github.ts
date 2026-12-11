@@ -14,7 +14,11 @@ import {
   classifyJobPath,
   JOB_RUN_YAML_MAX_BYTES,
   JOB_YAML_MAX_BYTES,
+  parseAndValidateJobArtifactFile,
   validateJobArtifactFile,
+  validateJobTreeIntegrity,
+  type JobArtifactDocument,
+  type JobYamlDocument,
 } from '../../shared/jobs-schema.js';
 import { formatLineDiff } from '../../shared/line-diff.js';
 import { ApiFailure } from '../http/problems.js';
@@ -90,6 +94,40 @@ export interface EnsureBranchOptions {
   allowReinitAfterDelete?: boolean;
 }
 
+export interface DriftDiffOptions {
+  offset?: number;
+  limit?: number;
+}
+
+export interface VerifiedCommitRecord {
+  parents: readonly unknown[];
+  verification?: { verified?: boolean } | null;
+  author?: { id?: string | number | null } | null;
+  committer?: { id?: string | number | null; login?: string | null } | null;
+}
+
+export function isOwnerVerifiedCommit(
+  commit: VerifiedCommitRecord,
+  expectedSubject: string,
+  options?: { requireSingleParent?: boolean },
+): boolean {
+  if (!/^[1-9][0-9]*$/.test(expectedSubject)) return false;
+  if (!Array.isArray(commit.parents)) return false;
+  if (options?.requireSingleParent ? commit.parents.length !== 1 : commit.parents.length > 1) {
+    return false;
+  }
+  if (commit.verification?.verified !== true) return false;
+  const authorId = commit.author?.id;
+  if (authorId === undefined || authorId === null || String(authorId) !== expectedSubject) {
+    return false;
+  }
+  const committerId = commit.committer?.id;
+  const committerLogin = commit.committer?.login;
+  const committerIsOwner = committerId !== undefined && committerId !== null && String(committerId) === expectedSubject;
+  const committerIsWebFlow = committerLogin === 'web-flow';
+  return committerIsOwner || committerIsWebFlow;
+}
+
 export interface PutArtifactInput {
   scopeId: string;
   namespace: ArtifactNamespace;
@@ -107,7 +145,7 @@ export interface ArtifactGitHubService {
   ensureBranch(requester: Requester, connectionId: string, options?: EnsureBranchOptions): Promise<ArtifactBranchStatus>;
   inspectBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   syncBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
-  getDriftDiff(requester: Requester, connectionId: string): Promise<ArtifactBranchDriftResponse>;
+  getDriftDiff(requester: Requester, connectionId: string, options?: DriftDiffOptions): Promise<ArtifactBranchDriftResponse>;
   acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   putArtifact(requester: Requester, connectionId: string, input: PutArtifactInput):
     Promise<{ effect: ArtifactEffect; branch: ArtifactBranchRecord; connection: RepositoryAccess }>;
@@ -495,6 +533,50 @@ export function createArtifactGitHubService({
       }
     }
 
+    interface ParsedCommitProvenance {
+      sha: string;
+      parents: string[];
+      author: { id: string } | null;
+      committer: { id: string | null; login: string | null } | null;
+      verification: { verified: boolean };
+    }
+
+    function parseCommitProvenance(raw: unknown): ParsedCommitProvenance | null {
+      const entry = object(raw);
+      const commitSha = entry['sha'];
+      if (!sha(commitSha)) return null;
+      const rawParents = entry['parents'];
+      if (!Array.isArray(rawParents)) return null;
+      const parents: string[] = [];
+      for (const parent of rawParents) {
+        const parentSha = object(parent)['sha'];
+        if (!sha(parentSha)) return null;
+        parents.push(parentSha);
+      }
+      const rawAuthor = entry['author'];
+      const authorObj = rawAuthor !== null && typeof rawAuthor === 'object' && !Array.isArray(rawAuthor)
+        ? rawAuthor as Record<string, unknown>
+        : null;
+      const authorId = authorObj?.['id'];
+      const author = authorId !== undefined && authorId !== null ? { id: String(authorId) } : null;
+
+      const rawCommitter = entry['committer'];
+      const committerObj = rawCommitter !== null && typeof rawCommitter === 'object' && !Array.isArray(rawCommitter)
+        ? rawCommitter as Record<string, unknown>
+        : null;
+      const committerId = committerObj?.['id'];
+      const committerLogin = committerObj?.['login'];
+      const committer = committerObj === null ? null : {
+        id: committerId !== undefined && committerId !== null ? String(committerId) : null,
+        login: typeof committerLogin === 'string' ? committerLogin : null,
+      };
+
+      const verification = {
+        verified: object(object(entry['commit'])['verification'])['verified'] === true,
+      };
+      return { sha: commitSha, parents, author, committer, verification };
+    }
+
     async function commit(commitSha: string): Promise<{ sha: string; treeSha: string; parents: string[] }> {
       const data = object(await request(`/git/commits/${commitSha}`));
       const treeSha = requireSha(object(data['tree'])['sha'], 'commit tree');
@@ -505,6 +587,17 @@ export function createArtifactGitHubService({
         treeSha,
         parents: parents.map((entry) => requireSha(object(entry)['sha'], 'commit parent')),
       };
+    }
+
+    async function repoCommit(commitSha: string): Promise<ParsedCommitProvenance | null> {
+      try {
+        const data = await request(`/commits/${commitSha}`);
+        const parsed = parseCommitProvenance(data);
+        return parsed && parsed.sha === commitSha ? parsed : null;
+      } catch (error) {
+        if (error instanceof ProviderFailure && error.status === 404) return null;
+        throw error;
+      }
     }
 
     async function tree(
@@ -533,14 +626,14 @@ export function createArtifactGitHubService({
     async function compare(
       baseRef: string,
       headRef: string,
-    ): Promise<{ status: string; aheadBy: number; commits: unknown[]; files: unknown[] } | null> {
+    ): Promise<{ status: string; aheadBy: number; commits: Array<ParsedCommitProvenance | null>; files: unknown[] } | null> {
       try {
         const data = object(await request(`/compare/${pathEncode(baseRef)}...${pathEncode(headRef)}`));
         const status = typeof data['status'] === 'string' ? data['status'] : '';
         const aheadBy = typeof data['ahead_by'] === 'number' && Number.isSafeInteger(data['ahead_by'])
           ? data['ahead_by']
           : -1;
-        const commits = Array.isArray(data['commits']) ? data['commits'] : [];
+        const commits = Array.isArray(data['commits']) ? data['commits'].map(parseCommitProvenance) : [];
         const files = Array.isArray(data['files']) ? data['files'] : [];
         return { status, aheadBy, commits, files };
       } catch (error) {
@@ -637,7 +730,7 @@ export function createArtifactGitHubService({
     }
 
     return {
-      request, requestWithMeta, verifyRepository, ref, pathBlob, commit, tree, compare, hasCommonAncestor, createCommitOnBranch,
+      request, requestWithMeta, verifyRepository, ref, pathBlob, commit, repoCommit, tree, compare, hasCommonAncestor, createCommitOnBranch,
     };
   }
 
@@ -822,8 +915,9 @@ export function createArtifactGitHubService({
   async function validateAllJobsAt(
     api: ApiClient,
     commitSha: string,
-  ): Promise<{ valid: true } | { valid: false; path: string; reason: string }> {
+  ): Promise<{ valid: true; hasJobs: boolean } | { valid: false; path: string; reason: string }> {
     const entries = await listNamespaceTreeAt(api, commitSha, 'jobs');
+    const parsed = new Map<string, JobArtifactDocument>();
     for (const entry of entries) {
       const classified = classifyJobPath(entry.path);
       if (!classified) {
@@ -837,12 +931,145 @@ export function createArtifactGitHubService({
       if (!bytes) {
         return { valid: false, path: entry.path, reason: `Blob "${entry.path}" failed SHA-1 verification or exceeded byte cap.` };
       }
-      const check = validateJobArtifactFile(entry.path, bytes);
+      const check = parseAndValidateJobArtifactFile(entry.path, bytes);
       if (!check.valid) {
         return { valid: false, path: entry.path, reason: check.reason };
       }
+      parsed.set(entry.path, check.doc);
     }
-    return { valid: true };
+    const integrity = validateJobTreeIntegrity(parsed);
+    if (!integrity.valid) {
+      return { valid: false, path: integrity.offendingPath, reason: integrity.reason };
+    }
+    return { valid: true, hasJobs: entries.length > 0 };
+  }
+
+  interface InspectedJobFile {
+    entry: ArtifactTreeEntry;
+    bytes: Buffer | null;
+    valid: boolean;
+    validationError: string | null;
+  }
+
+  async function inspectAllJobsAt(
+    api: ApiClient,
+    commitSha: string,
+  ): Promise<{ entries: ArtifactTreeEntry[]; byPath: Map<string, InspectedJobFile>; valid: boolean }> {
+    const entries = await listNamespaceTreeAt(api, commitSha, 'jobs');
+    const byPath = new Map<string, InspectedJobFile>();
+    const parsed = new Map<string, JobArtifactDocument>();
+    let valid = true;
+
+    for (const entry of entries) {
+      const classified = classifyJobPath(entry.path);
+      const maxBytes = classified?.kind === 'job' || classified?.kind === 'version'
+        ? JOB_YAML_MAX_BYTES
+        : JOB_RUN_YAML_MAX_BYTES;
+      const bytes = entry.size <= maxBytes
+        ? await readBlobByShaWithApi(api, entry.sha, maxBytes)
+        : null;
+      if (!bytes) {
+        valid = false;
+        byPath.set(entry.path, {
+          entry,
+          bytes: null,
+          valid: false,
+          validationError: 'File exceeds size cap or failed SHA-1 verification.',
+        });
+        continue;
+      }
+      const check = parseAndValidateJobArtifactFile(entry.path, bytes);
+      if (check.valid) {
+        parsed.set(entry.path, check.doc);
+        byPath.set(entry.path, { entry, bytes, valid: true, validationError: null });
+      } else {
+        valid = false;
+        byPath.set(entry.path, {
+          entry,
+          bytes,
+          valid: false,
+          validationError: check.reason.slice(0, 1000),
+        });
+      }
+    }
+
+    const integrity = validateJobTreeIntegrity(parsed);
+    if (!integrity.valid) {
+      valid = false;
+      const target = byPath.get(integrity.offendingPath);
+      const cls = classifyJobPath(integrity.offendingPath);
+      let referencedPathExists = false;
+      if (cls?.kind === 'job') {
+        const doc = parsed.get(integrity.offendingPath);
+        referencedPathExists = doc?.kind === 'software-factory-job'
+          && byPath.has(`jobs/${doc.id}/versions/v${doc.currentVersion}.yaml`);
+      } else if (cls !== null) {
+        referencedPathExists = byPath.has(`jobs/${cls.jobId}/job.yaml`);
+      }
+      if (target && target.valid && !referencedPathExists) {
+        target.valid = false;
+        target.validationError = integrity.reason.slice(0, 1000);
+      }
+    }
+
+    return { entries, byPath, valid };
+  }
+
+  async function verifyOwnerVerifiedLineage(
+    api: ApiClient,
+    headSha: string,
+    subject: string,
+  ): Promise<boolean> {
+    if (!/^[1-9][0-9]*$/.test(subject)) return false;
+    let cursor: string | null = headSha;
+    const visited = new Set<string>();
+    for (let step = 0; step < MAX_FAST_FORWARD_COMMITS && cursor !== null; step += 1) {
+      if (visited.has(cursor)) return false;
+      visited.add(cursor);
+      const commit = await api.repoCommit(cursor);
+      if (!commit || !isOwnerVerifiedCommit(commit, subject)) {
+        return false;
+      }
+      if (commit.parents.length === 0) {
+        return true;
+      }
+      cursor = commit.parents[0]!;
+    }
+    return false;
+  }
+
+  type AdoptionEvaluation =
+    | { outcome: 'ready'; verified: { blobSha: string; digest: string } }
+    | { outcome: 'drifted'; reasonCode: 'EXTERNAL_COMMITS_DETECTED' | 'FOREIGN_BRANCH_CONTENT' };
+
+  async function evaluateBranchAdoption(
+    api: ApiClient,
+    params: {
+      headSha: string;
+      ownerAlias: string;
+      repositoryId: string;
+      defaultBranch: string | null;
+      subject: string;
+    },
+  ): Promise<AdoptionEvaluation> {
+    const verified = await readManifestAt(api, params.headSha, {
+      ownerAlias: params.ownerAlias,
+      repositoryId: params.repositoryId,
+    });
+    if (!verified) return { outcome: 'drifted', reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+    const treeCheck = await verifySafeTreeAt(api, params.headSha);
+    if (!treeCheck.safe) return { outcome: 'drifted', reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+    const orphanOk = await verifyOrphanAncestry(api, treeCheck.commit, params.defaultBranch);
+    if (!orphanOk) return { outcome: 'drifted', reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+    const jobsCheck = await validateAllJobsAt(api, params.headSha);
+    if (!jobsCheck.valid) return { outcome: 'drifted', reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+    if (jobsCheck.hasJobs) {
+      const lineageOk = await verifyOwnerVerifiedLineage(api, params.headSha, params.subject);
+      if (!lineageOk) {
+        return { outcome: 'drifted', reasonCode: 'EXTERNAL_COMMITS_DETECTED' };
+      }
+    }
+    return { outcome: 'ready', verified };
   }
 
   async function tryOwnerVerifiedFastForward(
@@ -864,22 +1091,14 @@ export function createArtifactGitHubService({
       return { ok: false, reasonCode: 'EXTERNAL_COMMITS_DETECTED' };
     }
 
-    for (const rawCommit of cmp.commits) {
-      const entry = object(rawCommit);
-      const parents = entry['parents'];
-      if (!Array.isArray(parents) || parents.length !== 1) {
-        return { ok: false, reasonCode: 'EXTERNAL_COMMITS_DETECTED' };
-      }
-      const verification = object(object(entry['commit'])['verification']);
-      if (verification['verified'] !== true) {
-        return { ok: false, reasonCode: 'EXTERNAL_COMMITS_DETECTED' };
-      }
-      const author = object(entry['author']);
-      const authorId = author['id'];
-      if (authorId === undefined || authorId === null || String(authorId) !== params.subject) {
+    for (const commit of cmp.commits) {
+      if (!commit || !isOwnerVerifiedCommit(commit, params.subject, { requireSingleParent: true })) {
         return { ok: false, reasonCode: 'EXTERNAL_COMMITS_DETECTED' };
       }
     }
+
+    let touchedJobs = false;
+    const parsedChangedJobs = new Map<string, JobYamlDocument>();
 
     for (const rawFile of cmp.files) {
       const file = object(rawFile);
@@ -903,6 +1122,7 @@ export function createArtifactGitHubService({
         continue;
       }
       if (filename.startsWith('jobs/')) {
+        touchedJobs = true;
         if (fileStatus === 'removed' || fileStatus === 'renamed') {
           return { ok: false, reasonCode: 'EXTERNAL_COMMITS_DETECTED' };
         }
@@ -936,13 +1156,64 @@ export function createArtifactGitHubService({
         if (!bytes) {
           return { ok: false, reasonCode: 'FOREIGN_BRANCH_CONTENT' };
         }
-        const check = validateJobArtifactFile(filename, bytes);
+        const check = parseAndValidateJobArtifactFile(filename, bytes);
         if (!check.valid) {
           return { ok: false, reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+        }
+        if (check.doc.kind === 'software-factory-job') {
+          parsedChangedJobs.set(filename, check.doc);
         }
         continue;
       }
       return { ok: false, reasonCode: 'EXTERNAL_COMMITS_DETECTED' };
+    }
+
+    if (touchedJobs) {
+      const headJobEntries = await listNamespaceTreeAt(api, params.headSha, 'jobs');
+      const headJobPaths = new Set<string>();
+      const headJobIds = new Set<string>();
+      const headChildArtifacts: Array<{ jobId: string }> = [];
+      const headJobYamlEntries: ArtifactTreeEntry[] = [];
+
+      for (const entry of headJobEntries) {
+        const classified = classifyJobPath(entry.path);
+        if (!classified) {
+          return { ok: false, reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+        }
+        headJobPaths.add(entry.path);
+        if (classified.kind === 'job') {
+          headJobIds.add(classified.jobId);
+          headJobYamlEntries.push(entry);
+        } else {
+          headChildArtifacts.push({ jobId: classified.jobId });
+        }
+      }
+
+      for (const child of headChildArtifacts) {
+        if (!headJobIds.has(child.jobId)) {
+          return { ok: false, reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+        }
+      }
+
+      for (const entry of headJobYamlEntries) {
+        let jobDoc = parsedChangedJobs.get(entry.path);
+        if (!jobDoc) {
+          const bytes = entry.size <= JOB_YAML_MAX_BYTES
+            ? await readBlobByShaWithApi(api, entry.sha, JOB_YAML_MAX_BYTES)
+            : null;
+          const check = bytes ? parseAndValidateJobArtifactFile(entry.path, bytes) : null;
+          if (!check?.valid || check.doc.kind !== 'software-factory-job') {
+            return { ok: false, reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+          }
+          jobDoc = check.doc;
+        }
+        if (jobDoc.status !== 'deleted') {
+          const expectedVersionPath = `jobs/${jobDoc.id}/versions/v${jobDoc.currentVersion}.yaml`;
+          if (!headJobPaths.has(expectedVersionPath)) {
+            return { ok: false, reasonCode: 'FOREIGN_BRANCH_CONTENT' };
+          }
+        }
+      }
     }
 
     return { ok: true };
@@ -1140,35 +1411,38 @@ export function createArtifactGitHubService({
     }
 
     if (remote !== null) {
-      let verified: { blobSha: string; digest: string } | null;
-      let treeCheck: { safe: boolean; commit: { sha: string; treeSha: string; parents: string[] } } | null = null;
-      let orphanOk = false;
-      let jobsOk = true;
+      const etag = normalizeEtag(remote.etag);
+      let readyVerified: { blobSha: string; digest: string } | null = null;
+      let driftReason: 'EXTERNAL_COMMITS_DETECTED' | 'FOREIGN_BRANCH_CONTENT' = 'FOREIGN_BRANCH_CONTENT';
       try {
-        verified = await readManifestAt(api, remote.sha, { ownerAlias, repositoryId: connection.repositoryId });
-        if (verified) {
-          treeCheck = await verifySafeTreeAt(api, remote.sha);
-          if (treeCheck.safe && record.lastFactoryCommitSha === null) {
-            orphanOk = await verifyOrphanAncestry(api, treeCheck.commit, repo.defaultBranch);
-            if (orphanOk) {
-              jobsOk = (await validateAllJobsAt(api, remote.sha)).valid;
-            }
+        if (record.lastFactoryCommitSha === null) {
+          const adoption = await evaluateBranchAdoption(api, {
+            headSha: remote.sha,
+            ownerAlias,
+            repositoryId: connection.repositoryId,
+            defaultBranch: repo.defaultBranch,
+            subject: resolved.subject,
+          });
+          if (adoption.outcome === 'ready') {
+            readyVerified = adoption.verified;
+          } else {
+            driftReason = adoption.reasonCode;
+          }
+        } else {
+          const verified = await readManifestAt(api, remote.sha, { ownerAlias, repositoryId: connection.repositoryId });
+          const treeCheck = verified ? await verifySafeTreeAt(api, remote.sha) : null;
+          if (remote.sha !== record.lastFactoryCommitSha) {
+            driftReason = verified && treeCheck?.safe ? 'EXTERNAL_COMMITS_DETECTED' : 'FOREIGN_BRANCH_CONTENT';
+          } else if (verified !== null && treeCheck?.safe === true) {
+            readyVerified = verified;
           }
         }
       } catch (error) {
         throw providerFailure(error);
       }
-      const etag = normalizeEtag(remote.etag);
-      if (record.lastFactoryCommitSha !== null && remote.sha !== record.lastFactoryCommitSha) {
-        const drifted = branches.markDrifted(connection.id, {
-          reasonCode: verified && treeCheck?.safe ? 'EXTERNAL_COMMITS_DETECTED' : 'FOREIGN_BRANCH_CONTENT',
-          observedHeadSha: remote.sha,
-          etag,
-        })!;
-        return toStatus(drifted);
-      }
-      if (verified !== null && treeCheck?.safe === true && (record.lastFactoryCommitSha !== null || (orphanOk && jobsOk))) {
-        reconcileUnsettledInitsWithRemote(connection.id, branchName, remote.sha, verified);
+
+      if (readyVerified !== null) {
+        reconcileUnsettledInitsWithRemote(connection.id, branchName, remote.sha, readyVerified);
         if (options?.requestId !== undefined) {
           const existingInit = effects.findByKey(
             requester.id,
@@ -1180,13 +1454,13 @@ export function createArtifactGitHubService({
           if (
             existingInit &&
             (existingInit.state === 'uncertain' || existingInit.state === 'in_flight') &&
-            existingInit.contentDigest === verified.digest
+            existingInit.contentDigest === readyVerified.digest
           ) {
             effects.confirm(existingInit.id, {
               kind: 'path_confirmed',
               providerRef: branchName,
               path: ARTIFACT_MANIFEST_PATH,
-              blobSha: verified.blobSha,
+              blobSha: readyVerified.blobSha,
               commitSha: remote.sha,
               observedAt: now(),
             });
@@ -1201,7 +1475,7 @@ export function createArtifactGitHubService({
         return toStatus(ready);
       }
       const drifted = branches.markDrifted(connection.id, {
-        reasonCode: 'FOREIGN_BRANCH_CONTENT',
+        reasonCode: driftReason,
         observedHeadSha: remote.sha,
         etag,
       })!;
@@ -1355,14 +1629,15 @@ export function createArtifactGitHubService({
         try {
           const raced = await api.ref(branchName);
           if (raced && raced !== 'not_modified') {
-            const verified = await readManifestAt(api, raced.sha, { ownerAlias, repositoryId: connection.repositoryId });
-            const treeCheck = verified ? await verifySafeTreeAt(api, raced.sha) : null;
-            const orphanOk = verified && treeCheck?.safe
-              ? await verifyOrphanAncestry(api, treeCheck.commit, repo.defaultBranch)
-              : false;
-            const jobsOk = orphanOk ? (await validateAllJobsAt(api, raced.sha)).valid : false;
+            const adoption = await evaluateBranchAdoption(api, {
+              headSha: raced.sha,
+              ownerAlias,
+              repositoryId: connection.repositoryId,
+              defaultBranch: repo.defaultBranch,
+              subject: resolved.subject,
+            });
             effects.fail(initEffect.id, evidence(null, branchName, 'provider_unavailable'));
-            if (verified && treeCheck?.safe && orphanOk && jobsOk) {
+            if (adoption.outcome === 'ready') {
               const ready = branches.markReady(connection.id, {
                 rootCommitSha: record.rootCommitSha ?? raced.sha,
                 lastFactoryCommitSha: raced.sha,
@@ -1372,7 +1647,7 @@ export function createArtifactGitHubService({
               return toStatus(ready);
             }
             const drifted = branches.markDrifted(connection.id, {
-              reasonCode: 'FOREIGN_BRANCH_CONTENT',
+              reasonCode: adoption.reasonCode,
               observedHeadSha: raced.sha,
               etag: normalizeEtag(raced.etag),
             })!;
@@ -1485,28 +1760,21 @@ export function createArtifactGitHubService({
       }
     }
 
-    let verified: { blobSha: string; digest: string } | null;
-    let treeCheck: { safe: boolean; commit: { sha: string; treeSha: string; parents: string[] } } | null = null;
-    let orphanOk = false;
-    let jobsOk = true;
-    try {
-      verified = await readManifestAt(api, headSha, { ownerAlias, repositoryId: connection.repositoryId });
-      if (verified) {
-        treeCheck = await verifySafeTreeAt(api, headSha);
-        if (treeCheck.safe && record.lastFactoryCommitSha === null) {
-          orphanOk = await verifyOrphanAncestry(api, treeCheck.commit, repo.defaultBranch);
-          if (orphanOk) {
-            jobsOk = (await validateAllJobsAt(api, headSha)).valid;
-          }
-        }
-      }
-    } catch (error) {
-      throw providerFailure(error);
-    }
-
     if (record.lastFactoryCommitSha === null) {
-      if (verified && treeCheck?.safe && orphanOk && jobsOk) {
-        reconcileUnsettledInitsWithRemote(connection.id, branchName, headSha, verified);
+      let adoption: AdoptionEvaluation;
+      try {
+        adoption = await evaluateBranchAdoption(api, {
+          headSha,
+          ownerAlias,
+          repositoryId: connection.repositoryId,
+          defaultBranch: repo.defaultBranch,
+          subject: resolved.subject,
+        });
+      } catch (error) {
+        throw providerFailure(error);
+      }
+      if (adoption.outcome === 'ready') {
+        reconcileUnsettledInitsWithRemote(connection.id, branchName, headSha, adoption.verified);
         return toStatus(branches.markReady(connection.id, {
           rootCommitSha: record.rootCommitSha ?? headSha,
           lastFactoryCommitSha: headSha,
@@ -1515,10 +1783,21 @@ export function createArtifactGitHubService({
         })!);
       }
       return toStatus(branches.markDrifted(connection.id, {
-        reasonCode: 'FOREIGN_BRANCH_CONTENT',
+        reasonCode: adoption.reasonCode,
         observedHeadSha: headSha,
         etag,
       })!);
+    }
+
+    let verified: { blobSha: string; digest: string } | null;
+    let treeCheck: { safe: boolean; commit: { sha: string; treeSha: string; parents: string[] } } | null = null;
+    try {
+      verified = await readManifestAt(api, headSha, { ownerAlias, repositoryId: connection.repositoryId });
+      if (verified) {
+        treeCheck = await verifySafeTreeAt(api, headSha);
+      }
+    } catch (error) {
+      throw providerFailure(error);
     }
 
     if (!verified || !treeCheck?.safe) {
@@ -1936,7 +2215,9 @@ export function createArtifactGitHubService({
         const confirmed = effects.confirm(effect.id, found)!;
         const updatedBranch = branches.advanceFactoryHead(connectionId, {
           commitSha,
-          etag: refCheck && refCheck !== 'not_modified' ? normalizeEtag(refCheck.etag) : null,
+          etag: refCheck && refCheck !== 'not_modified' && refCheck.sha === commitSha
+            ? normalizeEtag(refCheck.etag)
+            : null,
         })!;
 
         return { effect: confirmed, branch: updatedBranch, connection, commitSha, fileShas };
@@ -2041,7 +2322,15 @@ export function createArtifactGitHubService({
         inspectBranchLocked(requester, resolved));
     },
 
-    async getDriftDiff(requester, connectionId) {
+    async getDriftDiff(requester, connectionId, options) {
+      const offset = options?.offset ?? 0;
+      const limit = options?.limit ?? MAX_DRIFT_DIFF_FILES;
+      if (
+        !Number.isSafeInteger(offset) || offset < 0
+        || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_DRIFT_DIFF_FILES
+      ) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
       return withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
         const record = branches.getForUser(connectionId, requester.id);
         if (!record || record.ownerAlias === null || record.branchName === null) {
@@ -2050,10 +2339,32 @@ export function createArtifactGitHubService({
         const baseSha = record.lastFactoryCommitSha;
         const headSha = record.observedHeadSha;
         if (headSha === null) {
-          return { baseSha, headSha: null, files: [], valid: false };
+          return {
+            baseSha,
+            headSha: null,
+            files: [],
+            valid: false,
+            totalFiles: 0,
+            offset,
+            limit,
+            hasMore: false,
+            truncated: false,
+            omittedCount: 0,
+          };
         }
         if (baseSha !== null && baseSha === headSha) {
-          return { baseSha, headSha, files: [], valid: true };
+          return {
+            baseSha,
+            headSha,
+            files: [],
+            valid: true,
+            totalFiles: 0,
+            offset,
+            limit,
+            hasMore: false,
+            truncated: false,
+            omittedCount: 0,
+          };
         }
 
         const api = client(
@@ -2067,6 +2378,7 @@ export function createArtifactGitHubService({
         );
         try {
           await api.verifyRepository();
+          const headJobs = await inspectAllJobsAt(api, headSha);
           const diffFiles: ArtifactBranchDriftFileDto[] = [];
 
           const readOptionalBlob = async (filePath: string, commitRef: string): Promise<Buffer | null> => {
@@ -2086,24 +2398,14 @@ export function createArtifactGitHubService({
             }
           };
 
-          const toDriftFileDto = (
+          const buildDriftFileDto = (
             filePath: string,
             status: ArtifactBranchDriftFileDto['status'],
             beforeBytes: Buffer | null,
             afterBytes: Buffer | null,
+            valid: boolean,
+            validationError: string | null,
           ): ArtifactBranchDriftFileDto => {
-            let valid = true;
-            let validationError: string | null = null;
-            if (status !== 'removed') {
-              if (!afterBytes) {
-                valid = false;
-                validationError = 'File exceeds size cap or failed SHA-1 verification.';
-              } else {
-                const check = validateJobArtifactFile(filePath, afterBytes);
-                valid = check.valid;
-                validationError = check.valid ? null : check.reason.slice(0, 1000);
-              }
-            }
             const beforeText = status === 'added' ? '' : (beforeBytes ? decodeUtf8OrNull(beforeBytes) : null);
             const afterText = status === 'removed' ? '' : (afterBytes ? decodeUtf8OrNull(afterBytes) : null);
             const patch = beforeText !== null && afterText !== null
@@ -2118,30 +2420,45 @@ export function createArtifactGitHubService({
             };
           };
 
-          const buildFromHeadTree = async () => {
-            const entries = (await listNamespaceTreeAt(api, headSha, 'jobs')).slice(0, MAX_DRIFT_DIFF_FILES);
-            for (const entry of entries) {
-              const afterBytes = entry.size <= JOB_RUN_YAML_MAX_BYTES
-                ? await readBlobByShaWithApi(api, entry.sha, JOB_RUN_YAML_MAX_BYTES)
-                : null;
-              diffFiles.push(toDriftFileDto(entry.path, 'added', null, afterBytes));
-            }
-          };
-
           const cmp = baseSha === null ? null : await api.compare(baseSha, headSha);
-          if (!cmp) {
-            await buildFromHeadTree();
+          const compareTruncated = cmp !== null && cmp.files.length >= MAX_FAST_FORWARD_FILES;
+          let totalFiles = 0;
+          let overallValid = headJobs.valid;
+
+          if (!cmp || compareTruncated) {
+            totalFiles = headJobs.entries.length;
+            const pageEntries = headJobs.entries.slice(offset, offset + limit);
+            for (const entry of pageEntries) {
+              const info = headJobs.byPath.get(entry.path)!;
+              diffFiles.push(buildDriftFileDto(
+                entry.path,
+                'added',
+                null,
+                info.bytes,
+                info.valid,
+                info.validationError,
+              ));
+            }
           } else {
-            const jobChanges = cmp.files
+            const allJobChanges = cmp.files
               .map((raw) => object(raw))
               .filter((file) => {
                 const name = typeof file['filename'] === 'string' ? file['filename'] : '';
                 const prev = typeof file['previous_filename'] === 'string' ? file['previous_filename'] : '';
                 return name.startsWith('jobs/') || prev.startsWith('jobs/');
-              })
-              .slice(0, MAX_DRIFT_DIFF_FILES);
+              });
 
-            for (const file of jobChanges) {
+            const hasInvalidNonHeadChange = allJobChanges.some((file) => {
+              const rawStatus = typeof file['status'] === 'string' ? file['status'] : 'modified';
+              const filename = typeof file['filename'] === 'string' ? file['filename'] : '';
+              return rawStatus !== 'removed' && !headJobs.byPath.has(filename);
+            });
+            if (hasInvalidNonHeadChange) overallValid = false;
+
+            totalFiles = allJobChanges.length;
+            const pageChanges = allJobChanges.slice(offset, offset + limit);
+
+            for (const file of pageChanges) {
               const filename = typeof file['filename'] === 'string' ? file['filename'] : '';
               const previousFilename = typeof file['previous_filename'] === 'string' ? file['previous_filename'] : null;
               const rawStatus = typeof file['status'] === 'string' ? file['status'] : 'modified';
@@ -2150,16 +2467,49 @@ export function createArtifactGitHubService({
                   ? rawStatus
                   : 'modified';
               const beforeBytes = status === 'added' ? null : await readOptionalBlob(previousFilename ?? filename, baseSha!);
-              const afterBytes = status === 'removed' ? null : await readOptionalBlob(filename, headSha);
-              diffFiles.push(toDriftFileDto(filename, status, beforeBytes, afterBytes));
+              if (status === 'removed') {
+                diffFiles.push(buildDriftFileDto(filename, status, beforeBytes, null, true, null));
+                continue;
+              }
+              const headInfo = headJobs.byPath.get(filename);
+              if (headInfo) {
+                diffFiles.push(buildDriftFileDto(
+                  filename,
+                  status,
+                  beforeBytes,
+                  headInfo.bytes,
+                  headInfo.valid,
+                  headInfo.validationError,
+                ));
+              } else {
+                const afterBytes = await readOptionalBlob(filename, headSha);
+                let fileValid = false;
+                let validationError: string | null = 'File exceeds size cap or failed SHA-1 verification.';
+                if (afterBytes) {
+                  const check = validateJobArtifactFile(filename, afterBytes);
+                  fileValid = check.valid;
+                  validationError = check.valid ? null : check.reason.slice(0, 1000);
+                }
+                if (!fileValid) overallValid = false;
+                diffFiles.push(buildDriftFileDto(filename, status, beforeBytes, afterBytes, fileValid, validationError));
+              }
             }
           }
+
+          const hasMore = offset + diffFiles.length < totalFiles;
+          const omittedCount = Math.max(0, totalFiles - (offset + diffFiles.length));
 
           return {
             baseSha,
             headSha,
             files: diffFiles,
-            valid: diffFiles.every((file) => file.valid),
+            valid: overallValid,
+            totalFiles,
+            offset,
+            limit,
+            hasMore,
+            truncated: compareTruncated || hasMore,
+            omittedCount,
           };
         } catch (error) {
           throw providerFailure(error);
@@ -2250,6 +2600,7 @@ export function createArtifactGitHubService({
         }
 
         const ready = branches.markReady(connectionId, {
+          rootCommitSha: record.rootCommitSha ?? remote.sha,
           lastFactoryCommitSha: remote.sha,
           observedHeadSha: remote.sha,
           etag,

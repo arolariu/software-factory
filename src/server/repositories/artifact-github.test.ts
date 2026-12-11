@@ -22,7 +22,11 @@ import { ApiFailure } from '../http/problems.js';
 import { migrate } from '../persistence/migrations.js';
 import { createArtifactBranchStore } from './artifact-branch-store.js';
 import { ARTIFACT_CANDIDATE_REF, createArtifactEffectStore } from './artifact-effects.js';
-import { ArtifactStaleHeadError, createArtifactGitHubService } from './artifact-github.js';
+import {
+  ArtifactStaleHeadError,
+  createArtifactGitHubService,
+  isOwnerVerifiedCommit,
+} from './artifact-github.js';
 import type { RepositoryAccess } from './provider.js';
 
 vi.mock('node:timers/promises', async (importOriginal) => ({
@@ -89,6 +93,8 @@ interface MockGitCommit {
   files: Map<string, string>; // path -> blobSha
   verified?: boolean;
   authorId?: number | null;
+  committerId?: number | null;
+  committerLogin?: string | null;
 }
 
 function createFixture(options?: {
@@ -147,6 +153,7 @@ function createFixture(options?: {
     onGetContent?: ((filePath: string, ref: string | null) => Response | undefined) | undefined;
     onGetBlob?: ((blobSha: string) => Response | undefined) | undefined;
     onGetCommit?: ((commitSha: string) => Response | undefined) | undefined;
+    onGetRepoCommit?: ((commitSha: string) => Response | undefined) | undefined;
     onGetTree?: ((treeSha: string, recursive: boolean) => Response | undefined) | undefined;
     onCompare?: ((base: string, head: string) => Response | undefined) | undefined;
   } = {};
@@ -155,7 +162,13 @@ function createFixture(options?: {
     targetBranch: string,
     files: Record<string, Buffer | string>,
     parents: string[] = [],
-    meta?: { verified?: boolean; authorId?: number | null; message?: string },
+    meta?: {
+      verified?: boolean;
+      authorId?: number | null;
+      committerId?: number | null;
+      committerLogin?: string | null;
+      message?: string;
+    },
   ): string {
     const fileMap = new Map<string, string>();
     for (const [filePath, content] of Object.entries(files)) {
@@ -167,6 +180,7 @@ function createFixture(options?: {
     const treeSha = fakeSha(`tree:${refCounter++}`);
     trees.set(treeSha, fileMap);
     const commitSha = fakeSha(`commit:${refCounter++}`);
+    const authorId = meta?.authorId ?? null;
     commits.set(commitSha, {
       sha: commitSha,
       treeSha,
@@ -174,7 +188,9 @@ function createFixture(options?: {
       message: meta?.message ?? 'seed',
       files: fileMap,
       verified: meta?.verified ?? false,
-      authorId: meta?.authorId ?? null,
+      authorId,
+      committerId: meta?.committerId === undefined ? authorId : meta.committerId,
+      committerLogin: meta?.committerLogin ?? null,
     });
     refs.set(targetBranch, commitSha);
     if (options?.etag === undefined) {
@@ -186,7 +202,14 @@ function createFixture(options?: {
   function pushCommit(
     targetBranch: string,
     changes: Record<string, Buffer | string | null>,
-    meta?: { verified?: boolean; authorId?: number | null; parents?: string[]; message?: string },
+    meta?: {
+      verified?: boolean;
+      authorId?: number | null;
+      committerId?: number | null;
+      committerLogin?: string | null;
+      parents?: string[];
+      message?: string;
+    },
   ): string {
     const head = refs.get(targetBranch);
     if (!head) throw new Error(`Branch ${targetBranch} does not exist`);
@@ -206,6 +229,7 @@ function createFixture(options?: {
     const treeSha = fakeSha(`tree:${refCounter++}`);
     trees.set(treeSha, fileMap);
     const commitSha = fakeSha(`commit:${refCounter++}`);
+    const authorId = meta?.authorId === undefined ? Number(currentSubject) : meta.authorId;
     commits.set(commitSha, {
       sha: commitSha,
       treeSha,
@@ -213,11 +237,33 @@ function createFixture(options?: {
       message: meta?.message ?? 'push',
       files: fileMap,
       verified: meta?.verified ?? true,
-      authorId: meta?.authorId === undefined ? Number(currentSubject) : meta.authorId,
+      authorId,
+      committerId: meta?.committerId === undefined ? authorId : meta.committerId,
+      committerLogin: meta?.committerLogin ?? null,
     });
     refs.set(targetBranch, commitSha);
     currentEtag = `W/"etag-${refCounter++}"`;
     return commitSha;
+  }
+
+  function toRepoCommitJson(c: MockGitCommit) {
+    const hasCommitter = (c.committerId !== null && c.committerId !== undefined)
+      || (c.committerLogin !== null && c.committerLogin !== undefined);
+    return {
+      sha: c.sha,
+      parents: c.parents.map((p) => ({ sha: p })),
+      author: c.authorId === null || c.authorId === undefined ? null : { id: c.authorId },
+      committer: hasCommitter
+        ? {
+          ...(c.committerId === null || c.committerId === undefined ? {} : { id: c.committerId }),
+          ...(c.committerLogin === null || c.committerLogin === undefined ? {} : { login: c.committerLogin }),
+        }
+        : null,
+      commit: {
+        message: c.message,
+        verification: { verified: c.verified === true, reason: c.verified ? 'valid' : 'unsigned' },
+      },
+    };
   }
 
   function computeLinearCompare(baseSha: string, headSha: string) {
@@ -267,15 +313,7 @@ function createFixture(options?: {
       status: 'ahead',
       ahead_by: chain.length,
       behind_by: 0,
-      commits: chain.map((c) => ({
-        sha: c.sha,
-        parents: c.parents.map((p) => ({ sha: p })),
-        author: c.authorId === null || c.authorId === undefined ? null : { id: c.authorId },
-        commit: {
-          message: c.message,
-          verification: { verified: c.verified === true, reason: c.verified ? 'valid' : 'unsigned' },
-        },
-      })),
+      commits: chain.map(toRepoCommitJson),
       files,
     };
   }
@@ -426,6 +464,8 @@ function createFixture(options?: {
           files: nextFiles,
           verified: true,
           authorId: Number(currentSubject),
+          committerId: 19864447,
+          committerLogin: 'web-flow',
         });
 
         const custom = hooks.onPatchRef?.(branch, {
@@ -615,6 +655,15 @@ function createFixture(options?: {
         parents: commitObj.parents.map((parentSha) => ({ sha: parentSha })),
         message: commitObj.message,
       });
+    }
+
+    if (path.startsWith('/commits/') && method === 'GET') {
+      const cSha = path.slice('/commits/'.length);
+      const custom = hooks.onGetRepoCommit?.(cSha);
+      if (custom) return custom;
+      const commitObj = commits.get(cSha);
+      if (!commitObj) return json({ message: 'Not Found' }, 404);
+      return json(toRepoCommitJson(commitObj));
     }
 
     return json({ message: 'Unexpected endpoint' }, 404);
@@ -3438,7 +3487,10 @@ describe('artifact-github', () => {
       const otherJobBytes = makeJobYaml('other-job');
       const instanceBSha = f.pushCommit(
         branchName,
-        { 'jobs/other-job/job.yaml': otherJobBytes },
+        {
+          'jobs/other-job/job.yaml': otherJobBytes,
+          'jobs/other-job/versions/v1.yaml': makeVersionYaml('other-job', 1),
+        },
         { verified: true, authorId: 4242, message: 'Instance B commit' },
       );
 
@@ -3610,6 +3662,7 @@ describe('artifact-github', () => {
           sha: head5,
           parents: [{ sha: init5.lastFactoryCommitSha }],
           author: { id: 1001 },
+          committer: { id: 1001, login: 'arolariu' },
           commit: { verification: { verified: true } },
         }],
         files: Array.from({ length: 300 }, (_, i) => ({
@@ -3649,7 +3702,10 @@ describe('artifact-github', () => {
       // 8. jobs/* removed
       const f8 = createFixture({ subject: '1001' });
       await f8.service.ensureBranch(alice, 'conn-1');
-      const c8 = f8.pushCommit(branchName, { 'jobs/a/job.yaml': makeJobYaml('a') }, { verified: true, authorId: 1001 });
+      const c8 = f8.pushCommit(branchName, {
+        'jobs/a/job.yaml': makeJobYaml('a'),
+        'jobs/a/versions/v1.yaml': makeVersionYaml('a', 1),
+      }, { verified: true, authorId: 1001 });
       expect((await f8.service.syncBranch(alice, 'conn-1')).lastFactoryCommitSha).toBe(c8);
       f8.pushCommit(branchName, { 'jobs/a/job.yaml': null }, { verified: true, authorId: 1001 });
       expect(await f8.service.syncBranch(alice, 'conn-1')).toMatchObject({ state: 'drifted', reasonCode: 'EXTERNAL_COMMITS_DETECTED' });
@@ -3703,13 +3759,13 @@ describe('artifact-github', () => {
       });
       expect(adoptDiff.files[0]!.validationError).toBeTruthy();
 
-      // 2. Adoption of existing branch with valid jobs/* YAML -> ready
+      // 2. Adoption of existing branch with owner-verified valid jobs/* YAML -> ready
       const adoptGood = createFixture({ subject: '1001' });
       adoptGood.seedBranch(branchName, {
         [ARTIFACT_MANIFEST_PATH]: adoptGood.validManifestText(),
         'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage'),
         'jobs/ci-triage/versions/v1.yaml': makeVersionYaml('ci-triage', 1),
-      });
+      }, [], { verified: true, authorId: 1001, committerId: 1001 });
       expect((await adoptGood.service.ensureBranch(alice, 'conn-1')).state).toBe('ready');
 
       // 3. Drifted branch with mixed valid + invalid jobs/* edits -> getDriftDiff + acknowledgeDrift fail-closed
@@ -3756,9 +3812,10 @@ describe('artifact-github', () => {
       });
       expect(drift.branches.get('conn-1')?.state).toBe('drifted');
 
-      // Once the bad file is fixed externally and re-inspected, acknowledgeDrift succeeds
+      // Once the bad file is fixed externally (with its currentVersion v1.yaml) and re-inspected, acknowledgeDrift succeeds
       const fixedHead = drift.pushCommit(branchName, {
         'jobs/bad-job/job.yaml': makeJobYaml('bad-job'),
+        'jobs/bad-job/versions/v1.yaml': makeVersionYaml('bad-job', 1),
       }, { verified: false, authorId: 9999 });
       expect((await drift.service.inspectBranch(alice, 'conn-1')).observedHeadSha).toBe(fixedHead);
       const fixedDiff = await drift.service.getDriftDiff(alice, 'conn-1');
@@ -3782,7 +3839,7 @@ describe('artifact-github', () => {
         'jobs/ci-triage/job.yaml': jobBytes,
         'jobs/ci-triage/versions/v1.yaml': v1Bytes,
         'jobs/ci-triage/runs/sched-20261210T0730Z.yaml': runBytes,
-      });
+      }, [], { verified: true, authorId: 1001, committerId: 1001 });
       await f.service.ensureBranch(alice, 'conn-1');
 
       // Normal ?recursive=1 tree listing strictly filtered to jobs/
@@ -3941,7 +3998,10 @@ describe('artifact-github', () => {
       await f.service.inspectBranch(alice, 'conn-1');
 
       // putArtifact hitting a benign owner-verified stale head fast-forwards branch and throws ATTACHMENT_RETRYABLE
-      f.pushCommit(branchName, { 'jobs/other/job.yaml': makeJobYaml('other') }, { verified: true, authorId: 1001 });
+      f.pushCommit(branchName, {
+        'jobs/other/job.yaml': makeJobYaml('other'),
+        'jobs/other/versions/v1.yaml': makeVersionYaml('other', 1),
+      }, { verified: true, authorId: 1001 });
       await expect(f.service.putArtifact(alice, 'conn-1', {
         scopeId: 'b-retryable', namespace: 'attachments', requestId: 'att-race',
         repositoryPath: 'attachments/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.png',
@@ -3982,10 +4042,14 @@ describe('artifact-github', () => {
       await diffFix.service.ensureBranch(alice, 'conn-1');
       expect(await diffFix.service.getDriftDiff(alice, 'conn-1')).toMatchObject({ files: [], valid: true });
 
-      const c1 = diffFix.pushCommit(branchName, { 'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage') }, { verified: true, authorId: 1001 });
+      const c1 = diffFix.pushCommit(branchName, {
+        'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage'),
+        'jobs/ci-triage/versions/v1.yaml': makeVersionYaml('ci-triage', 1),
+      }, { verified: true, authorId: 1001 });
       await diffFix.service.syncBranch(alice, 'conn-1');
       diffFix.pushCommit(branchName, {
         'jobs/ci-triage/job.yaml': null,
+        'jobs/ci-triage/versions/v1.yaml': null,
         'jobs/bin-job/job.yaml': Buffer.from([0xff, 0xfe, 0x00]),
       }, { verified: false, authorId: 9999 });
       await diffFix.service.inspectBranch(alice, 'conn-1');
@@ -4005,17 +4069,31 @@ describe('artifact-github', () => {
       // Deleted branch (observedHeadSha === null)
       diffFix.branches.markDrifted('conn-1', { reasonCode: 'BRANCH_DELETED', observedHeadSha: null, etag: null });
       expect(await diffFix.service.getDriftDiff(alice, 'conn-1')).toEqual({
-        baseSha: c1, headSha: null, files: [], valid: false,
+        baseSha: c1,
+        headSha: null,
+        files: [],
+        valid: false,
+        totalFiles: 0,
+        offset: 0,
+        limit: 50,
+        hasMore: false,
+        truncated: false,
+        omittedCount: 0,
       });
 
       // getDriftDiff with renamed file (previous_filename) and unreadable after-blob
       const renFix = createFixture({ subject: '1001' });
       await renFix.service.ensureBranch(alice, 'conn-1');
-      const r1 = renFix.pushCommit(branchName, { 'jobs/old-job/job.yaml': makeJobYaml('old-job') }, { verified: true, authorId: 1001 });
+      const r1 = renFix.pushCommit(branchName, {
+        'jobs/old-job/job.yaml': makeJobYaml('old-job'),
+        'jobs/old-job/versions/v1.yaml': makeVersionYaml('old-job', 1),
+      }, { verified: true, authorId: 1001 });
       await renFix.service.syncBranch(alice, 'conn-1');
       const r2 = renFix.pushCommit(branchName, {
         'jobs/old-job/job.yaml': null,
+        'jobs/old-job/versions/v1.yaml': null,
         'jobs/new-job/job.yaml': makeJobYaml('new-job'),
+        'jobs/new-job/versions/v1.yaml': makeVersionYaml('new-job', 1),
       }, { verified: false, authorId: 9999 });
       await renFix.service.inspectBranch(alice, 'conn-1');
       renFix.hooks.onCompare = () => Response.json({
@@ -4074,6 +4152,7 @@ describe('artifact-github', () => {
           sha: ffHead,
           parents: [{ sha: ffInit.lastFactoryCommitSha }],
           author: { id: 1001 },
+          committer: { id: 1001, login: 'arolariu' },
           commit: { verification: { verified: true } },
         }],
         files: [{ filename: 'attachments/../evil.png', status: 'added' }],
@@ -4528,6 +4607,488 @@ describe('artifact-github', () => {
         existingId: uncInit.id,
       });
       expect(uncFix.effects.get(uncInit.id)?.state).toBe('uncertain');
+    });
+
+    it('PR #113 Thread #9: blocks collaborator GPG-key spoofing and allows owner-GPG and GitHub web-flow commits', async () => {
+      // Direct helper coverage
+      expect(isOwnerVerifiedCommit({
+        parents: [{ sha: fakeSha('p1') }],
+        verification: { verified: true },
+        author: { id: 1001 },
+        committer: { id: 9999, login: 'evil-collab' },
+      }, '1001', { requireSingleParent: true })).toBe(false);
+      expect(isOwnerVerifiedCommit({
+        parents: [{ sha: fakeSha('p1') }],
+        verification: { verified: true },
+        author: { id: 1001 },
+        committer: { id: 19864447, login: 'web-flow' },
+      }, '1001', { requireSingleParent: true })).toBe(true);
+      expect(isOwnerVerifiedCommit({
+        parents: [{ sha: fakeSha('p1') }],
+        verification: { verified: true },
+        author: { id: 1001 },
+        committer: { id: 1001, login: 'arolariu' },
+      }, '1001', { requireSingleParent: true })).toBe(true);
+      expect(isOwnerVerifiedCommit({
+        parents: [],
+        verification: { verified: true },
+        author: { id: 1001 },
+        committer: { id: 1001 },
+      }, '1001')).toBe(true);
+      expect(isOwnerVerifiedCommit({
+        parents: [],
+        verification: { verified: true },
+        author: { id: 1001 },
+        committer: { id: 1001 },
+      }, '1001', { requireSingleParent: true })).toBe(false);
+      expect(isOwnerVerifiedCommit({
+        parents: [{ sha: fakeSha('p1') }],
+        verification: { verified: true },
+        author: { id: 1001 },
+        committer: null,
+      }, '1001')).toBe(false);
+      expect(isOwnerVerifiedCommit({
+        parents: [{ sha: fakeSha('p1') }],
+        verification: { verified: true },
+        author: { id: 1001 },
+        committer: { id: 1001 },
+      }, 'invalid-subject')).toBe(false);
+
+      // 1. Collaborator signs with own GPG/SSH key while spoofing author email -> verified: true, author.id === owner, committer !== owner
+      const spoof = createFixture({ subject: '1001' });
+      await spoof.service.ensureBranch(alice, 'conn-1');
+      spoof.pushCommit(branchName, {
+        'jobs/spoofed/job.yaml': makeJobYaml('spoofed'),
+        'jobs/spoofed/versions/v1.yaml': makeVersionYaml('spoofed', 1),
+      }, {
+        verified: true,
+        authorId: 1001,
+        committerId: 8888,
+        committerLogin: 'evil-collab',
+      });
+      expect(await spoof.service.syncBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      });
+
+      // 2. GitHub API/Web commit (committer web-flow) AND owner-GPG commit both pass fast-forward
+      const legit = createFixture({ subject: '1001' });
+      await legit.service.ensureBranch(alice, 'conn-1');
+      const webFlowSha = legit.pushCommit(branchName, {
+        'jobs/web-job/job.yaml': makeJobYaml('web-job'),
+        'jobs/web-job/versions/v1.yaml': makeVersionYaml('web-job', 1),
+      }, {
+        verified: true,
+        authorId: 1001,
+        committerId: 19864447,
+        committerLogin: 'web-flow',
+      });
+      expect(await legit.service.syncBranch(alice, 'conn-1')).toMatchObject({
+        state: 'ready',
+        lastFactoryCommitSha: webFlowSha,
+      });
+
+      const ownerGpgSha = legit.pushCommit(branchName, {
+        'jobs/gpg-job/job.yaml': makeJobYaml('gpg-job'),
+        'jobs/gpg-job/versions/v1.yaml': makeVersionYaml('gpg-job', 1),
+      }, {
+        verified: true,
+        authorId: 1001,
+        committerId: 1001,
+        committerLogin: 'arolariu',
+      });
+      expect(await legit.service.syncBranch(alice, 'conn-1')).toMatchObject({
+        state: 'ready',
+        lastFactoryCommitSha: ownerGpgSha,
+      });
+    });
+
+    it('PR #113 Thread #10: gates pre-created branch adoption with jobs/* on full owner-verified commit lineage across all 3 adoption sites', async () => {
+      const activeJobFiles = (manifestText: string) => ({
+        [ARTIFACT_MANIFEST_PATH]: manifestText,
+        'jobs/seeded-job/job.yaml': makeJobYaml('seeded-job'),
+        'jobs/seeded-job/versions/v1.yaml': makeVersionYaml('seeded-job', 1),
+      });
+
+      // Site 1 (ensureBranch existing branch): collaborator-precreated branch with active jobs -> drifted (EXTERNAL_COMMITS_DETECTED)
+      const site1Bad = createFixture({ subject: '1001' });
+      const site1BadSha = site1Bad.seedBranch(
+        branchName,
+        activeJobFiles(site1Bad.validManifestText()),
+        [],
+        { verified: true, authorId: 1001, committerId: 9999, committerLogin: 'evil-collab' },
+      );
+      expect(await site1Bad.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+        lastFactoryCommitSha: null,
+        observedHeadSha: site1BadSha,
+      });
+      // Owner can review drift and explicitly acknowledge to adopt as ready (rootCommitSha populated)
+      const site1Drift = await site1Bad.service.getDriftDiff(alice, 'conn-1');
+      expect(site1Drift.valid).toBe(true);
+      expect(site1Drift.totalFiles).toBe(2);
+      const site1Ack = await site1Bad.service.acknowledgeDrift(alice, 'conn-1');
+      expect(site1Ack).toMatchObject({
+        state: 'ready',
+        rootCommitSha: site1BadSha,
+        lastFactoryCommitSha: site1BadSha,
+        observedHeadSha: site1BadSha,
+      });
+
+      // Site 1 (ensureBranch existing branch): owner-verified multi-commit lineage -> ready
+      const site1Good = createFixture({ subject: '1001' });
+      site1Good.seedBranch(
+        branchName,
+        { [ARTIFACT_MANIFEST_PATH]: site1Good.validManifestText() },
+        [],
+        { verified: true, authorId: 1001, committerId: 19864447, committerLogin: 'web-flow' },
+      );
+      const site1GoodHead = site1Good.pushCommit(branchName, {
+        'jobs/seeded-job/job.yaml': makeJobYaml('seeded-job'),
+        'jobs/seeded-job/versions/v1.yaml': makeVersionYaml('seeded-job', 1),
+      }, { verified: true, authorId: 1001, committerId: 1001, committerLogin: 'arolariu' });
+      expect(await site1Good.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+        state: 'ready',
+        lastFactoryCommitSha: site1GoodHead,
+      });
+
+      // Site 2 (ensureBranch 422-raced branch): collaborator-precreated -> drifted (EXTERNAL_COMMITS_DETECTED)
+      const site2Bad = createFixture({ subject: '1001' });
+      let site2RacedSha = '';
+      site2Bad.hooks.onPostRef = () => {
+        site2RacedSha = site2Bad.seedBranch(
+          branchName,
+          activeJobFiles(site2Bad.validManifestText()),
+          [],
+          { verified: false, authorId: 9999, committerId: 9999, committerLogin: 'collab' },
+        );
+        return Response.json({ message: 'Reference already exists' }, { status: 422 });
+      };
+      expect(await site2Bad.service.ensureBranch(alice, 'conn-1', { requestId: 'raced-bad' })).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+        lastFactoryCommitSha: null,
+        observedHeadSha: site2RacedSha,
+      });
+      site2Bad.hooks.onPostRef = undefined;
+
+      // Site 2 (ensureBranch 422-raced branch): owner-verified -> ready
+      const site2Good = createFixture({ subject: '1001' });
+      let site2GoodSha = '';
+      site2Good.hooks.onPostRef = () => {
+        site2GoodSha = site2Good.seedBranch(
+          branchName,
+          activeJobFiles(site2Good.validManifestText()),
+          [],
+          { verified: true, authorId: 1001, committerId: 19864447, committerLogin: 'web-flow' },
+        );
+        return Response.json({ message: 'Reference already exists' }, { status: 422 });
+      };
+      expect(await site2Good.service.ensureBranch(alice, 'conn-1', { requestId: 'raced-good' })).toMatchObject({
+        state: 'ready',
+        lastFactoryCommitSha: site2GoodSha,
+      });
+      site2Good.hooks.onPostRef = undefined;
+
+      // Site 3 (inspectBranch / syncBranch first-Sync adoption): collaborator-precreated -> drifted (EXTERNAL_COMMITS_DETECTED)
+      const site3Bad = createFixture({ subject: '1001' });
+      const site3BadSha = site3Bad.seedBranch(
+        branchName,
+        activeJobFiles(site3Bad.validManifestText()),
+        [],
+        { verified: true, authorId: 9999, committerId: 9999, committerLogin: 'collab' },
+      );
+      expect(await site3Bad.service.syncBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+        lastFactoryCommitSha: null,
+        observedHeadSha: site3BadSha,
+      });
+
+      // Site 3 (inspectBranch / syncBranch first-Sync adoption): owner-verified -> ready
+      const site3Good = createFixture({ subject: '1001' });
+      const site3GoodSha = site3Good.seedBranch(
+        branchName,
+        activeJobFiles(site3Good.validManifestText()),
+        [],
+        { verified: true, authorId: 1001, committerId: 1001, committerLogin: 'arolariu' },
+      );
+      expect(await site3Good.service.syncBranch(alice, 'conn-1')).toMatchObject({
+        state: 'ready',
+        lastFactoryCommitSha: site3GoodSha,
+      });
+
+      // Lineage exceeding MAX_FAST_FORWARD_COMMITS (51 commits) -> drifted (EXTERNAL_COMMITS_DETECTED)
+      const deepFix = createFixture({ subject: '1001' });
+      deepFix.seedBranch(
+        branchName,
+        activeJobFiles(deepFix.validManifestText()),
+        [],
+        { verified: true, authorId: 1001, committerId: 1001, committerLogin: 'arolariu' },
+      );
+      for (let i = 1; i <= 50; i += 1) {
+        deepFix.pushCommit(branchName, {
+          [`jobs/seeded-job/runs/manual-20261210T0000${String(i).padStart(2, '0')}Z-abcdef.yaml`]:
+            makeRunYaml('seeded-job', `manual-20261210T0000${String(i).padStart(2, '0')}Z-abcdef`, {
+              trigger: 'manual',
+              scheduledSlot: null,
+            }),
+        }, { verified: true, authorId: 1001, committerId: 1001, committerLogin: 'arolariu' });
+      }
+      expect(await deepFix.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      });
+
+      // Missing (/commits/:sha 404) or malformed provenance response during adoption -> drifted (EXTERNAL_COMMITS_DETECTED)
+      const missingCommitFix = createFixture({ subject: '1001' });
+      missingCommitFix.seedBranch(
+        branchName,
+        activeJobFiles(missingCommitFix.validManifestText()),
+        [],
+        { verified: true, authorId: 1001, committerId: 1001 },
+      );
+      missingCommitFix.hooks.onGetRepoCommit = () => Response.json({ message: 'Not Found' }, { status: 404 });
+      expect(await missingCommitFix.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      });
+      missingCommitFix.hooks.onGetRepoCommit = undefined;
+    });
+
+    it('PR #113 Thread #23: enforces job/version/run referential integrity on adoption, fast-forward, drift diff, and acknowledgeDrift', async () => {
+      // 1. Adoption with job.yaml referencing missing currentVersion v2 -> FOREIGN_BRANCH_CONTENT
+      const adoptMissing = createFixture({ subject: '1001' });
+      adoptMissing.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: adoptMissing.validManifestText(),
+        'jobs/missing-ver/job.yaml': makeJobYaml('missing-ver', { currentVersion: 2 }),
+        'jobs/missing-ver/versions/v1.yaml': makeVersionYaml('missing-ver', 1),
+      }, [], { verified: true, authorId: 1001, committerId: 1001 });
+      expect(await adoptMissing.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      });
+      const adoptMissingDiff = await adoptMissing.service.getDriftDiff(alice, 'conn-1');
+      expect(adoptMissingDiff.valid).toBe(false);
+      expect(adoptMissingDiff.files.find((x) => x.path === 'jobs/missing-ver/job.yaml')).toMatchObject({
+        valid: false,
+        validationError: expect.stringMatching(/v2/),
+      });
+
+      // 2. Owner-verified fast-forward bumping currentVersion to 2 without versions/v2.yaml -> FOREIGN_BRANCH_CONTENT
+      const ffMissing = createFixture({ subject: '1001' });
+      await ffMissing.service.ensureBranch(alice, 'conn-1');
+      ffMissing.pushCommit(branchName, {
+        'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage', { currentVersion: 1 }),
+        'jobs/ci-triage/versions/v1.yaml': makeVersionYaml('ci-triage', 1),
+      }, { verified: true, authorId: 1001 });
+      expect((await ffMissing.service.syncBranch(alice, 'conn-1')).state).toBe('ready');
+
+      ffMissing.pushCommit(branchName, {
+        'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage', { currentVersion: 2 }),
+      }, { verified: true, authorId: 1001 });
+      expect(await ffMissing.service.syncBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      });
+
+      // 3. Owner-verified fast-forward adding an orphan version without job.yaml -> FOREIGN_BRANCH_CONTENT
+      const ffOrphan = createFixture({ subject: '1001' });
+      await ffOrphan.service.ensureBranch(alice, 'conn-1');
+      ffOrphan.pushCommit(branchName, {
+        'jobs/ghost-job/versions/v1.yaml': makeVersionYaml('ghost-job', 1),
+      }, { verified: true, authorId: 1001 });
+      expect(await ffOrphan.service.syncBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'FOREIGN_BRANCH_CONTENT',
+      });
+
+      // 4. Unverified drift bumping currentVersion without versions/v2.yaml -> getDriftDiff valid: false & acknowledgeDrift JOB_INVALID_YAML
+      const driftMissing = createFixture({ subject: '1001' });
+      await driftMissing.service.ensureBranch(alice, 'conn-1');
+      driftMissing.pushCommit(branchName, {
+        'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage', { currentVersion: 1 }),
+        'jobs/ci-triage/versions/v1.yaml': makeVersionYaml('ci-triage', 1),
+      }, { verified: true, authorId: 1001 });
+      expect((await driftMissing.service.syncBranch(alice, 'conn-1')).state).toBe('ready');
+
+      driftMissing.pushCommit(branchName, {
+        'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage', { currentVersion: 2 }),
+      }, { verified: false, authorId: 9999 });
+      expect(await driftMissing.service.inspectBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      });
+      const driftDiff = await driftMissing.service.getDriftDiff(alice, 'conn-1');
+      expect(driftDiff.valid).toBe(false);
+      expect(driftDiff.files[0]).toMatchObject({
+        path: 'jobs/ci-triage/job.yaml',
+        valid: false,
+        validationError: expect.stringMatching(/v2/),
+      });
+      await expect(driftMissing.service.acknowledgeDrift(alice, 'conn-1')).rejects.toMatchObject({
+        code: 'JOB_INVALID_YAML',
+      });
+    });
+
+    it('PR #113 Thread #11: paginates drift diff beyond 50 files, validates complete tree on page 1, and falls back when compare truncates at 300 files', async () => {
+      const f = createFixture({ subject: '1001' });
+      await f.service.ensureBranch(alice, 'conn-1');
+
+      // Create 27 jobs (54 files: 27 job.yaml + 27 versions/v1.yaml), with job-26 (index 52/53) invalid!
+      const changes: Record<string, Buffer | string> = {};
+      for (let i = 0; i < 27; i += 1) {
+        const slug = `job-${String(i).padStart(2, '0')}`;
+        changes[`jobs/${slug}/job.yaml`] = i === 26
+          ? 'schemaVersion: 999\nkind: software-factory-job\n'
+          : makeJobYaml(slug);
+        changes[`jobs/${slug}/versions/v1.yaml`] = makeVersionYaml(slug, 1);
+      }
+      f.pushCommit(branchName, changes, { verified: false, authorId: 9999 });
+      expect(await f.service.inspectBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      });
+
+      // Invalid pagination parameters throw INVALID_REQUEST
+      await expect(f.service.getDriftDiff(alice, 'conn-1', { offset: -1 })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+      await expect(f.service.getDriftDiff(alice, 'conn-1', { limit: 0 })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+      await expect(f.service.getDriftDiff(alice, 'conn-1', { limit: 51 })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+
+      // Page 1 (indices 0..49): every displayed file is valid, yet overall valid MUST be false because index 52 is invalid!
+      const page1 = await f.service.getDriftDiff(alice, 'conn-1', { offset: 0, limit: 50 });
+      expect(Value.Check(ArtifactBranchDriftResponse, page1)).toBe(true);
+      expect(page1.files).toHaveLength(50);
+      expect(page1.files.every((item) => item.valid)).toBe(true);
+      expect(page1.valid).toBe(false);
+      expect(page1.totalFiles).toBe(54);
+      expect(page1.offset).toBe(0);
+      expect(page1.limit).toBe(50);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.truncated).toBe(true);
+      expect(page1.omittedCount).toBe(4);
+
+      // Page 2 (indices 50..53): shows the remaining 4 files including the invalid job-26/job.yaml
+      const page2 = await f.service.getDriftDiff(alice, 'conn-1', { offset: 50, limit: 50 });
+      expect(Value.Check(ArtifactBranchDriftResponse, page2)).toBe(true);
+      expect(page2.files).toHaveLength(4);
+      expect(page2.valid).toBe(false);
+      expect(page2.totalFiles).toBe(54);
+      expect(page2.offset).toBe(50);
+      expect(page2.limit).toBe(50);
+      expect(page2.hasMore).toBe(false);
+      expect(page2.truncated).toBe(false);
+      expect(page2.omittedCount).toBe(0);
+      expect(page2.files.find((item) => item.path === 'jobs/job-26/job.yaml')).toMatchObject({
+        valid: false,
+        validationError: expect.any(String),
+      });
+
+      // Compare API truncated (>= 300 files) falls back to walking the complete head jobs/ tree and sets truncated: true
+      f.hooks.onCompare = () => Response.json({
+        status: 'ahead',
+        ahead_by: 1,
+        commits: [],
+        files: Array.from({ length: 300 }, (_, i) => ({
+          filename: `attachments/00000000-0000-4000-8000-${String(i).padStart(12, '0')}.png`,
+          status: 'added',
+        })),
+      });
+      const truncPage2 = await f.service.getDriftDiff(alice, 'conn-1', { offset: 50, limit: 50 });
+      expect(Value.Check(ArtifactBranchDriftResponse, truncPage2)).toBe(true);
+      expect(truncPage2.files).toHaveLength(4);
+      expect(truncPage2.totalFiles).toBe(54);
+      expect(truncPage2.hasMore).toBe(false);
+      expect(truncPage2.truncated).toBe(true);
+      expect(truncPage2.omittedCount).toBe(0);
+      expect(truncPage2.valid).toBe(false);
+      f.hooks.onCompare = undefined;
+
+      // File renamed out of jobs/ to another namespace still marks drift invalid with validationError
+      const renameOutFix = createFixture({ subject: '1001' });
+      await renameOutFix.service.ensureBranch(alice, 'conn-1');
+      renameOutFix.pushCommit(branchName, {
+        'jobs/a/job.yaml': makeJobYaml('a'),
+        'jobs/a/versions/v1.yaml': makeVersionYaml('a', 1),
+      }, { verified: true, authorId: 1001 });
+      await renameOutFix.service.syncBranch(alice, 'conn-1');
+      renameOutFix.pushCommit(branchName, {
+        'jobs/a/job.yaml': null,
+        'jobs/a/versions/v1.yaml': null,
+        'other/moved.yaml': makeJobYaml('a'),
+      }, { verified: false, authorId: 9999 });
+      await renameOutFix.service.inspectBranch(alice, 'conn-1');
+      renameOutFix.hooks.onCompare = () => Response.json({
+        status: 'ahead',
+        ahead_by: 1,
+        commits: [],
+        files: [{ filename: 'other/moved.yaml', previous_filename: 'jobs/a/job.yaml', status: 'renamed' }],
+      });
+      const renameOutDiff = await renameOutFix.service.getDriftDiff(alice, 'conn-1');
+      expect(renameOutDiff.valid).toBe(false);
+      expect(renameOutDiff.files[0]).toMatchObject({
+        path: 'other/moved.yaml',
+        status: 'renamed',
+        valid: false,
+        validationError: expect.stringMatching(/unrecognized/i),
+      });
+      renameOutFix.hooks.onCompare = undefined;
+    });
+
+    it('PR #113 Thread #24: does not cache post-commit ETag when ref() already advanced past commitSha', async () => {
+      const f = createFixture({ subject: '1001' });
+      await f.service.ensureBranch(alice, 'conn-1');
+      const newerSha = fakeSha('raced-newer-head');
+
+      let interceptNextRef = false;
+      const origOnGetRef = f.hooks.onGetRef;
+      f.hooks.onGetRef = (branch, headers) => {
+        if (interceptNextRef) {
+          interceptNextRef = false;
+          return Response.json(
+            { ref: `refs/heads/${branch}`, object: { sha: newerSha, type: 'commit' } },
+            { status: 200, headers: { etag: 'W/"etag-newer-head"' } },
+          );
+        }
+        return origOnGetRef?.(branch, headers);
+      };
+
+      // Trigger interception right when createCommitOnBranch runs (before post-commit api.ref)
+      f.hooks.onPatchRef = () => {
+        interceptNextRef = true;
+        return undefined;
+      };
+
+      const jobBytes = makeJobYaml('etag-race-job');
+      const v1Bytes = makeVersionYaml('etag-race-job', 1);
+      const committed = await f.service.commitArtifacts(alice, 'conn-1', {
+        scopeId: 'job:etag-race-job',
+        namespace: 'jobs',
+        requestId: 'req-etag-race',
+        primaryPath: 'jobs/etag-race-job/job.yaml',
+        files: [
+          {
+            repositoryPath: 'jobs/etag-race-job/job.yaml',
+            displayName: 'job.yaml',
+            mimeType: 'application/yaml',
+            bytes: jobBytes,
+          },
+          {
+            repositoryPath: 'jobs/etag-race-job/versions/v1.yaml',
+            displayName: 'v1.yaml',
+            mimeType: 'application/yaml',
+            bytes: v1Bytes,
+          },
+        ],
+        commitMessage: 'Create etag-race-job',
+      });
+      f.hooks.onPatchRef = undefined;
+      f.hooks.onGetRef = undefined;
+
+      expect(committed.commitSha).not.toBe(newerSha);
+      expect(f.branches.get('conn-1')?.lastFactoryCommitSha).toBe(committed.commitSha);
+      expect(f.branches.get('conn-1')?.etag).toBeNull();
     });
   });
 });

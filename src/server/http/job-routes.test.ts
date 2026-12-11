@@ -143,6 +143,12 @@ const validDriftResponse: ApiDto<'artifactBranchDrift'> = {
     },
   ],
   valid: false,
+  totalFiles: 1,
+  offset: 0,
+  limit: 50,
+  hasMore: false,
+  truncated: false,
+  omittedCount: 0,
 };
 
 const createJobPayload: ApiDto<'createJob'> = {
@@ -525,9 +531,13 @@ it('strictly rejects invalid path params, unexpected query params, unknown prope
   const server = await createServer(createModules({ jobs, getArtifactBranchDrift }));
 
   const invalidRequests: InjectOptions[] = [
-    // Unexpected query params
+    // Unexpected or out-of-range query params
     { method: 'GET', url: '/api/jobs?extra=1', headers: authHeaders },
     { method: 'GET', url: '/api/connections/conn-1/artifacts/branch/drift?extra=1', headers: authHeaders },
+    { method: 'GET', url: '/api/connections/conn-1/artifacts/branch/drift?offset=-1', headers: authHeaders },
+    { method: 'GET', url: '/api/connections/conn-1/artifacts/branch/drift?offset=01', headers: authHeaders },
+    { method: 'GET', url: '/api/connections/conn-1/artifacts/branch/drift?limit=0', headers: authHeaders },
+    { method: 'GET', url: '/api/connections/conn-1/artifacts/branch/drift?limit=51', headers: authHeaders },
     { method: 'POST', url: '/api/jobs/sync?extra=1', headers: writeHeaders, payload: {} },
     // Invalid path parameters
     { method: 'GET', url: '/api/connections/-bad/artifacts/branch/drift', headers: authHeaders },
@@ -647,6 +657,29 @@ it('serves drift diff with invalid jobs/*.yaml and rejects acknowledge-drift wit
   expect(ack.headers['content-type']).toContain('application/problem+json');
   expect(ack.json()).toMatchObject({ status: 422, code: 'JOB_INVALID_YAML' });
   expect(acknowledgeArtifactBranchDrift).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1');
+});
+
+it('forwards pagination query params (offset and limit) to getArtifactBranchDrift', async () => {
+  const pagedDrift: ApiDto<'artifactBranchDrift'> = {
+    ...validDriftResponse,
+    totalFiles: 55,
+    offset: 50,
+    limit: 25,
+    hasMore: false,
+    truncated: false,
+    omittedCount: 0,
+  };
+  const getArtifactBranchDrift = vi.fn((): ApiDto<'artifactBranchDrift'> => pagedDrift);
+  const server = await createServer(createModules({ getArtifactBranchDrift }));
+
+  const res = await injectNoStore(server, {
+    method: 'GET',
+    url: '/api/connections/conn-1/artifacts/branch/drift?offset=50&limit=25',
+    headers: authHeaders,
+  });
+  expect(res.statusCode).toBe(200);
+  expect(res.json()).toEqual(pagedDrift);
+  expect(getArtifactBranchDrift).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1', { offset: 50, limit: 25 });
 });
 
 it('maps job and artifact branch ApiFailure codes to their exact HTTP status codes', async () => {

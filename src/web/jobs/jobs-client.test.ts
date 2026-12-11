@@ -108,6 +108,12 @@ const sampleDrift: ArtifactBranchDriftResponse = {
     validationError: null,
   }],
   valid: true,
+  totalFiles: 1,
+  offset: 0,
+  limit: 50,
+  hasMore: false,
+  truncated: false,
+  omittedCount: 0,
 };
 
 afterEach(() => {

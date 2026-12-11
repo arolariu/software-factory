@@ -57,7 +57,7 @@ export interface PortalModules {
     previewAttachment?: (requester: Requester, connectionId: string, attachmentId: string) =>
       Result<{ bytes: Buffer; mimeType: AttachmentMimeType }>;
     getArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'> | null>;
-    getArtifactBranchDrift?: Read<'artifactBranchDrift', [string]>;
+    getArtifactBranchDrift?: Read<'artifactBranchDrift', [string, { offset?: number; limit?: number }?]>;
     ensureArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
     recheckArtifactBranch?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;
     acknowledgeArtifactBranchDrift?: (requester: Requester, connectionId: string) => Result<ApiDto<'artifactBranchStatus'>>;

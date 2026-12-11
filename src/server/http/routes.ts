@@ -347,11 +347,17 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (result === null) return reply.type('application/json; charset=utf-8').send('null');
     return reply.send(result);
   });
-  route('GET', '/api/connections/:id/artifacts/branch/drift', { params: 'byId' }, async (request, reply) => {
+  route('GET', '/api/connections/:id/artifacts/branch/drift', { params: 'byId', querystring: 'artifactBranchDriftQuery' }, async (request, reply) => {
     const principal = await requester(request);
     const getDrift = modules().repositories.getArtifactBranchDrift;
     if (!getDrift) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    return json(reply, s.artifactBranchDrift, await getDrift(principal, request.params.id));
+    const query: { offset?: number; limit?: number } = {};
+    if (request.query.offset !== undefined) query.offset = Number(request.query.offset);
+    if (request.query.limit !== undefined) query.limit = Number(request.query.limit);
+    const result = Object.keys(query).length > 0
+      ? await getDrift(principal, request.params.id, query)
+      : await getDrift(principal, request.params.id);
+    return json(reply, s.artifactBranchDrift, result);
   });
   route('POST', '/api/connections/:id/artifacts/branch/initialize', { params: 'byId', body: 'empty' }, async (request, reply) => {
     const { principal, ports } = await command(request);

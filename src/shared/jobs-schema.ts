@@ -344,13 +344,18 @@ export function serializeJobRunYaml(doc: JobRunYamlDocument): Buffer {
   return serializeStrictYaml(assertValidJobRunDoc(doc), JOB_RUN_YAML_MAX_BYTES);
 }
 
-export function validateJobArtifactFile(path: string, bytes: Buffer): { valid: true } | { valid: false; reason: string } {
+export type JobArtifactDocument = JobYamlDocument | JobVersionYamlDocument | JobRunYamlDocument;
+
+export function parseAndValidateJobArtifactFile(
+  path: string,
+  bytes: Buffer,
+): { valid: true; doc: JobArtifactDocument } | { valid: false; reason: string } {
   const classified = classifyJobPath(path);
   if (!classified) {
     return { valid: false, reason: `Unrecognized or invalid job artifact path: "${path}".` };
   }
   try {
-    let doc: JobYamlDocument | JobVersionYamlDocument | JobRunYamlDocument;
+    let doc: JobArtifactDocument;
     if (classified.kind === 'job') {
       doc = parseJobYaml(bytes);
       if (doc.id !== classified.jobId) {
@@ -376,8 +381,89 @@ export function validateJobArtifactFile(path: string, bytes: Buffer): { valid: t
     if (containsForbiddenSecretInValue(doc)) {
       return { valid: false, reason: 'Job YAML contains a forbidden secret pattern.' };
     }
-    return { valid: true };
+    return { valid: true, doc };
   } catch (error) {
     return { valid: false, reason: error instanceof Error ? error.message : String(error) };
   }
+}
+
+export function validateJobArtifactFile(path: string, bytes: Buffer): { valid: true } | { valid: false; reason: string } {
+  const result = parseAndValidateJobArtifactFile(path, bytes);
+  return result.valid ? { valid: true } : result;
+}
+
+export function validateJobTreeIntegrity(
+  entries: ReadonlyMap<string, JobArtifactDocument>,
+): { valid: true } | { valid: false; reason: string; offendingPath: string } {
+  const jobIds = new Set<string>();
+  const versionPaths = new Set<string>();
+  const jobs: Array<{ path: string; doc: JobYamlDocument }> = [];
+  const childArtifacts: Array<{ path: string; jobId: string }> = [];
+
+  const sortedPaths = [...entries.keys()].sort((a, b) => a.localeCompare(b));
+  for (const path of sortedPaths) {
+    const classified = classifyJobPath(path);
+    if (!classified) {
+      return {
+        valid: false,
+        reason: `Unrecognized or invalid job artifact path: "${path}".`,
+        offendingPath: path,
+      };
+    }
+    const doc = entries.get(path)!;
+    if (classified.kind === 'job') {
+      if (doc.kind !== 'software-factory-job' || doc.id !== classified.jobId) {
+        return {
+          valid: false,
+          reason: `job.yaml document at "${path}" does not match path jobId "${classified.jobId}".`,
+          offendingPath: path,
+        };
+      }
+      jobIds.add(classified.jobId);
+      jobs.push({ path, doc });
+    } else if (classified.kind === 'version') {
+      if (doc.kind !== 'software-factory-job-version' || doc.jobId !== classified.jobId || doc.version !== classified.version) {
+        return {
+          valid: false,
+          reason: `Version YAML at "${path}" does not match path (${classified.jobId} v${classified.version}).`,
+          offendingPath: path,
+        };
+      }
+      versionPaths.add(path);
+      childArtifacts.push({ path, jobId: classified.jobId });
+    } else {
+      if (doc.kind !== 'software-factory-job-run' || doc.jobId !== classified.jobId || doc.runKey !== classified.runKey) {
+        return {
+          valid: false,
+          reason: `Run YAML at "${path}" does not match path (${classified.jobId}/${classified.runKey}).`,
+          offendingPath: path,
+        };
+      }
+      childArtifacts.push({ path, jobId: classified.jobId });
+    }
+  }
+
+  for (const { path, doc } of jobs) {
+    if (doc.status === 'deleted') continue;
+    const expectedVersionPath = `jobs/${doc.id}/versions/v${doc.currentVersion}.yaml`;
+    if (!versionPaths.has(expectedVersionPath)) {
+      return {
+        valid: false,
+        reason: `Job "${doc.id}" references missing currentVersion v${doc.currentVersion} (${expectedVersionPath}).`,
+        offendingPath: path,
+      };
+    }
+  }
+
+  for (const { path, jobId } of childArtifacts) {
+    if (!jobIds.has(jobId)) {
+      return {
+        valid: false,
+        reason: `Orphan job artifact "${path}" has no corresponding jobs/${jobId}/job.yaml.`,
+        offendingPath: path,
+      };
+    }
+  }
+
+  return { valid: true };
 }

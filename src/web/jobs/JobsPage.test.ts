@@ -832,6 +832,12 @@ it('loads drift diffs on Review drift and enables Acknowledge drift only when va
     baseSha: 'b'.repeat(40),
     headSha: 'c'.repeat(40),
     valid: false,
+    totalFiles: 1,
+    offset: 0,
+    limit: 50,
+    hasMore: false,
+    truncated: false,
+    omittedCount: 0,
     files: [{
       path: 'jobs/ci-triage/job.yaml',
       status: 'modified',
@@ -844,6 +850,12 @@ it('loads drift diffs on Review drift and enables Acknowledge drift only when va
     baseSha: 'b'.repeat(40),
     headSha: 'd'.repeat(40),
     valid: true,
+    totalFiles: 1,
+    offset: 0,
+    limit: 50,
+    hasMore: false,
+    truncated: false,
+    omittedCount: 0,
     files: [{
       path: 'jobs/ci-triage/job.yaml',
       status: 'modified',
@@ -873,7 +885,18 @@ it('loads drift diffs on Review drift and enables Acknowledge drift only when va
   await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).not.toBeInTheDocument();
 
   // Empty drift file list renders calm message and Close button dismisses it
-  state.driftByConn!['conn-drift'] = { baseSha: null, headSha: null, files: [], valid: true };
+  state.driftByConn!['conn-drift'] = {
+    baseSha: null,
+    headSha: null,
+    files: [],
+    valid: true,
+    totalFiles: 0,
+    offset: 0,
+    limit: 50,
+    hasMore: false,
+    truncated: false,
+    omittedCount: 0,
+  };
   await page.getByRole('button', { name: 'Review drift' }).click();
   await expect.element(page.getByText(/No changed job files found/i)).toBeVisible();
   await page.getByRole('button', { name: 'Close' }).click();
