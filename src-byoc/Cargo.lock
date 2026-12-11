@@ -1271,6 +1271,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "factory-gateway"
+version = "0.1.0"
+dependencies = [
+ "factory-link",
+ "hex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "factory-link"
 version = "0.1.0"
 dependencies = [

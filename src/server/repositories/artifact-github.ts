@@ -18,6 +18,7 @@ import {
   ArtifactRequestIdReuseError,
   AttachmentBatchEndedError,
   type ArtifactEffect,
+  type ArtifactEffectNamespace,
   type ArtifactEffectStore,
   type ArtifactEvidence,
 } from './artifact-effects.js';
@@ -1206,6 +1207,7 @@ export function createArtifactGitHubService({
     connection: RepositoryAccess,
     token: string,
     requester: Requester,
+    options?: { releaseOnAbsence?: boolean },
   ): Promise<ArtifactEffect> {
     if (effect.state !== 'uncertain' && effect.state !== 'in_flight' && effect.state !== 'failed') {
       return effect;
@@ -1251,7 +1253,22 @@ export function createArtifactGitHubService({
       }
 
       const found = await observeEffect(effect, api, remote.sha);
-      if (!found) return effect;
+      if (!found) {
+        if (options?.releaseOnAbsence) {
+          const existing = await api.pathBlob(effect.repositoryPath, remote.sha);
+          if (existing === null) {
+            return effects.releaseAfterAbsence(effect.id, {
+              kind: 'path_absent',
+              providerRef: `${effect.branchName}@${remote.sha}`,
+              path: effect.repositoryPath,
+              blobSha: null,
+              commitSha: null,
+              observedAt: now(),
+            }) ?? effect;
+          }
+        }
+        return effect;
+      }
 
       const branch = branches.getForUser(connection.id, requester.id);
       if (!branch || branch.ownerAlias === null) return effect;
@@ -1310,12 +1327,50 @@ export function createArtifactGitHubService({
     connection: RepositoryAccess,
     token: string,
     excludeEffectId?: string,
+    targetNamespace?: ArtifactEffectNamespace,
+    targetScopeId?: string,
   ): Promise<void> {
-    const prior = effects.listUnsettled(connection.id).filter((item) => item.id !== excludeEffectId);
+    const blocksTarget = (item: ArtifactEffect): boolean => {
+      if (targetNamespace === 'workers') return false;
+      if (item.namespace === 'workers') return false;
+      if (targetNamespace === 'attachments' || targetNamespace === 'manifest') {
+        return item.namespace === 'manifest' || item.namespace === 'attachments';
+      }
+      return true;
+    };
+
+    const prior = effects
+      .listUnsettled(connection.id)
+      .filter((item) => item.id !== excludeEffectId);
+
     for (const item of prior) {
-      await reconcileEffectLocked(item, connection, token, requester);
+      let reconciled: ArtifactEffect = item;
+      let conflicted = false;
+      try {
+        reconciled = await reconcileEffectLocked(item, connection, token, requester);
+      } catch (error) {
+        if (error instanceof ApiFailure && error.code === 'ATTACHMENT_CONFLICT' && !blocksTarget(item)) {
+          conflicted = true;
+        } else {
+          throw error;
+        }
+      }
+      if (
+        targetNamespace === 'workers'
+        && item.namespace === 'workers'
+        && targetScopeId !== undefined
+        && item.scopeId === targetScopeId
+        && (conflicted || reconciled.state === 'in_flight' || reconciled.state === 'uncertain')
+      ) {
+        effects.abandon(item.id);
+      }
     }
-    const remaining = effects.listUnsettled(connection.id).filter((item) => item.id !== excludeEffectId);
+
+    if (targetNamespace === 'workers') return;
+
+    const remaining = effects
+      .listUnsettled(connection.id)
+      .filter((item) => item.id !== excludeEffectId && blocksTarget(item));
     if (remaining.length > 0) {
       throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY', undefined, undefined, remaining[0]!.id);
     }
@@ -1339,7 +1394,7 @@ export function createArtifactGitHubService({
 
     async acknowledgeDrift(requester, connectionId) {
       return withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
-        await reconcilePriorUnsettled(requester, connection, token);
+        await reconcilePriorUnsettled(requester, connection, token, undefined, 'attachments');
         const record = branches.getForUser(connectionId, requester.id);
         if (!record || record.ownerAlias === null || record.branchName === null) {
           throw new ApiFailure('NOT_FOUND');
@@ -1431,7 +1486,14 @@ export function createArtifactGitHubService({
           'put_artifact',
           input.requestId,
         );
-        await reconcilePriorUnsettled(requester, connection, token, existingSelf?.id);
+        await reconcilePriorUnsettled(
+          requester,
+          connection,
+          token,
+          existingSelf?.id,
+          input.namespace,
+          input.scopeId,
+        );
 
         let branch = branches.getForUser(connectionId, requester.id);
         if (!branch || branch.state === 'pending') {
@@ -1490,17 +1552,30 @@ export function createArtifactGitHubService({
 
         if (effect.state === 'confirmed') return { effect, branch, connection };
         if (effect.state === 'abandoned') throw effectFailure('ATTACHMENT_ABANDONED', effect.id);
-        if (effect.state === 'uncertain' || effect.state === 'in_flight') {
-          effect = await reconcileEffectLocked(effect, connection, token, requester);
-          if (effect.state === 'confirmed') {
-            return { effect, branch: branches.getForUser(connectionId, requester.id) ?? branch, connection };
+        if (input.namespace === 'workers') {
+          if (effect.state === 'failed' || effect.state === 'uncertain' || effect.state === 'in_flight') {
+            effect = await reconcileEffectLocked(effect, connection, token, requester, { releaseOnAbsence: true });
+            if (effect.state === 'confirmed') {
+              return { effect, branch: branches.getForUser(connectionId, requester.id) ?? branch, connection };
+            }
+            if (effect.state !== 'reserved') {
+              throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
+            }
           }
-          throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
+        } else {
+          if (effect.state === 'uncertain' || effect.state === 'in_flight') {
+            effect = await reconcileEffectLocked(effect, connection, token, requester);
+            if (effect.state === 'confirmed') {
+              return { effect, branch: branches.getForUser(connectionId, requester.id) ?? branch, connection };
+            }
+            throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
+          }
+          if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
         }
-        if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
 
         const api = client(connection, token, requester, connectionId, responseLimit(effect.sizeBytes));
         let repoNodeId: string | null = null;
+        let existingWorkerBlobSha: string | null = null;
         try {
           const repo = await api.verifyRepository();
           if (repo.pushAllowed === false) {
@@ -1512,6 +1587,24 @@ export function createArtifactGitHubService({
           if (input.namespace === 'attachments') {
             const existing = await api.pathBlob(effect.repositoryPath, baseCommitSha);
             if (existing) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+          } else if (input.namespace === 'workers') {
+            const existing = await api.pathBlob(effect.repositoryPath, baseCommitSha);
+            if (existing) {
+              if (existing.kind === 'file' && existing.sha === expectedBlobSha) {
+                existingWorkerBlobSha = existing.sha;
+              } else {
+                effects.begin(effect.id, branchName);
+                effects.fail(effect.id, {
+                  kind: 'provider_unavailable',
+                  providerRef: branchName,
+                  path: effect.repositoryPath,
+                  blobSha: existing.kind === 'file' ? existing.sha : null,
+                  commitSha: baseCommitSha,
+                  observedAt: now(),
+                });
+                throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+              }
+            }
           }
         } catch (error) {
           if (error instanceof ApiFailure) throw error;
@@ -1519,6 +1612,17 @@ export function createArtifactGitHubService({
         }
 
         effect = effects.begin(effect.id, branchName)!;
+        if (existingWorkerBlobSha !== null) {
+          const confirmed = effects.confirm(effect.id, {
+            kind: 'path_confirmed',
+            providerRef: branchName,
+            path: effect.repositoryPath,
+            blobSha: existingWorkerBlobSha,
+            commitSha: baseCommitSha,
+            observedAt: now(),
+          })!;
+          return { effect: confirmed, branch, connection };
+        }
 
         let verifying = false;
         let patchDispatched = false;

@@ -53,6 +53,17 @@ pub enum PathKind {
     Relay,
 }
 
+/// How [`LinkEndpoint::accept_with`] disposes of an incoming connection after the handshake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcceptDecision {
+    /// Hand the connection to the caller.
+    Allow,
+    /// Close cleanly with application error code 0 (for example, temporary capacity limits).
+    CloseGraceful,
+    /// Close with `NOT_ALLOWED` (error code 1) to signal that the peer's key is refused.
+    Refuse,
+}
+
 #[derive(Debug, Error)]
 pub enum LinkError {
     #[error("{url:?} is not a valid relay URL: {source}")]
@@ -204,16 +215,38 @@ impl LinkEndpoint {
         &self,
         allowed: &(dyn Fn(&str) -> bool + Send + Sync),
     ) -> Result<LinkConnection, LinkError> {
+        self.accept_with(&|id| {
+            if allowed(id) {
+                AcceptDecision::Allow
+            } else {
+                AcceptDecision::Refuse
+            }
+        })
+        .await
+    }
+
+    /// Waits for a connection for which `decide` returns [`AcceptDecision::Allow`]. Connections
+    /// receiving [`AcceptDecision::CloseGraceful`] are closed cleanly with error code 0, and
+    /// connections receiving [`AcceptDecision::Refuse`] are closed with error code 1.
+    pub async fn accept_with(
+        &self,
+        decide: &(dyn Fn(&str) -> AcceptDecision + Send + Sync),
+    ) -> Result<LinkConnection, LinkError> {
         loop {
             let incoming = self.endpoint.accept().await.ok_or(LinkError::Closed)?;
             // A failed handshake is the peer's problem: keep accepting.
             let Ok(connection) = incoming.await else {
                 continue;
             };
-            if allowed(&connection.remote_id().to_string()) {
-                return Ok(LinkConnection { connection });
+            match decide(&connection.remote_id().to_string()) {
+                AcceptDecision::Allow => return Ok(LinkConnection { connection }),
+                AcceptDecision::CloseGraceful => {
+                    connection.close(VarInt::from_u32(0), b"closed");
+                }
+                AcceptDecision::Refuse => {
+                    connection.close(NOT_ALLOWED, b"this key is not allowed");
+                }
             }
-            connection.close(NOT_ALLOWED, b"this key is not allowed");
         }
     }
 
@@ -261,6 +294,18 @@ impl LinkConnection {
     /// Waits for the peer to open a stream.
     pub async fn accept_stream(&self) -> Result<(SendStream, RecvStream), LinkError> {
         Ok(self.connection.accept_bi().await?)
+    }
+
+    /// Closes the connection with `NOT_ALLOWED` (code 1), signalling that the peer's key is not
+    /// allowed.
+    pub fn close_refused(&self) {
+        self.connection
+            .close(NOT_ALLOWED, b"this key is not allowed");
+    }
+
+    /// Closes the connection cleanly with application error code 0.
+    pub fn close_graceful(&self) {
+        self.connection.close(VarInt::from_u32(0), b"closed");
     }
 }
 

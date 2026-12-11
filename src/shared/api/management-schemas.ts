@@ -23,6 +23,7 @@ export const FlowStart = Type.Object({
     userCode: Type.String({ pattern: '^[A-Z0-9-]{4,32}$' }),
   }, { additionalProperties: false }),
 }, { additionalProperties: false });
+export type FlowStart = Static<typeof FlowStart>;
 export const ActiveFlow = Type.Object({ flow: Type.Union([FlowStart, Type.Null()]) }, { additionalProperties: false });
 export const FlowStatus = Type.Object({
   state: Type.Enum(['pending', 'ready', 'complete', 'cancelled', 'expired', 'failed']),

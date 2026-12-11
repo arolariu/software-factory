@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { runCli, startServer, verifyContainerData } from './main.js';
+import { parseGatewayPort, runCli, startServer, verifyContainerData } from './main.js';
 import { openDatabase } from './persistence/open.js';
 import { createSetupStore } from './management/setup.js';
 import * as ownerRebind from './management/owner-rebind.js';
@@ -37,7 +37,7 @@ it('migrates before listening and releases the database on shutdown', async () =
   await expect(fetch(`${server.address}/healthz`)).rejects.toThrow();
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(29);
+    expect(db.pragma('user_version', { simple: true })).toBe(31);
   } finally {
     db.close();
   }
@@ -54,7 +54,7 @@ it('rejects an invalid port, a file data location, and an ephemeral container lo
 
 it('refuses a version marker with a missing schema before binding a port', async () => {
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  db.pragma('user_version = 29');
+  db.pragma('user_version = 31');
   db.close();
   await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('required schema objects');
 });
@@ -367,7 +367,7 @@ it('backs up both factory.sqlite and credentials.sqlite before applying pending 
 
   const backups = readdirSync(join(dataDir, 'backups'));
   expect(backups).toHaveLength(1);
-  expect(backups[0]).toMatch(/^pre-migration-v12-to-v29-/);
+  expect(backups[0]).toMatch(/^pre-migration-v12-to-v31-/);
   const backupDir = join(dataDir, 'backups', backups[0]!);
   expect(existsSync(join(backupDir, 'factory.sqlite'))).toBe(true);
   expect(existsSync(join(backupDir, 'credentials.sqlite'))).toBe(true);
@@ -451,3 +451,52 @@ it('handles CLI container defaults, rebind-github-app command, and shutdown dead
     vi.useRealTimers();
   }
 });
+
+it('validates FACTORY_GATEWAY_PORT and wires BYOC gateway env vars into CLI startup', async () => {
+  expect(parseGatewayPort(undefined)).toBeNull();
+  expect(parseGatewayPort('1')).toBe(1);
+  expect(parseGatewayPort('41234')).toBe(41234);
+  expect(parseGatewayPort('65535')).toBe(65535);
+  for (const invalid of ['', ' ', '0', '65536', '-1', 'abc', ' 41234 ']) {
+    expect(() => parseGatewayPort(invalid)).toThrow('FACTORY_GATEWAY_PORT');
+  }
+
+  const previous = process.exitCode;
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect(await runCli({
+      FACTORY_DATA_DIR: dataDir,
+      PORT: await unusedPort(),
+      FACTORY_GATEWAY_PORT: '70000',
+    }, [], artifactDir)).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    expect(report).toHaveBeenCalled();
+
+    process.exitCode = 0;
+    report.mockClear();
+    expect(await runCli({
+      FACTORY_DATA_DIR: dataDir,
+      PORT: await unusedPort(),
+      FACTORY_GATEWAY_ADVERTISE_ADDR: 'factory.lan:41234',
+    }, [], artifactDir)).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({
+      message: expect.stringMatching(/FACTORY_GATEWAY_ADVERTISE_ADDR/),
+    });
+
+    process.exitCode = 0;
+    const server = await runCli({
+      FACTORY_DATA_DIR: dataDir,
+      PORT: await unusedPort(),
+      FACTORY_GATEWAY_PORT: '41234',
+      FACTORY_GATEWAY_BIN: join(root, 'missing-gateway'),
+      FACTORY_GATEWAY_ADVERTISE_ADDR: '127.0.0.1:41234',
+    }, [], artifactDir);
+    expect(server).toBeDefined();
+    await server?.close();
+  } finally {
+    process.exitCode = previous;
+    report.mockRestore();
+  }
+});
+
