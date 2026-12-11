@@ -413,6 +413,7 @@ describe('createArtifactAttachmentService', () => {
           reasonCode: null,
           rootCommitSha: commitSha,
           lastFactoryCommitSha: commitSha,
+          lastHydratedCommitSha: null,
           observedHeadSha: commitSha,
           etag: null,
           lastVerifiedAt: 1,

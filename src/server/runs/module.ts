@@ -1,14 +1,26 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { runSnapshotPath } from '../../shared/artifacts.js';
+import {
+  parseRunBranchSnapshot,
+  RUN_SNAPSHOT_MAX_ACTIVITY,
+  RUN_SNAPSHOT_MAX_BYTES,
+  type RunBranchSnapshot,
+  type WorkItemBranchMetadata,
+} from '../../shared/branch-metadata.js';
 import type { PortalModules, Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import { createFactoryInstanceStore, type FactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
+import type { ArtifactGitHubService, PutMetadataBatchResult } from '../repositories/artifact-github.js';
+import type { MetadataStore } from '../repositories/metadata-store.js';
+import type { MetadataSyncService } from '../repositories/metadata-sync.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
-import { createRunCapabilities, type CatalogModel } from './capabilities.js';
-import { createRunCommands } from './commands.js';
+import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
+import { createRunCommands, type RunTakeoverPort } from './commands.js';
 import { createRunEngine } from './engine.js';
 import type { GitProbeResult } from './factory-managed/git-exec.js';
 import {
@@ -20,10 +32,25 @@ import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
 import { createRunReads } from './reads.js';
+import { serializeRunSnapshot } from './snapshot-codec.js';
+import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
-import { RunAccessLost, type AccessLostCode } from './types.js';
+import { RunAccessLost, type AccessLostCode, type RunRecord, type RunState, type RunSyncMode } from './types.js';
 
 export interface RunsOptions { settings(): TeamRunSettings; workspacesRoot?: string }
+export type RunMetadataSync = Pick<
+  MetadataSyncService,
+  'enqueueRunSnapshot' | 'recordCreatedWorkItem' | 'notifyWorkItemRunChanged'
+> & Partial<Pick<MetadataSyncService, 'refreshConnection' | 'hydrateConnection'>>;
+export type RunArtifactsPort = Pick<
+  ArtifactGitHubService,
+  | 'getBranchStatus'
+  | 'inspectBranchWithDelta'
+  | 'listMetadataTree'
+  | 'readBlobBySha'
+  | 'inspectFileCommitProvenance'
+  | 'putMetadataBatch'
+>;
 type IssueRow = ApiDto<'issue'>['issue'];
 
 const noDefaults: ApiDto<'runDefaults'> = {
@@ -50,11 +77,17 @@ export function createRuns(deps: {
   };
   workspace?: GitWorkspacePort;
   supervisor?: LocalSessionSupervisor;
+  instance?: FactoryInstanceStore;
+  artifacts?: RunArtifactsPort;
+  metadata?: Pick<MetadataStore, 'recordSyncedBlobs' | 'cancelOutbox'>;
+  metadataSync?: RunMetadataSync;
+  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
   now?: () => number;
 }) {
-  const { db, options, cursorKey, identity, catalog, now = Date.now } = deps;
+  const { db, options, cursorKey, identity, catalog, artifacts, metadata, metadataSync, now = Date.now } = deps;
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
+  const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
   const workspacesRoot = deps.workspacesRoot ?? options.workspacesRoot;
@@ -69,6 +102,163 @@ export function createRuns(deps: {
       visualUploader: deps.visualUploader ?? null,
     }
     : undefined;
+
+  let cancelInFlightRun = (_runId: string): void => {};
+
+  function publishRunChange(
+    runId: string,
+    change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
+  ): void {
+    const run = store.run(runId);
+    if (!run || run.syncMode !== 'owned') return;
+    const needsBump = !change.initial
+      && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
+    const version = needsBump ? store.bumpSnapshotVersion(runId) : run.snapshotVersion;
+    if (version <= 0) return;
+    metadataSync?.enqueueRunSnapshot(run.connectionId, run.requesterId, run.id, version, {
+      urgent: change.urgent,
+    });
+    if (change.initial || change.stateChanged) {
+      metadataSync?.notifyWorkItemRunChanged(run.connectionId, run.requesterId, run.workItemKey);
+    }
+  }
+
+  function serializeRunForBranch(runId: string): {
+    repositoryPath: string;
+    snapshot: RunBranchSnapshot;
+    bytes: Buffer;
+    snapshotVersion: number;
+  } | null {
+    const run = store.run(runId);
+    if (!run || run.syncMode !== 'owned') return null;
+    const pieces = store.pieces(runId);
+    const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
+    const { snapshot, bytes } = serializeRunSnapshot({
+      run,
+      revisions: store.revisions(runId),
+      pieces,
+      closedPrs: store.closedPrs(runId),
+      sessions: store.sessions(runId),
+      rounds,
+      costCheckpoints: store.costCheckpoints(runId),
+      conflictStage: store.conflictStage(runId) ?? null,
+      conflictAttempts: store.conflictAttempts(runId),
+      effects: effects.all(runId),
+      activity: store.activity(runId, RUN_SNAPSHOT_MAX_ACTIVITY),
+      instance: factoryInstance.get(),
+      now: now(),
+    });
+    return {
+      repositoryPath: runSnapshotPath(run.id),
+      snapshot,
+      bytes,
+      snapshotVersion: snapshot.snapshotVersion,
+    };
+  }
+
+  function enqueueStartupBackfill(): number {
+    if (!metadataSync) return 0;
+    const pending = store.listRunsPendingBackfill();
+    for (const row of pending) {
+      metadataSync.enqueueRunSnapshot(row.connectionId, row.requesterId, row.id, row.snapshotVersion, {
+        urgent: false,
+      });
+    }
+    return pending.length;
+  }
+
+  function pendingTakeoverConnections(): Array<{ requesterId: string; connectionId: string }> {
+    const seen = new Set<string>();
+    const targets: Array<{ requesterId: string; connectionId: string }> = [];
+    for (const intent of store.listTakeoverIntents()) {
+      const run = store.run(intent.runId);
+      if (!run) continue;
+      const key = `${intent.requesterId}\0${run.connectionId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ requesterId: intent.requesterId, connectionId: run.connectionId });
+    }
+    return targets;
+  }
+
+  const parentWorkItemRunsStmt = db.prepare<[string, string], { id: string; state: RunState; created_at: number }>(
+    'SELECT id, state, created_at FROM runs WHERE connection_id = ? AND work_item_key = ? ORDER BY created_at DESC, id ASC LIMIT 200',
+  );
+  const pieceWorkItemRunsStmt = db.prepare<[string, number, string], { id: string; state: RunState; created_at: number }>(`
+    SELECT DISTINCT r.id, r.state, r.created_at
+    FROM run_pieces p
+    JOIN runs r ON r.id = p.run_id
+    WHERE r.connection_id = ? AND p.issue_number = ? AND r.work_item_key <> ?
+    ORDER BY r.created_at DESC, r.id ASC
+    LIMIT 200
+  `);
+
+  function listWorkItemRuns(connectionId: string, workItemKey: string): WorkItemBranchMetadata['runs'] {
+    const byId = new Map<string, { runId: string; relation: 'parent' | 'piece'; state: RunState; createdAt: number }>();
+    for (const row of parentWorkItemRunsStmt.all(connectionId, workItemKey)) {
+      byId.set(row.id, { runId: row.id, relation: 'parent', state: row.state, createdAt: row.created_at });
+    }
+    if (/^[1-9][0-9]*$/.test(workItemKey)) {
+      const issueNumber = Number(workItemKey);
+      if (Number.isSafeInteger(issueNumber)) {
+        for (const row of pieceWorkItemRunsStmt.all(connectionId, issueNumber, workItemKey)) {
+          if (!byId.has(row.id)) {
+            byId.set(row.id, { runId: row.id, relation: 'piece', state: row.state, createdAt: row.created_at });
+          }
+        }
+      }
+    }
+    return [...byId.values()]
+      .sort((a, b) => b.createdAt - a.createdAt || a.runId.localeCompare(b.runId))
+      .slice(0, 200)
+      .map(({ runId, relation, state, createdAt }) => ({
+        runId,
+        relation,
+        state,
+        startedAt: new Date(createdAt).toISOString(),
+      }));
+  }
+
+  function wouldStepDownOwnedRun(input: {
+    snapshot: RunBranchSnapshot;
+    connection: RunConnection;
+    requesterId: string;
+  }): boolean {
+    const local = store.run(input.snapshot.runId);
+    if (!local || local.syncMode !== 'owned') return false;
+    if (
+      local.repoId !== input.connection.repoId
+      || local.requesterId !== input.requesterId
+      || local.providerRepoId !== input.connection.repositoryId
+    ) {
+      return false;
+    }
+    const localInstanceId = factoryInstance.get().instanceId;
+    return input.snapshot.ownership.epoch > local.ownershipEpoch
+      && input.snapshot.ownership.deviceId !== localInstanceId;
+  }
+
+  function hydrateRemoteRunSnapshot(input: {
+    snapshot: RunBranchSnapshot;
+    blobSha: string;
+    connection: RunConnection;
+    requesterId: string;
+    onSteppedDown?: (runId: string) => void;
+  }): HydrateRunBlobResult {
+    return hydrateRunSnapshot({
+      snapshot: input.snapshot,
+      blobSha: input.blobSha,
+      connection: input.connection,
+      requesterId: input.requesterId,
+      localInstanceId: factoryInstance.get().instanceId,
+      store,
+      onSteppedDown: (runId) => {
+        cancelInFlightRun(runId);
+        input.onSteppedDown?.(runId);
+      },
+      now,
+    });
+  }
 
   async function models(requester: Requester, accountId: string): Promise<CatalogModel[]> {
     const listed = catalog && (await catalog(requester, accountId)).models;
@@ -89,10 +279,144 @@ export function createRuns(deps: {
     ...(local && { local }),
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
+    onRunChanged: publishRunChange,
+    ...(deps.verifyOwnershipBeforeWrite && { verifyOwnershipBeforeWrite: deps.verifyOwnershipBeforeWrite }),
+    onPieceIssueFiled(run, issue) {
+      if (run.syncMode !== 'owned' || !metadataSync) return;
+      const requester: Requester = { id: run.requesterId };
+      const connection = identity.repositoryContext(run.connectionId, requester);
+      if (!connection) return;
+      metadataSync.recordCreatedWorkItem(requester, connection, {
+        workItemKey: issue.workItemKey,
+        issueUrl: issue.issueUrl,
+        title: issue.title,
+        origin: 'run_piece',
+        createdAt: issue.createdAt,
+      });
+    },
   });
+  cancelInFlightRun = engine.cancelRun;
+  const takeoverPort: RunTakeoverPort | undefined = artifacts && {
+    async readRemoteSnapshot(requester, run) {
+      const current = artifacts.getBranchStatus(requester, run.connectionId);
+      if (!current || current.state !== 'ready') return null;
+      const delta = await artifacts.inspectBranchWithDelta(requester, run.connectionId);
+      if (delta.status.state !== 'ready' || !delta.headSha) return null;
+      if (delta.headChanged) {
+        await metadataSync?.hydrateConnection?.(requester, run.connectionId, delta.headSha).catch(() => {});
+        const refreshed = artifacts.getBranchStatus(requester, run.connectionId);
+        if (!refreshed || refreshed.state !== 'ready') return null;
+      }
+      const path = runSnapshotPath(run.id);
+      const entries = await artifacts.listMetadataTree(requester, run.connectionId, delta.headSha);
+      const entry = entries.find((item) => item.repositoryPath === path);
+      if (!entry) return null;
+      const bytes = await artifacts.readBlobBySha(requester, run.connectionId, entry.blobSha, RUN_SNAPSHOT_MAX_BYTES);
+      if (!bytes) return null;
+      const snapshot = parseRunBranchSnapshot(bytes.toString('utf8'), {
+        provider: 'github',
+        repositoryId: run.providerRepoId,
+        runId: run.id,
+      });
+      if (!snapshot) return null;
+      return { snapshot, blobSha: entry.blobSha, headSha: delta.headSha };
+    },
+    async inspectProvenance(requester, run, commitSha) {
+      const connection = identity.repositoryContext(run.connectionId, requester);
+      if (!connection?.subject) {
+        return { verified: false, reason: 'provider_error' };
+      }
+      const result = await artifacts.inspectFileCommitProvenance(
+        requester,
+        run.connectionId,
+        runSnapshotPath(run.id),
+        connection.subject,
+        commitSha,
+      );
+      return { verified: result.verified, reason: result.reason };
+    },
+    async commitSnapshot(requester, run, { bytes, commitMessage, expectedHeadSha }) {
+      const path = runSnapshotPath(run.id);
+      let fastForwardedHeadSha: string | null = null;
+      let result: PutMetadataBatchResult;
+      try {
+        result = await artifacts.putMetadataBatch(requester, run.connectionId, {
+          files: [{ repositoryPath: path, bytes }],
+          commitMessage,
+          expectedHeadSha,
+          upgradeManifestIfV1: true,
+          onFastForward: async (delta) => {
+            fastForwardedHeadSha = delta.newHeadSha;
+            if (delta.changedPaths.includes(path)) {
+              throw new ApiFailure('RUN_STATE_CHANGED');
+            }
+            return [{ repositoryPath: path, bytes }];
+          },
+        });
+      } catch (error) {
+        if (fastForwardedHeadSha === null && error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED') {
+          fastForwardedHeadSha = artifacts.getBranchStatus(requester, run.connectionId)?.lastFactoryCommitSha ?? null;
+        }
+        throw error;
+      } finally {
+        if (fastForwardedHeadSha !== null) {
+          // Hydrate the pre-commit fast-forwarded head so intervening remote changes step down
+          // without self-hydrating our just-committed snapshot before store.claimTakeover() runs.
+          await metadataSync?.hydrateConnection?.(requester, run.connectionId, fastForwardedHeadSha)
+            .catch(() => {});
+        }
+      }
+      const blobSha = result.blobs.find((item) => item.repositoryPath === path)?.blobSha
+        ?? createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+      return { commitSha: result.commitSha, blobSha };
+    },
+    validateAccount(requester, run, copilotAccountId) {
+      const connection = identity.repositoryContext(run.connectionId, requester);
+      if (!connection) throw new ApiFailure('NOT_FOUND');
+      const grant = identity.readGrant(run.connectionId, requester);
+      if (grant === 'denied') throw new ApiFailure('ACCESS_DENIED');
+      if (grant === 'unverified') throw new ApiFailure('ACCESS_UNVERIFIED');
+      const account = identity.copilotLaunchAccount(requester, copilotAccountId);
+      if (!account) {
+        const listed = identity.copilotAccounts(requester).items.find(({ id }) => id === copilotAccountId);
+        throw new ApiFailure(listed?.state === 'needs_auth' ? 'COPILOT_REAUTH_REQUIRED' : 'TAKEOVER_UNAVAILABLE');
+      }
+      if (account.identityId !== connection.identityId) {
+        throw new ApiFailure('COPILOT_REPO_IDENTITY_MISMATCH');
+      }
+      return { connectionGeneration: connection.generation };
+    },
+    hydrateRemote(requester, run, remote) {
+      if (store.run(run.id)?.syncMode !== 'mirrored') return;
+      const connection = identity.repositoryContext(run.connectionId, requester);
+      if (!connection) return;
+      hydrateRemoteRunSnapshot({
+        snapshot: remote.snapshot,
+        blobSha: remote.blobSha,
+        connection,
+        requesterId: requester.id,
+      });
+      metadata?.recordSyncedBlobs(run.connectionId, remote.headSha, [
+        { repositoryPath: runSnapshotPath(run.id), blobSha: remote.blobSha },
+      ]);
+    },
+    recordCommitted(run, { commitSha, blobSha, stateChanged }) {
+      metadata?.recordSyncedBlobs(run.connectionId, commitSha, [
+        { repositoryPath: runSnapshotPath(run.id), blobSha },
+      ]);
+      metadata?.cancelOutbox(run.connectionId, 'run', run.id);
+      if (stateChanged) {
+        metadataSync?.notifyWorkItemRunChanged(run.connectionId, run.requesterId, run.workItemKey);
+      }
+    },
+  };
+
   const commands = createRunCommands({
-    store, effects, capabilities, access: identity.readGrant, requestKey, now,
+    store, effects, capabilities, access: identity.readGrant, requestKey, instance: factoryInstance,
+    ...(takeoverPort && { takeover: takeoverPort }),
+    onRunChanged: publishRunChange,
     onRejected: (runId) => { void engine.cleanupWorkspace(runId); },
+    now,
   });
   const reads = createRunReads({
     store, effects, access: identity.readGrant,
@@ -261,11 +585,22 @@ export function createRuns(deps: {
     async refresh(requester, runId) {
       const run = visibleRun(requester, runId);
       clearRunCaches(runId);
+      if (run.syncMode === 'mirrored') {
+        await metadataSync?.refreshConnection?.(requester, run.connectionId);
+        return reads.detail(requester, runId);
+      }
       if (!isTerminal(run.state)) await engine.refreshRun(runId);
       return reads.detail(requester, runId);
     },
+    takeoverPreview: (requester, runId) => commands.takeoverPreview(requester, runId),
+    async takeover(requester, runId, input) {
+      await commands.takeover(requester, runId, input);
+      clearRunCaches(runId);
+      return reads.detail(requester, runId);
+    },
     async merge(requester, runId, input) {
-      visibleRun(requester, runId);
+      const run = visibleRun(requester, runId);
+      if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       clearRunCaches(runId);
       const outcome = await engine.mergeRun(requester.id, runId, input);
       return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
@@ -283,9 +618,26 @@ export function createRuns(deps: {
   return {
     port,
     runNext: engine.runNext,
+    cancelRun: engine.cancelRun,
     recoverInterrupted: engine.recoverInterrupted,
     hydrateCosts: (signal: AbortSignal, signalScope: <T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>) =>
-      hydrateCosts({ store, access, signal, now, signalScope }),
+      hydrateCosts({
+        store,
+        access,
+        signal,
+        now,
+        signalScope,
+        onCostCaptured: (runId) => publishRunChange(runId, { urgent: false, stateChanged: false }),
+      }),
+    serializeRunForBranch,
+    enqueueStartupBackfill,
+    pendingTakeoverConnections,
+    markSnapshotSynced: (runId: string, blobSha: string, syncedVersion?: number) =>
+      store.markSnapshotSynced(runId, blobSha, syncedVersion),
+    hydrateRunSnapshot: hydrateRemoteRunSnapshot,
+    wouldStepDownOwnedRun,
+    runSyncMode: (runId: string): RunSyncMode | null => store.run(runId)?.syncMode ?? null,
+    listWorkItemRuns,
     // Names each issue's nonterminal run and keeps Start run from an issue that has one or is a piece of one. An issue says
     // `run: null` only where runs are offered on the connection, so the portal offers Start run only there.
     issueRows(requester: Requester, connectionId: string): (row: IssueRow) => IssueRow {

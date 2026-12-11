@@ -35,8 +35,16 @@ export async function hydrateCosts(deps: {
   store: ReturnType<typeof createRunStore>; access: RunAccess; signal: AbortSignal;
   now?: () => number; random?: () => number;
   signalScope?: SignalScope;
+  onCostCaptured?: (runId: string) => void;
 }): Promise<void> {
-  const { store, access, now = Date.now, random = Math.random, signalScope = (_signal, work) => work() } = deps;
+  const { store, access, now = Date.now, random = Math.random, signalScope = (_signal, work) => work(), onCostCaptured } = deps;
+  const costSignature = (runId: string) => JSON.stringify(
+    store.costCheckpoints(runId).map((checkpoint) => [
+      checkpoint.stage, checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId,
+      checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests,
+      checkpoint.sourceCoverage?.aiCredits ?? null, checkpoint.sourceCoverage?.premiumRequests ?? null,
+    ]),
+  );
   const signal = AbortSignal.any([deps.signal, AbortSignal.timeout(passTimeoutMs)]);
   let captured = 0;
   let unavailable = 0;
@@ -48,8 +56,9 @@ export async function hydrateCosts(deps: {
     if (row.workMode === 'factory_managed') continue;
     const sourceId = row.sessionId;
     const run = store.run(row.runId);
-    if (!run || !sourceId || sourceId.length > 200) { unavailable++; continue; }
+    if (!run || run.syncMode === 'mirrored' || !sourceId || sourceId.length > 200) { unavailable++; continue; }
     try {
+      const beforeCosts = onCostCaptured ? costSignature(row.runId) : '';
       recoverPersistedCosts(store, row.runId, sourceId);
       const ports = await bounded(signal, signalScope, (s) => access.open(run, s));
       let task: AgentTask | null = null;
@@ -78,6 +87,7 @@ export async function hydrateCosts(deps: {
         }
         captureCost(store, row, 'tasks_api', sourceId, task.usage!, taskMarker);
         captured++;
+        if (onCostCaptured && costSignature(row.runId) !== beforeCosts) onCostCaptured(row.runId);
         continue;
       }
       unavailable++;

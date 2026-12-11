@@ -154,7 +154,7 @@ it('blocks needs_auth when the grant is revoked and resumes after reconnect', as
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'planning', resumeState: null, attentionCode: null });
   expect(phases.githubPlanning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    run: expect.objectContaining({ state: 'planning' }), workMode: strategy, signal: undefined,
+    run: expect.objectContaining({ state: 'planning' }), workMode: strategy, signal: expect.any(AbortSignal),
   }));
   expect(workModes).toHaveBeenCalledWith('github_managed');
   expect(store.activity(run.id, 10).map(({ label }) => label)).toEqual(['Planning', 'Needs auth']);
@@ -2471,6 +2471,10 @@ it('auto-resumes adaptable PLAN_INCOMPATIBLE runs on recoverInterrupted while le
 function localFixture(
   localPhases?: Partial<Record<'factoryPlanning' | 'factoryWatch' | 'factoryPieces' | 'factoryConflicts' | 'recoverFactoryVisual',
     (ctx: LocalPhaseContext) => Promise<void>>>,
+  extra?: {
+    onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean }) => void;
+    verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
+  },
 ) {
   const db = new SQLite(':memory:');
   databases.push(db);
@@ -2539,6 +2543,8 @@ function localFixture(
     store, effects, access: { open, openLocal, openRepository }, now,
     local: { workspace, supervisor, workspacesRoot, visualUploader: null },
     ...(localPhases && { localPhases }),
+    ...(extra?.onRunChanged && { onRunChanged: extra.onRunChanged }),
+    ...(extra?.verifyOwnershipBeforeWrite && { verifyOwnershipBeforeWrite: extra.verifyOwnershipBeforeWrite }),
   });
   const run = seedRun(db, store, { workMode: 'factory_managed' });
   return { db, clock, store, effects, ports, workspacesRoot, workspace, supervisor, copilotToken, open, openLocal, cleanedPaths, engine, run };
@@ -2944,6 +2950,7 @@ it('sweeps orphaned provisioning workspaces on recoverInterrupted and cleans up 
   expect(cleanedPaths).toContain(join(workspacesRoot, run.id));
 
   // 2. Stop during clone leaves a provisioning workspace row that stopLocal cleans up cleanly.
+  store.transition(run.id, ['planning'], 'stopped');
   ports.state.issues.push({ ...ports.state.issues[0]!, number: 46, id: '100046', url: 'https://github.com/org/repo/issues/46' });
   const run2 = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 46, workItemKey: '46' });
   store.upsertWorkspace({
@@ -2956,4 +2963,332 @@ it('sweeps orphaned provisioning workspaces on recoverInterrupted and cleans up 
   expect(store.run(run2.id)?.state).toBe('stopped');
   expect(store.workspace(run2.id)?.state).toBe('cleaned');
   expect(cleanedPaths).toContain(join(workspacesRoot, run2.id));
+});
+
+it('aborts live factory_managed local sessions when ownership steps down or cancelRun is invoked', async () => {
+  const onRunChanged = vi.fn();
+  const verifyOwnershipBeforeWrite = vi.fn<(run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>>(
+    async () => 'stepped_down',
+  );
+  const localPlanning = vi.fn(async () => {});
+  const { engine, supervisor, openLocal, run } = localFixture(
+    { factoryPlanning: localPlanning },
+    { onRunChanged, verifyOwnershipBeforeWrite },
+  );
+
+  await engine.runNext();
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledOnce();
+  expect(openLocal).not.toHaveBeenCalled();
+  expect(localPlanning).not.toHaveBeenCalled();
+  expect(supervisor.abortForRun).toHaveBeenCalledWith(run.id);
+  expect(onRunChanged).not.toHaveBeenCalled();
+
+  vi.mocked(supervisor.abortForRun).mockClear();
+  engine.cancelRun(run.id);
+  expect(supervisor.abortForRun).toHaveBeenCalledWith(run.id);
+});
+
+it('runs pre-write ownership guard before runNext, refreshRun, and mergeRun mutations, aborting cleanly on step-down and failing open on errors', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+
+  const open = vi.fn<RunAccess['open']>(async () => ports);
+  const openRepository = vi.fn<NonNullable<RunAccess['openRepository']>>(async () => ports.github);
+  const onRunChanged = vi.fn();
+  const verifyOwnershipBeforeWrite = vi.fn<(run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>>(
+    async () => 'owned',
+  );
+
+  const engine = createRunEngine({
+    store, effects, access: { open, openRepository }, now: () => clock.now,
+    onRunChanged, verifyOwnershipBeforeWrite,
+    phases: { githubPlanning, githubWatch },
+  });
+
+  // 1. runNext() checks ownership before githubPlanning mutates GitHub (assignCopilot); 'stepped_down' aborts with ZERO mutations and ZERO outbox enqueues.
+  const planningRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 42 });
+  verifyOwnershipBeforeWrite.mockResolvedValueOnce('stepped_down');
+  await engine.runNext();
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledTimes(1);
+  expect(verifyOwnershipBeforeWrite).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: planningRun.id, syncMode: 'owned' }),
+    expect.any(AbortSignal),
+  );
+  expect(ports.calls).toEqual([]);
+  expect(ports.state.issues[0]?.assignment).toBeNull();
+  expect(onRunChanged).not.toHaveBeenCalled();
+
+  // 2. refreshRun() checks ownership and aborts cleanly with ZERO mutations when guard flips the run to mirrored in store.
+  verifyOwnershipBeforeWrite.mockImplementationOnce(async (run) => {
+    db.prepare("UPDATE runs SET sync_mode = 'mirrored', ownership_epoch = 2 WHERE id = ?").run(run.id);
+    return 'stepped_down';
+  });
+  await engine.refreshRun(planningRun.id);
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledTimes(2);
+  expect(ports.calls).toEqual([]);
+  expect(onRunChanged).not.toHaveBeenCalled();
+
+  // 3. Once mirrored, refreshRun() is a no-op and does not even call open() or the guard.
+  open.mockClear();
+  verifyOwnershipBeforeWrite.mockClear();
+  await engine.refreshRun(planningRun.id);
+  expect(open).not.toHaveBeenCalled();
+  expect(verifyOwnershipBeforeWrite).not.toHaveBeenCalled();
+  expect(ports.calls).toEqual([]);
+
+  // 4. When guard fails with 503/network error on an owned run, runNext() fails open and proceeds normally (Anti-Goal #5).
+  ports.state.issues.push({
+    number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43', state: 'open',
+    title: 'Fail open issue', body: '', assigneeLogins: [], authorLogin: 'alice',
+    createdAt: 0, subIssueIds: [], blockedByIds: [], assignment: null,
+  });
+  const failOpenRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 43, workItemKey: '43' });
+  verifyOwnershipBeforeWrite.mockRejectedValueOnce(new Error('503 Service Unavailable'));
+  await engine.runNext();
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: failOpenRun.id }),
+    expect.any(AbortSignal),
+  );
+  expect(ports.state.issues.find((i) => i.number === 43)?.assignment).toMatchObject({ baseBranch: 'main' });
+
+  // 5. mergeRun() checks ownership BEFORE openRepository / mergePull / effect reservation.
+  //    On 'stepped_down', throws ApiFailure('RUN_MIRRORED') with ZERO merge calls and ZERO effects reserved.
+  ports.state.issues.push({
+    number: 44, id: '100044', url: 'https://github.com/org/repo/issues/44', state: 'open',
+    title: 'Merge guard issue', body: '', assigneeLogins: [], authorLogin: 'alice',
+    createdAt: 0, subIssueIds: [], blockedByIds: [], assignment: null,
+  });
+  const mergeTarget = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 44, workItemKey: '44' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 44, files: { 'a.ts': 'merge' } });
+  const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  pull.draft = false;
+  store.setPull(mergeTarget.id, { number: pullNumber, url: pull.url, headSha: pull.headSha, draft: false });
+  store.transition(mergeTarget.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(mergeTarget.id, pull.headSha);
+  store.updateConflictStage(mergeTarget.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+
+  ports.calls.length = 0;
+  openRepository.mockClear();
+  onRunChanged.mockClear();
+  verifyOwnershipBeforeWrite.mockResolvedValueOnce('stepped_down');
+  await expect(engine.mergeRun('alice', mergeTarget.id, {
+    requestId: 'merge-stepped-down', method: 'squash', expectedHeadSha: pull.headSha,
+  })).rejects.toMatchObject({ code: 'RUN_MIRRORED' });
+  expect(openRepository).not.toHaveBeenCalled();
+  expect(ports.calls).toEqual([]);
+  expect(pull.merged).toBe(false);
+  expect(effects.all(mergeTarget.id)).toEqual([]);
+  expect(onRunChanged).not.toHaveBeenCalled();
+
+  // 6. mergeRun() fails open on 503/network error from the guard and completes the merge normally.
+  verifyOwnershipBeforeWrite.mockRejectedValueOnce(new Error('network timeout'));
+  await expect(engine.mergeRun('alice', mergeTarget.id, {
+    requestId: 'merge-fail-open', method: 'squash', expectedHeadSha: pull.headSha,
+  })).resolves.toEqual({ status: 'merged' });
+  expect(pull.merged).toBe(true);
+  expect(store.run(mergeTarget.id)?.state).toBe('completed');
+
+  // 7. Guard respects AbortSignal when already aborted instead of failing open.
+  ports.state.issues.push({
+    number: 45, id: '100045', url: 'https://github.com/org/repo/issues/45', state: 'open',
+    title: 'Abort guard issue', body: '', assigneeLogins: [], authorLogin: 'alice',
+    createdAt: 0, subIssueIds: [], blockedByIds: [], assignment: null,
+  });
+  const abortTarget = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 45, workItemKey: '45' });
+  const { pullNumber: abortPr } = ports.copilot.openPull({ closes: 45, files: { 'b.ts': 'abort' } });
+  const abortPull = ports.state.pulls.find((p) => p.number === abortPr)!;
+  abortPull.draft = false;
+  store.setPull(abortTarget.id, { number: abortPr, url: abortPull.url, headSha: abortPull.headSha, draft: false });
+  store.transition(abortTarget.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(abortTarget.id, abortPull.headSha);
+  store.updateConflictStage(abortTarget.id, { outcome: 'skipped', expectedHeadSha: abortPull.headSha });
+  const controller = new AbortController();
+  controller.abort(new Error('cancelled'));
+  openRepository.mockClear();
+  await expect(engine.mergeRun('alice', abortTarget.id, {
+    requestId: 'merge-aborted', method: 'squash', expectedHeadSha: abortPull.headSha,
+  }, controller.signal)).rejects.toThrow('cancelled');
+  expect(openRepository).not.toHaveBeenCalled();
+  expect(abortPull.merged).toBe(false);
+
+  // 8. Final Review Fix #7: pre-write ownership guard runs BEFORE expireConflict so a stepped-down run
+  //    never mutates local conflict state or bumps snapshot_version.
+  store.transition(failOpenRun.id, ['planning'], 'stopped');
+  store.transition(abortTarget.id, ['ready_for_review'], 'stopped');
+  const expiringRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 46, workItemKey: '46' });
+  store.transition(expiringRun.id, ['planning'], 'resolving_conflicts');
+  store.startConflictStage(expiringRun.id, 'head-expiring');
+  const expiredDeadline = clock.now + 1_000;
+  store.updateConflictStage(expiringRun.id, { deadlineAt: expiredDeadline });
+  store.schedule(expiringRun.id, expiredDeadline);
+  clock.now = expiredDeadline;
+  const versionBefore = store.run(expiringRun.id)!.snapshotVersion;
+
+  open.mockClear();
+  onRunChanged.mockClear();
+  verifyOwnershipBeforeWrite.mockClear();
+  verifyOwnershipBeforeWrite.mockImplementationOnce(async (run) => {
+    db.prepare("UPDATE runs SET sync_mode = 'mirrored', ownership_epoch = 2 WHERE id = ?").run(run.id);
+    return 'stepped_down';
+  });
+
+  await engine.runNext();
+
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ id: expiringRun.id }),
+    expect.any(AbortSignal),
+  );
+  expect(open).not.toHaveBeenCalled();
+  expect(onRunChanged).not.toHaveBeenCalled();
+  expect(store.run(expiringRun.id)).toMatchObject({
+    syncMode: 'mirrored',
+    state: 'resolving_conflicts',
+    attentionCode: null,
+    snapshotVersion: versionBefore,
+  });
+  expect(store.conflictStage(expiringRun.id)).toMatchObject({
+    outcome: 'running',
+    problemCode: null,
+  });
+});
+
+it('cancels in-flight work on step-down mid-open and mid-phase read, blocking effects and recover() mutations', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  const onRunChanged = vi.fn();
+
+  // Case A: Step-down while open() is awaiting I/O cancels linked AbortSignal and prevents recover() from setting needs_auth
+  const openGate = Promise.withResolvers<void>();
+  let openSignal: AbortSignal | undefined;
+  const open = vi.fn<RunAccess['open']>(async (_run, signal) => {
+    openSignal = signal;
+    await openGate.promise;
+    throw new RunAccessLost('REAUTH_REQUIRED');
+  });
+  const planningPhase = vi.fn<Phase>(async () => {});
+  const engine = createRunEngine({
+    store, effects, access: { open }, now: () => clock.now, onRunChanged,
+    phases: { githubPlanning: planningPhase },
+  });
+  const runA = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 42, workItemKey: '42' });
+
+  const tickA = engine.runNext();
+  await vi.waitFor(() => expect(openSignal).toBeDefined());
+  expect(openSignal!.aborted).toBe(false);
+  db.prepare("UPDATE runs SET sync_mode = 'mirrored', ownership_epoch = 2 WHERE id = ?").run(runA.id);
+  engine.cancelRun(runA.id);
+  expect(openSignal!.aborted).toBe(true);
+  openGate.resolve();
+  await tickA;
+
+  expect(planningPhase).not.toHaveBeenCalled();
+  expect(store.run(runA.id)).toMatchObject({ syncMode: 'mirrored', state: 'planning', attentionCode: null });
+  expect(onRunChanged).not.toHaveBeenCalled();
+
+  // Case B: Step-down mid-phase provider read cancels signal and prevents effects-runner.perform() from dispatching act()
+  const readGate = Promise.withResolvers<void>();
+  let phaseSignal: AbortSignal | undefined;
+  const effectAct = vi.fn(async () => 'created');
+  const readThenAct: Phase = async (ctx) => {
+    phaseSignal = ctx.signal;
+    await readGate.promise;
+    await ctx.effects.perform(ctx, { pieceId: null, kind: 'create_issue', subject: 'issue:p1' }, effectAct);
+  };
+  const openOk = vi.fn<RunAccess['open']>(async () => ports);
+  const engineB = createRunEngine({
+    store, effects, access: { open: openOk }, now: () => clock.now, onRunChanged,
+    phases: { githubPlanning: readThenAct },
+  });
+  await ports.github.createIssue({ title: 'Second issue', body: '' });
+  const runB = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 43, workItemKey: '43' });
+
+  const tickB = engineB.runNext();
+  await vi.waitFor(() => expect(phaseSignal).toBeDefined());
+  expect(phaseSignal!.aborted).toBe(false);
+  db.prepare("UPDATE runs SET sync_mode = 'mirrored', ownership_epoch = 2 WHERE id = ?").run(runB.id);
+  engineB.cancelRun(runB.id);
+  expect(phaseSignal!.aborted).toBe(true);
+  readGate.resolve();
+  await tickB;
+
+  expect(effectAct).not.toHaveBeenCalled();
+  expect(effects.all(runB.id)).toEqual([]);
+  expect(store.run(runB.id)).toMatchObject({ syncMode: 'mirrored', state: 'planning', attentionCode: null });
+  expect(onRunChanged).not.toHaveBeenCalled();
+});
+
+it('cancels in-flight executeMerge on step-down while github.pull() is awaiting I/O and throws RUN_MIRRORED without mark_ready or merge_pull', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const effects = createRunEffects(db, () => clock.now);
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  const onRunChanged = vi.fn();
+
+  const run = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 42, workItemKey: '42' });
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/a.ts': 'ok' } });
+  const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  pull.draft = true;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: pull.headSha, draft: true });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(run.id, pull.headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+
+  const pullGate = Promise.withResolvers<void>();
+  let mergeSignal: AbortSignal | undefined;
+  const originalPull = ports.github.pull.bind(ports.github);
+  vi.spyOn(ports.github, 'pull').mockImplementationOnce(async (num) => {
+    await pullGate.promise;
+    return originalPull(num);
+  });
+  const markReadySpy = vi.spyOn(ports.github, 'markReadyForReview');
+  const mergePullSpy = vi.spyOn(ports.github, 'mergePull');
+
+  const engine = createRunEngine({
+    store, effects,
+    access: {
+      open: async (_r, signal) => { mergeSignal = signal; return ports; },
+      openRepository: async (_r, signal) => { mergeSignal = signal; return ports.github; },
+    },
+    now: () => clock.now,
+    onRunChanged,
+  });
+
+  const merging = engine.mergeRun('alice', run.id, {
+    requestId: 'req-merge-stepdown', method: 'squash', expectedHeadSha: pull.headSha,
+  });
+  await vi.waitFor(() => expect(mergeSignal).toBeDefined());
+  expect(mergeSignal!.aborted).toBe(false);
+
+  // Background hydration flips the run to mirrored and cancels in-flight work while github.pull() is awaiting I/O
+  db.prepare("UPDATE runs SET sync_mode = 'mirrored', ownership_epoch = 2 WHERE id = ?").run(run.id);
+  engine.cancelRun(run.id);
+  expect(mergeSignal!.aborted).toBe(true);
+  pullGate.resolve();
+
+  await expect(merging).rejects.toMatchObject({ code: 'RUN_MIRRORED' });
+  expect(markReadySpy).not.toHaveBeenCalled();
+  expect(mergePullSpy).not.toHaveBeenCalled();
+  expect(pull.draft).toBe(true);
+  expect(pull.merged).toBe(false);
+  expect(effects.all(run.id)).toEqual([]);
+  expect(onRunChanged).not.toHaveBeenCalled();
 });

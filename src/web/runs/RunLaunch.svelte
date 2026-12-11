@@ -171,6 +171,7 @@
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.2"/><path stroke-width="2.6" stroke-linecap="butt" d="M12 3.4V6m0 12v2.6M3.4 12H6m12 0h2.6M5.92 5.92l1.84 1.84m8.48 8.48 1.84 1.84M5.92 18.08l1.84-1.84m8.48-8.48 1.84-1.84"/></svg>
     </button>
     {#if startNote && !configuring}<span class="note" id={`${fieldId}-start`}>{startNote}</span>{/if}
+    <p class="note metadata-notice">Run metadata (including custom instructions and feedback) is synced to the repository's artifact branch and is visible to repository readers on public or shared repositories.</p>
     {#if configuring}
       <div class="configure" role="group" aria-labelledby={`${fieldId}-title`}>
         <p id={`${fieldId}-title`}><strong>Configure run</strong> · {`#${issue.key} ${issue.title}`}</p>
@@ -248,7 +249,7 @@
 <style>
   .run-launch { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; border-block-start: 1px solid var(--line); margin-block: .65rem; padding-block-start: .65rem; }
   p { margin: 0; overflow-wrap: anywhere; }
-  .problem, .configure { flex-basis: 100%; }
+  .problem, .configure, .metadata-notice { flex-basis: 100%; }
   .note { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
   .gear { display: inline-flex; align-items: center; justify-content: center; inline-size: var(--control-roomy); padding: 0; }
   .gear svg { width: 16px; height: 16px; }

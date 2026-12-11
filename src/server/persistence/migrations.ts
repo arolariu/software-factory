@@ -41,7 +41,10 @@ const migrations: readonly Migration[] = [
   { version: 30, sql: readMigration('./20261210140000-byoc-runners-and-pairings.sql') },
   { version: 31, sql: readMigration('./20261210140100-identity-runner-copilot-grants.sql') },
   { version: 32, sql: readMigration('./20261210150000-jobs-store.sql') },
-  { version: 33, sql: readMigration('./20261210160000-runs-factory-managed-local.sql') },
+  { version: 33, sql: readMigration('./20261211120000-management-factory-instance.sql') },
+  { version: 34, sql: readMigration('./20261211120100-repositories-branch-metadata-sync.sql') },
+  { version: 35, sql: readMigration('./20261211120200-runs-cross-device-ownership.sql') },
+  { version: 36, sql: readMigration('./20261211130000-runs-factory-managed-local.sql') },
 ];
 
 const requiredTables = [
@@ -49,13 +52,14 @@ const requiredTables = [
   'portal_sessions', 'oauth_intents', 'delegated_grants', 'connection_access', 'copilot_defaults', 'legacy_portal_claims',
   'repository_sources', 'repository_rows', 'repository_sync',
   'management_owner', 'management_pairing', 'management_claims', 'management_pair_attempts',
-  'management_flows', 'management_flow_admission', 'management_settings', 'management_audit',
+  'management_flows', 'management_flow_admission', 'management_settings', 'management_audit', 'factory_instance',
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
-  'run_review_rounds', 'run_effects', 'run_requests', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
+  'run_review_rounds', 'run_effects', 'run_requests', 'run_takeover_intents', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
   'run_cost_checkpoints', 'run_workspaces', 'run_local_turns',
   'repository_issue_updates',
   'artifact_branches', 'artifact_effects', 'attachment_batches',
+  'work_item_metadata', 'synced_artifact_blobs', 'artifact_metadata_outbox',
   'job_instance_meta', 'job_branch_sync', 'job_records', 'job_versions', 'job_runs',
   'job_draft_publish_effects', 'job_github_launch_effects', 'job_pending_completions',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
@@ -73,6 +77,7 @@ const requiredIndexes = [
   'run_local_turns_active',
   'repository_issue_updates_unsettled',
   'artifact_effects_unsettled',
+  'artifact_metadata_outbox_due',
   'one_default_runner_per_user', 'one_active_copilot_flow_per_runner',
   'job_runs_active',
 ];

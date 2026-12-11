@@ -260,6 +260,11 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (!readPull) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return readPull(p, r.params.id);
   });
+  read('/api/runs/:id/takeover-preview', { params: 'byId' }, 'takeoverPreview', (m, p, r) => {
+    const readPreview = runs(m).takeoverPreview;
+    if (!readPreview) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return readPreview(p, r.params.id);
+  });
   read('/api/copilot/run-defaults', {}, 'runDefaults', (m, p) => runs(m).defaults(p));
 
   async function command(request: FastifyRequest, effect?: GatedEffect) {
@@ -509,6 +514,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const refresh = runs(ports).refresh;
     if (!refresh) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return json(reply, s.runDetail, await refresh(principal, request.params.id));
+  });
+  route('POST', '/api/runs/:id/takeover', { params: 'byId', body: 'takeoverRun' }, async (request, reply) => {
+    const { principal, ports } = await command(request);
+    const takeover = runs(ports).takeover;
+    if (!takeover) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return json(reply, s.runDetail, await takeover(principal, request.params.id, request.body));
   });
   route('POST', '/api/runs/:id/merge', { params: 'byId', body: 'mergeRun' }, async (request, reply) => {
     const { principal, ports } = await command(request);

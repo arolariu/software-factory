@@ -19,7 +19,8 @@ const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   merger: { model: 'gpt-5', reasoningEffort: null }, state: 'working', resumeState: null,
   conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
   attentionCode: null, attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 0, createdAt: 0,
-  updatedAt: 0, ...patch,
+  updatedAt: 0, syncMode: 'owned', ownerDeviceId: null, ownerDeviceName: null, ownershipEpoch: 1, snapshotVersion: 1,
+  syncedSnapshotVersion: 0, legacyFreeTextRedacted: false, remoteBlobSha: null, ...patch,
 });
 const revision = (number: number): RevisionRecord => ({
   runId: 'run-1', revision: number, plan: { summary: 'Plan', pieces: [] }, headSha: null, outsideFiles: null, decision: null,
@@ -315,4 +316,22 @@ it('says when a prerequisite PR was closed without merging', () => {
   const dependent = piece('p2', { state: 'blocked', dependsOn: ['p1'], blocker: 'prerequisite_closed' });
   expect(pieceLabel(dependent, [piece('p1', { state: 'closed', issueNumber: 57, prNumber: 61 }), dependent]))
     .toBe('A prerequisite PR was closed without merging');
+});
+
+it('offers retryPlanning or recheck after a factory_managed LOCAL_SESSION_TRANSFERRED takeover', () => {
+  const duringPlanning = runActions({
+    run: run({ state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', resumeState: 'planning' }),
+    revisions: [], pieces: [],
+  });
+  expect(duringPlanning.retryPlanning).toEqual({ available: true });
+  expect(duringPlanning.recheck).toEqual({ available: false, reasonCode: 'NOTHING_TO_RECHECK' });
+
+  for (const resumeState of ['awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review'] as const) {
+    const actions = runActions({
+      run: run({ state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', resumeState }),
+      revisions: [], pieces: [],
+    });
+    expect(actions.retryPlanning, resumeState).toEqual({ available: false, reasonCode: 'NOT_NEEDED' });
+    expect(actions.recheck, resumeState).toEqual({ available: true });
+  }
 });

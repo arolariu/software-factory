@@ -120,6 +120,15 @@ What a run is working on: plan, implement or review. The run's state says whethe
 The stable code that says why a runtime is busy or unavailable, or why a run waits, such as `RUNNER_OFFLINE`. The portal shows it with a fix.
 _Avoid_: Gate, error (for a failed precondition)
 
+**Mirrored run**:
+A run hydrated into local `factory.sqlite` from a repository's artifact branch (`sync_mode = 'mirrored'`) because another instance owns or executed it. Mirrored runs show full history, usage and live status read-only across devices and are never advanced locally until an explicit run takeover.
+
+**Run takeover**:
+The explicit owner action (`POST /api/runs/:id/takeover`) that claims an active mirrored run on the current instance (or stops a colliding remote run). After inspecting the latest commit's GitHub-verified provenance, recent heartbeat and pending instructions or feedback, takeover confirms an incremented ownership epoch via compare-and-swap on the artifact branch before switching the run to locally owned and causing the prior instance to step down.
+
+**Ownership epoch**:
+A monotonically increasing integer (`ownership_epoch`, starting at `1`) recorded on a run and in `runs/<run-id>.json` identifying which instance currently drives an active run. Each run takeover increments the epoch so an earlier instance detecting a higher epoch steps down before making an external write. Distinct from a runner lease's **Epoch**.
+
 ## Runtimes
 
 **Runtime**:
@@ -210,6 +219,9 @@ People who see the results on GitHub or Azure DevOps (issues, pull requests, rev
 One installation of Software Factory, with its own data directory and one owner. "The factory" in prose.
 _Avoid_: Deployment, server, tenant
 
+**Device identity**:
+An instance's persistent installation identity in `factory_instance`: a generated `instance_id` UUID and an owner-editable `device_label`. Recorded in artifact-branch metadata (`work-items/` and `runs/`) to attribute Factory-created work items and active run ownership across devices or reinstalls; a fresh installation creates a new `instance_id`.
+
 **Deployment mode**:
 How an instance runs: hosted (a container behind HTTPS ingress), desktop (a Tauri shell with a supervised local sidecar on Linux x64, Windows x64, or Apple Silicon) or local (`npm start`, development only).
 
@@ -276,17 +288,17 @@ The one interface both connectors implement: sync and reads, writes that each ca
 _Avoid_: Provider interface, platform adapter
 
 **Artifact branch**:
-The owner-scoped orphan Git branch (`software-factory-artifacts-<owner-alias>`, `parents: []`, zero source code or workflow files from the default branch) that the factory creates, publishes and maintains on a connected repository for durable, non-secret repository artifacts: a root `manifest.json`, work-item `attachments/`, scheduled `jobs/`, and reserved `workers/` namespaces. Bound to the connection in `artifact_branches` so later handle renames never strand artifacts; it never holds secrets, tokens, prompts or transcripts.
+The owner-scoped orphan Git branch (`software-factory-artifacts-<owner-alias>`, `parents: []`, zero source code or workflow files from the default branch) that the factory creates, publishes and maintains on a connected repository for durable, non-secret repository artifacts: a root `manifest.json` (schema v2, backwards-compatible with v1), work-item `attachments/`, cross-device `work-items/` and `runs/` metadata snapshots, scheduled `jobs/`, and `workers/` metadata namespaces. Bound to the connection in `artifact_branches` so later handle renames never strand artifacts; it never holds secrets, tokens, prompts or transcripts.
 _Avoid_: Attachment branch, metadata branch
 
 **Artifact store**:
-The platform-neutral repository-storage port (`ArtifactStore`, owned by `repositories`, moving under `connectors` per ADR 0015) that provisions, inspects and writes to a connection's artifact branch using serialized compare-and-swap commits (REST Git Data API for initial orphan creation, GraphQL `createCommitOnBranch` for signed updates), owner-verified fast-forward, and the `artifact_effects` ledger.
+The platform-neutral repository-storage port (`ArtifactStore`, owned by `repositories`, moving under `connectors` per ADR 0015) that provisions, inspects and writes to a connection's artifact branch using serialized compare-and-swap commits (REST Git Data API for initial orphan creation, GraphQL `createCommitOnBranch` for signed updates and coalesced multi-file metadata batches), owner-verified fast-forward, the `artifact_effects` ledger, and the `artifact_metadata_outbox` queue.
 
 **Branch drift**:
-A divergence detected between a connection's recorded `last_factory_commit_sha` and the remote artifact branch: unverified, third-party, or schema-invalid external commits (`EXTERNAL_COMMITS_DETECTED`), a missing, malformed or mismatched `manifest.json` (`FOREIGN_BRANCH_CONTENT`), or a deleted branch (`BRANCH_DELETED`). Factory writes and job execution pause while `drifted` until the owner inspects the drift diff and explicitly acknowledges drift, cleans up a foreign branch, or re-initializes it; the factory never force-pushes or rewrites branch history.
+A divergence detected between a connection's recorded `last_factory_commit_sha` and the remote artifact branch that cannot safely fast-forward: unverified, third-party, or schema-invalid external commits (`EXTERNAL_COMMITS_DETECTED`), a missing, malformed or mismatched `manifest.json` (`FOREIGN_BRANCH_CONTENT`), or a deleted branch (`BRANCH_DELETED`). Factory writes and job execution pause while `drifted` until the owner inspects the drift diff and explicitly acknowledges drift, cleans up a foreign branch, or re-initializes it; the factory never force-pushes or rewrites branch history.
 
 **Owner-verified fast-forward**:
-Automatic advancement of an instance's recorded artifact-branch head (`last_factory_commit_sha`) to a newer remote commit when every commit in the range is cryptographically verified by GitHub as authored by the connection's authenticated owner account (`author.id === connection.subject`), touches only permitted paths without mutating immutable files (`manifest.json`, `attachments/*`, `workers/*`, `jobs/*/versions/v*.yaml`), and passes strict YAML schema validation ([ADR 0029](docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md), proposed). Allows multiple instances of the same owner to share scheduled jobs, worker metadata, and attachments safely without false drift locks.
+Automatic advancement of an instance's recorded artifact-branch head (`last_factory_commit_sha`) to a newer remote commit when every commit in the range is cryptographically verified by GitHub as authored by the connection's authenticated owner account (`author.id === connection.subject`), touches only permitted paths without mutating immutable files (`attachments/*`, `workers/*`, `jobs/*/versions/v*.yaml`, or invalid `manifest.json` changes), and passes strict schema validation for `work-items/`, `runs/`, and `jobs/` ([ADR 0029](docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md), proposed; [branch metadata sync design](docs/superpowers/specs/2026-12-10-branch-metadata-sync-design.md)). Allows multiple instances of the same owner to share work-item provenance, run snapshots, scheduled jobs, worker metadata, and attachments safely without false drift locks.
 
 **Scheduled job**:
 A recurring or on-demand autonomous Copilot batch workflow anchored to one connected repository and stored under `jobs/<job-id>/` (`job.yaml`, `versions/vN.yaml`, `runs/<run-key>.yaml`) on that repository's artifact branch ([ADR 0029](docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md), proposed). Runs execute behind capability checks on `factory-managed`, `GitHub-managed`, or `BYOC` without runtime fallback, and staged draft issues publish only after an explicit owner action.

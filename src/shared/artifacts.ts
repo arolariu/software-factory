@@ -3,11 +3,12 @@ import Value from 'typebox/value';
 
 export const ARTIFACT_BRANCH_PREFIX = 'software-factory-artifacts-';
 export const ARTIFACT_MANIFEST_PATH = 'manifest.json';
-export const ARTIFACT_MANIFEST_SCHEMA_VERSION = 1;
+export const ARTIFACT_MANIFEST_SCHEMA_VERSION = 2;
+export const ARTIFACT_MANIFEST_SUPPORTED_VERSIONS = [1, 2] as const;
 export const ARTIFACT_OWNER_ALIAS_MAX_LENGTH = 39;
 export const ARTIFACT_OWNER_ALIAS_PATTERN = '(?!.*--)[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?';
 
-export const artifactNamespaces = ['attachments', 'jobs', 'workers'] as const;
+export const artifactNamespaces = ['attachments', 'work-items', 'runs', 'jobs', 'workers'] as const;
 export type ArtifactNamespace = (typeof artifactNamespaces)[number];
 
 export const artifactBranchStates = [
@@ -47,6 +48,7 @@ export type ArtifactBranchStatus =
     lastFactoryCommitSha: string | null;
     observedHeadSha: string | null;
     lastVerifiedAt: string | null;
+    pendingMetadataCount?: number;
   }
   | {
     connectionId: string;
@@ -58,9 +60,12 @@ export type ArtifactBranchStatus =
     lastFactoryCommitSha: null;
     observedHeadSha: null;
     lastVerifiedAt: string | null;
+    pendingMetadataCount?: number;
   };
 
 const ownerAliasRegex = new RegExp(`^${ARTIFACT_OWNER_ALIAS_PATTERN}$`, 'u');
+const workItemKeyRegex = /^[1-9][0-9]{0,15}$/u;
+const runIdRegex = /^[a-z0-9][a-z0-9_-]{0,127}$/iu;
 const hexDigestRegex = /^[0-9a-f]{8,}$/u;
 const controlCharRegex = /[\u0000-\u001f\u007f]/u;
 const isoUtcTimestamp = Type.String({
@@ -68,29 +73,61 @@ const isoUtcTimestamp = Type.String({
   pattern: '^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z$',
 });
 
-export const ArtifactManifest = Type.Object({
-  schemaVersion: Type.Literal(ARTIFACT_MANIFEST_SCHEMA_VERSION),
+const manifestCommonFields = {
   kind: Type.Literal('software-factory-artifacts'),
   ownerAlias: Type.String({ pattern: `^${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
   provider: Type.Enum(artifactProviders),
   repositoryId: Type.String({ minLength: 1, maxLength: 256 }),
-  namespaces: Type.Object({
-    attachments: Type.Object({
-      path: Type.Literal('attachments'),
-      immutability: Type.Literal('append-only'),
-    }, { additionalProperties: false }),
-    jobs: Type.Object({
-      path: Type.Literal('jobs'),
-      immutability: Type.Literal('versioned-reviewed'),
-    }, { additionalProperties: false }),
-    workers: Type.Object({
-      path: Type.Literal('workers'),
-      immutability: Type.Literal('versioned-hash-pinned'),
-    }, { additionalProperties: false }),
-  }, { additionalProperties: false }),
   createdAt: isoUtcTimestamp,
+};
+
+const attachmentsNamespaceSchema = Type.Object({
+  path: Type.Literal('attachments'),
+  immutability: Type.Literal('append-only'),
 }, { additionalProperties: false });
-export type ArtifactManifest = Static<typeof ArtifactManifest>;
+
+const jobsNamespaceSchema = Type.Object({
+  path: Type.Literal('jobs'),
+  immutability: Type.Literal('versioned-reviewed'),
+}, { additionalProperties: false });
+
+const workersNamespaceSchema = Type.Object({
+  path: Type.Literal('workers'),
+  immutability: Type.Literal('versioned-hash-pinned'),
+}, { additionalProperties: false });
+
+export const ArtifactManifestV1 = Type.Object({
+  schemaVersion: Type.Literal(1),
+  ...manifestCommonFields,
+  namespaces: Type.Object({
+    attachments: attachmentsNamespaceSchema,
+    jobs: jobsNamespaceSchema,
+    workers: workersNamespaceSchema,
+  }, { additionalProperties: false }),
+}, { additionalProperties: false });
+export type ArtifactManifestV1 = Static<typeof ArtifactManifestV1>;
+
+export const ArtifactManifestV2 = Type.Object({
+  schemaVersion: Type.Literal(2),
+  ...manifestCommonFields,
+  namespaces: Type.Object({
+    attachments: attachmentsNamespaceSchema,
+    workItems: Type.Object({
+      path: Type.Literal('work-items'),
+      immutability: Type.Literal('versioned-metadata'),
+    }, { additionalProperties: false }),
+    runs: Type.Object({
+      path: Type.Literal('runs'),
+      immutability: Type.Literal('versioned-metadata'),
+    }, { additionalProperties: false }),
+    jobs: jobsNamespaceSchema,
+    workers: workersNamespaceSchema,
+  }, { additionalProperties: false }),
+}, { additionalProperties: false });
+export type ArtifactManifestV2 = Static<typeof ArtifactManifestV2>;
+
+export const ArtifactManifest = Type.Union([ArtifactManifestV1, ArtifactManifestV2]);
+export type ArtifactManifest = ArtifactManifestV1 | ArtifactManifestV2;
 
 export function sanitizeOwnerAlias(raw: string): string | null {
   const cleaned = raw
@@ -119,6 +156,20 @@ export function artifactBranchName(ownerAlias: string): string {
   return `${ARTIFACT_BRANCH_PREFIX}${ownerAlias}`;
 }
 
+export function workItemMetadataPath(workItemKey: string): string {
+  if (!workItemKeyRegex.test(workItemKey)) {
+    throw new TypeError(`Invalid work-item metadata key: "${workItemKey}".`);
+  }
+  return `work-items/${workItemKey}.json`;
+}
+
+export function runSnapshotPath(runId: string): string {
+  if (!runIdRegex.test(runId)) {
+    throw new TypeError(`Invalid run snapshot id: "${runId}".`);
+  }
+  return `runs/${runId}.json`;
+}
+
 export function assertArtifactPath(namespace: ArtifactNamespace, path: string): string {
   if (!artifactNamespaces.includes(namespace)) {
     throw new TypeError(`Unsupported artifact namespace: "${String(namespace)}".`);
@@ -136,6 +187,17 @@ export function assertArtifactPath(namespace: ArtifactNamespace, path: string): 
   if (segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')) {
     throw new TypeError(`Invalid artifact path for namespace "${namespace}".`);
   }
+  if (namespace === 'work-items') {
+    const file = segments[0];
+    if (segments.length !== 1 || !file?.endsWith('.json') || !workItemKeyRegex.test(file.slice(0, -5))) {
+      throw new TypeError(`Invalid artifact path for namespace "${namespace}".`);
+    }
+  } else if (namespace === 'runs') {
+    const file = segments[0];
+    if (segments.length !== 1 || !file?.endsWith('.json') || !runIdRegex.test(file.slice(0, -5))) {
+      throw new TypeError(`Invalid artifact path for namespace "${namespace}".`);
+    }
+  }
   return path;
 }
 
@@ -144,9 +206,9 @@ export function buildArtifactManifest(input: {
   provider: ArtifactProvider;
   repositoryId: string;
   createdAt: string;
-}): ArtifactManifest {
+}): ArtifactManifestV2 {
   artifactBranchName(input.ownerAlias);
-  const manifest: ArtifactManifest = {
+  const manifest: ArtifactManifestV2 = {
     schemaVersion: ARTIFACT_MANIFEST_SCHEMA_VERSION,
     kind: 'software-factory-artifacts',
     ownerAlias: input.ownerAlias,
@@ -154,12 +216,14 @@ export function buildArtifactManifest(input: {
     repositoryId: input.repositoryId,
     namespaces: {
       attachments: { path: 'attachments', immutability: 'append-only' },
+      workItems: { path: 'work-items', immutability: 'versioned-metadata' },
+      runs: { path: 'runs', immutability: 'versioned-metadata' },
       jobs: { path: 'jobs', immutability: 'versioned-reviewed' },
       workers: { path: 'workers', immutability: 'versioned-hash-pinned' },
     },
     createdAt: input.createdAt,
   };
-  if (!Value.Check(ArtifactManifest, manifest)) {
+  if (!Value.Check(ArtifactManifestV2, manifest)) {
     throw new TypeError('Invalid artifact manifest fields.');
   }
   return manifest;

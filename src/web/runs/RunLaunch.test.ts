@@ -89,6 +89,13 @@ const optionNames = (select: Element) => [...select.querySelectorAll('option')].
 const startButton = () => page.getByRole('button', { name: 'Start run', exact: true });
 const configureButton = () => page.getByRole('button', { name: 'Configure run' });
 
+it('shows a non-intrusive notice about artifact-branch metadata visibility', async () => {
+  launch(runOptions());
+  await expect.element(
+    page.getByText(/Run metadata \(including custom instructions and feedback\) is synced to the repository's artifact branch/),
+  ).toBeVisible();
+});
+
 it('starts a run with the defaults, planner included', async () => {
   const requests: RequestInit[] = [];
   const { onStarted } = launch(runOptions(), (init) => {

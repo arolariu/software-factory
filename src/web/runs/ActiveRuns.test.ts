@@ -183,6 +183,18 @@ it('hands an access problem to onAccessLost', async () => {
   expect(target.querySelector('[role="alert"]')).toBeNull();
 });
 
+it('renders Active on <deviceName> badge for active mirrored runs', async () => {
+  list([{
+    items: [
+      row('run-m1', { ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Studio-Mac', epoch: 2 } }),
+      row('run-m2', { workItemKey: '44', title: 'Unnamed mirrored', ownership: { syncMode: 'mirrored', deviceId: 'dev-c', deviceName: null, epoch: 1 } }),
+    ],
+    nextCursor: null,
+  }]);
+  await expect.element(page.getByText('Active on Studio-Mac', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Active on another device', { exact: true })).toBeVisible();
+});
+
 it('moves focus between run rows with J and K', async () => {
   list([{ items: [row('run-1'), searchRun], nextCursor: null }]);
   const first = runButton('#42 Fix pagination on large imports');

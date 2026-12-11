@@ -34,6 +34,7 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
     WHERE id=? AND state IN ('in_flight','uncertain')`);
   const unsettled = db.prepare<[string], EffectRow>(`SELECT * FROM run_effects
     WHERE run_id=? AND state IN ('in_flight','uncertain','failed') ORDER BY reserved_at,rowid`);
+  const allForRun = db.prepare<[string], EffectRow>('SELECT * FROM run_effects WHERE run_id=? ORDER BY reserved_at,rowid');
   const byPrefixCount = db.prepare<[string, EffectKind, string, string], { total: number }>(
     'SELECT COUNT(*) AS total FROM run_effects WHERE run_id=? AND kind=? AND substr(subject,1,length(?))=?',
   );
@@ -68,6 +69,7 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
       return byPrefixCount.get(runId, kind, prefix, prefix)?.total ?? 0;
     },
     unsettled(runId: string): EffectRecord[] { return unsettled.all(runId).map(toEffect); },
+    all(runId: string): EffectRecord[] { return allForRun.all(runId).map(toEffect); },
     recoverInterrupted(): number { return interrupted.run(now()).changes; },
   };
 }

@@ -192,6 +192,8 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     expect(info.json()).toEqual({
       version: 0, repositoryEnabled: true, githubClientId: 'factory-client', copilotEnabled: true, teamRuns: 'all',
       visualEvidenceEnabled: false,
+      instanceId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      deviceLabel: expect.stringMatching(/\S/),
     });
     expect(info.body).not.toContain('ghu_');
     expect((await app.inject({ url: '/api/connections', headers: signed })).json()).toEqual({ items: [] });
@@ -431,15 +433,22 @@ it('registers the stores only in configured management mode', async () => {
   }
 });
 
-it('accepts team runs and visual evidence settings', async () => {
+it('accepts team runs, visual evidence, and device label settings', async () => {
   const owner = await signedInOwner();
   try {
-    const saved = await owner.save({ version: 0, repositoryEnabled: true, teamRuns: 'factory_managed', visualEvidenceEnabled: true });
+    const initial = (await owner.read()).json();
+    const saved = await owner.save({
+      version: 0, repositoryEnabled: true, teamRuns: 'factory_managed', visualEvidenceEnabled: true, deviceLabel: 'Work-Desktop',
+    });
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toEqual({
       version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed', visualEvidenceEnabled: true,
+      instanceId: initial.instanceId, deviceLabel: 'Work-Desktop',
     });
     expect((await owner.read()).json()).toEqual(saved.json());
+    const invalid = await owner.save({ version: 1, repositoryEnabled: true, deviceLabel: '   \x00  ' });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().code).toBe('INVALID_REQUEST');
   } finally {
     await owner.close();
   }

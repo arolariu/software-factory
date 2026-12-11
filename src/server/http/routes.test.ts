@@ -1437,3 +1437,77 @@ it('keeps automatic sync recovery read-only without provisioning artifact branch
     method: 'POST', url: '/api/connections/c/sync', headers, payload: { trigger: 'bogus' },
   })).statusCode).toBe(400);
 });
+
+it('serves GET /api/runs/:id/takeover-preview and POST /api/runs/:id/takeover with auth, CSRF, and validation', async () => {
+  const f = fixtures();
+  const baseRuns = runFixtures();
+  const previewPayload: ApiDto<'takeoverPreview'> = {
+    runId: 'run-1',
+    state: 'working',
+    workMode: 'github_managed',
+    ownerDeviceName: 'Work-Laptop',
+    epoch: 2,
+    snapshotBlobSha: 'a'.repeat(40),
+    lastSnapshotAt: '2026-12-10T11:58:00.000Z',
+    liveDeviceWarning: true,
+    provenanceVerified: false,
+    provenanceReason: 'UNSIGNED_COMMIT',
+    models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-4', merger: 'gpt-5' },
+    customInstructions: 'Follow coding style',
+    pendingFeedback: null,
+    pieceRetryGuidance: [],
+    conflictGuidance: null,
+  };
+  const detailPayload = baseRuns.detail() as ApiDto<'runDetail'>;
+  const takeoverPreview = vi.fn(async () => previewPayload);
+  const takeover = vi.fn(async () => detailPayload);
+
+  // Without optional takeover hooks -> 409 CAPABILITY_UNAVAILABLE
+  const bare = await server({ ...f, runs: baseRuns });
+  expect((await bare.inject({ url: '/api/runs/run-1/takeover-preview', headers: { cookie } })).json())
+    .toMatchObject({ status: 409, code: 'CAPABILITY_UNAVAILABLE' });
+  expect((await bare.inject({
+    method: 'POST', url: '/api/runs/run-1/takeover', headers,
+    payload: { requestId: 'req-1', expectedEpoch: 2, copilotAccountId: 'acc-1' },
+  })).json()).toMatchObject({ status: 409, code: 'CAPABILITY_UNAVAILABLE' });
+  await bare.close();
+
+  const app = await server({ ...f, runs: { ...baseRuns, takeoverPreview, takeover } });
+  // Auth & CSRF guards
+  expect((await app.inject({ url: '/api/runs/run-1/takeover-preview' })).statusCode).toBe(401);
+  expect((await app.inject({ method: 'HEAD', url: '/api/runs/run-1/takeover-preview', headers: { cookie } })).statusCode).toBe(404);
+  expect((await app.inject({
+    method: 'POST', url: '/api/runs/run-1/takeover',
+    payload: { requestId: 'req-1', expectedEpoch: 2, copilotAccountId: 'acc-1' },
+  })).statusCode).toBe(401);
+  expect((await app.inject({
+    method: 'POST', url: '/api/runs/run-1/takeover', headers: { cookie },
+    payload: { requestId: 'req-1', expectedEpoch: 2, copilotAccountId: 'acc-1' },
+  })).statusCode).toBe(403);
+  expect((await app.inject({
+    method: 'POST', url: '/api/runs/run-1/takeover', headers,
+    payload: { requestId: 'req-1', expectedEpoch: 0, copilotAccountId: 'acc-1' },
+  })).statusCode).toBe(400);
+
+  const previewRes = await app.inject({ url: '/api/runs/run-1/takeover-preview', headers: { cookie } });
+  expect(previewRes.statusCode).toBe(200);
+  expect(previewRes.headers['cache-control']).toBe('no-store');
+  expect(previewRes.json()).toEqual(previewPayload);
+  expect(takeoverPreview).toHaveBeenCalledExactlyOnceWith(requester, 'run-1');
+
+  const body = { requestId: 'req-1', expectedEpoch: 2, copilotAccountId: 'acc-1', intent: 'stop', clearGuidance: true };
+  const takeoverRes = await app.inject({
+    method: 'POST', url: '/api/runs/run-1/takeover', headers, payload: body,
+  });
+  expect(takeoverRes.statusCode).toBe(200);
+  expect(takeoverRes.headers['cache-control']).toBe('no-store');
+  expect(takeoverRes.json()).toEqual(detailPayload);
+  expect(takeover).toHaveBeenCalledExactlyOnceWith(requester, 'run-1', body);
+
+  takeover.mockRejectedValueOnce(new ApiFailure('RUN_STATE_CHANGED'));
+  const staleRes = await app.inject({
+    method: 'POST', url: '/api/runs/run-1/takeover', headers, payload: body,
+  });
+  expect(staleRes.statusCode).toBe(409);
+  expect(staleRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
+});

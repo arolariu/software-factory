@@ -57,7 +57,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 
 ### Persistence, limits, and recovery
 
-14. `runs` owns two new `STRICT` tables, an extended `run_effects` constraint, and `runs.merger_effort` added in forward-only migration `20261210160000-runs-factory-managed-local.sql` (version 30, [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)):
+14. `runs` owns two new `STRICT` tables, an extended `run_effects` constraint, and `runs.merger_effort` added in forward-only migration `20261211130000-runs-factory-managed-local.sql` (version 36, [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)):
     - `run_workspaces`: per-run branch name, relative workspace path under `<data>/workspaces/`, `base_sha`, `head_sha`, `pushed_sha`, `state` (`provisioning`, `ready`, `busy`, `retained`, `cleaned`), and `retain_until`.
     - `run_local_turns`: per-session pass tracking (`session_row_id` PK, `run_id`, `pass_kind`, `base_sha`, `result_sha`, `status` in `queued`/`running`/`completed`/`failed`/`aborted`/`timed_out`, `error_code`, `error_note`, `started_at`, `ended_at`, `heartbeat_at`), with partial index `run_local_turns_active` on `(run_id) WHERE status IN ('queued', 'running')`.
     - `run_effects.kind` gains `'push_branch'`, `'create_pull'`, and `'update_pull_body'`, each reserved before the external write and reconciled deterministically after uncertain outcomes ([ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)).

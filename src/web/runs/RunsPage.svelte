@@ -9,8 +9,9 @@
   import { runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
   import {
-    conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pipelineStages, pullStatusChip, readRunsOverview, runPendingHref,
-    runProgressRank, scopeOverview, type ControlRoomRun, type RunStage, type RunsOverview,
+    conflictStageLabel, formatCreditsCompact, isMirroredRun, isRunTerminal, mirroredDeviceLabel, pendingFamily,
+    pipelineStages, pullStatusChip, readRunsOverview, runPendingHref, runProgressRank, scopeOverview,
+    type ControlRoomRun, type RunStage, type RunsOverview,
   } from './control-room-client.js';
   import { createPageLoader } from './page-loader.svelte.js';
   import { plural, scopeContextLabel } from '../work/scope-sync.js';
@@ -40,6 +41,23 @@
     'Runs could not be loaded. Try again.',
     { pollMs: 30_000 },
   );
+
+  function pruneSelection(overview: RunsOverview | null) {
+    if (!overview || selectedIds.size === 0) return;
+    const selectable = new Set(
+      overview.runs
+        .filter((run) => !isRunTerminal(run.state) && !isMirroredRun(run.ownership, run.state))
+        .map((run) => run.runId),
+    );
+    for (const id of [...selectedIds]) {
+      if (!selectable.has(id)) selectedIds.delete(id);
+    }
+    if (selectedIds.size === 0) confirmingStop = false;
+  }
+
+  $effect(() => {
+    pruneSelection(loader.data);
+  });
 
   const context = $derived.by(() => {
     const uncheckedCount = loader.data ? loader.data.unchecked.length : 0;
@@ -136,6 +154,7 @@
   }
 
   async function stopSelected() {
+    pruneSelection(loader.data);
     const targets = [...selectedIds];
     if (targets.length === 0 || stopping) return;
     stopping = true;
@@ -317,10 +336,12 @@
                   {@const firstPending = run.pendingItems[0]}
                   {@const pendingTarget = firstPending ? runPendingHref(run, firstPending) : null}
                   {@const checks = checksSummary(run)}
+                  {@const mirroredActive = isMirroredRun(run.ownership, run.state)}
                   <tr class:selected-row={selectedIds.has(run.runId)}>
                     <td class="sel-col">
                       <input type="checkbox" aria-label={`Select run #${run.workItemKey}`}
-                        checked={selectedIds.has(run.runId)} onchange={() => toggleSelect(run.runId)} />
+                        disabled={mirroredActive}
+                        checked={!mirroredActive && selectedIds.has(run.runId)} onchange={() => toggleSelect(run.runId)} />
                     </td>
                     <td class="title-cell">
                       <a href={`/runs/${encodeURIComponent(run.runId)}`}>
@@ -331,6 +352,9 @@
                     {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
                     <td>
                       <StatusChip status={statusFor(run)} />
+                      {#if mirroredActive}
+                        <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
+                      {/if}
                       {#if run.pendingItems.length > 1}
                         <span class="more-count muted">{`+${run.pendingItems.length - 1} more`}</span>
                       {/if}

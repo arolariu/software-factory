@@ -23,18 +23,24 @@ function fixture() {
   return { db, audit, settings: createManagementSettings(db, 'factory-client') };
 }
 
-it('defaults team runs to every work mode and visual evidence off', () => {
+it('defaults team runs to every work mode, visual evidence off, and exposes instance identity', () => {
   const { settings } = fixture();
   expect(settings.teamRuns()).toEqual({ mode: 'all', visualEvidenceEnabled: false });
-  expect(settings.read(owner)).toEqual({
+  const initial = settings.read(owner);
+  expect(initial).toEqual({
     version: 0, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'all', visualEvidenceEnabled: false,
+    instanceId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+    deviceLabel: expect.stringMatching(/\S/),
   });
+  expect(settings.read(owner)).toEqual(initial);
 });
 
 it('saves the mode and audits the change', () => {
   const { settings, audit } = fixture();
+  const { instanceId, deviceLabel } = settings.read(owner);
   expect(settings.update(owner, { version: 0, repositoryEnabled: true, teamRuns: 'factory_managed' })).toEqual({
     version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed', visualEvidenceEnabled: false,
+    instanceId, deviceLabel,
   });
   expect(settings.teamRuns()).toEqual({ mode: 'factory_managed', visualEvidenceEnabled: false });
   settings.update(owner, { version: 1, repositoryEnabled: true, teamRuns: 'off' });
@@ -43,6 +49,26 @@ it('saves the mode and audits the change', () => {
     { actor: 'owner', action: 'REPOSITORY_POLICY_UPDATED' }, { actor: 'owner', action: 'TEAM_RUNS_UPDATED' },
     { actor: 'owner', action: 'REPOSITORY_POLICY_UPDATED' }, { actor: 'owner', action: 'TEAM_RUNS_UPDATED' },
   ]);
+});
+
+it('updates deviceLabel, preserves instanceId, records DEVICE_LABEL_UPDATED, and rolls back invalid labels', () => {
+  const { settings, audit } = fixture();
+  const initial = settings.read(owner);
+  const updated = settings.update(owner, { version: 0, repositoryEnabled: true, deviceLabel: 'Work-Desktop' });
+  expect(updated).toEqual({
+    version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'all', visualEvidenceEnabled: false,
+    instanceId: initial.instanceId, deviceLabel: 'Work-Desktop',
+  });
+  expect(settings.read(owner)).toEqual(updated);
+  expect(audit()).toEqual([
+    { actor: 'owner', action: 'REPOSITORY_POLICY_UPDATED' },
+    { actor: 'owner', action: 'DEVICE_LABEL_UPDATED' },
+  ]);
+
+  expect(() => settings.update(owner, { version: 1, repositoryEnabled: false, deviceLabel: '   \x00\n  ' }))
+    .toThrow('INVALID_REQUEST');
+  expect(settings.read(owner)).toEqual(updated);
+  expect(audit()).toHaveLength(2);
 });
 
 it('keeps team runs and visual evidence when an update omits them', () => {

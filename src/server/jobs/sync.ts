@@ -192,6 +192,9 @@ export function createJobSyncService(deps: JobSyncDependencies): JobSyncService 
           }
 
           const bytes = await artifacts.readBlobBySha(requester, connectionId, entry.sha, maxBytes);
+          if (!bytes) {
+            throw new ApiFailure('PROVIDER_ERROR');
+          }
           try {
             if (classified.kind === 'job') {
               const doc = parseJobYaml(bytes);

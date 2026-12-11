@@ -36,10 +36,10 @@ sequenceDiagram
     F-->>P: 202, first sync queued (returns immediately)
     F->>G: Async post-connect ensureBranch for orphan branch software-factory-artifacts-<owner-alias>
     alt Push access present and branch missing
-      F->>G: Git Data API orphan commit (parents [], manifest.json), create ref and verify
+      F->>G: Git Data API orphan commit (parents [], manifest.json v2), create ref and verify
       F->>F: Confirm init_branch effect and set artifact_branches to ready
-    else Existing branch with valid matching manifest.json
-      F->>F: Adopt branch and set artifact_branches to ready
+    else Existing branch with valid matching manifest.json (v1 or v2)
+      F->>F: Adopt branch, set artifact_branches to ready, and delta-hydrate work-items/ & runs/ blobs
     else Read-only, missing contents write, ruleset refusal, or 0-commit empty repo
       F->>F: Set artifact_branches to unavailable (connection stays active)
     else Foreign or invalid manifest.json on existing branch
@@ -103,7 +103,10 @@ sequenceDiagram
       F->>G: Conditional GET /git/ref/heads/software-factory-artifacts-<owner-alias> with stored ETag
       alt 304 or head matches last_factory_commit_sha
         F->>F: Update last_verified_at and keep branch ready
-      else Head moved externally or branch deleted
+      else Linear safe-namespace commits (work-items/, runs/, add-only attachments/, v1->v2 manifest)
+        F->>G: Fetch recursive tree diff and only changed blobs not in synced_artifact_blobs
+        F->>F: Fast-forward last_factory_commit_sha, hydrate work_item_metadata & mirrored runs (step down superseded owned runs)
+      else Restricted paths (jobs/, workers/, unknown, invalid schema), diverged history or branch deleted
         F->>F: Mark artifact_branches drifted (pause writes until explicit owner recovery)
       end
     end
@@ -125,7 +128,7 @@ sequenceDiagram
 ## Notes
 
 - On `main` (d690a20) a GitHub repository connects through a grant of its own (purpose `repository`) and the App's installation, and its lists change only when the owner selects **Sync**; Azure DevOps connects only in the legacy identity mode. Everything else drawn is planned. The unavailable-report recovery path is built by [the issue #39 ADR](../../plans/issue-39/adr.md): it reuses the durable `repository_sync` queue, not a second provider reader.
-- Eager post-connect artifact-branch initialization (`software-factory-artifacts-<owner-alias>`) runs asynchronously after both OAuth and Management device-flow repository connections and never blocks connecting read-only or 0-commit empty repositories (`contents: write` remains optional). Background/automatic Sync runs strictly read-only `inspectBranch` with conditional ETags (ADR 0020) and never creates branches unprompted (ADR 0011); explicit owner Sync, Initialize (`POST /api/connections/:id/artifacts/branch/initialize`) or first attachment upload can provision pre-existing connections ([issue #91 decision](../../plans/issue-91/adr.md); [artifact branch design](../../superpowers/specs/2026-12-09-artifact-branch-storage-design.md)).
+- Eager post-connect artifact-branch initialization (`software-factory-artifacts-<owner-alias>`) runs asynchronously after both OAuth and Management device-flow repository connections and never blocks connecting read-only or 0-commit empty repositories (`contents: write` remains optional). New branches start at `manifest.json` schema v2; existing v1 branches adopt seamlessly and upgrade atomically on the first metadata write. Adopting or syncing a ready branch diffs the remote Git tree against `synced_artifact_blobs` to hydrate changed `work-items/*.json` (`work_item_metadata`) and `runs/*.json` (mirrored `runs`) across devices. Background polling (30s active / 120s idle) and Sync run strictly read-only `inspectBranch` with conditional ETags (ADR 0020, zero primary quota on `304`) and never create branches unprompted (ADR 0011): linear commits touching only valid safe-namespace paths fast-forward and hydrate deltas (stepping down any superseded locally owned run), while any touch to `jobs/`, `workers/`, attachment edits/deletes or invalid files pauses writes as `drifted`. Explicit owner Sync, Initialize (`POST /api/connections/:id/artifacts/branch/initialize`) or first attachment upload can provision pre-existing connections ([issue #91 decision](../../plans/issue-91/adr.md); [artifact branch design](../../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); [branch metadata sync design](../../superpowers/specs/2026-12-10-branch-metadata-sync-design.md)).
 - For work items, a successful Sync indexes each row in exactly one view: open, closed, or archived. The binary lifecycle state is unchanged; closed `not_planned` items are archived, while missing reasons remain closed. A later Sync recomputes the view ([issue #85 ADR](../../plans/issue-85/adr.md), proposed).
 - Grants: [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) makes the owner grant from sign-in serve connections, so connecting on GitHub needs no device flow; one runs here only when that grant needs renewal, and the owner renews it in Settings › Account › GitHub access with **Sign in again**. With `main`'s separate grants it runs on the first connection. Azure DevOps uses one organization grant per organization ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md), proposed).
 - The routes are the [connectors design](../../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md)'s: `POST /api/authorization/flows` with `connect`, its `complete`, and `GET /api/azure-devops/organizations/{organization}/repositories`. The first sync is `main`'s durable Sync job.

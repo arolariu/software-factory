@@ -61,6 +61,7 @@ On Unix desktop, the data directory is created with mode `0700` and the supervis
 | `management_pair_attempts` | Singleton: the setup codes' rate window | `singleton` | 004 | built | Kept |
 | `management_settings` | Singleton: instance settings with a `version`; `repository_enabled` and PR #22's `team_runs` go (ADR 0011) | `singleton`, `version` | 005, PR #22 | built; change proposed | Kept |
 | `management_audit` | Owner actions; PR #23 adds `object_type`, `object_id`, `object_version` | `id` INTEGER PK, `actor`, `action`, `occurred_at` | 005, PR #23 | built | 1 year |
+| `factory_instance` | Singleton: persistent device identity (`instance_id` UUID and owner-editable `device_label`) used to attribute Factory-created work items and cross-device run ownership | `singleton` = 1, `instance_id`, `device_label`, `created_at`, `updated_at` | `20261211120000-management-factory-instance` | built | Kept |
 
 ### `connectors` (today `repositories`)
 
@@ -76,6 +77,9 @@ On Unix desktop, the data directory is created with mode `0700` and the supervis
 | `artifact_branches` | Per-connection binding and health state for the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) | `connection_id` PK, `user_id`, `host`, `owner_alias`, `branch_name`, `manifest_version`, `state`, `reason_code`, `root_commit_sha`, `last_factory_commit_sha`, `observed_head_sha`, `etag`, `last_verified_at` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | With its connection |
 | `artifact_effects` | Idempotent receipt and bounded reconciliation evidence for artifact-branch provisioning (`init_branch`) and namespace writes (`put_artifact`); payload bytes remain in the target repository | `id` PK, UK `(user_id, connection_id, scope_id, operation, request_id)`, `namespace`, `branch_name`, `repository_path`, `content_digest`, `state`, `attempts`, `blob_sha`, `commit_sha`, `reference_url` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | Kept as receipt history |
 | `attachment_batches` | Persisted owner/connection-bound composer batch lifecycle (`active`, `publishing`, `published`, `abandoned`) preventing reuse of receipts after publication or abandonment while preserving uncertain-publication recovery | PK `(user_id, connection_id, batch_id)`, `state`, `issue_url`, `created_at`, `updated_at` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | Kept as receipt history |
+| `work_item_metadata` | Cross-device provenance for work items created in Software Factory (`work-items/<key>.json`), recording origin, creating device identity, draft metadata, attachments and last hydrated `remote_blob_sha` | PK `(connection_id, work_item_key)`, `user_id`, `repo_id`, `created_in_factory`, `origin`, `issue_url`, `title`, `created_by_device_id`, `created_by_device_name`, `draft_meta_json`, `attachments_json`, `remote_blob_sha` | `20261211120100-repositories-branch-metadata-sync` | built | With its connection |
+| `synced_artifact_blobs` | Delta-hydration watermark mapping each synced metadata file path (`work-items/<key>.json`, `runs/<run-id>.json`) to its last hydrated git `blob_sha` and `commit_sha` | PK `(connection_id, repository_path)`, `blob_sha`, `commit_sha`, `synced_at` | `20261211120100-repositories-branch-metadata-sync` | built | With its connection |
+| `artifact_metadata_outbox` | Overwrite-idempotent coalesced queue for publishing `work-items/` and `runs/` metadata batches via GitHub-signed GraphQL `createCommitOnBranch` without blocking `artifact_effects` | PK `(connection_id, entity_kind, entity_key)`, `user_id`, `repository_path`, `target_version`, `attempts`, `last_error_code`, `next_attempt_at`, `updated_at` | `20261211120100-repositories-branch-metadata-sync` | built | Deleted when published |
 
 `artifact_branches` binds each connection to one owner-scoped orphan branch
 (`software-factory-artifacts-<owner-alias>`) derived from the owner's portal
@@ -85,8 +89,11 @@ identity (`identities.login`), tracking `state` (`pending`, `provisioning`,
 `RULESET_BLOCKED`, `PLATFORM_UNSUPPORTED`, `EXTERNAL_COMMITS_DETECTED`,
 `FOREIGN_BRANCH_CONTENT`, `BRANCH_DELETED`, `OWNER_ALIAS_UNAVAILABLE`,
 `PROVISIONING_UNCERTAIN`), commit SHAs (`root_commit_sha`,
-`last_factory_commit_sha`, `observed_head_sha`) and conditional-read `etag`
-(ADR 0020).
+`last_factory_commit_sha`, `observed_head_sha`, `last_hydrated_commit_sha`)
+and conditional-read `etag` (ADR 0020). `last_hydrated_commit_sha` advances
+only after all tree/blob reads succeed for that commit so transient hydration
+failures are retried on subsequent unchanged-ref polls and pre-write ownership
+checks.
 
 For `artifact_effects`, `operation` is `init_branch` (`namespace = 'manifest'`,
 `repository_path = 'manifest.json'`) or `put_artifact` (`namespace` in
@@ -104,6 +111,17 @@ each and 10 per upload batch (`scope_id = batchId`) and stored under
 `attachments/<uuid>.<ext>` on `software-factory-artifacts-<owner-alias>`, not
 in SQLite. Confirmed but unreferenced uploads remain as orphans on that branch;
 no automatic deletion or history rewrite is attempted.
+
+Cross-device metadata sync (`20261211120100-repositories-branch-metadata-sync`)
+extends `manifest.json` to schema v2 (accepting v1 branches and upgrading them
+atomically on the first metadata write) with `work-items/<key>.json` and
+`runs/<run-id>.json`. Background metadata writes flush from
+`artifact_metadata_outbox` (indexed by `artifact_metadata_outbox_due`) via
+coalesced GitHub-signed GraphQL `createCommitOnBranch` mutations so transient
+metadata delays never block screenshot uploads or `acknowledgeDrift` in
+`artifact_effects`. Delta hydration diffs the remote Git tree against
+`synced_artifact_blobs` so unchanged metadata files are never re-fetched, and
+hydrates Factory-created work-item provenance into `work_item_metadata`.
 
 Work item JSON payloads in `repository_rows` may include a nullable
 `closeReason` (`completed`, `not_planned` or `reopened`). The lifecycle
@@ -129,13 +147,14 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 
 | Table | Holds | Key columns | Source | Status | Retention |
 |---|---|---|---|---|---|
-| `runs` | One run: one work item, one runtime; GitHub runs retain the last observed pull-request draft state independently of run readiness | `id` PK, `user_id`, `connection_id`, `work_item_key`, `runtime`, `state`, `resume_state`, `phase`, `runner_id`, `limits_json`, `next_advance_at`, `pull_draft`, nullable `merger_effort` (1–32 characters), nullable `custom_instructions` (at most 4,000 characters); UK `(user_id, start_request_id)` | PR #22, PR #65, run engine spec, `20261204184200`, `20261210150000` | PR #22; re-cut | Kept |
-| `run_requests` | Receipts of owner operations | UK `(run_id, request_id)`, `operation`, `fingerprint`, `receipt_json`, `applied_at` | PR #22, run engine spec | PR #22; re-cut | Run |
+| `runs` | One run: one work item, one runtime; GitHub runs retain the last observed pull-request draft state independently of run readiness; cross-device sync tracks ownership, mirror mode, dirty/synced snapshot versions and legacy backfill redaction | `id` PK, `user_id`, `connection_id`, `work_item_key`, `runtime`, `state`, `resume_state`, `phase`, `runner_id`, `limits_json`, `next_advance_at`, `pull_draft`, nullable `merger_effort` (1–32 characters), nullable `custom_instructions` (at most 4,000 characters), `sync_mode` (`owned` or `mirrored`), `owner_device_id`, `owner_device_name`, `ownership_epoch`, `snapshot_version`, `synced_snapshot_version`, `legacy_free_text_redacted`, `remote_blob_sha`; UK `(user_id, start_request_id)` | PR #22, PR #65, run engine spec, `20261204184200`, `20261211120200-runs-cross-device-ownership`, `20261211130000-runs-factory-managed-local` | PR #22; re-cut; cross-device built | Kept |
+| `run_requests` | Receipts of owner operations (`start`, `plan_decision`, `action`, `stop`, `takeover`) | PK `(requester_id, request_id)` (proposed UK `(run_id, request_id)`), `kind` (`start`, `plan_decision`, `action`, `stop`, `takeover`), `fingerprint`, `run_id`, `operation_id`, `created_at` | PR #22, run engine spec, `20261211120200-runs-cross-device-ownership` | PR #22; re-cut; `takeover` built | Run |
+| `run_takeover_intents` | Pre-dispatch durable takeover intent persisted before committing `runs/<run-id>.json` so lost responses or crashes reconcile to local ownership without a second epoch bump | `run_id` PK, `requester_id`, `request_id`, `fingerprint`, `expected_epoch`, `target_epoch`, `expected_blob_sha`, `target_blob_sha`, `copilot_account_id`, `connection_generation`, `intent`, `clear_guidance`, `factory_managed_transfer` | `20261211120200-runs-cross-device-ownership` | built | Deleted when reconciled or superseded |
 | `run_messages` | Questions, answers, steer, plan feedback; bounded | `id`, `run_id`, `kind`, `question_id`, `text` | Run engine spec | proposed | Run |
 | `run_events` | The run's event stream; append-only | `id`, UK `(run_id, seq)`, `kind`, `phase`, `session_id`, `source`, `data_json` | Contract spec, ADR 0020 | proposed | Run; `session.progress` compacted 30 days after it ends |
-| `run_effects` | The effect ledger, for runs and drafts; `kind` includes `push_branch`, `create_pull` and `update_pull_body` for Factory-managed git/PR writes (`20261210160000-runs-factory-managed-local.sql`) | `id` PK, `run_id` or `draft_id`; UK `(run_id, kind, subject)`, `(draft_id, kind, subject)`; `state`, `provider_ref` (`platform_ref` in re-cut) | PR #22, run engine spec, `20261210160000-runs-factory-managed-local.sql` (ADR 0030) | built; re-cut proposed | Run, or draft |
-| `run_workspaces` | Per-run Factory-managed local Git workspace binding (`factory/issue-<N>-<8-char-runId>`), SHAs, lifecycle state (`provisioning`, `ready`, `busy`, `retained`, `cleaned`) and 24-hour retention expiry | `run_id` PK (FK `runs`), `branch_name`, `workspace_path`, `base_sha`, `head_sha`, `pushed_sha`, `state`, `retain_until`, `created_at`, `updated_at` | `20261210160000-runs-factory-managed-local.sql`, [ADR 0030](../adr/0030-factory-managed-local-sdk-orchestrator.md) | built | Run; directory deleted immediately on `completed`/`rejected`/`stopped`, kept 24 h on `failed`/`needs_attention` |
-| `run_local_turns` | Per-session local Copilot SDK pass tracking (`planner_initial`, `planner_revise`, `planner_fix`, `planner_replan`, `implement_piece`, `review_piece`, `fix_piece`, `resolve_conflicts`, `fix_visual_evidence`), commit SHAs, status (`queued`, `running`, `completed`, `failed`, `aborted`, `timed_out`) and heartbeat | `session_row_id` PK (FK `run_sessions`), `run_id` (FK `runs`), `pass_kind`, `base_sha`, `result_sha`, `status`, `error_code`, `error_note`, `started_at`, `ended_at`, `heartbeat_at` | `20261210160000-runs-factory-managed-local.sql`, [ADR 0030](../adr/0030-factory-managed-local-sdk-orchestrator.md) | built | Run; cascades with its session |
+| `run_effects` | The effect ledger, for runs and drafts; `kind` includes `push_branch`, `create_pull` and `update_pull_body` for Factory-managed git/PR writes (`20261211130000-runs-factory-managed-local.sql`) | `id` PK, `run_id` or `draft_id`; UK `(run_id, kind, subject)`, `(draft_id, kind, subject)`; `state`, `provider_ref` (`platform_ref` in re-cut) | PR #22, run engine spec, `20261211130000-runs-factory-managed-local.sql` (ADR 0030) | built; re-cut proposed | Run, or draft |
+| `run_workspaces` | Per-run Factory-managed local Git workspace binding (`factory/issue-<N>-<8-char-runId>`), SHAs, lifecycle state (`provisioning`, `ready`, `busy`, `retained`, `cleaned`) and 24-hour retention expiry | `run_id` PK (FK `runs`), `branch_name`, `workspace_path`, `base_sha`, `head_sha`, `pushed_sha`, `state`, `retain_until`, `created_at`, `updated_at` | `20261211130000-runs-factory-managed-local.sql`, [ADR 0030](../adr/0030-factory-managed-local-sdk-orchestrator.md) | built | Run; directory deleted immediately on `completed`/`rejected`/`stopped`, kept 24 h on `failed`/`needs_attention` |
+| `run_local_turns` | Per-session local Copilot SDK pass tracking (`planner_initial`, `planner_revise`, `planner_fix`, `planner_replan`, `implement_piece`, `review_piece`, `fix_piece`, `resolve_conflicts`, `fix_visual_evidence`), commit SHAs, status (`queued`, `running`, `completed`, `failed`, `aborted`, `timed_out`) and heartbeat | `session_row_id` PK (FK `run_sessions`), `run_id` (FK `runs`), `pass_kind`, `base_sha`, `result_sha`, `status`, `error_code`, `error_note`, `started_at`, `ended_at`, `heartbeat_at` | `20261211130000-runs-factory-managed-local.sql`, [ADR 0030](../adr/0030-factory-managed-local-sdk-orchestrator.md) | built | Run; cascades with its session |
 | `run_sessions` | Sessions per role and piece, with cumulative usage and nullable resolver model provenance (`configured` or `provider`) | `id` PK, `run_id`, `piece_id`, `role`, `upstream_ref`, `state`, `usage_source` | PR #22, run engine spec | PR #22; re-cut | Run |
 | `run_cost_checkpoints` | Normalized AI credits and premium requests per stage and pass, cumulative source coverage and observation order; null is unmeasured | PK `(run_id, stage, run_session_id, source, source_id)`; composite FK `(run_id, run_session_id)` to `run_sessions`; `observation_marker` | Tasks API and Copilot SDK observations; `20261205230210-runs-cost-checkpoints.sql` | PR #70 | Run; also deleted with its session |
 | `run_plan_revisions` | Plan revisions and the owner's decisions | PK `(run_id, revision)` | PR #22 | PR #22 | Run |
@@ -152,7 +171,7 @@ The Insights projection uses `run_sessions_insights_window` on the observation/u
 `run_cost_checkpoints_by_session` on `(run_id, run_session_id)` to select in-window runs and read their complete
 session histories. Both indexes are runs-owned (`20261208140000-runs-insights-window.sql`); no usage data is duplicated.
 
-For Factory-managed runs (`20261210160000-runs-factory-managed-local.sql`, migration v33, [ADR 0030](../adr/0030-factory-managed-local-sdk-orchestrator.md)),
+For Factory-managed runs (`20261211130000-runs-factory-managed-local.sql`, migration v36, [ADR 0030](../adr/0030-factory-managed-local-sdk-orchestrator.md)),
 `runs.merger_effort` persists the owner-chosen reasoning effort for the `merger` role (nullable `TEXT`, 1–32 chars),
 `run_local_turns_active` indexes `run_local_turns(run_id) WHERE status IN ('queued', 'running')` so startup recovery
 and slot tracking find active local passes in O(1), and the three new `run_effects` kinds reconcile deterministically:
@@ -241,7 +260,7 @@ A foreign key into another module's table never cascades (ADR 0021 rule 13). Ref
 | `connection_access` (`connectors`) | `(grant_id, user_id, identity_id, purpose)` | `delegated_grants` (`identity`) | FK, to be dropped |
 | `repo_connections` (`connectors`) | `azure_devops_grant_id` | `azure_devops_grants` (`identity`) | FK, proposed |
 | `runs`, `drafts`, `poll_cursors`, `credential_issuances`, `tasks` | `connection_id` | `repo_connections` (`connectors`) | FK |
-| `artifact_branches`, `artifact_effects` (`connectors`) | `connection_id`; `user_id` | `repo_connections`; `users` (`identity`) | FK |
+| `artifact_branches`, `artifact_effects`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` (`connectors`) | `connection_id`; `user_id`; `repo_id` (`work_item_metadata`) | `repo_connections`; `users` (`identity`); `repositories` | FK |
 | `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` (`jobs`) | `connection_id`; `user_id` (where present) | `repo_connections` (`connectors`); `users` (`identity`) | FK |
 | Runtime tables, `run_loadouts`, `run_loadout_items`, `run_loadout_files`, `credential_issuances` | `run_id` | `runs` (`runs`) | FK |
 | `mcp_tool_listings`; `github_managed_passes` | `found_in_run_id`; `effect_id`, `session_id` | `runs`; `run_effects`, `run_sessions` | FK, proposed |
@@ -266,7 +285,7 @@ Cross-module writes go through ports: Needs you items through `runs`, audit rows
 | One active task per work item; one pending control per task; idempotent starts | `one_active_task_per_repo_item`; `one_pending_control_per_task`; UK `(requester_id, start_request_id)` | `tasks`, `task_controls` | built |
 | Rows can't mix identities | Composite FKs to `(id, repo_id, user_id, identity_id)` and `(id, user_id)` | `connection_access`, `repo_snapshots`, `tasks`, `portal_sessions`, `delegated_grants` | built |
 | Unique accounts, repositories, grants; singletons | UKs; `CHECK (singleton = 1)` | `identities`, `repositories`, `delegated_grants`; `management_*` | built |
-| One non-terminal run per work item; idempotent starts | Partial UK on `(repo_id, work_item_key)`, PR #22's `one_active_run_per_issue`; UK `(user_id, start_request_id)` | `runs` | PR #22; ADR 0018 |
+| One non-terminal owned run per work item; idempotent starts; only owned runs poll | Partial UK on `(repo_id, work_item_key)` (`one_active_run_per_issue` WHERE `sync_mode = 'owned' AND state NOT IN ('stopping', 'completed', 'rejected', 'stopped', 'failed')`, allowing mirrored runs and offline duplicate-collision hydration); `runs_due` WHERE `sync_mode = 'owned'`; UK `(user_id, start_request_id)` | `runs` | PR #22; `20261211120200`; ADR 0018 |
 | One approved plan revision; one active session per role slot | `one_approved_revision`; `one_active_planner`, `one_active_implementer`, `one_active_reviewer`, `run_session_ids` | `run_plan_revisions`, `run_sessions` | PR #22 |
 | One workspace per Factory-managed run; active local turns indexed for recovery | `run_id` PK (`STRICT`, state `CHECK`); `session_row_id` PK + `run_local_turns_active` partial index WHERE `status IN ('queued', 'running')` | `run_workspaces`, `run_local_turns` | built (`20261210150000`) |
 | One effect per run (or draft), kind and subject; confirmed only with a reference (including `push_branch`, `create_pull`, `update_pull_body`) | UK `(run_id, kind, subject)`; `CHECK` on `kind`, `state` and `provider_ref` | `run_effects` | built (`20261210150000`); drafts proposed |

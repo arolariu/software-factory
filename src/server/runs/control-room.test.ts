@@ -539,3 +539,34 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
   store.updateSession(oldSess.id, { active: false, observedAt: baseTime - 30 * 86_400_000 });
   expect(reads.overview(alice, { range: '7d' }).summary.runsInFlight).toBeGreaterThanOrEqual(0);
 });
+
+it('emits actionable pending items for LOCAL_SESSION_TRANSFERRED on owned runs only', () => {
+  const { store } = fixture();
+  const rTransfer = store.createRun(newRun(209, { workMode: 'factory_managed' }));
+  store.block(rTransfer, 'needs_attention', 'LOCAL_SESSION_TRANSFERRED');
+  const planningTransferred = store.run(rTransfer)!;
+  expect(planningTransferred.resumeState).toBe('planning');
+  expect(runPendingItems(planningTransferred, [], [], [])).toMatchObject([{
+    id: 'local-session-transferred',
+    kind: 'action',
+    type: 'retry_planning',
+    label: 'Local session transferred',
+    actionLabel: 'Retry planning',
+    externalUrl: null,
+  }]);
+
+  // Non-planning resumeState -> recheck action
+  const workingTransferred = { ...planningTransferred, resumeState: 'working' as const };
+  expect(runPendingItems(workingTransferred, [], [], [])).toMatchObject([{
+    id: 'local-session-transferred',
+    kind: 'action',
+    type: 'recheck',
+    label: 'Local session transferred',
+    actionLabel: 'Recheck',
+    externalUrl: null,
+  }]);
+
+  // Mirrored run with LOCAL_SESSION_TRANSFERRED emits no local-session-transferred action
+  const mirroredTransferred = { ...planningTransferred, syncMode: 'mirrored' as const };
+  expect(runPendingItems(mirroredTransferred, [], [], [])).toEqual([]);
+});

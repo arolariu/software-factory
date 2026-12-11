@@ -13,7 +13,7 @@ import {
 
 export interface CatalogModel { id: string; name: string; supportedEfforts: string[]; enabled: boolean }
 // A run binds to the identity behind the connection, which the identity module's repository context carries.
-export type RunConnection = RepositoryAccess & { identityId: string };
+export type RunConnection = RepositoryAccess & { identityId: string; subject?: string };
 // What admission needs to know of a nonterminal run's piece.
 export type ActivePiece = Pick<PieceRecord, 'runId' | 'pieceId' | 'issueNumber'>;
 export interface CapabilityDeps {

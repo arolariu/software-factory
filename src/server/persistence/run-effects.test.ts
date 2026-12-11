@@ -194,3 +194,24 @@ it('counts effects by subject prefix scoped to one run and kind', () => {
   expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:44:')).toBe(1);
   expect(effects.countByPrefix(runId, 'post_comment', 'mention:visual-evidence:99:')).toBe(0);
 });
+
+it('lists all effects for a run in reservation order', () => {
+  const { effects, runId, otherRunId, reserve, clock } = fixture();
+  const confirmed = reserve('a');
+  effects.begin(confirmed);
+  effects.confirm(confirmed, 'IC_1');
+  clock.now = 2_000;
+  const reserved = reserve('b');
+  clock.now = 3_000;
+  const uncertain = reserve('c');
+  effects.begin(uncertain);
+  effects.uncertain(uncertain, 'PROVIDER_ERROR');
+  reserve('other', 'post_comment', otherRunId);
+
+  expect(effects.all(runId).map(({ id, state }) => [id, state])).toEqual([
+    [confirmed, 'confirmed'],
+    [reserved, 'reserved'],
+    [uncertain, 'uncertain'],
+  ]);
+});
+

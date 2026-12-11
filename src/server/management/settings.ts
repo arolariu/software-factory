@@ -2,11 +2,13 @@ import type SQLite from 'better-sqlite3';
 import type { InstanceSettings, UpdateInstanceSettings } from '../../shared/api/management-schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import { createFactoryInstanceStore } from './instance.js';
 import { assertInstanceOwner } from './owner.js';
 
 export interface TeamRunSettings { mode: 'off' | 'factory_managed' | 'all'; visualEvidenceEnabled?: boolean }
 
 export function createManagementSettings(db: SQLite.Database, githubClientId: string, copilotEnabled = false) {
+  const instance = createFactoryInstanceStore(db);
   const readRow = db.prepare<[], {
     version: number; repository_enabled: number; team_runs: TeamRunSettings['mode']; visual_evidence_enabled: number;
   }>(
@@ -14,6 +16,7 @@ export function createManagementSettings(db: SQLite.Database, githubClientId: st
   );
   function state(): InstanceSettings {
     const stored = readRow.get();
+    const identity = instance.get();
     return {
       version: stored?.version ?? 0,
       repositoryEnabled: stored?.repository_enabled !== 0,
@@ -21,6 +24,8 @@ export function createManagementSettings(db: SQLite.Database, githubClientId: st
       ...(copilotEnabled ? { copilotEnabled: true as const } : {}),
       teamRuns: stored?.team_runs ?? 'all',
       visualEvidenceEnabled: stored?.visual_evidence_enabled === 1,
+      instanceId: identity.instanceId,
+      deviceLabel: identity.deviceLabel,
     };
   }
   return {
@@ -38,6 +43,7 @@ export function createManagementSettings(db: SQLite.Database, githubClientId: st
         assertInstanceOwner(db, requester);
         const current = state();
         if (current.version !== input.version) throw new ApiFailure('SETTINGS_CHANGED');
+        if (input.deviceLabel !== undefined) instance.setDeviceLabel(input.deviceLabel);
         const nextVisual = input.visualEvidenceEnabled ?? current.visualEvidenceEnabled;
         db.prepare(`INSERT INTO management_settings (singleton,version,repository_enabled,team_runs,visual_evidence_enabled)
           VALUES (1,?,?,?,?)
@@ -49,6 +55,7 @@ export function createManagementSettings(db: SQLite.Database, githubClientId: st
         audit.run(requester.id, 'REPOSITORY_POLICY_UPDATED', at);
         if (input.teamRuns) audit.run(requester.id, 'TEAM_RUNS_UPDATED', at);
         if (input.visualEvidenceEnabled !== undefined) audit.run(requester.id, 'VISUAL_EVIDENCE_UPDATED', at);
+        if (input.deviceLabel !== undefined) audit.run(requester.id, 'DEVICE_LABEL_UPDATED', at);
         if (input.visualEvidenceEnabled === false) {
           db.prepare("UPDATE runs SET next_poll_at=? WHERE state='needs_attention' AND attention_code='VISUAL_EVIDENCE_INVALID'")
             .run(at);

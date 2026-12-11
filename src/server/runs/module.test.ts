@@ -1,13 +1,20 @@
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../shared/branch-metadata.js';
 import { ApiFailure } from '../http/problems.js';
+import { createFactoryInstanceStore } from '../management/instance.js';
 import type { TeamRunSettings } from '../management/settings.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
+import { createArtifactBranchStore } from '../repositories/artifact-branch-store.js';
+import type { ArtifactGitHubService, PutMetadataBatchInput } from '../repositories/artifact-github.js';
+import { createMetadataStore } from '../repositories/metadata-store.js';
+import { createMetadataSyncService } from '../repositories/metadata-sync.js';
 import type { RunConnection } from './capabilities.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { pollMs } from './engine.js';
@@ -757,3 +764,1444 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   });
   vi.restoreAllMocks();
 });
+
+function syncFixture() {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  const instance = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Alex-Workstation',
+    newId: () => 'instance-device-1',
+    now: () => clock.now,
+  });
+  const metadataStore = createMetadataStore(db, () => clock.now);
+  const enqueued: Array<{
+    connectionId: string; userId: string; runId: string; snapshotVersion: number; urgent: boolean; at: number;
+  }> = [];
+  const recordedWorkItems: Array<{ workItemKey: string; issueUrl: string; title: string; origin: string }> = [];
+  const workItemRunChanges: Array<{ connectionId: string; userId: string; workItemKey: string }> = [];
+
+  const metadataSync = {
+    enqueueRunSnapshot: vi.fn((
+      connectionId: string,
+      userId: string,
+      runId: string,
+      snapshotVersion: number,
+      opts?: { urgent?: boolean },
+    ) => {
+      const urgent = opts?.urgent ?? true;
+      enqueued.push({ connectionId, userId, runId, snapshotVersion, urgent, at: clock.now });
+      metadataStore.enqueueOutbox({
+        connectionId,
+        userId,
+        entityKind: 'run',
+        entityKey: runId,
+        repositoryPath: `runs/${runId}.json`,
+        targetVersion: snapshotVersion,
+        readyAt: urgent ? clock.now : clock.now + 60_000,
+      });
+    }),
+    recordCreatedWorkItem: vi.fn((_requester, _conn, input) => {
+      recordedWorkItems.push({
+        workItemKey: input.workItemKey,
+        issueUrl: input.issueUrl,
+        title: input.title,
+        origin: input.origin,
+      });
+    }),
+    notifyWorkItemRunChanged: vi.fn((connectionId: string, userId: string, workItemKey: string) => {
+      workItemRunChanges.push({ connectionId, userId, workItemKey });
+    }),
+  };
+
+  const identity = {
+    repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+    readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+    readTokens: () => Promise.reject(new Error('unused')),
+    readCopilotToken: () => Promise.reject(new Error('unused')),
+    copilotLaunchAccount: () => undefined,
+    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+      defaultAccountId: 'copilot',
+    }),
+  };
+  const catalog = vi.fn(async () => ({
+    models: [
+      catalogModel('gpt-5', 'enabled', ['low', 'high']),
+      catalogModel('claude-sonnet-4', 'enabled'),
+    ],
+    quota: null,
+    credits: null,
+  }));
+  const access = { open: async () => ports, forRequester: async () => ports };
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(3),
+    identity,
+    catalog,
+    access,
+    instance,
+    metadataSync,
+    now: () => clock.now,
+  });
+  const store = createRunStore(db, () => clock.now);
+  return { db, clock, ports, instance, metadataStore, metadataSync, enqueued, recordedWorkItems, workItemRunChanges, runs, store };
+}
+
+it('records owner device on start, publishes urgent milestones, skips no-op ticks, and coalesces routine cost updates to >= 60s', async () => {
+  const { db, runs, store, ports, clock, enqueued, recordedWorkItems, workItemRunChanges, metadataStore } = syncFixture();
+
+  // 1. Start a run -> records ownerDeviceId/ownerDeviceName, enqueues urgent v1, notifies work item.
+  const started = await runs.port.start(alice, 'conn', startRun());
+  const stored = store.run(started.runId)!;
+  expect(stored.ownerDeviceId).toBe('instance-device-1');
+  expect(stored.ownerDeviceName).toBe('Alex-Workstation');
+  expect(stored.snapshotVersion).toBe(1);
+  expect(enqueued).toEqual([
+    { connectionId: 'conn', userId: 'alice', runId: started.runId, snapshotVersion: 1, urgent: true, at: 1_000_000 },
+  ]);
+  expect(workItemRunChanges).toEqual([{ connectionId: 'conn', userId: 'alice', workItemKey: '42' }]);
+
+  // Replaying start with the same startRequestId does NOT enqueue again.
+  await runs.port.start(alice, 'conn', startRun());
+  expect(enqueued).toHaveLength(1);
+
+  // 2. serializeRunForBranch returns valid RunBranchSnapshot with repositoryPath.
+  const serialized = runs.serializeRunForBranch(started.runId);
+  expect(serialized).not.toBeNull();
+  expect(serialized!.repositoryPath).toBe(`runs/${started.runId}.json`);
+  expect(serialized!.snapshotVersion).toBe(1);
+  expect(
+    parseRunBranchSnapshot(serialized!.bytes.toString('utf8'), {
+      provider: 'github',
+      repositoryId: '7',
+      runId: started.runId,
+    }),
+  ).toMatchObject({
+    runId: started.runId,
+    ownership: { deviceId: 'instance-device-1', deviceName: 'Alex-Workstation', epoch: 1 },
+    snapshotVersion: 1,
+    status: { state: 'planning' },
+  });
+
+  // 3. Stop the github_managed run -> urgent enqueue on stop and on transition to stopped.
+  enqueued.length = 0;
+  await runs.port.stop(alice, started.runId);
+  expect(enqueued).toEqual([
+    expect.objectContaining({ runId: started.runId, snapshotVersion: 2, urgent: true }),
+  ]);
+  await runs.runNext(); // stopping -> stopped
+  expect(enqueued.at(-1)).toMatchObject({ runId: started.runId, snapshotVersion: 3, urgent: true });
+  expect(store.run(started.runId)?.state).toBe('stopped');
+
+  // 4. GitHub-managed run: planner start -> no-op poll -> plan revision -> decide -> working.
+  enqueued.length = 0;
+  recordedWorkItems.length = 0;
+  const runId = seedRun(db, store, { workMode: 'github_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' } }).id;
+  await runs.runNext(); // assigns Copilot and starts planner session (no state change -> coalesced)
+  expect(enqueued).toHaveLength(1);
+  expect(enqueued[0]).toMatchObject({ runId, urgent: false });
+
+  // Subsequent no-op poll tick while waiting for Copilot PR -> enqueues NOTHING!
+  enqueued.length = 0;
+  clock.now += pollMs.active;
+  await runs.runNext();
+  expect(enqueued).toEqual([]);
+
+  // Copilot opens the draft PR with plan + ADR and completes planning -> transitions to awaiting_approval (urgent!)
+  const { taskId: plannerTaskId } = ports.copilot.openPull({
+    closes: 42,
+    files: {
+      'docs/plans/issue-42/plan.md': planMarkdown,
+      'docs/plans/issue-42/adr.md': adrMarkdown,
+    },
+  });
+  clock.now += pollMs.active;
+  await runs.runNext(); // links task + PR (state still planning while task is in_progress)
+  expect(store.run(runId)?.state).toBe('planning');
+
+  enqueued.length = 0;
+  ports.copilot.task(plannerTaskId, 'completed');
+  clock.now += pollMs.active;
+  await runs.runNext();
+  expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: true })]);
+  expect(store.run(runId)?.state).toBe('awaiting_approval');
+
+  // Deciding plan -> transitions directly to working with urgent enqueue (and replay does NOT enqueue again).
+  enqueued.length = 0;
+  await runs.port.decide(alice, runId, { requestId: 'dec-1', revision: 1, decision: 'approve' });
+  expect(store.run(runId)?.state).toBe('working');
+  expect(enqueued).toHaveLength(1);
+  expect(enqueued[0]).toMatchObject({ runId, urgent: true });
+  await runs.port.decide(alice, runId, { requestId: 'dec-1', revision: 1, decision: 'approve' });
+  expect(enqueued).toHaveLength(1);
+
+  // 5. Routine cost-only updates via hydrateCosts are coalesced to >= 60s.
+  // Clear prior outbox entries so we can inspect next_attempt_at for this run directly.
+  metadataStore.cancelOutbox('conn', 'run', started.runId);
+  metadataStore.cancelOutbox('conn', 'run', runId);
+  enqueued.length = 0;
+  const plannerSession = store.sessions(runId)[0]!;
+  const plannerTask = ports.state.tasks.find((t) => t.id === plannerSession.sessionId)!;
+  plannerTask.state = 'completed';
+  plannerTask.usage = { aiCredits: 2.5, premiumRequests: 1 };
+  const costTickAt = clock.now;
+  await runs.hydrateCosts(new AbortController().signal, (_sig, work) => work());
+  expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: false })]);
+  // Outbox item must NOT be due before costTickAt + 60_000!
+  expect(metadataStore.listDueOutbox()).toEqual([]);
+
+  // A second cost-only update 20s later with higher usage stays coalesced (still not due before costTickAt + 60_000).
+  clock.now = costTickAt + 20_000;
+  plannerTask.usage = { aiCredits: 4.0, premiumRequests: 2 };
+  await runs.hydrateCosts(new AbortController().signal, (_sig, work) => work());
+  expect(enqueued).toHaveLength(2);
+  expect(enqueued[1]).toMatchObject({ runId, urgent: false });
+  expect(metadataStore.listDueOutbox()).toEqual([]);
+
+  // At costTickAt + 60_000, the coalesced outbox entry becomes due (single merged row with latest targetVersion).
+  clock.now = costTickAt + 60_000;
+  const due = metadataStore.listDueOutbox();
+  expect(due).toHaveLength(1);
+  expect(due[0]!.items).toEqual([
+    expect.objectContaining({
+      entityKind: 'run',
+      entityKey: runId,
+      targetVersion: enqueued[1]!.snapshotVersion,
+    }),
+  ]);
+
+  // Re-hydrating identical cost values enqueues NOTHING (no-op).
+  enqueued.length = 0;
+  await runs.hydrateCosts(new AbortController().signal, (_sig, work) => work());
+  expect(enqueued).toEqual([]);
+
+  // 6. Completing a run via merge enqueues an urgent update.
+  const mergeRunId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '99', parentIssueNumber: 99, title: 'Merge test',
+    issueUrl: 'https://github.com/org/repo/issues/99', workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  const { pullNumber } = ports.copilot.openPull({ closes: 99, files: { 'src/a.ts': 'ok' } });
+  const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  pull.draft = false;
+  pull.mergeable = true;
+  pull.mergeableState = 'clean';
+  store.setPull(mergeRunId, { number: pullNumber, url: pull.url, headSha: pull.headSha });
+  store.transition(mergeRunId, ['planning'], 'ready_for_review');
+  store.startConflictStage(mergeRunId, pull.headSha);
+  store.updateConflictStage(mergeRunId, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  enqueued.length = 0;
+  await runs.port.merge!(alice, mergeRunId, { requestId: 'merge-99', method: 'squash', expectedHeadSha: pull.headSha });
+  expect(store.run(mergeRunId)?.state).toBe('completed');
+  expect(enqueued).toEqual([expect.objectContaining({ runId: mergeRunId, urgent: true })]);
+});
+
+it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced or mirrored runs', () => {
+  const { db, runs, store, enqueued, clock } = syncFixture();
+  const makeLocal = (issue: number) => store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issue), parentIssueNumber: issue,
+    title: `Issue ${issue}`, issueUrl: `https://github.com/org/repo/issues/${issue}`, workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+
+  const pendingA = makeLocal(42);
+  clock.now += 100;
+  const syncedB = makeLocal(43);
+  store.markSnapshotSynced(syncedB, 'a'.repeat(40));
+  clock.now += 100;
+  const pendingC = makeLocal(44);
+  store.bumpSnapshotVersion(pendingC);
+
+  // Hydrate a mirrored run (must NEVER be backfilled or serialized as owned).
+  store.hydrateMirroredRun({
+    run: {
+      id: 'mirrored-run-1',
+      requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+      copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+      requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '45', parentIssueNumber: 45,
+      title: 'Mirrored issue', issueUrl: 'https://github.com/org/repo/issues/45', workMode: 'github_managed',
+      customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+      ownerDeviceId: 'other-device', ownerDeviceName: 'Other-Laptop',
+      ownershipEpoch: 1, snapshotVersion: 4, remoteBlobSha: null,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+  // Verify mirrored run returns null from serializeRunForBranch.
+  expect(runs.serializeRunForBranch('mirrored-run-1')).toBeNull();
+  expect(runs.serializeRunForBranch('nonexistent-run')).toBeNull();
+  expect(db.prepare("SELECT sync_mode FROM runs WHERE id = 'mirrored-run-1'").get()).toEqual({ sync_mode: 'mirrored' });
+
+  enqueued.length = 0;
+  const count = runs.enqueueStartupBackfill();
+  expect(count).toBe(2);
+  expect(enqueued).toEqual([
+    { connectionId: 'conn', userId: 'alice', runId: pendingA, snapshotVersion: 1, urgent: false, at: clock.now },
+    { connectionId: 'conn', userId: 'alice', runId: pendingC, snapshotVersion: 2, urgent: false, at: clock.now },
+  ]);
+
+  // Without metadataSync wired, enqueueStartupBackfill returns 0 safely.
+  expect(fixture().runs.enqueueStartupBackfill()).toBe(0);
+});
+
+it('integrates directly with MetadataSyncService to refresh work-items/<key>.json runs[] only for existing work_item_metadata rows', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_800_000_000_000 };
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  ports.state.issues.push({
+    ...ports.state.issues[0]!,
+    number: 99,
+    id: '100099',
+    url: 'https://github.com/org/repo/issues/99',
+    title: 'GitHub-native issue',
+  });
+
+  const instance = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Alex-Workstation',
+    newId: () => 'instance-device-1',
+    now: () => clock.now,
+  });
+  const metadataStore = createMetadataStore(db, () => clock.now);
+  const branches = createArtifactBranchStore(db, () => clock.now);
+  const baseCommit = 'a'.repeat(40);
+  branches.ensureRecord({ connectionId: 'conn', userId: 'alice', host: 'github.com', ownerAlias: 'alice' });
+  branches.markReady('conn', {
+    rootCommitSha: baseCommit,
+    lastFactoryCommitSha: baseCommit,
+    observedHeadSha: baseCommit,
+    etag: '"etag-1"',
+  });
+  db.prepare('UPDATE artifact_branches SET manifest_version = 2 WHERE connection_id = ?').run('conn');
+
+  const store = createRunStore(db, () => clock.now);
+  const flushedFiles: Array<{ repositoryPath: string; bytes: Buffer }> = [];
+  const gitBlob = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  const artifacts = {
+    putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+      flushedFiles.push(...input.files);
+      return {
+        commitSha: 'b'.repeat(40),
+        headEtag: '"etag-2"',
+        blobs: input.files.map((file) => ({ repositoryPath: file.repositoryPath, blobSha: gitBlob(file.bytes) })),
+      };
+    }),
+  } as unknown as ArtifactGitHubService;
+
+  let runsRef: ReturnType<typeof createRuns> | undefined;
+  const metadataSync = createMetadataSyncService({
+    db,
+    metadata: metadataStore,
+    branches,
+    artifacts,
+    instance,
+    resolveConnection: (id) => (id === 'conn' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'alice' }),
+    runSerializer: (_conn, _userId, runId) => runsRef?.serializeRunForBranch(runId)?.snapshot ?? null,
+    listWorkItemRuns: (connectionId, workItemKey) =>
+      store.runs('alice', { connectionId, active: false }, null, 50)
+        .filter((run) => run.workItemKey === workItemKey)
+        .map((run) => ({
+          runId: run.id,
+          relation: 'parent' as const,
+          state: run.state,
+          startedAt: new Date(run.createdAt).toISOString(),
+        })),
+    now: () => clock.now,
+  });
+
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(3),
+    identity: {
+      repositoryContext: (connectionId: string) => (connectionId === 'conn' ? connection : undefined),
+      readGrant: (connectionId: string) => (connectionId === 'conn' ? 'valid' as const : 'denied' as const),
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: () => undefined,
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    catalog: vi.fn(async () => ({
+      models: [
+        catalogModel('gpt-5', 'enabled', ['low', 'high']),
+        catalogModel('claude-sonnet-4', 'enabled'),
+      ],
+      quota: null,
+      credits: null,
+    })),
+    access: { open: async () => ports, forRequester: async () => ports },
+    instance,
+    metadataSync,
+    now: () => clock.now,
+  });
+  runsRef = runs;
+
+  // Record a Factory-created work item for #42 and flush initial metadata.
+  metadataSync.recordCreatedWorkItem(alice, connection, {
+    workItemKey: '42',
+    issueUrl: 'https://github.com/org/repo/issues/42',
+    title: 'Fix pagination on large imports',
+    origin: 'composer',
+    createdAt: clock.now,
+  });
+  await metadataSync.flushDueOutbox();
+  expect(metadataStore.pendingCount('conn')).toBe(0);
+
+  // Starting a run on #42 enqueues both runs/<id>.json and work-items/42.json with updated runs[].
+  flushedFiles.length = 0;
+  const started42 = await runs.port.start(alice, 'conn', startRun({ startRequestId: 'start-42', workItemKey: '42' }));
+  await metadataSync.flushDueOutbox();
+  const workItem42Start = flushedFiles.find((file) => file.repositoryPath === 'work-items/42.json');
+  expect(workItem42Start).toBeDefined();
+  expect(
+    parseWorkItemBranchMetadata(workItem42Start!.bytes.toString('utf8'), {
+      provider: 'github',
+      repositoryId: '7',
+      workItemKey: '42',
+    })?.runs,
+  ).toEqual([{
+    runId: started42.runId,
+    relation: 'parent',
+    state: 'planning',
+    startedAt: new Date(clock.now).toISOString(),
+  }]);
+
+  // Stopping the run transitions state to stopped and refreshes work-items/42.json runs[].
+  flushedFiles.length = 0;
+  await runs.port.stop(alice, started42.runId);
+  await runs.runNext();
+  expect(store.run(started42.runId)?.state).toBe('stopped');
+  await metadataSync.flushDueOutbox();
+  const workItem42Stopped = flushedFiles.find((file) => file.repositoryPath === 'work-items/42.json');
+  expect(workItem42Stopped).toBeDefined();
+  expect(
+    parseWorkItemBranchMetadata(workItem42Stopped!.bytes.toString('utf8'), {
+      provider: 'github',
+      repositoryId: '7',
+      workItemKey: '42',
+    })?.runs,
+  ).toEqual([{
+    runId: started42.runId,
+    relation: 'parent',
+    state: 'stopped',
+    startedAt: new Date(clock.now).toISOString(),
+  }]);
+
+  // Starting and stopping a run on GitHub-native issue #99 creates neither work_item_metadata nor any work_item outbox row.
+  flushedFiles.length = 0;
+  const started99 = await runs.port.start(alice, 'conn', startRun({ startRequestId: 'start-99', workItemKey: '99' }));
+  await runs.port.stop(alice, started99.runId);
+  await runs.runNext();
+  expect(metadataStore.getWorkItem('conn', '99')).toBeUndefined();
+  const dueKeys = metadataStore.listDueOutbox().flatMap((group) => group.items.map((item) => item.repositoryPath));
+  expect(dueKeys).toEqual([`runs/${started99.runId}.json`]);
+  await metadataSync.flushDueOutbox();
+  expect(flushedFiles.map((file) => file.repositoryPath)).toEqual([`runs/${started99.runId}.json`]);
+});
+
+it('refreshes mirrored runs read-only via metadataSync, rejects mirrored merge, and links mirrored runs on issueRows', async () => {
+  const world = syncFixture();
+  const { runs, store, ports, clock, metadataSync } = world;
+  const mirroredId = 'mirrored-refresh-run';
+  const refreshConnection = vi.fn(async () => {
+    store.hydrateMirroredRun({
+      run: {
+        id: mirroredId,
+        requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+        copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+        requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
+        title: 'Mirrored issue 42', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+        customInstructions: null,
+        planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+        merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        state: 'ready_for_review', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false,
+        pull: { number: 84, url: 'https://github.com/org/repo/pull/84', headSha: 'a'.repeat(40), draft: false },
+        nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now + 1000,
+        ownerDeviceId: 'device-b', ownerDeviceName: 'Work-Laptop',
+        ownershipEpoch: 2, snapshotVersion: 2, remoteBlobSha: 'd'.repeat(40),
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    });
+  });
+  (metadataSync as unknown as { refreshConnection: typeof refreshConnection }).refreshConnection = refreshConnection;
+
+  store.hydrateMirroredRun({
+    run: {
+      id: mirroredId,
+      requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+      copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+      requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
+      title: 'Mirrored issue 42', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
+      customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false,
+      pull: { number: 84, url: 'https://github.com/org/repo/pull/84', headSha: 'a'.repeat(40), draft: true },
+      nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+      ownerDeviceId: 'device-b', ownerDeviceName: 'Work-Laptop',
+      ownershipEpoch: 2, snapshotVersion: 1, remoteBlobSha: 'c'.repeat(40),
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+
+  // issueRows links the mirrored active run and disables launch.
+  const annotate = runs.issueRows(alice, 'conn');
+  expect(annotate({
+    key: '42', title: 'Issue 42', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
+    createdAt: new Date(clock.now).toISOString(), assignees: [], revision: null, taskId: null, linkedPr: null,
+    launch: { available: true },
+  })).toMatchObject({
+    run: { runId: mirroredId, relation: 'parent' },
+    launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
+  });
+
+  // listWorkItemRuns includes the mirrored run.
+  expect(runs.listWorkItemRuns('conn', '42')).toEqual([
+    expect.objectContaining({ runId: mirroredId, relation: 'parent', state: 'working' }),
+  ]);
+
+  // Refresh calls read-only metadataSync.refreshConnection without invoking engine/GitHub ports.
+  const portCallsBefore = ports.calls.length;
+  const refreshed = await runs.port.refresh!(alice, mirroredId);
+  expect(refreshConnection).toHaveBeenCalledExactlyOnceWith(alice, 'conn');
+  expect(ports.calls.length).toBe(portCallsBefore);
+  expect(refreshed.run.state).toBe('ready_for_review');
+  expect(refreshed.ownership).toEqual({
+    syncMode: 'mirrored', deviceId: 'device-b', deviceName: 'Work-Laptop', epoch: 2,
+  });
+
+  // Merging a mirrored run rejects with RUN_MIRRORED.
+  await expect(runs.port.merge!(alice, mirroredId, {
+    requestId: 'merge-mirrored', method: 'squash', expectedHeadSha: 'a'.repeat(40),
+  })).rejects.toMatchObject({ code: 'RUN_MIRRORED' });
+});
+
+it('forwards verifyOwnershipBeforeWrite through createRuns and exposes runSyncMode', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const ports = createFakePorts();
+  ports.state.now = () => clock.now;
+  const store = createRunStore(db, () => clock.now);
+  const verifyOwnershipBeforeWrite = vi.fn(async () => 'stepped_down' as const);
+  const identity = {
+    repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+    readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+    readTokens: () => Promise.reject(new Error('unused')),
+    readCopilotToken: () => Promise.reject(new Error('unused')),
+    copilotLaunchAccount: () => undefined,
+    copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+      items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+      defaultAccountId: 'copilot',
+    }),
+  };
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(3),
+    identity,
+    access: { open: async () => ports, forRequester: async () => ports },
+    catalog: async () => ({ models: [catalogModel('gpt-5', 'enabled', ['high'])] }),
+    verifyOwnershipBeforeWrite,
+    now: () => clock.now,
+  });
+
+  const started = await runs.port.start(alice, 'conn', startRun());
+  expect(runs.runSyncMode(started.runId)).toBe('owned');
+  expect(runs.runSyncMode('missing-run')).toBeNull();
+
+  ports.calls.length = 0;
+  await runs.runNext();
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledTimes(1);
+  expect(ports.calls).toEqual([]);
+
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'a.ts': 'ok' } });
+  const pull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  pull.draft = false;
+  store.setPull(started.runId, { number: pullNumber, url: pull.url, headSha: pull.headSha, draft: false });
+  store.transition(started.runId, ['planning'], 'ready_for_review');
+  store.startConflictStage(started.runId, pull.headSha);
+  store.updateConflictStage(started.runId, { outcome: 'skipped', expectedHeadSha: pull.headSha });
+  ports.calls.length = 0;
+
+  await expect(runs.port.merge!(alice, started.runId, {
+    requestId: 'merge-via-module', method: 'squash', expectedHeadSha: pull.headSha,
+  })).rejects.toMatchObject({ code: 'RUN_MIRRORED' });
+  expect(verifyOwnershipBeforeWrite).toHaveBeenCalledTimes(2);
+  expect(ports.calls).toEqual([]);
+  expect(pull.merged).toBe(false);
+});
+
+it('fails closed when connection.subject is missing on takeoverPreview and hydrates outside putMetadataBatch on conflict/TOCTOU', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const runId = 'run-mirrored-guard';
+  const head1 = '1'.repeat(40);
+  const head2 = '2'.repeat(40);
+  const head3 = '3'.repeat(40);
+  const nowIso = new Date(clock.now).toISOString();
+  const snapBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    kind: 'software-factory-run',
+    runId,
+    provider: 'github',
+    repository: { repositoryId: '7', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    ownership: { deviceId: 'device-remote', deviceName: 'Work-Laptop', epoch: 1, claimedAt: nowIso, lastHeartbeatAt: nowIso },
+    snapshotVersion: 2,
+    updatedAt: nowIso,
+    createdAt: nowIso,
+    requester: { login: 'alice', githubId: '999999' },
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Guarded run', issueUrl: 'https://github.com/org/repo/issues/42' },
+    config: {
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  }), 'utf8');
+  const blobSha = createHash('sha1').update(`blob ${snapBytes.length}\0`).update(snapBytes).digest('hex');
+
+  store.hydrateMirroredRun({
+    run: {
+      id: runId, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+      defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '999999', workItemKey: '42',
+      parentIssueNumber: 42, title: 'Guarded run', issueUrl: 'https://github.com/org/repo/issues/42',
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+      ownerDeviceId: 'device-remote', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+      snapshotVersion: 2, remoteBlobSha: blobSha,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+
+  const events: string[] = [];
+  let branchHead = head1;
+  let putMode: 'fast_forward_conflict' | 'toctou_mismatch' = 'fast_forward_conflict';
+  const inspectProvenanceMock = vi.fn(async () => ({
+    verified: true, reason: 'verified_owner' as const, commitSha: head1, authorLogin: 'alice',
+  }));
+  const hydrateConnection = vi.fn(async (_req: unknown, _connId: string, headSha: string) => {
+    events.push(`hydrate:${headSha}`);
+    return { workItemsHydrated: 0, runsHydrated: 1, skippedInvalid: 0 };
+  });
+  const putMetadataBatch = vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+    events.push(`put:enter:${input.expectedHeadSha}`);
+    try {
+      if (putMode === 'fast_forward_conflict') {
+        await input.onFastForward?.({
+          previousHeadSha: head1,
+          newHeadSha: head2,
+          etag: '"etag-2"',
+          changedPaths: [`runs/${runId}.json`],
+          manifestVersion: 2,
+        });
+      }
+      branchHead = head3;
+      throw new ApiFailure('RUN_STATE_CHANGED');
+    } finally {
+      events.push('put:exit');
+    }
+  });
+
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(4),
+    identity: {
+      // connection intentionally omits `subject` to verify fail-closed provenance
+      repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+      readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: (_req, id) => id === 'copilot' ? { id: 'copilot', identityId: 'identity', host: 'github.com' } : undefined,
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    artifacts: {
+      getBranchStatus: () => ({
+        connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+        state: 'ready', reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: branchHead,
+        observedHeadSha: branchHead, lastVerifiedAt: nowIso,
+      }),
+      inspectBranchWithDelta: async () => ({
+        status: {
+          connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+          state: 'ready', reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: head1,
+          observedHeadSha: head1, lastVerifiedAt: nowIso,
+        },
+        headChanged: false, fastForwarded: false, headSha: head1,
+      }),
+      listMetadataTree: async () => [{ repositoryPath: `runs/${runId}.json`, blobSha, size: snapBytes.length }],
+      readBlobBySha: async () => snapBytes,
+      inspectFileCommitProvenance: inspectProvenanceMock,
+      putMetadataBatch,
+    },
+    metadataSync: {
+      enqueueRunSnapshot: vi.fn(),
+      recordCreatedWorkItem: vi.fn(),
+      notifyWorkItemRunChanged: vi.fn(),
+      hydrateConnection,
+    },
+    now: () => clock.now,
+  });
+
+  // 1. Missing connection.subject fails closed without calling inspectFileCommitProvenance with untrusted requesterGithubId
+  const preview = await runs.port.takeoverPreview!(alice, runId);
+  expect(preview).toMatchObject({ provenanceVerified: false, provenanceReason: 'PROVIDER_ERROR' });
+  expect(inspectProvenanceMock).not.toHaveBeenCalled();
+
+  // 2. onFastForward conflict MUST exit putMetadataBatch (releasing lock) BEFORE calling hydrateConnection
+  putMode = 'fast_forward_conflict';
+  await expect(runs.port.takeover!(alice, runId, {
+    requestId: 'req-ff-order', expectedEpoch: 1, expectedBlobSha: blobSha, copilotAccountId: 'copilot', intent: 'resume',
+  })).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(events).toEqual([`put:enter:${head1}`, 'put:exit', `hydrate:${head2}`]);
+
+  // 3. TOCTOU expectedHeadSha mismatch hydrates latest branch head outside putMetadataBatch
+  events.length = 0;
+  putMode = 'toctou_mismatch';
+  await expect(runs.port.takeover!(alice, runId, {
+    requestId: 'req-toctou-order', expectedEpoch: 1, expectedBlobSha: blobSha, copilotAccountId: 'copilot', intent: 'resume',
+  })).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(events).toEqual([`put:enter:${head1}`, 'put:exit', `hydrate:${head3}`]);
+});
+
+it('hydrates remote metadata when readRemoteSnapshot detects headChanged or commitSnapshot retries after an unrelated fast-forward', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const runId = 'run-mirrored-ff-hydrate';
+  const head1 = '1'.repeat(40);
+  const head2 = '2'.repeat(40);
+  const head3 = '3'.repeat(40);
+  const head4 = '4'.repeat(40);
+  const nowIso = new Date(clock.now).toISOString();
+  const snapBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    kind: 'software-factory-run',
+    runId,
+    provider: 'github',
+    repository: { repositoryId: '7', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    ownership: { deviceId: 'device-remote', deviceName: 'Work-Laptop', epoch: 1, claimedAt: nowIso, lastHeartbeatAt: nowIso },
+    snapshotVersion: 2,
+    updatedAt: nowIso,
+    createdAt: nowIso,
+    requester: { login: 'alice', githubId: '14' },
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Hydrate on ff', issueUrl: 'https://github.com/org/repo/issues/42' },
+    config: {
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  }), 'utf8');
+  const blobSha = createHash('sha1').update(`blob ${snapBytes.length}\0`).update(snapBytes).digest('hex');
+
+  store.hydrateMirroredRun({
+    run: {
+      id: runId, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+      defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42',
+      parentIssueNumber: 42, title: 'Hydrate on ff', issueUrl: 'https://github.com/org/repo/issues/42',
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+      ownerDeviceId: 'device-remote', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
+      snapshotVersion: 2, remoteBlobSha: blobSha,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+
+  const events: string[] = [];
+  let headChanged = true;
+  let inspectedHead = head2;
+  const hydrateConnection = vi.fn(async (_req: unknown, _connId: string, headSha: string) => {
+    events.push(`hydrate:${headSha}`);
+    return { workItemsHydrated: 0, runsHydrated: 1, skippedInvalid: 0 };
+  });
+  const putMetadataBatch = vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
+    events.push(`put:enter:${input.expectedHeadSha}`);
+    try {
+      // Simulate an unrelated run changing remotely between readRemoteSnapshot and commitSnapshot
+      const nextFiles = await input.onFastForward?.({
+        previousHeadSha: head2,
+        newHeadSha: head3,
+        etag: '"etag-3"',
+        changedPaths: ['runs/unrelated-owned-run.json'],
+        manifestVersion: 2,
+      });
+      expect(nextFiles).toHaveLength(1);
+      return {
+        commitSha: head4,
+        headEtag: '"etag-4"',
+        blobs: nextFiles!.map((file) => ({
+          repositoryPath: file.repositoryPath,
+          blobSha: createHash('sha1').update(`blob ${file.bytes.length}\0`).update(file.bytes).digest('hex'),
+        })),
+      };
+    } finally {
+      events.push('put:exit');
+    }
+  });
+
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(5),
+    identity: {
+      repositoryContext: (connectionId: string) => connectionId === 'conn' ? { ...connection, subject: '14' } : undefined,
+      readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: (_req, id) => id === 'copilot' ? { id: 'copilot', identityId: 'identity', host: 'github.com' } : undefined,
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    artifacts: {
+      getBranchStatus: () => ({
+        connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+        state: 'ready', reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: inspectedHead,
+        observedHeadSha: inspectedHead, lastVerifiedAt: nowIso,
+      }),
+      inspectBranchWithDelta: async () => ({
+        status: {
+          connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+          state: 'ready', reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: inspectedHead,
+          observedHeadSha: inspectedHead, lastVerifiedAt: nowIso,
+        },
+        headChanged, fastForwarded: headChanged, headSha: inspectedHead,
+      }),
+      listMetadataTree: async () => {
+        events.push(`list:${inspectedHead}`);
+        return [{ repositoryPath: `runs/${runId}.json`, blobSha, size: snapBytes.length }];
+      },
+      readBlobBySha: async () => snapBytes,
+      inspectFileCommitProvenance: vi.fn(async (_req, _connId, _path, _owner, atCommitSha) => {
+        events.push(`provenance:${atCommitSha ?? 'branch'}`);
+        return {
+          verified: true, reason: 'verified_owner' as const, commitSha: atCommitSha ?? inspectedHead, authorLogin: 'alice',
+        };
+      }),
+      putMetadataBatch,
+    },
+    metadataSync: {
+      enqueueRunSnapshot: vi.fn(),
+      recordCreatedWorkItem: vi.fn(),
+      notifyWorkItemRunChanged: vi.fn(),
+      hydrateConnection,
+    },
+    now: () => clock.now,
+  });
+
+  // 2a: takeoverPreview triggers readRemoteSnapshot; headChanged === true hydrates head2 before listing tree and queries provenance at exact head2
+  const preview = await runs.port.takeoverPreview!(alice, runId);
+  expect(preview).toMatchObject({ snapshotBlobSha: blobSha, lastSnapshotAt: nowIso });
+  expect(events).toEqual([`hydrate:${head2}`, `list:${head2}`, `provenance:${head2}`]);
+
+  // 2b: takeover with unrelated fast-forward during putMetadataBatch succeeds AND hydrates pre-commit head3 (NOT committed head4) AFTER putMetadataBatch exits
+  events.length = 0;
+  headChanged = false;
+  await runs.port.takeover!(alice, runId, {
+    requestId: 'req-unrelated-ff', expectedEpoch: 1, expectedBlobSha: blobSha, copilotAccountId: 'copilot', intent: 'resume',
+  });
+  expect(events).toEqual([`list:${head2}`, `put:enter:${head2}`, 'put:exit', `hydrate:${head3}`]);
+  expect(store.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
+});
+
+it('enqueueStartupBackfill recovers already-synced runs mutated before outbox enqueue, skips schedule-only runs, and hydrateRunSnapshot cancels in-flight ticks on step-down', async () => {
+  const { db, runs, store, enqueued, clock, ports } = syncFixture();
+
+  // 1. Synced run that only gets schedule() is NOT returned by enqueueStartupBackfill()
+  const cleanId = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 81, workItemKey: '81' }).id;
+  store.markSnapshotSynced(cleanId, 'a'.repeat(40), store.run(cleanId)!.snapshotVersion);
+  store.schedule(cleanId, clock.now + 30_000);
+
+  // 2. Synced run that undergoes a state transition in SQLite without enqueuing an outbox row IS recovered by enqueueStartupBackfill()
+  const dirtyId = seedRun(db, store, { parentIssueNumber: 82, workItemKey: '82' }).id;
+  store.markSnapshotSynced(dirtyId, 'b'.repeat(40), store.run(dirtyId)!.snapshotVersion);
+  store.transition(dirtyId, ['planning'], 'awaiting_approval');
+  const dirtyVersion = store.run(dirtyId)!.snapshotVersion;
+  expect(dirtyVersion).toBeGreaterThan(store.run(dirtyId)!.syncedSnapshotVersion);
+
+  enqueued.length = 0;
+  expect(runs.enqueueStartupBackfill()).toBe(1);
+  expect(enqueued).toEqual([
+    { connectionId: 'conn', userId: 'alice', runId: dirtyId, snapshotVersion: dirtyVersion, urgent: false, at: clock.now },
+  ]);
+
+  // 3. hydrateRunSnapshot stepping down an owned run cancels its in-flight runNext() tick via cancelRun()
+  const openGate = Promise.withResolvers<void>();
+  let observedSignal: AbortSignal | undefined;
+  const stepDownRuns = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(7),
+    identity: {
+      repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+      readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: () => undefined,
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    access: {
+      open: async (_run, signal) => {
+        observedSignal = signal;
+        await openGate.promise;
+        return ports;
+      },
+      forRequester: async () => ports,
+    },
+    now: () => clock.now,
+  });
+
+  // Make cleanId due so runNext() picks it up
+  store.schedule(cleanId, clock.now);
+  const ticking = stepDownRuns.runNext();
+  await vi.waitFor(() => expect(observedSignal).toBeDefined());
+  expect(observedSignal!.aborted).toBe(false);
+
+  const remoteSnapshot = stepDownRuns.serializeRunForBranch(cleanId)!.snapshot;
+  const stepDownOutcome = stepDownRuns.hydrateRunSnapshot({
+    snapshot: {
+      ...remoteSnapshot,
+      ownership: {
+        ...remoteSnapshot.ownership,
+        deviceId: 'remote-device-99',
+        deviceName: 'Remote-Box',
+        epoch: remoteSnapshot.ownership.epoch + 1,
+      },
+      snapshotVersion: remoteSnapshot.snapshotVersion + 1,
+    },
+    blobSha: 'c'.repeat(40),
+    connection,
+    requesterId: 'alice',
+  });
+  expect(stepDownOutcome).toBe('stepped_down');
+  expect(observedSignal!.aborted).toBe(true);
+  openGate.resolve();
+  await ticking;
+  expect(store.run(cleanId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+});
+
+it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPort validation/read/fallback branches', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice'), ('bob');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES
+      ('identity','alice','github','github.com','14'),
+      ('identity-other','alice','github','github.com','99');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url) VALUES
+      ('repo','github','github.com','5','7','https://github.com/org/repo'),
+      ('repo-2','github','github.com','5','8','https://github.com/org/other');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES
+      ('conn','repo','alice','identity',1),
+      ('conn-2','repo-2','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const instanceStore = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Desktop-A',
+    newId: () => 'device-local-a',
+    now: () => clock.now,
+  });
+
+  // Seed two owned runs on same timestamp to test listWorkItemRuns parent + piece + tie-break sorting
+  const rA = seedRun(db, store, { parentIssueNumber: 42, workItemKey: '42' }).id;
+  const rB = seedRun(db, store, { parentIssueNumber: 43, workItemKey: '43' }).id;
+  store.createPieces(rB, {
+    summary: 's',
+    pieces: [{ id: 'p1', title: 'P1', scope: 's', acceptanceChecks: [], dependsOn: [] }],
+  });
+  store.updatePiece(rB, 'p1', { issueNumber: 42, issueId: 'I_42' });
+
+  // Seed a mirrored run for takeoverPort read/validate/commit branches
+  const mirroredId = 'run-port-branches';
+  const head1 = '1'.repeat(40);
+  const nowIso = new Date(clock.now).toISOString();
+  const makeRemoteSnap = (runId: string) => ({
+    schemaVersion: 1 as const,
+    kind: 'software-factory-run' as const,
+    runId,
+    provider: 'github' as const,
+    repository: { repositoryId: '7', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    ownership: { deviceId: 'device-remote', deviceName: 'Laptop', epoch: 1, claimedAt: nowIso, lastHeartbeatAt: nowIso },
+    snapshotVersion: 2,
+    updatedAt: nowIso,
+    createdAt: nowIso,
+    requester: { login: 'alice', githubId: '14' },
+    workItem: { key: '55', parentIssueNumber: 55, title: 'Mirrored', issueUrl: 'https://github.com/org/repo/issues/55' },
+    config: {
+      workMode: 'github_managed' as const, customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: 'working' as const, resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+  const mirroredSnap = makeRemoteSnap(mirroredId);
+  const mirroredBytes = Buffer.from(JSON.stringify(mirroredSnap), 'utf8');
+  const mirroredBlobSha = createHash('sha1').update(`blob ${mirroredBytes.length}\0`).update(mirroredBytes).digest('hex');
+
+  store.hydrateMirroredRun({
+    run: {
+      id: mirroredId, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+      defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '55',
+      parentIssueNumber: 55, title: 'Mirrored', issueUrl: 'https://github.com/org/repo/issues/55',
+      workMode: 'github_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+      nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+      ownerDeviceId: 'device-remote', ownerDeviceName: 'Laptop', ownershipEpoch: 1,
+      snapshotVersion: 2, remoteBlobSha: mirroredBlobSha,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+
+  let grantState: 'valid' | 'denied' | 'unverified' = 'valid';
+  let repoCtxAvailable = true;
+  let copilotLaunch: { id: string; identityId: string; host: string } | undefined = { id: 'copilot', identityId: 'identity', host: 'github.com' };
+  let copilotState: 'connected' | 'needs_auth' = 'connected';
+
+  let branchState: 'ready' | 'drifted' | null = 'ready';
+  let deltaReady = true;
+  let treeContainsFile = true;
+  let blobContent: Buffer | null = mirroredBytes;
+  const notifiedWorkItems: string[] = [];
+
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(8),
+    instance: instanceStore,
+    identity: {
+      repositoryContext: (connectionId: string) => (repoCtxAvailable && connectionId === 'conn' ? { ...connection, subject: '14' } : undefined),
+      readGrant: () => grantState,
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: () => copilotLaunch,
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: copilotState, entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    artifacts: {
+      getBranchStatus: () => (branchState === null
+        ? null
+        : {
+          connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+          state: branchState, reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: head1,
+          observedHeadSha: head1, lastVerifiedAt: nowIso,
+        }),
+      inspectBranchWithDelta: async () => ({
+        status: {
+          connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+          state: deltaReady ? 'ready' : 'drifted', reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: head1,
+          observedHeadSha: head1, lastVerifiedAt: nowIso,
+        },
+        headChanged: false, fastForwarded: false, headSha: deltaReady ? head1 : null,
+      }),
+      listMetadataTree: async () => (treeContainsFile ? [{ repositoryPath: `runs/${mirroredId}.json`, blobSha: mirroredBlobSha, size: mirroredBytes.length }] : []),
+      readBlobBySha: async () => blobContent,
+      inspectFileCommitProvenance: async () => ({ verified: true, reason: 'verified_owner' as const, commitSha: head1, authorLogin: 'alice' }),
+      // Omit the path from result.blobs to verify local git-blob SHA fallback computation!
+      putMetadataBatch: async () => ({ commitSha: '2'.repeat(40), headEtag: '"etag-2"', blobs: [] }),
+    },
+    metadataSync: {
+      enqueueRunSnapshot: vi.fn(),
+      recordCreatedWorkItem: vi.fn(),
+      notifyWorkItemRunChanged: (_connId, _uid, key) => { notifiedWorkItems.push(key); },
+    },
+    now: () => clock.now,
+  });
+
+  // 1. defaults returns noDefaults when unset
+  expect(runs.port.defaults(alice)).toEqual({
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
+  });
+
+  // 2. listWorkItemRuns includes parent and piece relations and sorts deterministically when createdAt ties
+  const workItemRuns = runs.listWorkItemRuns('conn', '42');
+  expect(workItemRuns).toHaveLength(2);
+  expect(workItemRuns.map((item) => item.relation).sort()).toEqual(['parent', 'piece']);
+  expect(runs.listWorkItemRuns('conn', 'non-numeric')).toEqual([]);
+
+  // 3. wouldStepDownOwnedRun covers missing, mirrored, mismatched repo/requester/providerRepoId, same epoch, same device, and genuine step-down
+  const ownedSnap = runs.serializeRunForBranch(rA)!.snapshot;
+  const higherRemoteSnap = {
+    ...ownedSnap,
+    ownership: { ...ownedSnap.ownership, deviceId: 'device-other', epoch: ownedSnap.ownership.epoch + 1 },
+  };
+  expect(runs.wouldStepDownOwnedRun({ snapshot: { ...higherRemoteSnap, runId: 'run-missing' }, connection, requesterId: 'alice' })).toBe(false);
+  expect(runs.wouldStepDownOwnedRun({ snapshot: mirroredSnap, connection, requesterId: 'alice' })).toBe(false);
+  expect(runs.wouldStepDownOwnedRun({ snapshot: higherRemoteSnap, connection: { ...connection, repoId: 'repo-2' }, requesterId: 'alice' })).toBe(false);
+  expect(runs.wouldStepDownOwnedRun({ snapshot: higherRemoteSnap, connection, requesterId: 'bob' })).toBe(false);
+  expect(runs.wouldStepDownOwnedRun({ snapshot: higherRemoteSnap, connection: { ...connection, repositoryId: '999' }, requesterId: 'alice' })).toBe(false);
+  expect(runs.wouldStepDownOwnedRun({ snapshot: ownedSnap, connection, requesterId: 'alice' })).toBe(false);
+  expect(runs.wouldStepDownOwnedRun({
+    snapshot: { ...ownedSnap, ownership: { ...ownedSnap.ownership, deviceId: 'device-local-a', epoch: ownedSnap.ownership.epoch + 1 } },
+    connection,
+    requesterId: 'alice',
+  })).toBe(false);
+  expect(runs.wouldStepDownOwnedRun({ snapshot: higherRemoteSnap, connection, requesterId: 'alice' })).toBe(true);
+
+  // 4. takeoverPort.readRemoteSnapshot null-return branches all map to TAKEOVER_UNAVAILABLE
+  branchState = null;
+  await expect(runs.port.takeoverPreview!(alice, mirroredId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  branchState = 'ready';
+  deltaReady = false;
+  await expect(runs.port.takeoverPreview!(alice, mirroredId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  deltaReady = true;
+  treeContainsFile = false;
+  await expect(runs.port.takeoverPreview!(alice, mirroredId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  treeContainsFile = true;
+  blobContent = null;
+  await expect(runs.port.takeoverPreview!(alice, mirroredId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  blobContent = Buffer.from('{bad json', 'utf8');
+  await expect(runs.port.takeoverPreview!(alice, mirroredId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  blobContent = mirroredBytes;
+
+  // 5. takeoverPort.validateAccount error branches
+  const takeStop = (reqId: string) => runs.port.takeover!(alice, mirroredId, {
+    requestId: reqId, expectedEpoch: 1, copilotAccountId: 'copilot', intent: 'stop',
+  });
+  repoCtxAvailable = false;
+  await expect(takeStop('req-v1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  repoCtxAvailable = true;
+  grantState = 'unverified';
+  await expect(takeStop('req-v2')).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+  grantState = 'valid';
+  copilotLaunch = undefined;
+  copilotState = 'needs_auth';
+  await expect(takeStop('req-v3')).rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
+  copilotState = 'connected';
+  await expect(takeStop('req-v4')).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  copilotLaunch = { id: 'copilot', identityId: 'identity-other', host: 'github.com' };
+  await expect(takeStop('req-v5')).rejects.toMatchObject({ code: 'COPILOT_REPO_IDENTITY_MISMATCH' });
+
+  // 6. Successful intent: 'stop' exercises commitSnapshot fallback blobSha computation AND recordCommitted notifyWorkItemRunChanged(stateChanged: true)!
+  copilotLaunch = { id: 'copilot', identityId: 'identity', host: 'github.com' };
+  await takeStop('req-v6-ok');
+  expect(notifiedWorkItems).toEqual(['55']);
+  expect(store.run(mirroredId)).toMatchObject({ syncMode: 'owned', state: 'stopping', ownershipEpoch: 2 });
+  expect(store.run(mirroredId)?.remoteBlobSha).toMatch(/^[0-9a-f]{40}$/);
+});
+
+it('guards takeoverPort.readRemoteSnapshot against drifted branches after headChanged hydration, guards hydrateRemote against stepping down owned runs, and deduplicates pendingTakeoverConnections', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const clock = { now: 1_000_000 };
+  const store = createRunStore(db, () => clock.now);
+  const instanceStore = createFactoryInstanceStore(db, {
+    defaultHostname: () => 'Desktop-A',
+    newId: () => 'device-local-a',
+    now: () => clock.now,
+  });
+
+  const head1 = '1'.repeat(40);
+  const head2 = '2'.repeat(40);
+  const nowIso = new Date(clock.now).toISOString();
+  const makeSnap = (runId: string, issueNum: number, epoch: number, deviceId = 'device-remote') => ({
+    schemaVersion: 1 as const,
+    kind: 'software-factory-run' as const,
+    runId,
+    provider: 'github' as const,
+    repository: { repositoryId: '7', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    ownership: { deviceId, deviceName: 'Laptop', epoch, claimedAt: nowIso, lastHeartbeatAt: nowIso },
+    snapshotVersion: epoch + 1,
+    updatedAt: nowIso,
+    createdAt: nowIso,
+    requester: { login: 'alice', githubId: '14' },
+    workItem: { key: String(issueNum), parentIssueNumber: issueNum, title: `Run ${issueNum}`, issueUrl: `https://github.com/org/repo/issues/${issueNum}` },
+    config: {
+      workMode: 'github_managed' as const, customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: 'working' as const, resumeState: null, attentionCode: null, attentionNote: null,
+      pendingFeedback: null, planCorrectionUsed: false, pull: null,
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+
+  const driftRunId = 'run-guard-drift';
+  const ownedGuardId = 'run-guard-owned';
+  const driftBytes = Buffer.from(JSON.stringify(makeSnap(driftRunId, 61, 1)), 'utf8');
+  const driftBlobSha = createHash('sha1').update(`blob ${driftBytes.length}\0`).update(driftBytes).digest('hex');
+  const ownedRemoteBytes = Buffer.from(JSON.stringify(makeSnap(ownedGuardId, 62, 5, 'device-attacker')), 'utf8');
+  const ownedRemoteBlobSha = createHash('sha1').update(`blob ${ownedRemoteBytes.length}\0`).update(ownedRemoteBytes).digest('hex');
+
+  for (const [id, issue, sha] of [[driftRunId, 61, driftBlobSha], [ownedGuardId, 62, ownedRemoteBlobSha]] as const) {
+    store.hydrateMirroredRun({
+      run: {
+        id, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+        connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+        defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: String(issue),
+        parentIssueNumber: issue, title: `Run ${issue}`, issueUrl: `https://github.com/org/repo/issues/${issue}`,
+        workMode: 'github_managed', customInstructions: null,
+        planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+        state: 'working', resumeState: null, attentionCode: null, attentionNote: null,
+        pendingFeedback: null, planCorrectionUsed: false, pull: null,
+        nextPollAt: clock.now, createdAt: clock.now, updatedAt: clock.now,
+        ownerDeviceId: 'device-remote', ownerDeviceName: 'Laptop', ownershipEpoch: 1,
+        snapshotVersion: 2, remoteBlobSha: sha,
+      },
+      revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+    });
+  }
+
+  let branchState: 'ready' | 'drifted' = 'ready';
+  let headChanged = true;
+  let promoteToOwnedOnList = false;
+  const listMetadataTree = vi.fn(async () => {
+    if (promoteToOwnedOnList) {
+      // Simulate run becoming locally owned while readRemoteSnapshot is in flight, before hydrateRemote runs on epoch mismatch.
+      store.claimTakeover(ownedGuardId, {
+        ownerDeviceId: 'device-local-a',
+        ownerDeviceName: 'Desktop-A',
+        expectedEpoch: 1,
+        ownershipEpoch: 2,
+        snapshotVersion: 3,
+        copilotAccountId: 'copilot',
+        connectionGeneration: 1,
+        remoteBlobSha: 'a'.repeat(40),
+        intent: 'resume',
+        clearGuidance: false,
+        factoryManagedTransfer: false,
+      });
+      return [{ repositoryPath: `runs/${ownedGuardId}.json`, blobSha: ownedRemoteBlobSha, size: ownedRemoteBytes.length }];
+    }
+    return [{ repositoryPath: `runs/${driftRunId}.json`, blobSha: driftBlobSha, size: driftBytes.length }];
+  });
+  const recordSyncedBlobs = vi.fn();
+
+  const runs = createRuns({
+    db,
+    options: { settings: () => offered },
+    fetcher: vi.fn<typeof fetch>(),
+    cursorKey: new Uint8Array(32).fill(9),
+    instance: instanceStore,
+    identity: {
+      repositoryContext: (connectionId: string) => connectionId === 'conn' ? { ...connection, subject: '14' } : undefined,
+      readGrant: () => 'valid',
+      readTokens: () => Promise.reject(new Error('unused')),
+      readCopilotToken: () => Promise.reject(new Error('unused')),
+      copilotLaunchAccount: () => ({ id: 'copilot', identityId: 'identity', host: 'github.com' }),
+      copilotAccounts: (): ApiDto<'copilotAccounts'> => ({
+        items: [{ id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
+        defaultAccountId: 'copilot',
+      }),
+    },
+    artifacts: {
+      getBranchStatus: () => ({
+        connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+        state: branchState, reasonCode: branchState === 'drifted' ? 'EXTERNAL_COMMITS_DETECTED' : null,
+        rootCommitSha: head1, lastFactoryCommitSha: head1, observedHeadSha: head2, lastVerifiedAt: nowIso,
+      }),
+      inspectBranchWithDelta: async () => ({
+        status: {
+          connectionId: 'conn', branchName: 'software-factory-artifacts-alice', ownerAlias: 'alice',
+          state: 'ready', reasonCode: null, rootCommitSha: head1, lastFactoryCommitSha: head2,
+          observedHeadSha: head2, lastVerifiedAt: nowIso,
+        },
+        headChanged, fastForwarded: headChanged, headSha: head2,
+      }),
+      listMetadataTree,
+      readBlobBySha: async (_req, _connId, sha) => (sha === ownedRemoteBlobSha ? ownedRemoteBytes : driftBytes),
+      inspectFileCommitProvenance: async () => ({ verified: true, reason: 'verified_owner' as const, commitSha: head2, authorLogin: 'alice' }),
+      putMetadataBatch: async () => ({ commitSha: '3'.repeat(40), headEtag: '"etag-3"', blobs: [] }),
+    },
+    metadata: { recordSyncedBlobs, cancelOutbox: vi.fn() },
+    metadataSync: {
+      enqueueRunSnapshot: vi.fn(),
+      recordCreatedWorkItem: vi.fn(),
+      notifyWorkItemRunChanged: vi.fn(),
+      hydrateConnection: async () => {
+        // Untrusted commit discovered during hydration marks the branch drifted!
+        branchState = 'drifted';
+        return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 };
+      },
+    },
+    now: () => clock.now,
+  });
+
+  // 1. readRemoteSnapshot returns null (TAKEOVER_UNAVAILABLE) if hydration marked the branch drifted; listMetadataTree is never called.
+  await expect(runs.port.takeoverPreview!(alice, driftRunId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  expect(listMetadataTree).not.toHaveBeenCalled();
+
+  // 2. hydrateRemote refuses to step down a locally owned run without going through provenance-verified hydration.
+  branchState = 'ready';
+  headChanged = false;
+  promoteToOwnedOnList = true;
+  await expect(runs.port.takeover!(alice, ownedGuardId, {
+    requestId: 'req-owned-guard', expectedEpoch: 1, expectedBlobSha: ownedRemoteBlobSha, copilotAccountId: 'copilot', intent: 'resume',
+  })).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(store.run(ownedGuardId)).toMatchObject({
+    syncMode: 'owned',
+    ownerDeviceId: 'device-local-a',
+    ownershipEpoch: 2,
+  });
+  expect(recordSyncedBlobs).not.toHaveBeenCalled();
+
+  // 3. pendingTakeoverConnections deduplicates multiple intents on the same connection.
+  store.saveTakeoverIntent({
+    runId: driftRunId, requesterId: 'alice', requestId: 'req-p1', fingerprint: 'fp-1',
+    expectedEpoch: 1, targetEpoch: 2, expectedBlobSha: driftBlobSha, targetBlobSha: 'b'.repeat(40),
+    copilotAccountId: 'copilot', connectionGeneration: 1, intent: 'resume', clearGuidance: false, factoryManagedTransfer: false,
+  });
+  store.saveTakeoverIntent({
+    runId: ownedGuardId, requesterId: 'alice', requestId: 'req-p2', fingerprint: 'fp-2',
+    expectedEpoch: 1, targetEpoch: 2, expectedBlobSha: ownedRemoteBlobSha, targetBlobSha: 'c'.repeat(40),
+    copilotAccountId: 'copilot', connectionGeneration: 1, intent: 'resume', clearGuidance: false, factoryManagedTransfer: false,
+  });
+  expect(runs.pendingTakeoverConnections()).toEqual([{ requesterId: 'alice', connectionId: 'conn' }]);
+});
+
+
+

@@ -6,7 +6,7 @@ import { isCopilotLogin } from './evidence.js';
 import { marker } from './instructions.js';
 import type { PhaseContext } from './phase.js';
 import {
-  RunAccessLost, terminalRunStates, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort, type RunRecord,
+  RunAccessLost, terminalRunStates, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort,
   type RunState,
 } from './types.js';
 
@@ -205,10 +205,18 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
 // uncertain is never acted on again until reconciliation proves it present or absent, or it is abandoned as failed.
 export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore; now: () => number }): EffectsRunner {
   const { effects, store, now } = deps;
-  // A stop can land while a phase awaits an earlier effect, so the run is read afresh before each provider call.
-  const halted = (runId: string) => haltedStates.has((store.run(runId) as RunRecord).state);
+  // A stop or ownership step-down can land while a phase awaits an earlier effect, so the run is read afresh before each provider call.
+  const isSteppedDown = (ctx: PhaseContext) => {
+    const live = store.run(ctx.run.id);
+    return !live || live.syncMode === 'mirrored' || live.ownershipEpoch !== ctx.run.ownershipEpoch;
+  };
+  const halted = (runId: string) => {
+    const live = store.run(runId);
+    return !live || haltedStates.has(live.state);
+  };
 
   function confirmed(ctx: PhaseContext, effect: EffectRecord, ref: string) {
+    if (isSteppedDown(ctx)) return;
     effects.confirm(effect.id, ref);
     store.addActivity(ctx.run.id, 'effect', doneLabels[effect.kind], pieceOf(effect));
   }
@@ -248,8 +256,10 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
   // An effect proven absent is released for another attempt, until its uncertain attempts reach the cap: it then fails, as
   // an abandoned effect does, and its phase takes the refused path.
   async function reconcile(ctx: PhaseContext, effect: EffectRecord): Promise<'confirmed' | 'absent' | 'unknown'> {
+    if (isSteppedDown(ctx)) throw new RunStopping();
     if (effect.kind === 'request_copilot_review' && now() - effect.reservedAt >= copilotReviewWaitMs) {
       store.atomic(() => {
+        if (isSteppedDown(ctx)) throw new RunStopping();
         effects.abandon(effect.id, 'PROVIDER_ERROR');
         if (effect.pieceId !== null) unblock(ctx.run.id, effect.pieceId);
       });
@@ -259,6 +269,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     try {
       ref = await lookup(ctx, effect);
     } catch (error) {
+      if (isSteppedDown(ctx)) throw new RunStopping();
       // The worker is shutting down, so the lookup proves nothing: the engine ends the tick quietly.
       if (ctx.signal?.aborted) throw error;
       const lost = lostAccess(error);
@@ -273,6 +284,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       return 'unknown';
     }
     store.atomic(() => {
+      if (isSteppedDown(ctx)) throw new RunStopping();
       if (ref !== null) confirmed(ctx, effect, ref);
       else if (effect.attempts >= maxUncertainAttempts) effects.abandon(effect.id, 'PROVIDER_ERROR');
       else effects.release(effect.id);
@@ -283,16 +295,24 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
 
   return {
     async perform(ctx, input, act) {
+      if (isSteppedDown(ctx) || ctx.signal?.aborted) throw new RunStopping();
       const effect = effects.reserve({ ...input, runId: ctx.run.id, generation: ctx.run.connectionGeneration });
       if (effect.state === 'confirmed') return { status: 'confirmed', ref: effect.providerRef as string };
       if (effect.state === 'failed') return { status: 'failed', code: effect.problemCode as string };
-      if (effect.state === 'reserved' && halted(ctx.run.id)) throw new RunStopping();
+      if (effect.state === 'reserved' && (halted(ctx.run.id) || isSteppedDown(ctx) || ctx.signal?.aborted)) {
+        throw new RunStopping();
+      }
       const begun = effect.state === 'reserved' ? effects.begin(effect.id) : undefined;
       if (!begun) return { status: 'uncertain', effect };
+      if (isSteppedDown(ctx) || ctx.signal?.aborted) {
+        effects.defer(begun.id);
+        throw new RunStopping();
+      }
       let ref: string;
       try {
         ref = await act();
       } catch (error) {
+        if (isSteppedDown(ctx)) throw new RunStopping();
         return outcome(begun, error);
       }
       confirmed(ctx, begun, ref);
@@ -302,6 +322,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     async settle(ctx) {
       const unknown: EffectRecord[] = [];
       for (const effect of effects.unsettled(ctx.run.id)) {
+        if (isSteppedDown(ctx)) throw new RunStopping();
         if (effect.state === 'failed' || now() - effect.updatedAt < reconcileDelayMs) continue;
         if (await reconcile(ctx, effect) === 'unknown') unknown.push(effect);
       }
