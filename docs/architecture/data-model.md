@@ -129,7 +129,7 @@ Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-u
 
 | Table | Holds | Key columns | Source | Status | Retention |
 |---|---|---|---|---|---|
-| `runs` | One run: one work item, one runtime; GitHub runs retain the last observed pull-request draft state independently of run readiness | `id` PK, `user_id`, `connection_id`, `work_item_key`, `runtime`, `state`, `resume_state`, `phase`, `runner_id`, `limits_json`, `next_advance_at`, `pull_draft`, nullable `custom_instructions` (at most 4,000 characters); UK `(user_id, start_request_id)` | PR #22, PR #65, run engine spec, `20261204184200` | PR #22; re-cut | Kept |
+| `runs` | One run: one work item, one runtime; GitHub runs retain the last observed pull-request draft state independently of run readiness | `id` PK, `user_id`, `connection_id`, `work_item_key`, `runtime`, `state`, `resume_state`, `phase`, `runner_id`, `limits_json`, `next_advance_at`, `pull_draft`, nullable `merger_effort` (1–32 characters), nullable `custom_instructions` (at most 4,000 characters); UK `(user_id, start_request_id)` | PR #22, PR #65, run engine spec, `20261204184200`, `20261210150000` | PR #22; re-cut | Kept |
 | `run_requests` | Receipts of owner operations | UK `(run_id, request_id)`, `operation`, `fingerprint`, `receipt_json`, `applied_at` | PR #22, run engine spec | PR #22; re-cut | Run |
 | `run_messages` | Questions, answers, steer, plan feedback; bounded | `id`, `run_id`, `kind`, `question_id`, `text` | Run engine spec | proposed | Run |
 | `run_events` | The run's event stream; append-only | `id`, UK `(run_id, seq)`, `kind`, `phase`, `session_id`, `source`, `data_json` | Contract spec, ADR 0020 | proposed | Run; `session.progress` compacted 30 days after it ends |
@@ -153,6 +153,7 @@ The Insights projection uses `run_sessions_insights_window` on the observation/u
 session histories. Both indexes are runs-owned (`20261208140000-runs-insights-window.sql`); no usage data is duplicated.
 
 For Factory-managed runs (`20261210150000-runs-factory-managed-local.sql`, migration v30, [ADR 0027](../adr/0027-factory-managed-local-sdk-orchestrator.md)),
+`runs.merger_effort` persists the owner-chosen reasoning effort for the `merger` role (nullable `TEXT`, 1–32 chars),
 `run_local_turns_active` indexes `run_local_turns(run_id) WHERE status IN ('queued', 'running')` so startup recovery
 and slot tracking find active local passes in O(1), and the three new `run_effects` kinds reconcile deterministically:
 `push_branch` (`subject = 'push:<branchName>:<commitSha>'`) against the remote branch head/ancestry,

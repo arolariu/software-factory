@@ -1171,6 +1171,7 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
     const published = await publishStagedVisualEvidence({
       run,
       pull,
+      publicationId: activeVisual.id,
       workspacePath: wsPath,
       host: ctx.host,
       effects: ctx.effects,

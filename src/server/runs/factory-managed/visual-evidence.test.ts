@@ -120,6 +120,8 @@ function setupFixture(initialBody = 'Closes #42\n\n## Summary\n\nAdds dark mode 
     }),
   };
 
+  const publicationId = 'session-1';
+
   return {
     db,
     store,
@@ -130,6 +132,7 @@ function setupFixture(initialBody = 'Closes #42\n\n## Summary\n\nAdds dark mode 
     phaseCtx,
     host,
     pull,
+    publicationId,
     workspacePath,
     stagingPath,
     dotSfPath,
@@ -170,6 +173,7 @@ describe('publishStagedVisualEvidence', () => {
     const result = await publishStagedVisualEvidence({
       run: f.run,
       pull: f.pull,
+      publicationId: f.publicationId,
       workspacePath: f.workspacePath,
       host: f.host,
       effects: f.effects,
@@ -199,6 +203,7 @@ describe('publishStagedVisualEvidence', () => {
     const result = await publishStagedVisualEvidence({
       run: f.run,
       pull: f.pull,
+      publicationId: f.publicationId,
       workspacePath: f.workspacePath,
       host: f.host,
       effects: f.effects,
@@ -248,7 +253,10 @@ describe('publishStagedVisualEvidence', () => {
     const sectionStart = result.body.indexOf('## Before and after');
     const markerIndex = result.body.lastIndexOf('<!-- software-factory ');
     const sectionBody = result.body.slice(sectionStart, markerIndex).trimEnd();
-    const expectedHash = createHash('sha256').update(sectionBody, 'utf8').digest('hex').slice(0, 16);
+    const expectedHash = createHash('sha256')
+      .update(`${f.publicationId}\0${sectionBody}`, 'utf8')
+      .digest('hex')
+      .slice(0, 16);
     const expectedSubject = `pull-body:55:${expectedHash}`;
     const bodyEffect = f.effectsStore.find(f.run.id, 'update_pull_body', expectedSubject);
     expect(bodyEffect).toBeDefined();
@@ -298,6 +306,7 @@ describe('publishStagedVisualEvidence', () => {
     const result = await publishStagedVisualEvidence({
       run: f.run,
       pull: f.pull,
+      publicationId: f.publicationId,
       workspacePath: f.workspacePath,
       host: f.host,
       effects: f.effects,
@@ -339,6 +348,7 @@ describe('publishStagedVisualEvidence', () => {
       const res = await publishStagedVisualEvidence({
         run: f.run,
         pull: f.pull,
+        publicationId: f.publicationId,
         workspacePath: f.workspacePath,
         host: f.host,
         effects: f.effects,
@@ -367,6 +377,7 @@ describe('publishStagedVisualEvidence', () => {
       const res = await publishStagedVisualEvidence({
         run: f.run,
         pull: f.pull,
+        publicationId: f.publicationId,
         workspacePath: f.workspacePath,
         host: f.host,
         effects: f.effects,
@@ -395,6 +406,7 @@ describe('publishStagedVisualEvidence', () => {
       const res = await publishStagedVisualEvidence({
         run: f.run,
         pull: f.pull,
+        publicationId: f.publicationId,
         workspacePath: f.workspacePath,
         host: f.host,
         effects: f.effects,
@@ -417,6 +429,7 @@ describe('publishStagedVisualEvidence', () => {
       const res = await publishStagedVisualEvidence({
         run: f.run,
         pull: f.pull,
+        publicationId: f.publicationId,
         workspacePath: f.workspacePath,
         host: f.host,
         effects: f.effects,
@@ -451,6 +464,7 @@ describe('publishStagedVisualEvidence', () => {
         const res = await publishStagedVisualEvidence({
           run: f.run,
           pull: f.pull,
+          publicationId: f.publicationId,
           workspacePath: f.workspacePath,
           host: f.host,
           effects: f.effects,
@@ -482,6 +496,7 @@ describe('publishStagedVisualEvidence', () => {
       const res = await publishStagedVisualEvidence({
         run: f.run,
         pull: f.pull,
+        publicationId: f.publicationId,
         workspacePath: f.workspacePath,
         host: f.host,
         effects: f.effects,
@@ -510,6 +525,7 @@ describe('publishStagedVisualEvidence', () => {
       const res = await publishStagedVisualEvidence({
         run: f.run,
         pull: f.pull,
+        publicationId: f.publicationId,
         workspacePath: f.workspacePath,
         host: f.host,
         effects: f.effects,
@@ -537,6 +553,7 @@ describe('publishStagedVisualEvidence', () => {
       const res = await publishStagedVisualEvidence({
         run: f.run,
         pull: f.pull,
+        publicationId: f.publicationId,
         workspacePath: f.workspacePath,
         host: f.host,
         effects: f.effects,
@@ -564,6 +581,7 @@ describe('publishStagedVisualEvidence', () => {
       const res = await publishStagedVisualEvidence({
         run: f.run,
         pull: f.pull,
+        publicationId: f.publicationId,
         workspacePath: f.workspacePath,
         host: f.host,
         effects: f.effects,
@@ -596,6 +614,7 @@ describe('publishStagedVisualEvidence', () => {
       const res = await publishStagedVisualEvidence({
         run: f.run,
         pull: f.pull,
+        publicationId: f.publicationId,
         workspacePath: f.workspacePath,
         host: f.host,
         effects: f.effects,
@@ -616,7 +635,7 @@ describe('publishStagedVisualEvidence', () => {
       const f = setupFixture();
       mkdirSync(f.stagingPath, { recursive: true });
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -628,7 +647,7 @@ describe('publishStagedVisualEvidence', () => {
       const f = setupFixture();
       stageFiles(f.stagingPath, '{invalid json');
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -640,7 +659,7 @@ describe('publishStagedVisualEvidence', () => {
       const f = setupFixture();
       stageFiles(f.stagingPath, ' '.repeat(17_000));
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -652,7 +671,7 @@ describe('publishStagedVisualEvidence', () => {
       const f = setupFixture();
       stageFiles(f.stagingPath, { before: { path: 'a.png', alt: '   ' }, after: { path: 'b.png', alt: 'ok' } });
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -671,7 +690,7 @@ describe('publishStagedVisualEvidence', () => {
         { 'before.png': validPng, 'after.png': validPng },
       );
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -693,7 +712,7 @@ describe('publishStagedVisualEvidence', () => {
         upload: vi.fn(async () => ({ url: badUrl })),
       };
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: badUrlUploader,
       });
       expect(res.status).toBe('failed');
@@ -719,7 +738,7 @@ describe('publishStagedVisualEvidence', () => {
         }),
       };
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: badSecondUrlUploader,
       });
       expect(res.status).toBe('failed');
@@ -739,7 +758,7 @@ describe('publishStagedVisualEvidence', () => {
         { 'before.png': validPng },
       );
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -758,7 +777,7 @@ describe('publishStagedVisualEvidence', () => {
         { 'after.png': validPng },
       );
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -778,7 +797,7 @@ describe('publishStagedVisualEvidence', () => {
       );
       mkdirSync(join(f.stagingPath, 'subdir'), { recursive: true });
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -797,7 +816,7 @@ describe('publishStagedVisualEvidence', () => {
         { 'before.png': Buffer.alloc(0), 'after.png': validPng },
       );
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -816,7 +835,7 @@ describe('publishStagedVisualEvidence', () => {
         { 'before.png': validPng, 'after.png': validPng },
       );
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -828,7 +847,7 @@ describe('publishStagedVisualEvidence', () => {
       const f = setupFixture();
       mkdirSync(join(f.stagingPath, 'manifest.json'), { recursive: true });
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -842,7 +861,7 @@ describe('publishStagedVisualEvidence', () => {
       mkdirSync(join(targetParent, 'visual-evidence'), { recursive: true });
       symlinkSync(targetParent, f.dotSfPath, process.platform === 'win32' ? 'junction' : 'dir');
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -854,26 +873,28 @@ describe('publishStagedVisualEvidence', () => {
       // Empty pull.body (absent) + replacement of section-only body with multiline HTML comment
       const f = setupFixture('');
       delete f.pull.body;
+      delete f.ports.state.pulls[0]!.body;
       stageFiles(
         f.stagingPath,
         { before: { path: 'before.png', alt: 'Before: empty body' }, after: { path: 'after.png', alt: 'After: empty body' } },
         { 'before.png': validPng, 'after.png': validPng },
       );
       const res1 = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: 'session-empty', workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res1.status).toBe('published');
 
       // Body starting directly with ## Before and after (nothing before or after)
       f.pull.body = '## Before and after\nold content';
+      f.ports.state.pulls[0]!.body = f.pull.body;
       stageFiles(
         f.stagingPath,
         { before: { path: 'before.png', alt: 'Before: top replace' }, after: { path: 'after.png', alt: 'After: top replace' } },
         { 'before.png': validPng, 'after.png': validPng },
       );
       const resTop = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: 'session-top', workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(resTop.status).toBe('published');
@@ -885,13 +906,14 @@ describe('publishStagedVisualEvidence', () => {
       // Body with multiline HTML comment and section at EOF
       const commentBody = '<!--\n## Before and after\nignored\n-->\r\n## Before and after\r\nold';
       f.pull.body = commentBody;
+      f.ports.state.pulls[0]!.body = commentBody;
       stageFiles(
         f.stagingPath,
         { before: { path: 'before.png', alt: 'Before: eof replace' }, after: { path: 'after.png', alt: 'After: eof replace' } },
         { 'before.png': validPng, 'after.png': validPng },
       );
       const res2 = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: 'session-eof', workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res2.status).toBe('published');
@@ -901,13 +923,14 @@ describe('publishStagedVisualEvidence', () => {
 
       // Unclosed HTML comment in pull.body hides appended section (closed by trailing marker) -> fails post-merge validation
       f.pull.body = '<!-- unclosed html comment';
+      f.ports.state.pulls[0]!.body = f.pull.body;
       stageFiles(
         f.stagingPath,
         { before: { path: 'before.png', alt: 'Before: hidden' }, after: { path: 'after.png', alt: 'After: hidden' } },
         { 'before.png': validPng, 'after.png': validPng },
       );
       const res3 = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: 'session-unclosed', workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res3.status).toBe('failed');
@@ -926,7 +949,7 @@ describe('publishStagedVisualEvidence', () => {
       );
       f.ports.fault('github.updatePull', 'refuse', 'RATE_LIMITED');
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res).toEqual({ status: 'pending' });
@@ -936,7 +959,7 @@ describe('publishStagedVisualEvidence', () => {
       // Next tick retries with preserved staging dir -> publishes and removes staging dir.
       f.advanceClock(60_000);
       const retryRes = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(retryRes.status).toBe('published');
@@ -953,7 +976,7 @@ describe('publishStagedVisualEvidence', () => {
       );
       f.ports.fault('github.updatePull', 'lose');
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res).toEqual({ status: 'pending' });
@@ -965,7 +988,7 @@ describe('publishStagedVisualEvidence', () => {
       }
       f.ports.fault('github.updatePull', 'refuse', 'ACCESS_DENIED');
       const retryFail = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(retryFail.status).toBe('failed');
@@ -982,7 +1005,7 @@ describe('publishStagedVisualEvidence', () => {
       );
       f.ports.fault('github.updatePull', 'refuse', 'ACCESS_DENIED');
       const res = await publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       });
       expect(res.status).toBe('failed');
@@ -1000,9 +1023,252 @@ describe('publishStagedVisualEvidence', () => {
         { 'b.png': validPng, 'a.png': validPng },
       );
       await expect(publishStagedVisualEvidence({
-        run: f.run, pull: f.pull, workspacePath: f.workspacePath,
+        run: f.run, pull: f.pull, publicationId: f.publicationId, workspacePath: f.workspacePath,
         host: f.host, effects: f.effects, phaseCtx: f.phaseCtx, uploader: f.uploader,
       })).rejects.toBeInstanceOf(RunStopping);
+      expect(existsSync(f.stagingPath)).toBe(false);
+    }
+  });
+
+  it('gives each remediation attempt a distinct publication identity while keeping same-attempt retries idempotent', async () => {
+    const f = setupFixture('Closes #42\n\n## Summary\n\nAdds dark mode toggle.');
+    // Deterministic uploader mimicking ArtifactStore content-keyed idempotency (identical URLs across attempts).
+    const deterministicUploader: VisualEvidenceUploader = {
+      upload: vi.fn(async (req) => {
+        const digest = createHash('sha256').update(req.key, 'utf8').digest('hex').slice(0, 40);
+        return { url: `https://github.com/org/repo/raw/${digest}/attachments/${req.displayName}` };
+      }),
+    };
+    const updatePullSpy = vi.spyOn(f.host, 'updatePull');
+    const manifest = {
+      before: { path: 'before.png', alt: 'Before: light theme panel' },
+      after: { path: 'after.png', alt: 'After: dark theme panel' },
+    };
+
+    // Attempt 1 publishes and confirms its update_pull_body effect.
+    stageFiles(f.stagingPath, manifest, { 'before.png': validPng, 'after.png': validPng });
+    const first = await publishStagedVisualEvidence({
+      run: f.run,
+      pull: f.pull,
+      publicationId: 'session-attempt-1',
+      workspacePath: f.workspacePath,
+      host: f.host,
+      effects: f.effects,
+      phaseCtx: f.phaseCtx,
+      uploader: deterministicUploader,
+    });
+    expect(first.status).toBe('published');
+    expect(updatePullSpy).toHaveBeenCalledTimes(1);
+
+    // Owner removes the ## Before and after section from the PR description.
+    const bodyWithoutEvidence = 'Closes #42\n\n## Summary\n\nAdds dark mode toggle.';
+    f.pull.body = bodyWithoutEvidence;
+    f.ports.state.pulls[0]!.body = bodyWithoutEvidence;
+
+    // (a) Retrying with the SAME publicationId + identical images/captions reuses the confirmed effect (no new updatePull).
+    stageFiles(f.stagingPath, manifest, { 'before.png': validPng, 'after.png': validPng });
+    const sameAttemptRetry = await publishStagedVisualEvidence({
+      run: f.run,
+      pull: f.pull,
+      publicationId: 'session-attempt-1',
+      workspacePath: f.workspacePath,
+      host: f.host,
+      effects: f.effects,
+      phaseCtx: f.phaseCtx,
+      uploader: deterministicUploader,
+    });
+    expect(sameAttemptRetry.status).toBe('published');
+    expect(updatePullSpy).toHaveBeenCalledTimes(1);
+    expect(f.ports.state.pulls[0]!.body).toBe(bodyWithoutEvidence);
+
+    // (b) A second remediation attempt with a NEW publicationId and identical images/captions publishes fresh!
+    stageFiles(f.stagingPath, manifest, { 'before.png': validPng, 'after.png': validPng });
+    const secondAttempt = await publishStagedVisualEvidence({
+      run: f.run,
+      pull: f.pull,
+      publicationId: 'session-attempt-2',
+      workspacePath: f.workspacePath,
+      host: f.host,
+      effects: f.effects,
+      phaseCtx: f.phaseCtx,
+      uploader: deterministicUploader,
+    });
+    expect(secondAttempt.status).toBe('published');
+    expect(updatePullSpy).toHaveBeenCalledTimes(2);
+    expect(f.ports.state.pulls[0]!.body).toContain('## Before and after');
+    expect(validateVisualEvidence(f.ports.state.pulls[0]!.body ?? '', 'completion').valid).toBe(true);
+    expect(existsSync(f.stagingPath)).toBe(false);
+  });
+
+  it('fetches latest PR body before publishing: preserves concurrent summary edits, refuses concurrent visual-evidence edits, and refuses closed/missing PRs', async () => {
+    const manifest = {
+      before: { path: 'before.png', alt: 'Before: light theme panel' },
+      after: { path: 'after.png', alt: 'After: dark theme panel' },
+    };
+
+    // (a) Owner edits PR summary while images are uploading -> owner edit is preserved in published body.
+    {
+      const f = setupFixture('Closes #42\n\n## Summary\n\nOriginal summary.');
+      const concurrentSummaryUploader: VisualEvidenceUploader = {
+        upload: vi.fn(async (req) => {
+          f.ports.state.pulls[0]!.body = 'Closes #42\n\n## Summary\n\nOwner updated summary during upload.\n\n- [x] Verified manually';
+          return { url: `https://github.com/org/repo/raw/${'1'.repeat(40)}/attachments/${req.displayName}` };
+        }),
+      };
+      stageFiles(f.stagingPath, manifest, { 'before.png': validPng, 'after.png': validPng });
+
+      const res = await publishStagedVisualEvidence({
+        run: f.run,
+        pull: f.pull,
+        publicationId: 'session-summary-edit',
+        workspacePath: f.workspacePath,
+        host: f.host,
+        effects: f.effects,
+        phaseCtx: f.phaseCtx,
+        uploader: concurrentSummaryUploader,
+      });
+
+      expect(res.status).toBe('published');
+      if (res.status !== 'published') return;
+      expect(res.body).toContain('Owner updated summary during upload.');
+      expect(res.body).toContain('- [x] Verified manually');
+      expect(res.body).not.toContain('Original summary.');
+      expect(res.body).toContain('## Before and after');
+      expect(f.ports.state.pulls[0]!.body).toBe(res.body);
+      expect(validateVisualEvidence(res.body, 'completion').valid).toBe(true);
+      expect(existsSync(f.stagingPath)).toBe(false);
+    }
+
+    // (b1) Owner concurrently adds a ## Before and after section during upload -> fails without calling updatePull.
+    {
+      const f = setupFixture('Closes #42\n\n## Summary\n\nOriginal summary.');
+      const ownerVisualBody = [
+        'Closes #42',
+        '',
+        '## Summary',
+        '',
+        'Original summary.',
+        '',
+        '## Before and after',
+        '',
+        '![Before: owner capture](https://github.com/org/repo/raw/aaa/before.png)',
+        '![After: owner capture](https://github.com/org/repo/raw/bbb/after.png)',
+      ].join('\n');
+      const concurrentVisualUploader: VisualEvidenceUploader = {
+        upload: vi.fn(async (req) => {
+          f.ports.state.pulls[0]!.body = ownerVisualBody;
+          return { url: `https://github.com/org/repo/raw/${'2'.repeat(40)}/attachments/${req.displayName}` };
+        }),
+      };
+      const updatePullSpy = vi.spyOn(f.host, 'updatePull');
+      stageFiles(f.stagingPath, manifest, { 'before.png': validPng, 'after.png': validPng });
+
+      const res = await publishStagedVisualEvidence({
+        run: f.run,
+        pull: f.pull,
+        publicationId: 'session-concurrent-add',
+        workspacePath: f.workspacePath,
+        host: f.host,
+        effects: f.effects,
+        phaseCtx: f.phaseCtx,
+        uploader: concurrentVisualUploader,
+      });
+
+      expect(res).toEqual({
+        status: 'failed',
+        reason: 'Pull request description visual evidence was modified concurrently; review and recheck.',
+      });
+      expect(updatePullSpy).not.toHaveBeenCalled();
+      expect(f.ports.state.pulls[0]!.body).toBe(ownerVisualBody);
+      expect(existsSync(f.stagingPath)).toBe(false);
+    }
+
+    // (b2) Owner concurrently modifies an existing ## Before and after section during upload -> fails without calling updatePull.
+    {
+      const f = setupFixture('## Summary\n\nIntro.\n\n## Before and after\n\nPlaceholder');
+      const ownerEditedBody = '## Summary\n\nIntro.\n\n## Before and after\n\nOwner replacement';
+      const concurrentVisualUploader: VisualEvidenceUploader = {
+        upload: vi.fn(async (req) => {
+          f.ports.state.pulls[0]!.body = ownerEditedBody;
+          return { url: `https://github.com/org/repo/raw/${'3'.repeat(40)}/attachments/${req.displayName}` };
+        }),
+      };
+      const updatePullSpy = vi.spyOn(f.host, 'updatePull');
+      stageFiles(f.stagingPath, manifest, { 'before.png': validPng, 'after.png': validPng });
+
+      const res = await publishStagedVisualEvidence({
+        run: f.run,
+        pull: f.pull,
+        publicationId: 'session-concurrent-edit',
+        workspacePath: f.workspacePath,
+        host: f.host,
+        effects: f.effects,
+        phaseCtx: f.phaseCtx,
+        uploader: concurrentVisualUploader,
+      });
+
+      expect(res).toEqual({
+        status: 'failed',
+        reason: 'Pull request description visual evidence was modified concurrently; review and recheck.',
+      });
+      expect(updatePullSpy).not.toHaveBeenCalled();
+      expect(f.ports.state.pulls[0]!.body).toBe(ownerEditedBody);
+      expect(existsSync(f.stagingPath)).toBe(false);
+    }
+
+    // (c1) PR closed during upload -> fails without calling updatePull.
+    {
+      const f = setupFixture();
+      const closingUploader: VisualEvidenceUploader = {
+        upload: vi.fn(async (req) => {
+          f.ports.state.pulls[0]!.state = 'closed';
+          return { url: `https://github.com/org/repo/raw/${'4'.repeat(40)}/attachments/${req.displayName}` };
+        }),
+      };
+      const updatePullSpy = vi.spyOn(f.host, 'updatePull');
+      stageFiles(f.stagingPath, manifest, { 'before.png': validPng, 'after.png': validPng });
+
+      const res = await publishStagedVisualEvidence({
+        run: f.run,
+        pull: f.pull,
+        publicationId: 'session-closed-pr',
+        workspacePath: f.workspacePath,
+        host: f.host,
+        effects: f.effects,
+        phaseCtx: f.phaseCtx,
+        uploader: closingUploader,
+      });
+
+      expect(res).toEqual({ status: 'failed', reason: 'Pull request is no longer open.' });
+      expect(updatePullSpy).not.toHaveBeenCalled();
+      expect(existsSync(f.stagingPath)).toBe(false);
+    }
+
+    // (c2) PR disappears (host.pull returns null) during upload -> fails without calling updatePull.
+    {
+      const f = setupFixture();
+      const vanishingUploader: VisualEvidenceUploader = {
+        upload: vi.fn(async (req) => {
+          f.ports.state.pulls.length = 0;
+          return { url: `https://github.com/org/repo/raw/${'5'.repeat(40)}/attachments/${req.displayName}` };
+        }),
+      };
+      const updatePullSpy = vi.spyOn(f.host, 'updatePull');
+      stageFiles(f.stagingPath, manifest, { 'before.png': validPng, 'after.png': validPng });
+
+      const res = await publishStagedVisualEvidence({
+        run: f.run,
+        pull: f.pull,
+        publicationId: 'session-missing-pr',
+        workspacePath: f.workspacePath,
+        host: f.host,
+        effects: f.effects,
+        phaseCtx: f.phaseCtx,
+        uploader: vanishingUploader,
+      });
+
+      expect(res).toEqual({ status: 'failed', reason: 'Pull request is no longer open.' });
+      expect(updatePullSpy).not.toHaveBeenCalled();
       expect(existsSync(f.stagingPath)).toBe(false);
     }
   });

@@ -474,6 +474,7 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
       const published = await publishStagedVisualEvidence({
         run,
         pull,
+        publicationId: row.id,
         workspacePath: wsPath,
         host: ctx.host,
         effects: ctx.effects,

@@ -178,6 +178,11 @@ function findBeforeAndAfterSection(body: string): { start: number; end: number }
   return sectionStart !== null ? { start: sectionStart, end: body.length } : null;
 }
 
+function extractBeforeAndAfterSection(body: string): string | null {
+  const section = findBeforeAndAfterSection(body);
+  return section === null ? null : body.slice(section.start, section.end).replace(/\r\n/g, '\n').trim();
+}
+
 function stripPriorPullBodyMarkers(body: string, runId: string, pullNumber: number): string {
   const pattern = new RegExp(
     `^[ \\t]*<!-- software-factory run=${escapeRegExp(runId)} subject=pull-body:${pullNumber}:[0-9a-f]+ -->[ \\t]*\\r?\\n?`,
@@ -290,13 +295,14 @@ async function cleanupStagingDir(workspacePath: string, stagingPath: string): Pr
 export async function publishStagedVisualEvidence(input: {
   run: RunRecord;
   pull: PullInfo;
+  publicationId: string;
   workspacePath: string;
-  host: Pick<PullRequestHostPort, 'updatePull'>;
+  host: Pick<PullRequestHostPort, 'pull' | 'updatePull'>;
   effects: EffectsRunner;
   phaseCtx: PhaseContext;
   uploader: VisualEvidenceUploader | null;
 }): Promise<VisualEvidencePublishResult> {
-  const { run, pull, workspacePath, host, effects, phaseCtx, uploader } = input;
+  const { run, pull, publicationId, workspacePath, host, effects, phaseCtx, uploader } = input;
   const parentDir = resolve(workspacePath, '.software-factory');
   const stagingPath = resolve(workspacePath, visualEvidenceStagingDir);
 
@@ -412,10 +418,33 @@ export async function publishStagedVisualEvidence(input: {
       `![${afterAlt}](${afterUpload.url})`,
     ].join('\n');
 
-    const contentHash = createHash('sha256').update(sectionBody, 'utf8').digest('hex').slice(0, 16);
+    const contentHash = createHash('sha256')
+      .update(`${publicationId}\0${sectionBody}`, 'utf8')
+      .digest('hex')
+      .slice(0, 16);
     const subject = `pull-body:${pull.number}:${contentHash}`;
     const tag = marker(run.id, subject);
-    const nextBody = mergeSectionIntoBody(pull.body ?? '', sectionBody, run.id, pull.number, tag);
+
+    const latestPull = await host.pull(pull.number);
+    if (latestPull === null || latestPull.state !== 'open') {
+      return { status: 'failed', reason: 'Pull request is no longer open.' };
+    }
+
+    const initialBody = pull.body ?? '';
+    const latestBody = latestPull.body ?? '';
+    if (latestBody !== initialBody) {
+      const initialSection = extractBeforeAndAfterSection(stripPriorPullBodyMarkers(initialBody, run.id, pull.number));
+      const latestSection = extractBeforeAndAfterSection(stripPriorPullBodyMarkers(latestBody, run.id, pull.number));
+      const isOwnPriorPublication = latestBody.includes(tag) && latestSection === sectionBody;
+      if (latestSection !== initialSection && !isOwnPriorPublication) {
+        return {
+          status: 'failed',
+          reason: 'Pull request description visual evidence was modified concurrently; review and recheck.',
+        };
+      }
+    }
+
+    const nextBody = mergeSectionIntoBody(latestBody, sectionBody, run.id, pull.number, tag);
 
     const validation = validateVisualEvidence(nextBody, 'completion');
     if (!validation.valid) {
