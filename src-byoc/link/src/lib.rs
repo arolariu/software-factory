@@ -280,6 +280,25 @@ pub fn generate_secret() -> [u8; 32] {
     secret
 }
 
+/// Validates that `id` parses as an iroh endpoint ID (public key).
+pub fn validate_endpoint_id(id: &str) -> Result<(), LinkError> {
+    let _: EndpointId = id.parse().map_err(|source| LinkError::InvalidId {
+        id: id.to_owned(),
+        source,
+    })?;
+    Ok(())
+}
+
+/// Validates that `url` parses as an iroh relay URL.
+pub fn validate_relay_url(url: &str) -> Result<(), LinkError> {
+    relay_url(url).map(|_| ())
+}
+
+/// Derives the public endpoint ID string for a 32-byte Ed25519 secret key.
+pub fn public_id_from_secret(secret: &[u8; 32]) -> String {
+    SecretKey::from_bytes(secret).public().to_string()
+}
+
 fn relay_url(url: &str) -> Result<RelayUrl, LinkError> {
     url.parse().map_err(|source| LinkError::InvalidRelayUrl {
         url: url.to_owned(),

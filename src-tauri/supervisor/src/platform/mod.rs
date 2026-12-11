@@ -88,7 +88,15 @@ fn resolve_regular_package_file(stage: &Path, relative: &Path) -> io::Result<Pat
 
 #[derive(Debug)]
 pub(crate) struct InstanceLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        // Explicitly unlock the open file description before closing so a concurrently forked
+        // child between `fork()` and `exec()` cannot keep the `flock` held past `drop(owner)`.
+        let _ = self.file.unlock();
+    }
 }
 
 impl InstanceLock {
@@ -114,7 +122,7 @@ impl InstanceLock {
         validate_lock_file(&file)?;
         file.try_lock().map_err(io::Error::from)?;
         validate_lock_file(&file)?;
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 }
 

@@ -1,0 +1,1781 @@
+use std::{
+    collections::HashMap,
+    fs,
+    net::{Ipv4Addr, SocketAddr},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use factory_link::{LinkAddr, LinkEndpoint, RelayChoice, generate_secret, public_id_from_secret};
+use serde_json::json;
+use tokio::{
+    io::BufReader,
+    sync::{RwLock, watch},
+    time::{Instant, sleep, timeout},
+};
+use zeroize::Zeroizing;
+
+use super::{
+    LinkClientError, LinkSnapshot, LinkState, LinkWorker, UnpairOutcome, default_runner_name,
+    format_unix_rfc3339, pair_with_gateway, sanitize_runner_name, unpair_runner,
+};
+use crate::{
+    keystore::{KeyStore, KeyringProbeError, OsKeyringAdapter, RunnerSecretKey},
+    pairing::{PAIRING_FILE, PAIRING_VERSION, PairingRecord, PairingState},
+    protocol::{
+        ERR_METHOD_NOT_FOUND, HeartbeatParams, HeartbeatResult, HelloParams, JsonRpcId,
+        JsonRpcMessage, METHOD_HEARTBEAT, METHOD_HELLO, METHOD_PAIR_CLAIM, METHOD_PAIRING_UPDATED,
+        METHOD_RUNNER_UNPAIR, METHOD_RUNNER_UNPAIRED, PROTOCOL_VERSION, PairClaimParams,
+        PairClaimResult, PairingUpdatedParams, UnpairParams, WelcomeResult, host_arch,
+        host_platform, read_frame, write_frame,
+    },
+    settings::Settings,
+    ticket::PairingTicket,
+};
+
+#[derive(Clone, Default)]
+struct MemoryKeyring {
+    entries: Arc<Mutex<HashMap<String, RunnerSecretKey>>>,
+}
+
+impl OsKeyringAdapter for MemoryKeyring {
+    fn load(&self, account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        Ok(self.entries.lock().unwrap().get(account).cloned())
+    }
+
+    fn store(&self, account: &str, key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(account.to_owned(), Zeroizing::new(*key));
+        Ok(())
+    }
+
+    fn delete(&self, account: &str) -> Result<(), KeyringProbeError> {
+        self.entries.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+fn test_key_store(dir: &Path) -> KeyStore {
+    KeyStore::with_adapter(dir, true, false, Box::new(MemoryKeyring::default()))
+}
+
+async fn bind_loopback_gateway(secret: [u8; 32], addr: Option<SocketAddr>) -> LinkEndpoint {
+    let bind = addr.unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    LinkEndpoint::bind_on(secret, RelayChoice::None, true, Some(bind))
+        .await
+        .expect("binds loopback mock gateway")
+}
+
+async fn wait_until<F, Fut>(timeout_dur: Duration, mut predicate: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let deadline = Instant::now() + timeout_dur;
+    loop {
+        if predicate().await {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out after {timeout_dur:?} waiting for condition"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn seed_pairing(
+    dir: &Path,
+    key_store: &KeyStore,
+    gateway: LinkAddr,
+    state: PairingState,
+) -> (PairingRecord, RunnerSecretKey, String) {
+    let secret = Zeroizing::new(generate_secret());
+    key_store.store(&secret).unwrap();
+    let runner_public_id = public_id_from_secret(&secret);
+    let record = PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: "runner-42".to_owned(),
+        instance_name: "Test Factory".to_owned(),
+        runner_name: "test-box".to_owned(),
+        gateway,
+        paired_at: "2026-12-10T12:00:00Z".to_owned(),
+        state,
+    };
+    record.save(dir).unwrap();
+    (record, secret, runner_public_id)
+}
+
+#[tokio::test]
+async fn pair_succeeds_writes_pairing_json_and_never_leaks_secret_or_key() {
+    const CANARY_SECRET: &str = "CANARY-PAIR-SECRET-987654321";
+
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let ticket =
+        PairingTicket::encode_for_test(&gateway_addr, CANARY_SECRET, Some("My Local Factory"));
+
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway.accept(&|_| true).await.unwrap();
+        let remote_id = conn.remote_id();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+
+        let req = read_frame(&mut reader)
+            .await
+            .unwrap()
+            .expect("pair.claim frame");
+        let (id, params) = match req {
+            JsonRpcMessage::Request { id, method, params } => {
+                assert_eq!(method, METHOD_PAIR_CLAIM);
+                (
+                    id,
+                    serde_json::from_value::<PairClaimParams>(params).unwrap(),
+                )
+            }
+            other => panic!("expected pair.claim request, got {other:?}"),
+        };
+        assert_eq!(params.secret.as_str(), CANARY_SECRET);
+        assert_eq!(params.runner_name, "workstation-1");
+        assert_eq!(params.platform, host_platform());
+        assert_eq!(params.arch, host_arch());
+        assert_eq!(params.protocol_versions, vec![PROTOCOL_VERSION]);
+
+        let resp = JsonRpcMessage::response(
+            id,
+            &PairClaimResult {
+                instance_name: "My Local Factory".to_owned(),
+                runner_id: "runner-007".to_owned(),
+                state: PairingState::NeedsCopilot,
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &resp).await.unwrap();
+        let _ = send.finish();
+
+        // Keep endpoint alive until client drops its connection.
+        sleep(Duration::from_millis(50)).await;
+        gateway.close().await;
+        remote_id
+    });
+
+    let record = timeout(
+        Duration::from_secs(10),
+        pair_with_gateway(
+            dir.path(),
+            &key_store,
+            &ticket,
+            Some("workstation-1".to_owned()),
+        ),
+    )
+    .await
+    .expect("pair completes within 10s")
+    .expect("pair succeeds");
+
+    let remote_id_seen = gw_task.await.unwrap();
+
+    assert_eq!(record.version, PAIRING_VERSION);
+    assert_eq!(record.runner_id, "runner-007");
+    assert_eq!(record.instance_name, "My Local Factory");
+    assert_eq!(record.runner_name, "workstation-1");
+    assert_eq!(record.state, PairingState::NeedsCopilot);
+    assert_eq!(record.gateway, gateway_addr);
+    assert!(record.paired_at.ends_with('Z'));
+
+    let loaded = PairingRecord::load(dir.path())
+        .unwrap()
+        .expect("pairing.json written");
+    assert_eq!(loaded, record);
+
+    let (stored_key, _) = key_store.load().unwrap().expect("runner key stored");
+    assert_eq!(public_id_from_secret(&stored_key), remote_id_seen);
+
+    // Review Focus #5: canary secret and runner private key hex/base64 must never leak.
+    let raw_pairing_json = fs::read_to_string(dir.path().join(PAIRING_FILE)).unwrap();
+    let key_hex = hex::encode(*stored_key);
+    let key_b64_url = URL_SAFE_NO_PAD.encode(*stored_key);
+    let key_b64_std = STANDARD.encode(*stored_key);
+    let record_debug = format!("{record:?}");
+    let store_debug = format!("{key_store:?}");
+
+    for surface in [&raw_pairing_json, &record_debug, &store_debug] {
+        assert!(!surface.contains(CANARY_SECRET), "leaked ticket secret");
+        assert!(!surface.contains(&key_hex), "leaked private key hex");
+        assert!(
+            !surface.contains(&key_b64_url),
+            "leaked private key base64url"
+        );
+        assert!(
+            !surface.contains(&key_b64_std),
+            "leaked private key base64std"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pair_refuses_when_already_paired() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (existing_record, existing_key, _) = seed_pairing(
+        dir.path(),
+        &key_store,
+        gateway_addr.clone(),
+        PairingState::Paired,
+    );
+
+    let accepted_count = Arc::new(AtomicUsize::new(0));
+    let accepted_clone = Arc::clone(&accepted_count);
+    let gw_task = tokio::spawn(async move {
+        if gateway.accept(&|_| true).await.is_ok() {
+            accepted_clone.fetch_add(1, Ordering::SeqCst);
+        }
+        gateway.close().await;
+    });
+
+    let ticket = PairingTicket::encode_for_test(&gateway_addr, "fresh-secret", Some("Other"));
+    let err = pair_with_gateway(dir.path(), &key_store, &ticket, None)
+        .await
+        .expect_err("must refuse when already paired");
+    assert!(matches!(err, LinkClientError::AlreadyPaired), "{err:?}");
+
+    // No network dial occurred and existing pairing + key are untouched.
+    assert_eq!(accepted_count.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        PairingRecord::load(dir.path()).unwrap(),
+        Some(existing_record)
+    );
+    assert_eq!(*key_store.load().unwrap().unwrap().0, *existing_key);
+
+    gw_task.abort();
+}
+
+#[tokio::test]
+async fn pair_failure_leaves_no_pairing_json_or_orphan_key() {
+    const CANARY_SECRET: &str = "CANARY-BAD-SECRET-12345";
+
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let ticket = PairingTicket::encode_for_test(&gateway_addr, CANARY_SECRET, Some("My Factory"));
+
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway.accept(&|_| true).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+        let req = read_frame(&mut reader).await.unwrap().unwrap();
+        let id = match req {
+            JsonRpcMessage::Request { id, .. } => id,
+            other => panic!("unexpected {other:?}"),
+        };
+        let err_msg = JsonRpcMessage::error(Some(id), -32001, "INVALID_SECRET", None);
+        write_frame(&mut send, &err_msg).await.unwrap();
+        let _ = send.finish();
+        sleep(Duration::from_millis(50)).await;
+        gateway.close().await;
+    });
+
+    let err = timeout(
+        Duration::from_secs(10),
+        pair_with_gateway(dir.path(), &key_store, &ticket, None),
+    )
+    .await
+    .expect("pair failure completes within 10s")
+    .expect_err("pair must fail on INVALID_SECRET");
+
+    assert!(
+        matches!(
+            err,
+            LinkClientError::GatewayError {
+                code: -32001,
+                ref message,
+            } if message == "INVALID_SECRET"
+        ),
+        "{err:?}"
+    );
+    assert!(!format!("{err}").contains(CANARY_SECRET));
+    assert!(!format!("{err:?}").contains(CANARY_SECRET));
+
+    gw_task.await.unwrap();
+
+    assert_eq!(PairingRecord::load(dir.path()).unwrap(), None);
+    assert!(!dir.path().join(PAIRING_FILE).exists());
+    assert_eq!(key_store.load().unwrap(), None);
+}
+
+#[tokio::test]
+async fn worker_connects_exchanges_hello_welcome_updates_state_and_heartbeats() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (record, _, runner_public_id) = seed_pairing(
+        dir.path(),
+        &key_store,
+        gateway_addr,
+        PairingState::NeedsCopilot,
+    );
+
+    let expected_runner_id = record.runner_id.clone();
+    let expected_public_id = runner_public_id.clone();
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway
+            .accept(&|id| id == expected_public_id)
+            .await
+            .unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+
+        // 1. Expect hello
+        let hello_frame = read_frame(&mut reader).await.unwrap().expect("hello frame");
+        let (hello_id, hello_params) = match hello_frame {
+            JsonRpcMessage::Request { id, method, params } => {
+                assert_eq!(method, METHOD_HELLO);
+                (id, serde_json::from_value::<HelloParams>(params).unwrap())
+            }
+            other => panic!("expected hello request, got {other:?}"),
+        };
+        assert_eq!(hello_params.runner_id, expected_runner_id);
+        assert_eq!(hello_params.protocol_versions, vec![PROTOCOL_VERSION]);
+        assert!(hello_params.capacity >= 1);
+
+        // 2. Reply welcome with pairingState = paired and 1s heartbeat interval
+        let welcome = JsonRpcMessage::response(
+            hello_id,
+            &WelcomeResult {
+                protocol_version: PROTOCOL_VERSION,
+                pairing_state: PairingState::Paired,
+                heartbeat_interval_secs: 1,
+                runner_id: None,
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &welcome).await.unwrap();
+
+        // 3. Wait for heartbeat
+        let hb_frame = timeout(Duration::from_secs(5), read_frame(&mut reader))
+            .await
+            .expect("heartbeat arrives within 5s")
+            .unwrap()
+            .expect("heartbeat frame");
+        let (hb_id, hb_params) = match hb_frame {
+            JsonRpcMessage::Request { id, method, params } => {
+                assert_eq!(method, METHOD_HEARTBEAT);
+                (
+                    id,
+                    serde_json::from_value::<HeartbeatParams>(params).unwrap(),
+                )
+            }
+            other => panic!("expected heartbeat request, got {other:?}"),
+        };
+        assert!(hb_params.capacity >= 1);
+        assert_eq!(hb_params.path.as_deref(), Some("direct"));
+
+        let hb_resp = JsonRpcMessage::response(hb_id, &HeartbeatResult::default()).unwrap();
+        write_frame(&mut send, &hb_resp).await.unwrap();
+
+        // 4. Send unknown incoming request and verify -32601 response
+        let unknown_req = JsonRpcMessage::request(99u64, "session.unknown", &json!({})).unwrap();
+        write_frame(&mut send, &unknown_req).await.unwrap();
+
+        let unknown_resp = loop {
+            let msg = timeout(Duration::from_secs(5), read_frame(&mut reader))
+                .await
+                .expect("unknown method error arrives")
+                .unwrap()
+                .expect("frame");
+            match msg {
+                JsonRpcMessage::Error {
+                    id: Some(JsonRpcId::Number(99)),
+                    error,
+                } => break error,
+                JsonRpcMessage::Request { id, method, .. } if method == METHOD_HEARTBEAT => {
+                    let ack = JsonRpcMessage::response(id, &HeartbeatResult::default()).unwrap();
+                    write_frame(&mut send, &ack).await.unwrap();
+                }
+                other => panic!("unexpected frame while awaiting -32601: {other:?}"),
+            }
+        };
+        assert_eq!(unknown_resp.code, ERR_METHOD_NOT_FOUND);
+
+        // 5. Push pairing.updated notification -> needs_copilot
+        let updated = JsonRpcMessage::notification(
+            METHOD_PAIRING_UPDATED,
+            &PairingUpdatedParams {
+                state: PairingState::NeedsCopilot,
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &updated).await.unwrap();
+
+        // Hold stream open briefly so the runner processes the notification cleanly.
+        sleep(Duration::from_millis(300)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        test_key_store_clone_from(&key_store, dir.path()),
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    // Wait until connected and heartbeat acknowledged.
+    wait_until(Duration::from_secs(10), || {
+        let status = Arc::clone(&status);
+        async move {
+            let snap = status.read().await.clone();
+            snap.state == LinkState::Connected
+                && snap.last_heartbeat_at.is_some()
+                && snap.path.as_deref() == Some("direct")
+                && snap.capacity.unwrap_or(0) >= 1
+        }
+    })
+    .await;
+
+    // Wait until pairing.updated flips pairing.json back to needs_copilot.
+    wait_until(Duration::from_secs(10), || {
+        let dir_path = dir.path().to_path_buf();
+        let status = Arc::clone(&status);
+        async move {
+            let on_disk = PairingRecord::load(&dir_path)
+                .ok()
+                .flatten()
+                .map(|r| r.state);
+            let in_mem = status.read().await.pairing_state;
+            on_disk == Some(PairingState::NeedsCopilot)
+                && in_mem == Some(PairingState::NeedsCopilot)
+        }
+    })
+    .await;
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly on shutdown")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_wipes_pairing_on_runner_unpaired_and_on_key_refused() {
+    // Part 1: factory-pushed `runner.unpaired` notification.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = MemoryKeyring::default();
+        let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+        let worker_store =
+            KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+        let gateway = bind_loopback_gateway(generate_secret(), None).await;
+        let gateway_addr = gateway.addr().await.unwrap();
+        let (_, _, runner_public_id) =
+            seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+        let gw_task = tokio::spawn(async move {
+            let conn = gateway.accept(&|id| id == runner_public_id).await.unwrap();
+            let (mut send, recv) = conn.accept_stream().await.unwrap();
+            let mut reader = BufReader::new(recv);
+
+            let hello = read_frame(&mut reader).await.unwrap().unwrap();
+            let hello_id = match hello {
+                JsonRpcMessage::Request { id, .. } => id,
+                other => panic!("expected hello, got {other:?}"),
+            };
+            let welcome = JsonRpcMessage::response(
+                hello_id,
+                &WelcomeResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    pairing_state: PairingState::Paired,
+                    heartbeat_interval_secs: 30,
+                    runner_id: None,
+                },
+            )
+            .unwrap();
+            write_frame(&mut send, &welcome).await.unwrap();
+
+            let unpaired =
+                JsonRpcMessage::notification(METHOD_RUNNER_UNPAIRED, &json!({})).unwrap();
+            write_frame(&mut send, &unpaired).await.unwrap();
+            sleep(Duration::from_millis(100)).await;
+            gateway.close().await;
+        });
+
+        let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+        let (_reload_tx, reload_rx) = watch::channel(0u64);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let worker = tokio::spawn(LinkWorker::run(
+            dir.path().to_path_buf(),
+            worker_store,
+            Arc::clone(&status),
+            reload_rx,
+            shutdown_rx,
+        ));
+
+        wait_until(Duration::from_secs(10), || {
+            let dir_path = dir.path().to_path_buf();
+            let status = Arc::clone(&status);
+            let adapter = adapter.clone();
+            async move {
+                let store = KeyStore::with_adapter(&dir_path, true, false, Box::new(adapter));
+                PairingRecord::load(&dir_path).unwrap().is_none()
+                    && store.load().unwrap().is_none()
+                    && status.read().await.state == LinkState::Unpaired
+            }
+        })
+        .await;
+
+        shutdown_tx.send(true).unwrap();
+        timeout(Duration::from_secs(5), worker)
+            .await
+            .expect("worker stops cleanly")
+            .unwrap();
+        gw_task.await.unwrap();
+    }
+
+    // Part 2: QUIC `LinkError::Refused` (NOT_ALLOWED) after handshake.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = MemoryKeyring::default();
+        let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+        let worker_store =
+            KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+        let gateway = bind_loopback_gateway(generate_secret(), None).await;
+        let gateway_addr = gateway.addr().await.unwrap();
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+        let gw_task = tokio::spawn(async move {
+            // Refuses every key with NOT_ALLOWED (code 1).
+            let _ = timeout(Duration::from_secs(5), gateway.accept(&|_| false)).await;
+            gateway.close().await;
+        });
+
+        let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+        let (_reload_tx, reload_rx) = watch::channel(0u64);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let worker = tokio::spawn(LinkWorker::run(
+            dir.path().to_path_buf(),
+            worker_store,
+            Arc::clone(&status),
+            reload_rx,
+            shutdown_rx,
+        ));
+
+        wait_until(Duration::from_secs(10), || {
+            let dir_path = dir.path().to_path_buf();
+            let status = Arc::clone(&status);
+            let adapter = adapter.clone();
+            async move {
+                let store = KeyStore::with_adapter(&dir_path, true, false, Box::new(adapter));
+                PairingRecord::load(&dir_path).unwrap().is_none()
+                    && store.load().unwrap().is_none()
+                    && status.read().await.state == LinkState::Unpaired
+            }
+        })
+        .await;
+
+        shutdown_tx.send(true).unwrap();
+        timeout(Duration::from_secs(5), worker)
+            .await
+            .expect("worker stops cleanly")
+            .unwrap();
+        gw_task.abort();
+    }
+}
+
+#[tokio::test]
+async fn worker_preserves_pairing_on_unsupported_protocol_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = MemoryKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (record, key, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway.accept(&|id| id == runner_public_id).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+        let hello = read_frame(&mut reader).await.unwrap().unwrap();
+        let hello_id = match hello {
+            JsonRpcMessage::Request { id, .. } => id,
+            other => panic!("expected hello, got {other:?}"),
+        };
+        let err_msg = JsonRpcMessage::error(
+            Some(hello_id),
+            -32010,
+            "UNSUPPORTED_PROTOCOL",
+            Some(json!({ "supported": [2] })),
+        );
+        write_frame(&mut send, &err_msg).await.unwrap();
+        let _ = send.finish();
+        sleep(Duration::from_millis(100)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    wait_until(Duration::from_secs(10), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::UpdateRequired }
+    })
+    .await;
+
+    // Pairing metadata and runner secret key must remain completely intact!
+    assert_eq!(PairingRecord::load(dir.path()).unwrap(), Some(record));
+    assert_eq!(*key_store.load().unwrap().unwrap().0, *key);
+    assert!(status.read().await.last_error.is_some());
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_reconnects_after_gateway_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = MemoryKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let gw_secret = generate_secret();
+    let gateway1 = bind_loopback_gateway(gw_secret, None).await;
+    let gateway_addr = gateway1.addr().await.unwrap();
+    let gw_socket_addr = gateway_addr.direct[0];
+    let (_, _, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    let (drop_tx, drop_rx) = tokio::sync::oneshot::channel::<()>();
+    let (reconnected_tx, reconnected_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let expected_pub = runner_public_id.clone();
+    let gw_task = tokio::spawn(async move {
+        // First connection
+        let conn1 = gateway1.accept(&|id| id == expected_pub).await.unwrap();
+        let (mut send1, recv1) = conn1.accept_stream().await.unwrap();
+        let mut reader1 = BufReader::new(recv1);
+        let hello1 = read_frame(&mut reader1).await.unwrap().unwrap();
+        let id1 = match hello1 {
+            JsonRpcMessage::Request { id, .. } => id,
+            other => panic!("expected hello1, got {other:?}"),
+        };
+        let welcome1 = JsonRpcMessage::response(
+            id1,
+            &WelcomeResult {
+                protocol_version: PROTOCOL_VERSION,
+                pairing_state: PairingState::Paired,
+                heartbeat_interval_secs: 30,
+                runner_id: None,
+            },
+        )
+        .unwrap();
+        write_frame(&mut send1, &welcome1).await.unwrap();
+
+        // Wait for signal to drop gateway1
+        let _ = drop_rx.await;
+        drop(send1);
+        drop(reader1);
+        drop(conn1);
+        gateway1.close().await;
+
+        // Re-bind gateway2 with the same identity and loopback socket address.
+        let gateway2 = bind_loopback_gateway(gw_secret, Some(gw_socket_addr)).await;
+        let conn2 = gateway2.accept(&|id| id == expected_pub).await.unwrap();
+        let (mut send2, recv2) = conn2.accept_stream().await.unwrap();
+        let mut reader2 = BufReader::new(recv2);
+        let hello2 = read_frame(&mut reader2).await.unwrap().unwrap();
+        let id2 = match hello2 {
+            JsonRpcMessage::Request { id, .. } => id,
+            other => panic!("expected hello2, got {other:?}"),
+        };
+        let welcome2 = JsonRpcMessage::response(
+            id2,
+            &WelcomeResult {
+                protocol_version: PROTOCOL_VERSION,
+                pairing_state: PairingState::Paired,
+                heartbeat_interval_secs: 30,
+                runner_id: None,
+            },
+        )
+        .unwrap();
+        write_frame(&mut send2, &welcome2).await.unwrap();
+        let _ = reconnected_tx.send(());
+
+        sleep(Duration::from_millis(200)).await;
+        gateway2.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    // Wait for first connection.
+    wait_until(Duration::from_secs(10), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Connected }
+    })
+    .await;
+
+    // Trigger gateway drop and verify reconnect succeeds.
+    drop_tx.send(()).unwrap();
+    timeout(Duration::from_secs(15), reconnected_rx)
+        .await
+        .expect("worker reconnects within 15s")
+        .unwrap();
+
+    wait_until(Duration::from_secs(10), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Connected }
+    })
+    .await;
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn unpair_notifies_reachable_gateway_and_succeeds_locally_when_offline() {
+    // Case 1: reachable gateway receives `runner.unpair`.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let key_store = test_key_store(dir.path());
+        let gateway = bind_loopback_gateway(generate_secret(), None).await;
+        let gateway_addr = gateway.addr().await.unwrap();
+        let (record, _, runner_public_id) =
+            seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+        let expected_runner_id = record.runner_id.clone();
+        let gw_task = tokio::spawn(async move {
+            let conn = gateway.accept(&|id| id == runner_public_id).await.unwrap();
+            let (mut send, recv) = conn.accept_stream().await.unwrap();
+            let mut reader = BufReader::new(recv);
+            let req = read_frame(&mut reader)
+                .await
+                .unwrap()
+                .expect("unpair frame");
+            let (id, params) = match req {
+                JsonRpcMessage::Request { id, method, params } => {
+                    assert_eq!(method, METHOD_RUNNER_UNPAIR);
+                    (id, serde_json::from_value::<UnpairParams>(params).unwrap())
+                }
+                other => panic!("expected runner.unpair request, got {other:?}"),
+            };
+            assert_eq!(params.runner_id, expected_runner_id);
+            let resp = JsonRpcMessage::response(id, &json!({ "ok": true })).unwrap();
+            write_frame(&mut send, &resp).await.unwrap();
+            let _ = send.finish();
+            sleep(Duration::from_millis(50)).await;
+            gateway.close().await;
+        });
+
+        let outcome = timeout(
+            Duration::from_secs(10),
+            unpair_runner(dir.path(), &key_store),
+        )
+        .await
+        .expect("unpair completes within 10s")
+        .unwrap();
+        assert_eq!(
+            outcome,
+            UnpairOutcome {
+                notified_factory: true,
+                was_paired: true,
+            }
+        );
+        assert_eq!(PairingRecord::load(dir.path()).unwrap(), None);
+        assert_eq!(key_store.load().unwrap(), None);
+        gw_task.await.unwrap();
+    }
+
+    // Case 2: offline gateway -> local state wiped cleanly within 5s timeout, notified_factory = false.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let key_store = test_key_store(dir.path());
+        let gateway = bind_loopback_gateway(generate_secret(), None).await;
+        let offline_addr = gateway.addr().await.unwrap();
+        gateway.close().await;
+
+        seed_pairing(dir.path(), &key_store, offline_addr, PairingState::Paired);
+
+        let outcome = timeout(
+            Duration::from_secs(10),
+            unpair_runner(dir.path(), &key_store),
+        )
+        .await
+        .expect("offline unpair completes within bounded timeout")
+        .unwrap();
+        assert_eq!(
+            outcome,
+            UnpairOutcome {
+                notified_factory: false,
+                was_paired: true,
+            }
+        );
+        assert_eq!(PairingRecord::load(dir.path()).unwrap(), None);
+        assert_eq!(key_store.load().unwrap(), None);
+
+        // Case 3: already unpaired is idempotent.
+        let again = unpair_runner(dir.path(), &key_store).await.unwrap();
+        assert_eq!(
+            again,
+            UnpairOutcome {
+                notified_factory: false,
+                was_paired: false,
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn worker_handles_reload_from_unpaired_to_paired_and_settings_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = MemoryKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    // Starts unpaired.
+    wait_until(Duration::from_secs(2), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Unpaired }
+    })
+    .await;
+
+    // Now spin up a gateway, seed pairing, and notify reload.
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    let (cap_tx, cap_rx) = tokio::sync::oneshot::channel::<u32>();
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway.accept(&|id| id == runner_public_id).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+        let hello = read_frame(&mut reader).await.unwrap().unwrap();
+        let id = match hello {
+            JsonRpcMessage::Request { id, .. } => id,
+            other => panic!("expected hello, got {other:?}"),
+        };
+        let welcome = JsonRpcMessage::response(
+            id,
+            &WelcomeResult {
+                protocol_version: PROTOCOL_VERSION,
+                pairing_state: PairingState::Paired,
+                heartbeat_interval_secs: 60,
+                runner_id: None,
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &welcome).await.unwrap();
+
+        // Wait for settings-triggered heartbeat with updated capacity = 7.
+        let hb = timeout(Duration::from_secs(5), read_frame(&mut reader))
+            .await
+            .expect("heartbeat after settings reload")
+            .unwrap()
+            .expect("heartbeat frame");
+        let (hb_id, params) = match hb {
+            JsonRpcMessage::Request { id, method, params } => {
+                assert_eq!(method, METHOD_HEARTBEAT);
+                (
+                    id,
+                    serde_json::from_value::<HeartbeatParams>(params).unwrap(),
+                )
+            }
+            other => panic!("expected heartbeat, got {other:?}"),
+        };
+        let _ = cap_tx.send(params.capacity);
+        let resp = JsonRpcMessage::response(hb_id, &HeartbeatResult::default()).unwrap();
+        write_frame(&mut send, &resp).await.unwrap();
+        sleep(Duration::from_millis(100)).await;
+        gateway.close().await;
+    });
+
+    reload_tx.send(1).unwrap();
+    wait_until(Duration::from_secs(10), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Connected }
+    })
+    .await;
+
+    // Update settings.json capacity override to 7 and trigger reload.
+    Settings {
+        capacity: Some(7),
+        ..Settings::default()
+    }
+    .save(dir.path())
+    .unwrap();
+    reload_tx.send(2).unwrap();
+
+    let reported_cap = timeout(Duration::from_secs(5), cap_rx)
+        .await
+        .expect("gateway received updated capacity")
+        .unwrap();
+    assert_eq!(reported_cap, 7);
+    assert_eq!(status.read().await.capacity, Some(7));
+
+    // Remove pairing externally and reload -> worker cleanly returns to Unpaired idle.
+    PairingRecord::remove(dir.path()).unwrap();
+    key_store.delete().unwrap();
+    reload_tx.send(3).unwrap();
+    wait_until(Duration::from_secs(5), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Unpaired }
+    })
+    .await;
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker shuts down cleanly")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[derive(Clone, Default)]
+struct FailingDeleteKeyring {
+    inner: MemoryKeyring,
+}
+
+impl OsKeyringAdapter for FailingDeleteKeyring {
+    fn load(&self, account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        self.inner.load(account)
+    }
+
+    fn store(&self, account: &str, key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        self.inner.store(account, key)
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "simulated keyring delete failure".to_owned(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn worker_unpaired_preserves_cleanup_error_and_stops_reconnecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = FailingDeleteKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    let accept_count = Arc::new(AtomicUsize::new(0));
+    let accept_count_gw = Arc::clone(&accept_count);
+    let (gw_stop_tx, mut gw_stop_rx) = watch::channel(false);
+
+    let gw_task = tokio::spawn(async move {
+        let allow = |id: &str| id == runner_public_id;
+        let mut held = Vec::new();
+        loop {
+            let conn = tokio::select! {
+                _ = gw_stop_rx.changed() => break,
+                res = gateway.accept(&allow) => match res {
+                    Ok(conn) => conn,
+                    Err(_) => break,
+                },
+            };
+            let seen = accept_count_gw.fetch_add(1, Ordering::SeqCst) + 1;
+            if seen == 1 {
+                let (mut send, recv) = conn.accept_stream().await.unwrap();
+                let mut reader = BufReader::new(recv);
+                let hello = read_frame(&mut reader).await.unwrap().unwrap();
+                let hello_id = match hello {
+                    JsonRpcMessage::Request { id, .. } => id,
+                    other => panic!("expected hello, got {other:?}"),
+                };
+                let welcome = JsonRpcMessage::response(
+                    hello_id,
+                    &WelcomeResult {
+                        protocol_version: PROTOCOL_VERSION,
+                        pairing_state: PairingState::Paired,
+                        heartbeat_interval_secs: 30,
+                        runner_id: None,
+                    },
+                )
+                .unwrap();
+                write_frame(&mut send, &welcome).await.unwrap();
+                let unpaired =
+                    JsonRpcMessage::notification(METHOD_RUNNER_UNPAIRED, &json!({})).unwrap();
+                write_frame(&mut send, &unpaired).await.unwrap();
+                held.push((conn, send, reader));
+            }
+        }
+        drop(held);
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    // Wait for `runner.unpaired` to remove pairing.json and transition to Unpaired with error.
+    wait_until(Duration::from_secs(10), || {
+        let dir_path = dir.path().to_path_buf();
+        let status = Arc::clone(&status);
+        async move {
+            PairingRecord::load(&dir_path).unwrap().is_none()
+                && status.read().await.state == LinkState::Unpaired
+                && status.read().await.last_error.is_some()
+        }
+    })
+    .await;
+
+    // Wait briefly to confirm the worker stays parked instead of looping/clobbering or reconnecting.
+    sleep(Duration::from_millis(250)).await;
+    let snap = status.read().await.clone();
+    assert_eq!(snap.state, LinkState::Unpaired);
+    assert!(
+        snap.last_error
+            .as_deref()
+            .is_some_and(|err| err.contains("simulated keyring delete failure")),
+        "expected cleanup error to be preserved, got: {:?}",
+        snap.last_error
+    );
+    assert_eq!(
+        accept_count.load(Ordering::SeqCst),
+        1,
+        "worker must not reconnect after runner.unpaired"
+    );
+
+    // An explicit reload wakes the parked worker and re-evaluates disk state cleanly.
+    reload_tx.send(1).unwrap();
+    wait_until(Duration::from_secs(5), || {
+        let status = Arc::clone(&status);
+        async move {
+            let s = status.read().await;
+            s.state == LinkState::Unpaired && s.last_error.is_none()
+        }
+    })
+    .await;
+
+    let _ = gw_stop_tx.send(true);
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_welcome_preserves_pairing_save_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = MemoryKeyring::default();
+    let key_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(adapter.clone()));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) = seed_pairing(
+        dir.path(),
+        &key_store,
+        gateway_addr,
+        PairingState::NeedsCopilot,
+    );
+
+    let pairing_path = dir.path().join(PAIRING_FILE);
+    let gw_task = tokio::spawn(async move {
+        let conn = gateway.accept(&|id| id == runner_public_id).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+        let hello = read_frame(&mut reader).await.unwrap().unwrap();
+        let hello_id = match hello {
+            JsonRpcMessage::Request { id, .. } => id,
+            other => panic!("expected hello, got {other:?}"),
+        };
+
+        // Replace `pairing.json` with a directory after `hello` so `pairing.save()` fails when
+        // applying `welcome.pairing_state`.
+        fs::remove_file(&pairing_path).unwrap();
+        fs::create_dir(&pairing_path).unwrap();
+
+        let welcome = JsonRpcMessage::response(
+            hello_id,
+            &WelcomeResult {
+                protocol_version: PROTOCOL_VERSION,
+                pairing_state: PairingState::Paired,
+                heartbeat_interval_secs: 30,
+                runner_id: None,
+            },
+        )
+        .unwrap();
+        write_frame(&mut send, &welcome).await.unwrap();
+
+        sleep(Duration::from_millis(300)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    wait_until(Duration::from_secs(10), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Connected }
+    })
+    .await;
+
+    let snap = status.read().await.clone();
+    assert_eq!(snap.state, LinkState::Connected);
+    assert_eq!(snap.pairing_state, Some(PairingState::Paired));
+    assert!(
+        snap.last_error
+            .as_deref()
+            .is_some_and(|err| err.contains("could not write")),
+        "expected welcome pairing.save error to be preserved, got: {:?}",
+        snap.last_error
+    );
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_session_save_and_wipe_do_not_clobber_replacement_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+
+    let old_secret = Zeroizing::new(generate_secret());
+    let new_secret = Zeroizing::new(generate_secret());
+    let gw_old = LinkAddr {
+        id: public_id_from_secret(&generate_secret()),
+        direct: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 41001))],
+        relay: None,
+    };
+    let gw_new = LinkAddr {
+        id: public_id_from_secret(&generate_secret()),
+        direct: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 41002))],
+        relay: None,
+    };
+
+    // Disk now holds a replacement PendingClaim pairing with `new_secret`.
+    key_store.store(&new_secret).unwrap();
+    let replacement = PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: String::new(),
+        instance_name: "New Factory".to_owned(),
+        runner_name: "box".to_owned(),
+        gateway: gw_new.clone(),
+        paired_at: "2026-12-11T12:00:00Z".to_owned(),
+        state: PairingState::PendingClaim,
+    };
+    replacement.save(dir.path()).unwrap();
+
+    // A delayed state save from the old session must NOT overwrite `replacement`.
+    let old_record = PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: "old-runner-id".to_owned(),
+        instance_name: "Old Factory".to_owned(),
+        runner_name: "box".to_owned(),
+        gateway: gw_old.clone(),
+        paired_at: "2026-12-10T12:00:00Z".to_owned(),
+        state: PairingState::Paired,
+    };
+    super::save_pairing_locked(dir.path(), &key_store, &old_secret, &old_record)
+        .await
+        .unwrap();
+    assert_eq!(
+        PairingRecord::load(dir.path()).unwrap().as_ref(),
+        Some(&replacement),
+        "stale session save must not overwrite replacement PendingClaim record"
+    );
+
+    // A late revocation from the old session must NOT delete `replacement` or `new_secret`.
+    let outcome =
+        super::wipe_if_current_session(dir.path(), &key_store, &old_secret, &gw_old.id).await;
+    assert!(matches!(outcome, super::SessionOutcome::Reload));
+    assert_eq!(
+        PairingRecord::load(dir.path()).unwrap().as_ref(),
+        Some(&replacement),
+        "stale session wipe must not delete replacement pairing.json"
+    );
+    let (disk_key, _) = key_store.load().unwrap().unwrap();
+    assert_eq!(
+        *disk_key, *new_secret,
+        "stale session wipe must not delete replacement key"
+    );
+}
+
+#[tokio::test]
+async fn worker_keeps_pending_claim_when_welcome_omits_runner_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared_adapter = MemoryKeyring::default();
+    let key_store =
+        KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let runner_secret = Zeroizing::new(generate_secret());
+    key_store.store(&runner_secret).unwrap();
+    let runner_pub = public_id_from_secret(&runner_secret);
+
+    PairingRecord {
+        version: PAIRING_VERSION,
+        runner_id: String::new(),
+        instance_name: "Factory".to_owned(),
+        runner_name: "workstation".to_owned(),
+        gateway: gateway_addr,
+        paired_at: "2026-12-10T12:00:00Z".to_owned(),
+        state: PairingState::PendingClaim,
+    }
+    .save(dir.path())
+    .unwrap();
+
+    let (welcomed_tx, welcomed_rx) = tokio::sync::oneshot::channel();
+    let gw_task = tokio::spawn(async move {
+        let allow = |id: &str| id == runner_pub;
+        let conn = gateway.accept(&allow).await.unwrap();
+        let (mut send, recv) = conn.accept_stream().await.unwrap();
+        let mut reader = BufReader::new(recv);
+        if let Some(JsonRpcMessage::Request { id, .. }) = read_frame(&mut reader).await.unwrap() {
+            let welcome = JsonRpcMessage::response(
+                id,
+                &WelcomeResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    pairing_state: PairingState::Paired,
+                    heartbeat_interval_secs: 30,
+                    runner_id: None,
+                },
+            )
+            .unwrap();
+            write_frame(&mut send, &welcome).await.unwrap();
+            let _ = welcomed_tx.send(());
+        }
+        sleep(Duration::from_millis(150)).await;
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    timeout(Duration::from_secs(5), welcomed_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    wait_until(Duration::from_secs(5), || {
+        let status = Arc::clone(&status);
+        async move { status.read().await.state == LinkState::Connected }
+    })
+    .await;
+
+    let still_pending = PairingRecord::load(dir.path()).unwrap().unwrap();
+    assert_eq!(still_pending.state, PairingState::PendingClaim);
+    assert!(
+        still_pending.runner_id.is_empty(),
+        "runner_id must not be synthesized from public key when welcome omits runnerId"
+    );
+    assert!(
+        status
+            .read()
+            .await
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("runnerId"))
+    );
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn pair_timeout_after_send_keeps_provisional_identity_and_worker_reconciles_on_welcome() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared_adapter = MemoryKeyring::default();
+    let key_store =
+        KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter.clone()));
+    let worker_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter));
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let ticket =
+        PairingTicket::encode_for_test(&gateway_addr, "single-use-secret", Some("Factory"));
+
+    let (reconciled_tx, reconciled_rx) = tokio::sync::oneshot::channel();
+    let gw_task = tokio::spawn(async move {
+        let allow_all = |_: &str| true;
+        // 1. Accept pair.claim, consume the single-use ticket, bind peer key, then stall past timeout.
+        let conn1 = gateway.accept(&allow_all).await.unwrap();
+        let bound_peer = conn1.remote_id();
+        let (_send1, recv1) = conn1.accept_stream().await.unwrap();
+        let mut reader1 = BufReader::new(recv1);
+        let claim = read_frame(&mut reader1).await.unwrap().unwrap();
+        assert!(
+            matches!(claim, JsonRpcMessage::Request { ref method, .. } if method == METHOD_PAIR_CLAIM)
+        );
+
+        // 2. When the runner daemon connects using the provisional key, accept and reconcile via welcome.
+        let allow_bound = |id: &str| id == bound_peer;
+        let conn2 = timeout(Duration::from_secs(10), gateway.accept(&allow_bound))
+            .await
+            .expect("worker connected with provisional key")
+            .unwrap();
+        let (mut send2, recv2) = conn2.accept_stream().await.unwrap();
+        let mut reader2 = BufReader::new(recv2);
+        let hello = read_frame(&mut reader2).await.unwrap().unwrap();
+        if let JsonRpcMessage::Request { id, method, .. } = hello {
+            assert_eq!(method, METHOD_HELLO);
+            let welcome = JsonRpcMessage::response(
+                id,
+                &serde_json::json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "pairingState": "paired",
+                    "heartbeatIntervalSecs": 30,
+                    "runnerId": "runner-reconciled-42"
+                }),
+            )
+            .unwrap();
+            write_frame(&mut send2, &welcome).await.unwrap();
+            let _ = reconciled_tx.send(());
+        }
+        sleep(Duration::from_millis(100)).await;
+        drop(conn1);
+        drop(conn2);
+        gateway.close().await;
+    });
+
+    let err = super::pair_with_gateway_with_timeout(
+        dir.path(),
+        &key_store,
+        &ticket,
+        Some("workstation".to_owned()),
+        Duration::from_millis(300),
+    )
+    .await
+    .expect_err("stalled pair.claim must return UncertainClaim");
+    assert!(
+        matches!(err, LinkClientError::UncertainClaim(_)),
+        "got {err:?}"
+    );
+
+    // Provisional key and PendingClaim record remain on disk so the single-use claim is not stranded.
+    let provisional = PairingRecord::load(dir.path()).unwrap().unwrap();
+    assert_eq!(provisional.state, PairingState::PendingClaim);
+    assert!(key_store.load().unwrap().is_some());
+
+    // Start LinkWorker: it connects with the provisional key and reconciles pairing.json.
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    timeout(Duration::from_secs(10), reconciled_rx)
+        .await
+        .expect("gateway received hello")
+        .unwrap();
+    wait_until(Duration::from_secs(5), || async {
+        matches!(
+            PairingRecord::load(dir.path()),
+            Ok(Some(rec)) if rec.state == PairingState::Paired && rec.runner_id == "runner-reconciled-42"
+        )
+    })
+    .await;
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_reconnects_when_gateway_stops_acknowledging_heartbeats() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = test_key_store(dir.path());
+    let worker_store = test_key_store(dir.path());
+
+    let gateway = bind_loopback_gateway(generate_secret(), None).await;
+    let gateway_addr = gateway.addr().await.unwrap();
+    let (_, _, runner_public_id) =
+        seed_pairing(dir.path(), &key_store, gateway_addr, PairingState::Paired);
+
+    // Sync the worker's in-memory keyring with the seeded key.
+    let (seeded_key, _) = key_store.load().unwrap().unwrap();
+    worker_store.store(&seeded_key).unwrap();
+
+    let (reconnected_tx, reconnected_rx) = tokio::sync::oneshot::channel();
+    let gw_task = tokio::spawn(async move {
+        let allow = |id: &str| id == runner_public_id;
+        // First connection: complete hello/welcome, then swallow heartbeats without replying.
+        let conn1 = gateway.accept(&allow).await.unwrap();
+        let (mut send1, recv1) = conn1.accept_stream().await.unwrap();
+        let mut reader1 = BufReader::new(recv1);
+        let hello1 = read_frame(&mut reader1).await.unwrap().unwrap();
+        if let JsonRpcMessage::Request { id, .. } = hello1 {
+            let welcome = JsonRpcMessage::response(
+                id,
+                &WelcomeResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    pairing_state: PairingState::Paired,
+                    heartbeat_interval_secs: 1,
+                    runner_id: None,
+                },
+            )
+            .unwrap();
+            write_frame(&mut send1, &welcome).await.unwrap();
+        }
+        // Hold first connection open while ignoring heartbeats until the runner reconnects.
+        let conn2 = timeout(Duration::from_secs(10), gateway.accept(&allow))
+            .await
+            .expect("worker must reconnect after unacknowledged heartbeat timeout")
+            .unwrap();
+        let _ = reconnected_tx.send(());
+        drop(conn1);
+        drop(conn2);
+        gateway.close().await;
+    });
+
+    let status = Arc::new(RwLock::new(LinkSnapshot::unpaired()));
+    let (_reload_tx, reload_rx) = watch::channel(0u64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker = tokio::spawn(LinkWorker::run(
+        dir.path().to_path_buf(),
+        worker_store,
+        Arc::clone(&status),
+        reload_rx,
+        shutdown_rx,
+    ));
+
+    timeout(Duration::from_secs(10), reconnected_rx)
+        .await
+        .expect("worker reconnected after missed heartbeat deadline")
+        .unwrap();
+
+    shutdown_tx.send(true).unwrap();
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops cleanly")
+        .unwrap();
+    gw_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_pair_attempts_serialize_via_pairing_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let gw1 = bind_loopback_gateway(generate_secret(), None).await;
+    let gw1_addr = gw1.addr().await.unwrap();
+    let gw2 = bind_loopback_gateway(generate_secret(), None).await;
+    let gw2_addr = gw2.addr().await.unwrap();
+
+    let ticket1 = PairingTicket::encode_for_test(&gw1_addr, "secret-one", Some("Factory 1"));
+    let ticket2 = PairingTicket::encode_for_test(&gw2_addr, "secret-two", Some("Factory 2"));
+
+    let (stop_tx, stop_rx1) = watch::channel(false);
+    let stop_rx2 = stop_tx.subscribe();
+
+    let serve = |gw: LinkEndpoint,
+                 runner_id: &'static str,
+                 instance: &'static str,
+                 mut stop: watch::Receiver<bool>| {
+        tokio::spawn(async move {
+            let allow_all = |_: &str| true;
+            let conn = tokio::select! {
+                _ = stop.changed() => {
+                    gw.close().await;
+                    return None;
+                }
+                res = gw.accept(&allow_all) => res.ok()?,
+            };
+            let peer_id = conn.remote_id();
+            let (mut send, recv) = conn.accept_stream().await.ok()?;
+            let mut reader = BufReader::new(recv);
+            let frame = read_frame(&mut reader).await.ok()??;
+            if let JsonRpcMessage::Request { id, .. } = frame {
+                sleep(Duration::from_millis(80)).await;
+                let reply = JsonRpcMessage::response(
+                    id,
+                    &PairClaimResult {
+                        runner_id: runner_id.to_owned(),
+                        instance_name: instance.to_owned(),
+                        state: PairingState::Paired,
+                    },
+                )
+                .unwrap();
+                let _ = write_frame(&mut send, &reply).await;
+            }
+            sleep(Duration::from_millis(50)).await;
+            gw.close().await;
+            Some((runner_id, peer_id))
+        })
+    };
+
+    let t_gw1 = serve(gw1, "runner-1", "Factory 1", stop_rx1);
+    let t_gw2 = serve(gw2, "runner-2", "Factory 2", stop_rx2);
+
+    let shared_adapter = MemoryKeyring::default();
+    let ks1 = KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter.clone()));
+    let ks2 = KeyStore::with_adapter(dir.path(), true, false, Box::new(shared_adapter.clone()));
+    let p1 = dir.path().to_path_buf();
+    let p2 = dir.path().to_path_buf();
+
+    let (r1, r2) = tokio::join!(
+        pair_with_gateway(&p1, &ks1, &ticket1, Some("box-1".to_owned())),
+        pair_with_gateway(&p2, &ks2, &ticket2, Some("box-2".to_owned())),
+    );
+    let _ = stop_tx.send(true);
+    let peer1 = t_gw1.await.unwrap();
+    let peer2 = t_gw2.await.unwrap();
+
+    let winner = match (r1, r2) {
+        (Ok(rec), Err(LinkClientError::AlreadyPaired)) => rec,
+        (Err(LinkClientError::AlreadyPaired), Ok(rec)) => rec,
+        (a, b) => panic!("expected one winner and one AlreadyPaired, got ({a:?}, {b:?})"),
+    };
+    let stored = PairingRecord::load(dir.path()).unwrap().unwrap();
+    assert_eq!(stored, winner);
+    let (stored_key, _) = ks1.load().unwrap().unwrap();
+    let stored_pub = public_id_from_secret(&stored_key);
+    let expected_peer = [peer1, peer2]
+        .into_iter()
+        .flatten()
+        .find(|(rid, _)| *rid == stored.runner_id)
+        .map(|(_, pid)| pid)
+        .expect("winner gateway must have seen the claim");
+    assert_eq!(
+        stored_pub, expected_peer,
+        "stored private key must match the gateway that accepted pairing.json"
+    );
+}
+
+#[test]
+fn checked_heartbeat_schedule_rejects_overflowing_intervals() {
+    let now = Instant::now();
+    assert!(super::checked_heartbeat_schedule(now, u64::MAX).is_none());
+    assert!(super::checked_heartbeat_schedule(now, 86_401).is_none());
+    let (first, interval, ack) = super::checked_heartbeat_schedule(now, 30).unwrap();
+    assert!(first >= now);
+    assert_eq!(interval, Duration::from_secs(30));
+    assert_eq!(ack, Duration::from_secs(15));
+}
+
+#[test]
+fn default_runner_name_is_non_empty_and_sanitized() {
+    let name = default_runner_name();
+    assert!(!name.trim().is_empty());
+    assert!(name.len() <= 64);
+    assert!(name.chars().all(|ch| !ch.is_control()));
+
+    assert_eq!(
+        sanitize_runner_name("  My Workstation\r\n "),
+        Some("My-Workstation".to_owned())
+    );
+    assert_eq!(sanitize_runner_name("   \0\t\n  "), None);
+}
+
+#[test]
+fn rfc3339_formatting_and_snapshot_wire_serialization() {
+    assert_eq!(format_unix_rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(format_unix_rfc3339(1_709_251_199), "2024-02-29T23:59:59Z");
+    assert_eq!(format_unix_rfc3339(1_796_904_000), "2026-12-10T12:00:00Z");
+
+    let snap = LinkSnapshot {
+        state: LinkState::UpdateRequired,
+        path: Some("direct".to_owned()),
+        capacity: Some(4),
+        last_heartbeat_at: Some("2026-12-10T12:00:00Z".to_owned()),
+        last_error: Some("UNSUPPORTED_PROTOCOL".to_owned()),
+        pairing_state: Some(PairingState::NeedsCopilot),
+    };
+    let val = serde_json::to_value(&snap).unwrap();
+    assert_eq!(val["state"], "update_required");
+    assert_eq!(val["lastHeartbeatAt"], "2026-12-10T12:00:00Z");
+    assert_eq!(val["lastError"], "UNSUPPORTED_PROTOCOL");
+    assert_eq!(val["pairingState"], "needs_copilot");
+}
+
+/// Helper to create a second `KeyStore` handle sharing the same file/keyring dir when a test
+/// created an isolated `MemoryKeyring` via `test_key_store`.
+fn test_key_store_clone_from(existing: &KeyStore, dir: &Path) -> KeyStore {
+    let adapter = MemoryKeyring::default();
+    if let Ok(Some((key, _))) = existing.load() {
+        adapter.store(existing.account(), &key).unwrap();
+    }
+    KeyStore::with_adapter(dir, true, false, Box::new(adapter))
+}
+
+struct UnavailableKeyring;
+
+impl OsKeyringAdapter for UnavailableKeyring {
+    fn load(&self, _account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        Err(KeyringProbeError::Unavailable("disabled".to_owned()))
+    }
+
+    fn store(&self, _account: &str, _key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::Unavailable("disabled".to_owned()))
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::Unavailable("disabled".to_owned()))
+    }
+}
+
+struct LockedKeyring;
+
+impl OsKeyringAdapter for LockedKeyring {
+    fn load(&self, _account: &str) -> Result<Option<RunnerSecretKey>, KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "keyring locked".to_owned(),
+        ))
+    }
+
+    fn store(&self, _account: &str, _key: &[u8; 32]) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "keyring locked".to_owned(),
+        ))
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), KeyringProbeError> {
+        Err(KeyringProbeError::LockedOrFailed(
+            "keyring locked".to_owned(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn unpair_cleans_up_corrupt_pairing_and_runner_key_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_store = KeyStore::with_adapter(dir.path(), false, true, Box::new(UnavailableKeyring));
+
+    let pairing_path = dir.path().join(PAIRING_FILE);
+    let key_path = dir.path().join("runner.key");
+    fs::write(&pairing_path, b"{not-valid-json").unwrap();
+    fs::write(&key_path, b"corrupt-short-key").unwrap();
+
+    assert!(PairingRecord::load(dir.path()).is_err());
+    assert!(key_store.load().is_err());
+
+    let outcome = unpair_runner(dir.path(), &key_store)
+        .await
+        .expect("unpair must recover from corrupt local files");
+    assert_eq!(
+        outcome,
+        UnpairOutcome {
+            notified_factory: false,
+            was_paired: true,
+        }
+    );
+    assert!(
+        !pairing_path.exists(),
+        "corrupt pairing.json should be removed"
+    );
+    assert!(!key_path.exists(), "corrupt runner.key should be removed");
+    assert_eq!(PairingRecord::load(dir.path()).unwrap(), None);
+    assert_eq!(key_store.load().unwrap(), None);
+
+    // Locked OS keyrings must still surface an error from key_store.delete() while still
+    // cleaning up pairing.json.
+    fs::write(&pairing_path, b"{also-corrupt").unwrap();
+    let locked_store = KeyStore::with_adapter(dir.path(), true, false, Box::new(LockedKeyring));
+    let err = unpair_runner(dir.path(), &locked_store)
+        .await
+        .expect_err("locked OS keyring must error on delete");
+    assert!(matches!(err, LinkClientError::KeyStore(_)));
+    assert!(!pairing_path.exists());
+}
