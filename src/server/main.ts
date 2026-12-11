@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildApp, type BuildAppOptions, type BuildMetadata } from './build-app.js';
+import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
 import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
 import { hasCurrentSchema, migrate, schemaVersion } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
@@ -30,6 +31,7 @@ interface StartupOptions {
 
 const supportedDataFilesystems = new Set(['ext4', 'xfs', 'btrfs', 'zfs']);
 const invalidPort = 'PORT must be a valid TCP port.';
+const invalidGatewayPort = 'FACTORY_GATEWAY_PORT must be a valid UDP port.';
 export const desktopOrigin = 'https://factory.localhost';
 // Public Client ID of the arolariu-software-factory GitHub App (device flow enabled; not a secret).
 export const defaultGitHubClientId = 'Iv23liltv4OpmsNxSuQU';
@@ -78,6 +80,14 @@ function parsePort(value: string): number {
   return Number(value);
 }
 
+export function parseGatewayPort(value: string | undefined): number | null {
+  if (value === undefined) return null;
+  if (!/^[0-9]+$/.test(value)) throw new Error(invalidGatewayPort);
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(invalidGatewayPort);
+  return port;
+}
+
 export async function startServer(options: StartupOptions) {
   const { port, artifactDir, logger = false } = options;
   const { desktop, cloudTrial, management: managed } = options;
@@ -96,6 +106,7 @@ export async function startServer(options: StartupOptions) {
       : undefined;
   const dataDir = resolve(options.dataDir);
   if (!Number.isInteger(port) || port < (options.container ? 1 : 0) || port > 65535) throw new Error(invalidPort);
+  parseAdvertiseAddresses(managed?.gatewayAdvertiseAddr);
   verifyDataDirectory(dataDir, options.container);
   if (cloudTrial && readdirSync(dataDir).length !== 0) throw new Error('The Cloud trial requires an empty data directory.');
 
@@ -128,8 +139,12 @@ export async function startServer(options: StartupOptions) {
     if (!hasCurrentSchema(db)) throw new Error('The database is missing required schema objects.');
     if (options.management && options.identity) throw new Error('Configure either management mode or legacy identity, not both.');
     if (options.identity && createSetupStore(db).owner()) throw new Error('A claimed management instance cannot use legacy identity.');
-    if (managed) management = openManagementRuntime(db, dataDir, { ...managed, release: build.revision ?? 'development' },
-      undefined, cloudTrial);
+    if (managed) management = openManagementRuntime(db, dataDir, {
+      ...managed,
+      artifactDir: managed.artifactDir ?? artifactDir,
+      container: managed.container ?? Boolean(options.container),
+      release: build.revision ?? 'development',
+    }, undefined, cloudTrial);
     if (options.identity) auth = openIdentityPortal(db, dataDir, options.identity);
     const portal = auth?.portal ?? management?.portal;
     const app = await buildApp({
@@ -192,6 +207,10 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
       return undefined;
     }
     const repositoryAutoSync = parseRepositoryAutoSyncPolicy(env);
+    const gatewayPort = parseGatewayPort(env['FACTORY_GATEWAY_PORT']);
+    const gatewayBin = env['FACTORY_GATEWAY_BIN'];
+    const gatewayAdvertiseAddr = env['FACTORY_GATEWAY_ADVERTISE_ADDR'];
+    parseAdvertiseAddresses(gatewayAdvertiseAddr);
     if (!container && configuredDir === undefined) mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const server = await startServer({
       dataDir,
@@ -205,6 +224,9 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
         githubClientId,
         inspectCopilot: inspectCatalogWithSdk,
         repositoryAutoSync,
+        ...(gatewayBin !== undefined && { gatewayBin }),
+        ...(gatewayPort !== null && { gatewayPort }),
+        ...(gatewayAdvertiseAddr !== undefined && { gatewayAdvertiseAddr }),
       },
     });
     const stop = async () => {

@@ -59,7 +59,7 @@ This design wires the Jobs workbench end-to-end to Software Factory's published 
 | **ADR 0022 (Short-lived tokens, never logged)** | Tokens come exclusively from the identity token service for named purposes (`repository`, `copilot`) and never enter YAML, commit messages, logs, or events. |
 | **ADR 0023 (Untrusted text fenced & neutralized; drift fail-closed)** | All repository context passed to Copilot sessions is wrapped with `fenceUntrusted(...)`. All text written to GitHub issues or persisted in job run outputs passes `neutralizeGitHubText(...)` + secret-pattern rejection. Unverified or third-party commits on the artifact branch fail closed as drift. |
 | **ADR 0024 (Exact dependency pins)** | Adds one exact-pinned YAML 1.2 library (`yaml`) in `package.json` with strict parsing (no custom tags, no alias expansion, explicit byte caps). |
-| **Amendment to `2026-12-09-artifact-branch-storage-design.md` (and new proposed ADR 0027)** | Extends the Phase 1 artifact-branch design in two explicit ways: (1) permits **owner-verified multi-instance fast-forward** when commits pass GitHub signature verification + owner GitHub user ID match + safe tree + schema validation, and (2) refines the `jobs/` layout from a single flat `jobs/<job-id>.yaml` to `jobs/<job-id>/{job.yaml, versions/vN.yaml, runs/<run-key>.yaml}` containing neutralized run records. |
+| **Amendment to `2026-12-09-artifact-branch-storage-design.md` (and new proposed ADR 0029)** | Extends the Phase 1 artifact-branch design in two explicit ways: (1) permits **owner-verified multi-instance fast-forward** when commits pass GitHub signature verification + owner GitHub user ID match + safe tree + schema validation, and (2) refines the `jobs/` layout from a single flat `jobs/<job-id>.yaml` to `jobs/<job-id>/{job.yaml, versions/vN.yaml, runs/<run-key>.yaml}` containing neutralized run records. |
 
 ---
 
@@ -576,7 +576,7 @@ Preserve the approved Production Proof visual design (`.impeccable/surfaces/src-
 
 - **Glossary (`GLOSSARY.md`):** Add *scheduled job*, *job contract*, *slot claim*, and *owner-verified fast-forward*.
 - **ADR & Architecture Docs:**
-  - Add proposed ADR `docs/adr/0027-scheduled-jobs-on-the-artifact-branch.md` and update `docs/adr/README.md`.
+  - Add proposed ADR `docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md` and update `docs/adr/README.md`.
   - Add a cross-reference amendment note in `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md` for owner-verified multi-instance fast-forward and `jobs/<job-id>/...`.
   - Update `docs/architecture/README.md`, `docs/architecture/data-model.md`, `docs/architecture/threat-model.md`, and Mermaid diagrams (`c3a-factory-server-components.md`, `t1-trust-boundaries-and-data-flows.md`).
 - **Container allowlist:** Add every new file and directory (`src/shared/jobs-*.ts`, `src/server/jobs/`, `src/server/http/job-routes.ts`, new migration SQL, `src/web/jobs/jobs-client.ts`) to `.containerignore`.

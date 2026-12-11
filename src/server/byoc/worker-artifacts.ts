@@ -1,0 +1,135 @@
+import type { Requester } from '../http/portal-modules.js';
+import { ApiFailure } from '../http/problems.js';
+import type { ArtifactBranchRecord, ArtifactBranchStore } from '../repositories/artifact-branch-store.js';
+import type { ArtifactGitHubService } from '../repositories/artifact-github.js';
+import type { ByocStore, RunnerRecord } from './store.js';
+
+export type WorkerArtifactPublicationStore = Pick<
+  ByocStore,
+  | 'listAllRunnersForUser'
+  | 'getPublishedRevision'
+  | 'recordPublishedRevision'
+  | 'saveArtifactSnapshot'
+  | 'getArtifactSnapshot'
+>;
+
+export interface WorkerArtifactPublisherOptions {
+  store: WorkerArtifactPublicationStore;
+  branches: Pick<ArtifactBranchStore, 'listForUser'>;
+  artifacts: Pick<ArtifactGitHubService, 'putArtifact'>;
+  now?: () => number;
+  onError?: (message: string) => void;
+}
+
+export interface WorkerArtifactPublisher {
+  captureSnapshot?(runner: RunnerRecord, gatewayId: string | null): Buffer;
+  publishRunner(requester: Requester, runner: RunnerRecord, gatewayId: string | null): Promise<void>;
+  publishPending(requester: Requester, gatewayId: string | null): Promise<void>;
+}
+
+// Strict allowlist: never include direct IPs, relay URLs, tokens, or secrets in workers/ commits.
+export function buildWorkerArtifactSnapshotJson(runner: RunnerRecord, gatewayId: string | null): string {
+  const payload = {
+    schemaVersion: 1,
+    revision: runner.metadataRevision,
+    runnerId: runner.id,
+    name: runner.name,
+    publicKey: runner.publicKey,
+    gatewayId,
+    platform: runner.platform,
+    arch: runner.arch,
+    version: runner.version,
+    state: runner.state,
+    pairedAt: new Date(runner.createdAt).toISOString(),
+    updatedAt: new Date(runner.updatedAt).toISOString(),
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
+}
+
+export function createWorkerArtifactPublisher(options: WorkerArtifactPublisherOptions): WorkerArtifactPublisher {
+  const { store, branches, artifacts, onError } = options;
+
+  function ensureSnapshotBytes(runner: RunnerRecord, gatewayId: string | null): Buffer {
+    const existing = store.getArtifactSnapshot(runner.id, runner.metadataRevision);
+    if (existing !== null) {
+      return Buffer.from(existing, 'utf8');
+    }
+    const json = buildWorkerArtifactSnapshotJson(runner, gatewayId);
+    const persisted = store.saveArtifactSnapshot(runner.id, runner.metadataRevision, json);
+    return Buffer.from(persisted, 'utf8');
+  }
+
+  function readyBranchesFor(userId: string): ArtifactBranchRecord[] {
+    return branches
+      .listForUser(userId)
+      .filter((branch) => branch.state === 'ready' && branch.branchName !== null);
+  }
+
+  async function publishRunnerToBranches(
+    requester: Requester,
+    runner: RunnerRecord,
+    gatewayId: string | null,
+    readyBranches: readonly ArtifactBranchRecord[],
+  ): Promise<void> {
+    const pendingBranches = readyBranches.filter(
+      (branch) => store.getPublishedRevision(runner.id, branch.connectionId) < runner.metadataRevision,
+    );
+    if (pendingBranches.length === 0) return;
+
+    const bytes = ensureSnapshotBytes(runner, gatewayId);
+    const displayName = `meta-${runner.metadataRevision}.json`;
+    const repositoryPath = `workers/${runner.id}/${displayName}`;
+    const scopeId = `runner:${runner.id}`;
+    const requestId = `runner-meta:${runner.id}:${runner.metadataRevision}`;
+    const commitMessage = `chore(byoc): record runner metadata rev ${runner.metadataRevision}`;
+
+    for (const branch of pendingBranches) {
+      if (store.getPublishedRevision(runner.id, branch.connectionId) >= runner.metadataRevision) continue;
+      try {
+        await artifacts.putArtifact(requester, branch.connectionId, {
+          scopeId,
+          namespace: 'workers',
+          requestId,
+          repositoryPath,
+          displayName,
+          mimeType: 'application/json',
+          bytes,
+          commitMessage,
+        });
+        store.recordPublishedRevision(runner.id, branch.connectionId, runner.metadataRevision);
+      } catch (error) {
+        const code = error instanceof ApiFailure ? error.code : 'UNEXPECTED';
+        const prefix =
+          code === 'ATTACHMENT_CONFLICT'
+            ? 'Immutable runner metadata conflict'
+            : 'Failed to publish runner metadata';
+        onError?.(
+          `${prefix} (connectionId=${branch.connectionId}, runnerId=${runner.id}, revision=${runner.metadataRevision}, code=${code})`,
+        );
+      }
+    }
+  }
+
+  return {
+    captureSnapshot(runner, gatewayId): Buffer {
+      return ensureSnapshotBytes(runner, gatewayId);
+    },
+
+    async publishRunner(requester, runner, gatewayId): Promise<void> {
+      // Persist the immutable revision snapshot synchronously before checking branches or awaiting I/O.
+      ensureSnapshotBytes(runner, gatewayId);
+      const readyBranches = readyBranchesFor(requester.id);
+      if (readyBranches.length === 0) return;
+      await publishRunnerToBranches(requester, runner, gatewayId, readyBranches);
+    },
+
+    async publishPending(requester, gatewayId): Promise<void> {
+      const readyBranches = readyBranchesFor(requester.id);
+      if (readyBranches.length === 0) return;
+      const runners = store.listAllRunnersForUser(requester.id);
+      for (const runner of runners) {
+        await publishRunnerToBranches(requester, runner, gatewayId, readyBranches);
+      }
+    },
+  };
+}

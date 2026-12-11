@@ -1,0 +1,16 @@
+[package]
+name = "factory-runner-launcher"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "factory-runnerw"
+path = "src/main.rs"
+
+[dependencies]
+factory-runner.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

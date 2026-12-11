@@ -8,7 +8,7 @@ flowchart TB
   portal["Portal<br/>[Svelte 5 SPA in the owner's browser]"]
   supervisor["Desktop supervisor<br/>[Rust, Linux/Windows/macOS]"]
   runners["Runners<br/>[Rust factory-runner, planned]"]
-  gateway["Gateway<br/>[Rust factory-gateway, planned]"]
+  gateway["Gateway<br/>[Rust factory-gateway]"]
 
   subgraph server["Factory server: one Node 24 process, Fastify 5"]
     mHttp["http<br/>[Module]<br/>Routes, CSRF, problem codes"]
@@ -28,7 +28,7 @@ flowchart TB
     mDrafts["drafts<br/>[Module, planned]<br/>Drafts, versions, publish"]
     mCustomizations["customizations<br/>[Module, planned]<br/>Skills, plugins, MCP servers,<br/>loadouts"]
     mMcpGateway["mcp-gateway<br/>[Module, planned]<br/>Factory MCP gateway"]
-    mByoc["byoc<br/>[Module, planned]<br/>Runner endpoint, pairing,<br/>scheduler, leases"]
+    mByoc["byoc<br/>[Module]<br/>Gateway supervisor, pairing,<br/>registry, runner Copilot flows,<br/>workers/ metadata (leases planned)"]
     mEvents["events<br/>[Module, planned]<br/>Change notices, pollers"]
     pContract{{"Runtime contract<br/>[Port, planned]"}}
     pRunHost{{"RunHost<br/>[Port, planned]"}}
@@ -61,7 +61,7 @@ flowchart TB
   mHttp -.->|"Run operations, Needs you"| mRuns
   mHttp -.->|"Drafts"| mDrafts
   mHttp -.->|"Skills, plugins, MCP servers"| mCustomizations
-  mHttp -.->|"Pairing, runners"| mByoc
+  mHttp -->|"Pairing, runners, BYOC settings"| mByoc
   mHttp -.->|"One stream per tab"| pHub
   mManagement -->|"Owner claim"| mIdentity
   mIdentity -->|"Grant tokens"| pVault
@@ -100,7 +100,9 @@ flowchart TB
   mRuns -.->|"Run events, after commit"| pHub
   pHub -.->|"Implemented by"| mEvents
   runners -.->|"Runner link, iroh QUIC"| gateway
-  gateway -.->|"WebSocket on loopback"| mByoc
+  gateway <-->|"Private stdio NDJSON pipes"| mByoc
+  mByoc -->|"Gateway key, runner BYOC grants"| pVault
+  mByoc -->|"workers/{runnerId}/meta-{rev}.json"| mRepositories
   mByoc -.->|"token.get"| pBroker
   pBroker -.->|"Tokens from grants"| mIdentity
   mByoc -.->|"tool.call"| mMcpGateway
@@ -115,8 +117,8 @@ flowchart TB
   classDef planned fill:#1168bd,stroke:#0b4884,color:#ffffff,stroke-dasharray: 6 4
   classDef external fill:#6b6b6b,stroke:#4d4d4d,color:#ffffff
   class owner person
-  class portal,supervisor,mHttp,mManagement,mIdentity,mRepositories,mJobs,mTasks,mPersistence,pVault,sFactory,sVault,copilotRuntime built
-  class runners,gateway,mRuns,rtGithub,rtFactory,rtByoc,mConnectors,mDrafts,mCustomizations,mMcpGateway,mByoc,mEvents,pContract,pRunHost,pConnector,pHub,pBroker,sBlobs,sWorkspaces planned
+  class portal,supervisor,gateway,mHttp,mManagement,mIdentity,mRepositories,mJobs,mTasks,mPersistence,mByoc,pVault,sFactory,sVault,copilotRuntime built
+  class runners,mRuns,rtGithub,rtFactory,rtByoc,mConnectors,mDrafts,mCustomizations,mMcpGateway,mEvents,pContract,pRunHost,pConnector,pHub,pBroker,sBlobs,sWorkspaces planned
   class extGithub,extAzure,extEntra,extMcp external
 ```
 
@@ -141,10 +143,10 @@ flowchart TB
 |---|---|---|
 | `http` | Routes, `Origin` and CSRF checks, problem codes; the event-stream endpoint ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), proposed) | Built |
 | `management` | Setup code, owner claim and rebind, instance settings, the desktop sidecar | Built |
-| `identity` | Sign-in, device flows, grants and the token service, portal sessions (`portal_sessions`, `oauth_intents`, `delegated_grants`, `credential_issuances`), and the vault in `credentials.sqlite` | Built; [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed) decides the grants |
+| `identity` | Sign-in, device flows, grants and the token service, portal sessions (`portal_sessions`, `oauth_intents`, `delegated_grants`, `runner_copilot_grants`, `credential_issuances`), and the vault in `credentials.sqlite` | Built; [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) and [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md) (proposed) decide the grants |
 | `persistence` | The database connection and migrations; the migration ledger and backups | Built; ADR 0021 (proposed) renames migrations and adds the ledger and backups |
-| `repositories` | Reads and Sync into snapshots; `ArtifactStore` (`artifact_branches`, `artifact_effects`) and receipt-bound work-item attachments | Built; manages the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`, `manifest.json`, active `attachments/` and `jobs/`, reserved `workers/`) via serialized CAS commits (REST Git Data API for orphan creation, GraphQL `createCommitOnBranch` for signed updates), owner-verified multi-instance fast-forward, drift diff inspection, and evidence-based reconciliation following the [issue #91 decision](../../plans/issue-91/adr.md), [ADR 0027](../../adr/0027-scheduled-jobs-on-the-artifact-branch.md), and [artifact branch design](../../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); resolves owner alias through `identity` (`identities.login`); becomes the read/artifact half of `connectors` ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
-| `jobs` | Scheduled jobs (`src/server/jobs/`): `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`; YAML CRUD, incremental ETag sync, cron CAS scheduler, `factory_managed`/`github_managed` executors, and draft publisher | Built; durable state lives under `jobs/<job-id>/` on each repository's artifact branch, coordinated across owner instances via owner-verified fast-forward and Git-CAS slot claims ([ADR 0027](../../adr/0027-scheduled-jobs-on-the-artifact-branch.md), proposed; [scheduled jobs design](../../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md)) |
+| `repositories` | Reads and Sync into snapshots; `ArtifactStore` (`artifact_branches`, `artifact_effects`) and receipt-bound work-item attachments | Built; manages the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`, `manifest.json`, active `attachments/`, `jobs/`, and `workers/`) via serialized CAS commits (REST Git Data API for orphan creation, GraphQL `createCommitOnBranch` for signed updates), owner-verified multi-instance fast-forward, drift diff inspection, and namespace-scoped evidence-based reconciliation following the [issue #91 decision](../../plans/issue-91/adr.md), [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md), [ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md), and [artifact branch design](../../superpowers/specs/2026-12-09-artifact-branch-storage-design.md); resolves owner alias through `identity` (`identities.login`); becomes the read/artifact half of `connectors` ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)) |
+| `jobs` | Scheduled jobs (`src/server/jobs/`): `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions`; YAML CRUD, incremental ETag sync, cron CAS scheduler, `factory_managed`/`github_managed` executors, and draft publisher | Built; durable state lives under `jobs/<job-id>/` on each repository's artifact branch, coordinated across owner instances via owner-verified fast-forward and Git-CAS slot claims ([ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md), proposed; [scheduled jobs design](../../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md)) |
 | `tasks` | Single-session tasks | Built; replaced by runs |
 | `instructions` | Runtime-agnostic instruction blueprint engine, transport profiles, fencing and neutralizer helpers, and v2 plan and review artifact validators (`src/server/instructions/`) | Built; shared across runtimes and future drafting ([spec](../../superpowers/specs/2026-12-07-github-managed-instruction-schemas-design.md); [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md); [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed) |
 | `runs` | The run engine and its state machine, `RunHost`, requests, messages, sessions, the effect ledger, `run_events`, `needs_you_items`, pieces | Planned ([ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md), [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md), proposed) |
@@ -153,7 +155,7 @@ flowchart TB
 | `drafts` | `drafts`, `draft_versions`, `draft_messages`; publishing | Planned ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md), proposed) |
 | `customizations` | Skills, plugins, MCP servers, their versions and listings, loadouts, the blob store | Planned ([ADR 0016](../../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md), proposed) |
 | `mcp-gateway` | Tool-call checks, limits and audit; remote clients and local server processes; no tables of its own | Planned ([ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md), proposed) |
-| `byoc` | Runner endpoint, pairing and registry, scheduler and leases, token broker, built-in tools and questions | Planned (ADRs 0008, 0009, 0019, proposed) |
+| `byoc` | `factory-gateway` child-process supervisor (private stdio NDJSON pipes), pairing and runner registry (`byoc_settings`, `runners`, `runner_pairings`, `runner_copilot_flows`), isolated per-runner Copilot flows, and async `workers/<runner-id>/meta-<rev>.json` artifact publication; scheduler, leases, token broker, built-in tools and questions | Built (pairing, gateway, registry, isolated Copilot flows, `workers/` metadata); leases and dispatch planned (ADRs 0008, 0009, 0019, 0028, proposed) |
 | `events` | `change_notices`, `poll_cursors` and the pollers; the hub that announces committed run events and notices | Planned (ADR 0020, proposed) |
 
 - **Workers on `main`.** `src/server/identity/portal.ts` wires every module and runs ADR 0003's durable operation loop: in-process workers on a 500 ms tick, each single-flight, for Sync (PR #5) and for supervised task starts (PR #13). PR #22 adds a third for runs. The planned loops join this tick: the run engine's `advance` (one in flight per run, ADR 0018), the pollers (ADR 0020) and the BYOC scheduler (ADR 0019), all proposed.
@@ -166,4 +168,4 @@ flowchart TB
 
 ## Sources
 
-[ADR 0003](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md) · [ADR 0004](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · ADRs 0012 to 0024, linked above · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Factory MCP gateway design](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Architecture overview, §6](../README.md#6-building-blocks) · [C2 Containers](c2-containers.md)
+[ADR 0003](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md) · [ADR 0004](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · ADRs 0012 to 0024, [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md), and [ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md), linked above · [BYOC pairing, gateway, and runner management design](../../superpowers/specs/2026-12-10-factory-byoc-pairing-and-gateway-design.md) · [Runtime contract](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Factory MCP gateway design](../../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) · [BYOC runner design](../../superpowers/specs/2026-11-29-byoc-runner-design.md) · [Architecture overview, §6](../README.md#6-building-blocks) · [C2 Containers](c2-containers.md)

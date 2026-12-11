@@ -1,7 +1,10 @@
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ChildProcessLike } from '../byoc/gateway-supervisor.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import { migrate } from '../persistence/migrations.js';
@@ -153,6 +156,50 @@ it('skips overlapping authorization polls and logs worker errors when polling fa
     expect(errorLog).toHaveBeenCalledWith('Authorization worker failed.');
   } finally {
     errorLog.mockRestore();
+    await runtime.close();
+  }
+});
+
+it('wires production onLog callback into BYOC module', async () => {
+  const { root, db } = workspace();
+  const emitter = new EventEmitter();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const child: ChildProcessLike = {
+    stdin,
+    stdout,
+    stderr,
+    exitCode: null,
+    kill: () => true,
+    on(event, listener) {
+      emitter.on(event, listener);
+      return this;
+    },
+  };
+  stdin.on('data', (chunk: Buffer | string) => {
+    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    if (text.includes('"shutdown"')) {
+      queueMicrotask(() => {
+        emitter.emit('exit', 0, null);
+        emitter.emit('close', 0, null);
+      });
+    }
+  });
+
+  const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const runtime = openManagementRuntime(db, root, {
+    publicOrigin: 'https://factory.example',
+    githubClientId: 'client-1',
+    gatewayBin: process.execPath,
+    gatewaySpawn: () => child,
+  });
+  try {
+    runtime.start();
+    stdout.write('{malformed-json\n');
+    expect(warnLog).toHaveBeenCalledWith('[byoc] Gateway emitted malformed JSON on stdout');
+  } finally {
+    warnLog.mockRestore();
     await runtime.close();
   }
 });

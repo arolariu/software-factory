@@ -39,8 +39,8 @@
 | `src/shared/api/job-schemas.ts` + `.test.ts` | TypeBox wire DTOs & request/response schemas for all `/api/jobs` and `/api/connections/:id/jobs/*` + drift-diff endpoints. |
 | `src/shared/api/schemas.ts` | Re-export / register job & drift-diff schemas in `ApiSchemas`. |
 | `src/server/repositories/artifact-github.ts` + `.test.ts` | Switch existing-branch writes (`putArtifact` + new `commitArtifacts`) to GraphQL `createCommitOnBranch`; add `listNamespaceTree`, `readBlobBySha`, `syncBranch` (owner-verified fast-forward), fail-closed adoption/acknowledge validation, `getDriftDiff`. |
-| `src/server/persistence/20261210120000-jobs-store.sql` | Forward-only v30 migration creating `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`. |
-| `src/server/persistence/migrations.ts` + `.test.ts` | Register migration v30 and required tables/indexes. |
+| `src/server/persistence/20261210150000-jobs-store.sql` | Forward-only v32 migration creating `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions`. |
+| `src/server/persistence/migrations.ts` + `.test.ts` | Register migration v32 and required tables/indexes. |
 | `src/server/jobs/store.ts` + `.test.ts` | SQLite owner for all `job_*` tables: cache projections, instance ID, active run lookup, draft-publish & GitHub-launch effect ledgers, `recoverInterrupted`. |
 | `src/server/jobs/sync.ts` + `.test.ts` | Incremental blob-SHA-diffed projector syncing `jobs/` tree from `ArtifactGitHubService` into `JobStore`. |
 | `src/server/jobs/crud.ts` + `.test.ts` | Git-backed `createJob`, `updateContract`, `saveVersion`, `setStatus`, `deleteJob` (tombstone), CAS retry on owner-verified fast-forward, `409 JOB_CHANGED`. |
@@ -52,7 +52,7 @@
 | `src/server/http/problems.ts` + `.test.ts` | Add `JOB_NAME_TAKEN`, `JOB_CHANGED`, `JOB_RUN_ALREADY_ACTIVE`, `JOB_INVALID_YAML`, `JOB_DRAFT_ALREADY_RESOLVED`. |
 | `src/server/http/portal-modules.ts`, `src/server/http/job-routes.ts` + `.test.ts`, `src/server/http/routes.ts` | Wire `PortalModules.jobs` and `getArtifactBranchDrift` into Fastify routes with session auth, CSRF, and strict response validation. |
 | `src/web/jobs/jobs-client.ts` + `.test.ts`, `src/web/jobs/jobs-model.ts` + `.test.ts`, `src/web/jobs/JobsPage.svelte` + `.test.ts` | Replace `localStorage` & `FACTORY_WIDE_REPO` with live API client, Sync button, branch status & drift-diff review panel, enabled Run now + 5s polling, run report rendering, live Publish/Discard. |
-| `.containerignore`, `GLOSSARY.md`, `docs/adr/0027-scheduled-jobs-on-the-artifact-branch.md`, `docs/adr/README.md`, `docs/architecture/*`, `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md` | Container allowlist, ADR 0027, glossary, architecture & threat-model updates, Playwright E2E test. |
+| `.containerignore`, `GLOSSARY.md`, `docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md`, `docs/adr/README.md`, `docs/architecture/*`, `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md` | Container allowlist, ADR 0029, glossary, architecture & threat-model updates, Playwright E2E test. |
 
 ---
 
@@ -208,10 +208,10 @@ git commit -m "feat(artifacts): add signed GraphQL commits, multi-file writes, o
 
 ---
 
-### Task 3: Jobs Persistence Migration (v30) & SQLite Read-Through Cache Store
+### Task 3: Jobs Persistence Migration (v32) & SQLite Read-Through Cache Store
 
 **Files:**
-- Create: `src/server/persistence/20261210120000-jobs-store.sql`
+- Create: `src/server/persistence/20261210150000-jobs-store.sql`
 - Modify: `src/server/persistence/migrations.ts`
 - Modify: `src/server/persistence/migrations.test.ts`
 - Create: `src/server/jobs/store.ts`, `src/server/jobs/store.test.ts`
@@ -219,7 +219,7 @@ git commit -m "feat(artifacts): add signed GraphQL commits, multi-file writes, o
 **Interfaces:**
 - Consumes: `better-sqlite3`, `src/shared/jobs-schema.ts`
 - Produces:
-  - Migration v30 tables (`STRICT`): `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, plus index `job_runs_active`.
+  - Migration v32 tables (`STRICT`): `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions`, plus index `job_runs_active`.
   - `createJobStore(db: SQLite.Database, now?: () => number): JobStore` exposing:
     - `instanceId(): string` (lazily seeds and returns persistent `inst-<8-hex>`)
     - `getBranchSync(connectionId: string)`, `setBranchSync(input)`
@@ -232,18 +232,18 @@ git commit -m "feat(artifacts): add signed GraphQL commits, multi-file writes, o
     - `beginGitHubLaunch(input)`, `confirmGitHubLaunch(id, issueNumber, issueUrl)`, `failGitHubLaunch(id, code)`, `uncertainGitHubLaunch(id, code)`
     - `recoverInterrupted(): { draftPublishUncertain: number; githubLaunchUncertain: number }`
 
-- [ ] **Step 1: Write failing migration v30 test in `src/server/persistence/migrations.test.ts`**
+- [ ] **Step 1: Write failing migration v32 test in `src/server/persistence/migrations.test.ts`**
 
-Add test `migration 30 creates job cache, instance meta, and effect ledger tables` verifying upgrade from `user_version = 29` → `30`, `hasCurrentSchema(db) === true`, and existence of all 7 `job_*` tables + `job_runs_active` index. Update existing upgrade assertions from `29` to `30` (and drop the new `job_*` tables in downgrade helpers just like migration 29 did).
+Add test `migration 32 creates job cache, instance meta, and effect ledger tables` verifying upgrade from `user_version = 31` → `32`, `hasCurrentSchema(db) === true`, and existence of all `job_*` tables + `job_runs_active` index. Update existing upgrade assertions from `31` to `32` (and drop the new `job_*` tables in downgrade helpers just like earlier migrations did).
 
 - [ ] **Step 2: Run migrations test to verify failure**
 
 Run: `npx vitest run src/server/persistence/migrations.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Create `src/server/persistence/20261210120000-jobs-store.sql` and register in `src/server/persistence/migrations.ts`**
+- [ ] **Step 3: Create `src/server/persistence/20261210150000-jobs-store.sql` and register in `src/server/persistence/migrations.ts`**
 
-Define all 7 `STRICT` tables with foreign keys to `users(id)` and `repo_connections(id)`, `CHECK` constraints on enums/timestamps/SHAs, `UNIQUE (user_id, request_id)` and `UNIQUE (connection_id, job_id, run_key, draft_id)` on `job_draft_publish_effects`, and `UNIQUE (connection_id, job_id, run_key)` on `job_github_launch_effects`. Register v30 and update `requiredTables` / `requiredIndexes` in `migrations.ts`.
+Define all `STRICT` tables with foreign keys to `users(id)` and `repo_connections(id)`, `CHECK` constraints on enums/timestamps/SHAs, `UNIQUE (user_id, request_id)` and `UNIQUE (connection_id, job_id, run_key, draft_id)` on `job_draft_publish_effects`, and `UNIQUE (connection_id, job_id, run_key)` on `job_github_launch_effects`. Register v32 and update `requiredTables` / `requiredIndexes` in `migrations.ts`.
 
 - [ ] **Step 4: Run migrations test to verify pass**
 
@@ -276,8 +276,8 @@ Expected: PASS.
 - [ ] **Step 9: Commit**
 
 ```bash
-git add src/server/persistence/20261210120000-jobs-store.sql src/server/persistence/migrations.ts src/server/persistence/migrations.test.ts src/server/jobs/store.ts src/server/jobs/store.test.ts
-git commit -m "feat(jobs): add v30 jobs persistence migration and SQLite read-through store"
+git add src/server/persistence/20261210150000-jobs-store.sql src/server/persistence/migrations.ts src/server/persistence/migrations.test.ts src/server/jobs/store.ts src/server/jobs/store.test.ts
+git commit -m "feat(jobs): add v32 jobs persistence migration and SQLite read-through store"
 ```
 
 ---
@@ -632,7 +632,7 @@ git commit -m "feat(web): wire JobsPage to artifact-branch backend APIs, sync, d
 
 **Files:**
 - Modify: `.containerignore`
-- Create: `docs/adr/0027-scheduled-jobs-on-the-artifact-branch.md`
+- Create: `docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md`
 - Modify: `docs/adr/README.md`
 - Modify: `GLOSSARY.md`
 - Modify: `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md`
@@ -648,14 +648,14 @@ git commit -m "feat(web): wire JobsPage to artifact-branch backend APIs, sync, d
 
 Add exact allowlist entries for:
 - `!src/shared/jobs-cron.ts`, `!src/shared/jobs-cron.test.ts`, `!src/shared/jobs-schema.ts`, `!src/shared/jobs-schema.test.ts`, `!src/shared/api/job-schemas.ts`, `!src/shared/api/job-schemas.test.ts`
-- `!src/server/persistence/20261210120000-jobs-store.sql`
+- `!src/server/persistence/20261210150000-jobs-store.sql`
 - `!src/server/http/job-routes.ts`, `!src/server/http/job-routes.test.ts`
 - `!src/server/jobs/`, `src/server/jobs/**`, plus every `!src/server/jobs/*.ts` and `.test.ts` file
 - `!src/web/jobs/jobs-client.ts`, `!src/web/jobs/jobs-client.test.ts` (verify `src/web/` rules in `.containerignore`)
 
-- [ ] **Step 2: Write ADR 0027 and update Glossary, Architecture Docs & Mermaid Diagrams**
+- [ ] **Step 2: Write ADR 0029 and update Glossary, Architecture Docs & Mermaid Diagrams**
 
-- Create `docs/adr/0027-scheduled-jobs-on-the-artifact-branch.md` (`status: proposed`, referencing ADRs 0004, 0010, 0011, 0012, 0015, 0018, 0020, 0021, 0022, 0023, 0024 and amending `2026-12-09-artifact-branch-storage-design.md`).
+- Create `docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md` (`status: proposed`, referencing ADRs 0004, 0010, 0011, 0012, 0015, 0018, 0020, 0021, 0022, 0023, 0024 and amending `2026-12-09-artifact-branch-storage-design.md`).
 - Update `docs/adr/README.md`, `GLOSSARY.md` (add *scheduled job*, *job contract*, *slot claim*, *owner-verified fast-forward*), `docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md` (cross-reference note), `docs/architecture/README.md`, `docs/architecture/data-model.md` (add `job_*` tables owned by `jobs`), `docs/architecture/threat-model.md` (owner-verified fast-forward, `createCommitOnBranch` signing, secret redaction on branch outputs), and Mermaid diagrams `c3a-factory-server-components.md` + `t1-trust-boundaries-and-data-flows.md`.
 
 - [ ] **Step 3: Add Playwright E2E test covering the end-to-end Jobs workflow**
@@ -678,6 +678,6 @@ Expected:
 - [ ] **Step 5: Commit**
 
 ```bash
-git add .containerignore GLOSSARY.md docs/adr/0027-scheduled-jobs-on-the-artifact-branch.md docs/adr/README.md docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md docs/architecture/ src/web/
-git commit -m "docs(jobs): add ADR 0027, update architecture docs, container allowlist, and E2E tests"
+git add .containerignore GLOSSARY.md docs/adr/0029-scheduled-jobs-on-the-artifact-branch.md docs/adr/README.md docs/superpowers/specs/2026-12-09-artifact-branch-storage-design.md docs/architecture/ src/web/
+git commit -m "docs(jobs): add ADR 0029, update architecture docs, container allowlist, and E2E tests"
 ```

@@ -38,7 +38,9 @@ const migrations: readonly Migration[] = [
   { version: 27, sql: readMigration('./20261209083000-runs-insights-scope.sql') },
   { version: 28, sql: readMigration('./20261209170000-identity-login.sql') },
   { version: 29, sql: readMigration('./20261209170100-repositories-artifact-branch-store.sql') },
-  { version: 30, sql: readMigration('./20261210120000-jobs-store.sql') },
+  { version: 30, sql: readMigration('./20261210140000-byoc-runners-and-pairings.sql') },
+  { version: 31, sql: readMigration('./20261210140100-identity-runner-copilot-grants.sql') },
+  { version: 32, sql: readMigration('./20261210150000-jobs-store.sql') },
 ];
 
 const requiredTables = [
@@ -57,6 +59,7 @@ const requiredTables = [
   'job_draft_publish_effects', 'job_github_launch_effects', 'job_pending_completions',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
+  'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_artifact_publications', 'runner_artifact_snapshots', 'runner_copilot_grants',
 ];
 const requiredIndexes = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',
@@ -68,6 +71,7 @@ const requiredIndexes = [
   'runs_insights_scope', 'run_sessions_insights_scope', 'run_sessions_insights_order',
   'repository_issue_updates_unsettled',
   'artifact_effects_unsettled',
+  'one_default_runner_per_user', 'one_active_copilot_flow_per_runner',
   'job_runs_active',
 ];
 

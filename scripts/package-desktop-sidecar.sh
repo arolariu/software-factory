@@ -279,6 +279,23 @@ cargo_binary=$(rustup which --toolchain "$rust_toolchain" cargo)
 export RUSTC=$rustc_binary
 export CARGO=$cargo_binary
 
+gateway_executable=factory-gateway
+if [[ $node_platform == win32 ]]; then
+  gateway_executable=factory-gateway.exe
+fi
+"$cargo_binary" build \
+  --release \
+  --locked \
+  --manifest-path "$repo/src-byoc/Cargo.toml" \
+  --bin factory-gateway \
+  --target "$target"
+gateway_binary="$repo/src-byoc/target/$target/release/$gateway_executable"
+[[ -f $gateway_binary ]] ||
+  fail "The built BYOC gateway binary is missing at $gateway_binary"
+mkdir -p -- "$stage/dist/bin"
+cp -- "$gateway_binary" "$stage/dist/bin/$gateway_executable"
+chmod +x "$stage/dist/bin/$gateway_executable" 2>/dev/null || true
+
 node_dir=$(dirname -- "$node_executable")
 mkdir -p -- "$stage/$node_dir"
 cp -- "$packaged_node" "$stage/$node_executable"
@@ -290,6 +307,8 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
 
 [[ -f $stage/dist/server/management/desktop-sidecar.js ]] ||
   fail 'The staged product is missing the desktop sidecar'
+[[ -f $stage/dist/bin/$gateway_executable ]] ||
+  fail "The staged product is missing dist/bin/$gateway_executable"
 [[ -f $stage/node_modules/better-sqlite3/prebuilds/$sqlite_prebuild ]] ||
   fail "The staged product is missing $sqlite_prebuild"
 [[ -d $stage/node_modules/$copilot_package ]] ||

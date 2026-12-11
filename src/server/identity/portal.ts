@@ -855,6 +855,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
   } satisfies PortalOptions;
   return {
     portal, identity, transport, initializeArtifactBranch,
+    artifactBranches, artifactGitHub,
     syncConnectionReadOnly(requester: Requester, connectionId: string) {
       const result = repositories.sync(requester, connectionId, { provisionArtifactBranch: false });
       documentation.invalidate(connectionId);

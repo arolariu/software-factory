@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, path::Path, process::Stdio};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::{process::Command, time::timeout};
 
 use super::{CONNECT_TIMEOUT, EngineError};
@@ -18,7 +18,7 @@ pub enum EngineKind {
 }
 
 /// How the engine expects the host paths of bind mounts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MountPathStyle {
     /// The host's own paths.
