@@ -44,8 +44,16 @@ pub enum DaemonError {
 /// Dropping this handle closes `<data>/runner.lock` and releases the lock without unlinking the
 /// file (preventing lock-file unlink races).
 pub struct DaemonLock {
-    _file: File,
+    file: File,
     path: PathBuf,
+}
+
+impl Drop for DaemonLock {
+    fn drop(&mut self) {
+        // Explicitly unlock the open file description before closing so a concurrently forked
+        // child between `fork()` and `exec()` cannot keep the `flock` held past `drop(lock)`.
+        let _ = self.file.unlock();
+    }
 }
 
 impl fmt::Debug for DaemonLock {
@@ -85,7 +93,7 @@ pub fn acquire_daemon_lock(data_dir: &Path) -> Result<DaemonLock, DaemonError> {
 
     match file.try_lock() {
         Ok(()) => Ok(DaemonLock {
-            _file: file,
+            file,
             path: lock_path,
         }),
         Err(TryLockError::WouldBlock) => Err(DaemonError::AlreadyRunning),
