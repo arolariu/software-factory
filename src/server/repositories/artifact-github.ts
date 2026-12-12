@@ -1393,7 +1393,9 @@ export function createArtifactGitHubService({
     },
   ): Promise<boolean> {
     if (branchMetadataSchemaPaths.some((path) => path === params.filename)) {
-      if (params.fileStatus === 'removed') return true;
+      if (params.fileStatus === 'removed') {
+        return !getBranchMetadataSchemaArtifacts().some((schema) => schema.repositoryPath === params.filename);
+      }
       if (params.fileStatus !== 'added' && params.fileStatus !== 'modified') return false;
       const maxBytes = params.filename.startsWith('work-items/')
         ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
@@ -3518,7 +3520,11 @@ export function createArtifactGitHubService({
           const ownerAlias = currentBranch.ownerAlias!;
           const expectedHeadOid = currentBranch.lastFactoryCommitSha!;
 
-          let additions: PutMetadataFile[] = [...activeFiles];
+          let additions: PutMetadataFile[] = [];
+          for (const file of activeFiles) {
+            const existing = await api.pathBlob(file.repositoryPath, expectedHeadOid);
+            if (!existing || existing.kind !== 'file' || existing.sha !== gitBlob(file.bytes)) additions.push(file);
+          }
           const deletions: Array<{ path: string }> = [];
           for (const path of branchMetadataSchemaPaths) {
             const existing = await api.pathBlob(path, expectedHeadOid);
@@ -3537,6 +3543,13 @@ export function createArtifactGitHubService({
             } else if (existing) {
               deletions.push({ path });
             }
+          }
+          if (additions.some((file) => !activeFiles.some((active) => active.repositoryPath === file.repositoryPath))
+            || deletions.length > 0) {
+            additions = [
+              ...activeFiles,
+              ...additions.filter((file) => !activeFiles.some((active) => active.repositoryPath === file.repositoryPath)),
+            ];
           }
           let upgradedManifestVersion: number | undefined;
           if (input.upgradeManifestIfV1 && currentBranch.manifestVersion === 1) {
@@ -3576,6 +3589,23 @@ export function createArtifactGitHubService({
           }
 
           try {
+            if (additions.length === 0 && deletions.length === 0) {
+              const remote = await api.ref(branchName);
+              if (!remote) {
+                branches.markDrifted(connectionId, {
+                  reasonCode: 'BRANCH_DELETED',
+                  observedHeadSha: null,
+                  etag: null,
+                });
+                throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+              }
+              if (remote === 'not_modified' || remote.sha !== expectedHeadOid) throw new ProviderFailure(422);
+              return {
+                commitSha: expectedHeadOid,
+                headEtag: normalizeEtag(remote.etag),
+                blobs: activeFiles.map((file) => ({ repositoryPath: file.repositoryPath, blobSha: gitBlob(file.bytes) })),
+              };
+            }
             const { commitSha } = await api.createCommitOnBranch({
               branch: branchName,
               expectedHeadOid,
@@ -3603,7 +3633,8 @@ export function createArtifactGitHubService({
             return {
               commitSha,
               headEtag,
-              blobs: additions.map((file) => ({
+              blobs: [...activeFiles, ...additions.filter((file) =>
+                !activeFiles.some((active) => active.repositoryPath === file.repositoryPath))].map((file) => ({
                 repositoryPath: file.repositoryPath,
                 blobSha: gitBlob(file.bytes),
               })),

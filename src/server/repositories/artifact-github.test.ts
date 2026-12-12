@@ -3430,6 +3430,82 @@ describe('artifact-github', () => {
     }
   });
 
+  it('suppresses identical metadata commits and checks for a concurrent head change', async () => {
+    const f = createFixture();
+    f.enableCompare(true);
+    await f.service.ensureBranch(alice, 'conn-1');
+    const file = {
+      repositoryPath: 'work-items/42.json',
+      bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('42'))),
+    };
+    const first = await f.service.putMetadataBatch(alice, 'conn-1', { files: [file], commitMessage: 'First' });
+    const count = () => f.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/graphql')).length;
+    expect(count()).toBe(1);
+    const unchanged = await f.service.putMetadataBatch(alice, 'conn-1', { files: [file], commitMessage: 'Repeat' });
+    expect(unchanged.commitSha).toBe(first.commitSha);
+    expect(unchanged.blobs).toContainEqual({ repositoryPath: file.repositoryPath, blobSha: gitBlobSha(file.bytes) });
+    expect(count()).toBe(1);
+
+    const remote = f.pushCommit(branchName, {
+      'work-items/43.json': JSON.stringify(sampleWorkItemMetadata('43')),
+    });
+    const onFastForward = vi.fn(async () => [file]);
+    const retried = await f.service.putMetadataBatch(alice, 'conn-1', {
+      files: [file], commitMessage: 'Repeat after fast-forward', onFastForward,
+    });
+    expect(onFastForward).toHaveBeenCalledOnce();
+    expect(retried.commitSha).toBe(remote);
+    expect(retried.blobs).toContainEqual({ repositoryPath: file.repositoryPath, blobSha: gitBlobSha(file.bytes) });
+    expect(count()).toBe(1);
+
+    const newFile = {
+      repositoryPath: 'work-items/44.json',
+      bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('44'))),
+    };
+    const mixed = await f.service.putMetadataBatch(alice, 'conn-1', {
+      files: [file, newFile], commitMessage: 'Mixed batch',
+    });
+    expect(mixed.blobs).toEqual([
+      { repositoryPath: file.repositoryPath, blobSha: gitBlobSha(file.bytes) },
+      { repositoryPath: newFile.repositoryPath, blobSha: gitBlobSha(newFile.bytes) },
+    ]);
+    const request = f.requests.filter((entry) => entry.method === 'POST' && entry.url.endsWith('/graphql')).at(-1)!;
+    const input = (request.body?.['variables'] as { input: { fileChanges: { additions: Array<{ path: string }> } } }).input;
+    expect(input.fileChanges.additions.map((addition) => addition.path)).toEqual([newFile.repositoryPath]);
+  });
+
+  it('rejects required schema removals but permits obsolete managed schema removals', async () => {
+    for (const verified of [false, true]) {
+      const f = createFixture();
+      f.enableCompare(true);
+      const schemas = branchMetadata.getBranchMetadataSchemaArtifacts();
+      f.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+        ...Object.fromEntries(schemas.map((schema) => [schema.repositoryPath, Buffer.from(schema.bytes)])),
+      });
+      await f.service.ensureBranch(alice, 'conn-1');
+      f.pushCommit(branchName, { [schemas[0]!.repositoryPath]: null }, { verified });
+      const result = await f.service.inspectBranchWithDelta(alice, 'conn-1');
+      expect(result.status).toMatchObject({ state: 'drifted', reasonCode: 'EXTERNAL_COMMITS_DETECTED' });
+    }
+
+    const obsolete = 'work-items/obsolete-schema.json';
+    const paths = branchMetadataSchemaPaths as unknown as string[];
+    paths.push(obsolete);
+    try {
+      const f = createFixture();
+      f.enableCompare(true);
+      f.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: f.validManifestText(), [obsolete]: '{}' });
+      await f.service.ensureBranch(alice, 'conn-1');
+      const remote = f.pushCommit(branchName, { [obsolete]: null }, { verified: false });
+      const result = await f.service.inspectBranchWithDelta(alice, 'conn-1');
+      expect(result.fastForwarded).toBe(true);
+      expect(result.headSha).toBe(remote);
+    } finally {
+      paths.pop();
+    }
+  });
+
   it('removes obsolete registered schema paths in the metadata commit', async () => {
     const obsolete = 'work-items/obsolete-schema.json';
     const managedPaths = branchMetadataSchemaPaths as unknown as string[];
@@ -3802,6 +3878,8 @@ describe('artifact-github', () => {
     // If onFastForward returns null (all files superseded), no second commit is issued
     const remoteHead2 = f.seedBranch(branchName, {
       [ARTIFACT_MANIFEST_PATH]: baseManifestBytes,
+      ...Object.fromEntries(branchMetadata.getBranchMetadataSchemaArtifacts()
+        .map((schema) => [schema.repositoryPath, Buffer.from(schema.bytes)])),
       'work-items/42.json': JSON.stringify(sampleWorkItemMetadata('42')),
       'work-items/43.json': JSON.stringify(sampleWorkItemMetadata('43')),
       'runs/r1.json': JSON.stringify(sampleRunSnapshot('r1')),
@@ -4624,6 +4702,8 @@ describe('artifact-github', () => {
     const manifestBytes = f.blobs.get(f.commits.get(head2)!.files.get(ARTIFACT_MANIFEST_PATH)!)!;
     const remoteOtherHead = f.seedBranch(branchName, {
       [ARTIFACT_MANIFEST_PATH]: manifestBytes,
+      ...Object.fromEntries(branchMetadata.getBranchMetadataSchemaArtifacts()
+        .map((schema) => [schema.repositoryPath, Buffer.from(schema.bytes)])),
       'work-items/1.json': wi1.bytes,
       'work-items/99.json': Buffer.from(JSON.stringify(sampleWorkItemMetadata('99')), 'utf8'),
     }, [head2]);
@@ -4643,7 +4723,7 @@ describe('artifact-github', () => {
         }];
       },
     });
-    expect(sawFastForward).toEqual(['runs/schema.json', 'work-items/99.json', 'work-items/schema.json']);
+    expect(sawFastForward).toEqual(['work-items/99.json']);
     expect(retried.commitSha).not.toBe(remoteOtherHead);
     expect(f.branches.get('conn-1')?.lastFactoryCommitSha).toBe(retried.commitSha);
   });

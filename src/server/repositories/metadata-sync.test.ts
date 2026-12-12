@@ -203,6 +203,36 @@ it('records created work items, flushes a coalesced batch commit with v1->v2 man
   expect(metadata.getWorkItem('conn-1', '42')?.remoteBlobSha).toBe(gitBlob(capturedInputs[0]!.files[0]!.bytes));
 });
 
+it('completes outbox entries when the publisher reports an already matching blob', async () => {
+  const head = sha('a');
+  const branches = seedReadyBranch(2, head);
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
+  const artifacts = makeArtifactsMock({
+    putMetadataBatch: vi.fn(async (_req: unknown, _conn: string, input: PutMetadataBatchInput) => ({
+      commitSha: head,
+      headEtag: '"etag-1"',
+      blobs: input.files.map((file) => ({ repositoryPath: file.repositoryPath, blobSha: gitBlob(file.bytes) })),
+    })),
+  });
+  const sync = createMetadataSyncService({
+    db, metadata, branches, artifacts, instance,
+    resolveConnection: (id) => id === 'conn-1' ? connection : undefined,
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '42',
+    issueUrl: 'https://github.com/octo/widgets/issues/42',
+    title: 'Work item',
+    origin: 'composer',
+    createdAt: clock,
+  });
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(metadata.listSyncedBlobs('conn-1').get('work-items/42.json')?.commitSha).toBe(head);
+});
+
 it('reserves schema and manifest capacity in metadata batches and defers when branch is degraded', async () => {
   const branches = seedReadyBranch(1, sha('a'));
   const metadata = createMetadataStore(db, () => clock);

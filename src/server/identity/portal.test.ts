@@ -17,6 +17,7 @@ import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import { createArtifactEffectStore } from '../repositories/artifact-effects.js';
 import { buildArtifactManifest } from '../../shared/artifacts.js';
+import { getBranchMetadataSchemaArtifacts } from '../../shared/branch-metadata.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
 import type { CatalogInspection } from './copilot-catalog.js';
@@ -4056,7 +4057,7 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
     ]);
     let commitVerified = false;
     const provenanceShas: Array<string | null> = [];
-    const graphqlCommits: Array<{ path: string; payload: Record<string, unknown> }> = [];
+    const graphqlCommits: Array<Array<{ path: string; payload: Record<string, unknown> }>> = [];
 
     data.prepare(`
       INSERT INTO artifact_branches (
@@ -4098,6 +4099,11 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
         if (!buf) return new Response('', { status: 404 });
         return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
       }
+      if (url.pathname.startsWith('/repos/me/disposable/contents/')) {
+        const path = decodeURIComponent(url.pathname.slice('/repos/me/disposable/contents/'.length));
+        const entry = filesByPath.get(path);
+        return entry ? Response.json({ type: 'file', sha: entry.sha }) : new Response('', { status: 404 });
+      }
       if (url.pathname === '/graphql' && method === 'POST') {
         const body = JSON.parse(String(init?.body)) as {
           variables: { input: { expectedHeadOid: string; fileChanges: { additions: Array<{ path: string; contents: string }> } } };
@@ -4105,13 +4111,15 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
         const additions = body.variables.input.fileChanges.additions;
         const newCommitSha = String(nextCommitNum++).repeat(40).slice(0, 40);
         headSha = newCommitSha;
+        const committed: Array<{ path: string; payload: Record<string, unknown> }> = [];
         for (const addition of additions) {
           const bytes = Buffer.from(addition.contents, 'base64');
           const blobSha = gitBlobSha(bytes);
           filesByPath.set(addition.path, { sha: blobSha, bytes });
           blobs.set(blobSha, bytes);
-          graphqlCommits.push({ path: addition.path, payload: JSON.parse(bytes.toString('utf8')) as Record<string, unknown> });
+          committed.push({ path: addition.path, payload: JSON.parse(bytes.toString('utf8')) as Record<string, unknown> });
         }
+        graphqlCommits.push(committed);
         return Response.json({ data: { createCommitOnBranch: { commit: { oid: newCommitSha } } } });
       }
       return new Response('', { status: 404 });
@@ -4187,8 +4195,14 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
       attention: { code: 'LOCAL_SESSION_TRANSFERRED' },
     });
     expect(graphqlCommits).toHaveLength(1);
-    expect(graphqlCommits[0]!.path).toBe(`runs/${r3Id}.json`);
-    expect(graphqlCommits[0]!.payload).toMatchObject({
+    expect(graphqlCommits[0]!.map((file) => file.path)).toEqual([
+      `runs/${r3Id}.json`, ...getBranchMetadataSchemaArtifacts().map((schema) => schema.repositoryPath),
+    ]);
+    for (const schema of getBranchMetadataSchemaArtifacts()) {
+      expect(graphqlCommits[0]!.find((file) => file.path === schema.repositoryPath)?.payload)
+        .toEqual(JSON.parse(Buffer.from(schema.bytes).toString('utf8')));
+    }
+    expect(graphqlCommits[0]![0]!.payload).toMatchObject({
       ownership: { epoch: 2 },
       config: { customInstructions: null },
       status: { state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', pendingFeedback: null },
@@ -4217,8 +4231,8 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
       ownership: { syncMode: 'owned', epoch: 2 },
     });
     expect(graphqlCommits).toHaveLength(2);
-    expect(graphqlCommits[1]!.path).toBe(`runs/${r1Id}.json`);
-    expect(graphqlCommits[1]!.payload).toMatchObject({
+    expect(graphqlCommits[1]!.map((file) => file.path)).toEqual([`runs/${r1Id}.json`]);
+    expect(graphqlCommits[1]![0]!.payload).toMatchObject({
       ownership: { epoch: 2 },
       status: { state: 'stopping' },
     });
