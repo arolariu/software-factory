@@ -133,3 +133,98 @@ it('shows calm last-synced note when snapshot is older than 5 minutes and omits 
   await expect.element(page.getByText(/unsigned commit|could not be verified/i)).not.toBeInTheDocument();
   await expect.element(page.getByLabelText('Clear instructions and feedback on takeover')).not.toBeInTheDocument();
 });
+
+it('shows load failures and closes when no connected Copilot account is available', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/runs/run-43/takeover-preview') return Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: 503 });
+    if (url === '/api/copilot/accounts') {
+      return Response.json({ defaultAccountId: null, items: [{
+        id: 'acc-offline', host: 'github.com', accountLabel: 'offline', state: 'requires_auth', entitlement: 'unknown',
+      }] });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  const controller = new AbortController();
+  instance = mount(TakeoverDialog, {
+    target,
+    props: { open: true, runId: 'run-43', lifetime: controller.signal, onTakenOver: vi.fn() },
+  });
+
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Take over run' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await vi.waitFor(() => expect(document.querySelector('dialog')?.open).toBe(false));
+});
+
+it('renders alternate provenance, missing owner, invalid date, and no-account fallbacks', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/runs/run-43/takeover-preview') {
+      return Response.json({
+        ...samplePreview,
+        ownerDeviceName: null,
+        lastSnapshotAt: 'not-a-date',
+        liveDeviceWarning: false,
+        provenanceVerified: false,
+        provenanceReason: 'DIFFERENT_AUTHOR',
+        workMode: 'github_managed',
+        customInstructions: null,
+        pendingFeedback: null,
+        pieceRetryGuidance: [],
+        conflictGuidance: null,
+      });
+    }
+    if (url === '/api/copilot/accounts') {
+      return Response.json({ defaultAccountId: null, items: [{
+        id: 'acc-offline', host: 'github.com', accountLabel: 'offline', state: 'requires_auth', entitlement: 'unknown',
+      }] });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  const controller = new AbortController();
+  instance = mount(TakeoverDialog, {
+    target,
+    props: { open: true, runId: 'run-43', lifetime: controller.signal, onTakenOver: vi.fn() },
+  });
+
+  await expect.element(page.getByText(/Last synced snapshot from Another device was not-a-date/)).toBeVisible();
+  await expect.element(page.getByText(/authored by a different GitHub account/i)).toBeVisible();
+  await expect.element(page.getByText('Connect a Copilot account in Settings before taking over this run.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Take over run' })).toBeDisabled();
+});
+
+it('creates a new request after a definitive refusal and reuses it after an uncertain failure', async () => {
+  const requestIds: string[] = [];
+  let attempt = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/runs/run-43/takeover-preview') return Response.json(samplePreview);
+    if (url === '/api/copilot/accounts') return Response.json(sampleAccounts);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-tok' });
+    if (url === '/api/runs/run-43/takeover' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { requestId: string };
+      requestIds.push(body.requestId);
+      attempt += 1;
+      if (attempt === 1) return Response.json({ code: 'RUN_STATE_CHANGED' }, { status: 409 });
+      return Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: 503 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  const controller = new AbortController();
+  instance = mount(TakeoverDialog, {
+    target,
+    props: { open: true, runId: 'run-43', lifetime: controller.signal, onTakenOver: vi.fn() },
+  });
+
+  const button = page.getByRole('button', { name: 'Take over run' });
+  await expect.element(button).toBeEnabled();
+  await button.click();
+  await expect.element(page.getByText(/The run changed on the artifact branch/i)).toBeVisible();
+  await button.click();
+  await expect.element(page.getByText('Unavailable · reason not recognized')).toBeVisible();
+  await button.click();
+  await vi.waitFor(() => expect(requestIds).toHaveLength(3));
+  expect(requestIds[1]).not.toBe(requestIds[0]);
+  expect(requestIds[2]).toBe(requestIds[1]);
+});

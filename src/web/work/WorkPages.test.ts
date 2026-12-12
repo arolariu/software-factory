@@ -223,7 +223,10 @@ it('recovers a lost upload response using the original command and can cancel a 
       rechecks += 1;
       return Response.json({ code: 'ATTACHMENT_RETRYABLE', existingId: 'effect' }, { status: 409 });
     }
-    if (url.endsWith('/cancel')) { cancelled += 1; return new Response(null, { status: 204 }); }
+    if (url.endsWith('/cancel')) {
+      cancelled += 1;
+      return new Response(cancelled === 1 ? 'failed' : null, { status: cancelled === 1 ? 500 : 204 });
+    }
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
@@ -248,7 +251,10 @@ it('recovers a lost upload response using the original command and can cancel a 
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
   await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
-  await vi.waitFor(() => expect(cancelled).toBe(1));
+  await expect.element(page.getByRole('alert'))
+    .toHaveTextContent('Screenshot outcome is still uncertain. Recheck or cancel the upload.');
+  await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
+  await vi.waitFor(() => expect(cancelled).toBe(2));
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
 });
 
@@ -3300,6 +3306,8 @@ it('displays a Created in Factory badge and filters issues created in Software F
 it('displays a duplicate-run collision banner offering Stop local run and Stop remote run', async () => {
   const posts: { url: string; body: unknown }[] = [];
   let issueListLoads = 0;
+  let remoteStops = 0;
+  let localStops = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
@@ -3364,6 +3372,14 @@ it('displays a duplicate-run collision banner offering Stop local run and Stop r
     }
     if (init?.method === 'POST') {
       posts.push({ url, body: init.body ? JSON.parse(String(init.body)) : {} });
+      if (url === '/api/runs/run-remote-1/takeover') {
+        remoteStops += 1;
+        if (remoteStops === 1) return Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: 503 });
+      }
+      if (url === '/api/runs/run-local-2/stop') {
+        localStops += 1;
+        if (localStops === 1) return Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: 503 });
+      }
       return Response.json(url.endsWith('/takeover') ? { run: { runId: 'run-remote-1', state: 'stopping' } } : { operationId: 'op-1' }, { status: url.endsWith('/takeover') ? 200 : 202 });
     }
     return new Response(null, { status: 404 });
@@ -3374,10 +3390,14 @@ it('displays a duplicate-run collision banner offering Stop local run and Stop r
   await expect.element(page.getByRole('button', { name: 'Stop remote run' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Stop remote run' }).click();
+  await expect.element(page.getByText('Unavailable · reason not recognized', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Stop remote run' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-remote-1/takeover' && (p.body as { intent?: string }).intent === 'stop')).toBe(true));
   await vi.waitFor(() => expect(issueListLoads).toBeGreaterThanOrEqual(2));
 
   const loadsBeforeLocalStop = issueListLoads;
+  await page.getByRole('button', { name: 'Stop local run' }).click();
+  await expect.element(page.getByText('Unavailable · reason not recognized', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Stop local run' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-local-2/stop')).toBe(true));
   await vi.waitFor(() => expect(issueListLoads).toBeGreaterThan(loadsBeforeLocalStop));
