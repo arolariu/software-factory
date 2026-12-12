@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-work-item",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "workItemKey": "118",
+  "issueUrl": "https://github.com/arolariu/software-factory/issues/118",
+  "title": "Inject factory skills and MCP servers into factory-managed runtime Copilot sessions",
+  "createdInFactory": true,
+  "origin": "composer",
+  "createdAt": "2026-12-12T13:32:29.000Z",
+  "updatedAt": "2026-12-12T13:32:29.566Z",
+  "createdBy": {
+    "ownerAlias": "arolariu",
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox"
+  },
+  "attachments": [],
+  "runs": []
+}
