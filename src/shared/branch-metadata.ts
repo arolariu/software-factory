@@ -1,9 +1,12 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
+import { Compile } from 'typebox/schema';
 import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   artifactProviders,
   assertArtifactPath,
+  branchMetadataSchemaPath,
+  branchMetadataSchemaPaths,
   type ArtifactProvider,
 } from './artifacts.js';
 
@@ -388,6 +391,103 @@ export const RunBranchSnapshot = strictObject({
   activity: Type.Array(branchActivitySchema, { maxItems: RUN_SNAPSHOT_MAX_ACTIVITY }),
 });
 export type RunBranchSnapshot = Static<typeof RunBranchSnapshot>;
+
+export type BranchMetadataSchemaArtifact = {
+  repositoryPath: typeof branchMetadataSchemaPaths[number];
+  namespace: 'work-items' | 'runs';
+  source: 'WorkItemBranchMetadata' | 'RunBranchSnapshot';
+  kind: 'software-factory-work-item' | 'software-factory-run';
+  schemaVersion: 1;
+  maxBytes: number;
+  bytes: Uint8Array;
+};
+
+type BranchMetadataSchemaDefinition = Omit<BranchMetadataSchemaArtifact, 'bytes' | 'repositoryPath'> & {
+  repositoryPath: string;
+  schema: TSchema;
+};
+
+const branchMetadataSchemaDefinitions: readonly BranchMetadataSchemaDefinition[] = [
+  {
+    repositoryPath: branchMetadataSchemaPath('work-items'),
+    namespace: 'work-items',
+    source: 'WorkItemBranchMetadata',
+    kind: 'software-factory-work-item',
+    schemaVersion: 1,
+    maxBytes: WORK_ITEM_METADATA_MAX_BYTES,
+    schema: WorkItemBranchMetadata,
+  },
+  {
+    repositoryPath: branchMetadataSchemaPath('runs'),
+    namespace: 'runs',
+    source: 'RunBranchSnapshot',
+    kind: 'software-factory-run',
+    schemaVersion: 1,
+    maxBytes: RUN_SNAPSHOT_MAX_BYTES,
+    schema: RunBranchSnapshot,
+  },
+];
+
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const serializeSchema = (schema: TSchema): string => JSON.stringify(schema);
+
+function definitionForPath(repositoryPath: string): BranchMetadataSchemaDefinition {
+  const definition = branchMetadataSchemaDefinitions.find((candidate) => candidate.repositoryPath === repositoryPath);
+  if (!definition) {
+    throw new TypeError(`Unsupported branch metadata schema path: "${repositoryPath}".`);
+  }
+  return definition;
+}
+
+export function parseBranchMetadataSchemaArtifact(
+  repositoryPath: string,
+  bytes: Uint8Array,
+): TSchema {
+  const definition = definitionForPath(repositoryPath);
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw new TypeError(`Branch metadata schema "${repositoryPath}" is empty or is not a byte array.`);
+  }
+  if (bytes.length > definition.maxBytes) {
+    throw new TypeError(
+      `Branch metadata schema "${repositoryPath}" exceeds ${definition.maxBytes} bytes.`,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(utf8Decoder.decode(bytes));
+  } catch {
+    throw new TypeError(`Branch metadata schema "${repositoryPath}" is not valid UTF-8 JSON.`);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new TypeError(`Branch metadata schema "${repositoryPath}" must contain a JSON object.`);
+  }
+  try {
+    Compile(parsed as TSchema);
+  } catch {
+    throw new TypeError(`Branch metadata schema "${repositoryPath}" is not a valid JSON Schema.`);
+  }
+  if (JSON.stringify(parsed) !== serializeSchema(definition.schema)) {
+    throw new TypeError(`Branch metadata schema "${repositoryPath}" does not match ${definition.source}.`);
+  }
+  return parsed as TSchema;
+}
+
+export function getBranchMetadataSchemaArtifacts(): BranchMetadataSchemaArtifact[] {
+  return branchMetadataSchemaDefinitions.map((definition) => {
+    const bytes = utf8Encoder.encode(serializeSchema(definition.schema));
+    parseBranchMetadataSchemaArtifact(definition.repositoryPath, bytes);
+    return {
+      repositoryPath: definition.repositoryPath as BranchMetadataSchemaArtifact['repositoryPath'],
+      namespace: definition.namespace,
+      source: definition.source,
+      kind: definition.kind,
+      schemaVersion: definition.schemaVersion,
+      maxBytes: definition.maxBytes,
+      bytes,
+    };
+  });
+}
 
 export function parseWorkItemBranchMetadata(
   rawText: string,

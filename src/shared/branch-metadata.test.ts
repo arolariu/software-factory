@@ -1,11 +1,18 @@
 import Value from 'typebox/value';
+import { Compile } from 'typebox/schema';
 import { describe, expect, it } from 'vitest';
+import {
+  RUN_METADATA_SCHEMA_PATH,
+  WORK_ITEM_METADATA_SCHEMA_PATH,
+} from './artifacts.js';
 import {
   RUN_SNAPSHOT_MAX_ACTIVITY,
   RUN_SNAPSHOT_MAX_BYTES,
   RunBranchSnapshot,
   WORK_ITEM_METADATA_MAX_BYTES,
   WorkItemBranchMetadata,
+  getBranchMetadataSchemaArtifacts,
+  parseBranchMetadataSchemaArtifact,
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
 } from './branch-metadata.js';
@@ -302,6 +309,52 @@ function sampleRunSnapshot(): RunBranchSnapshot {
 }
 
 describe('branch metadata schemas and parsers', () => {
+  it('materializes deterministic JSON Schema artifacts for both branch metadata records', () => {
+    const first = getBranchMetadataSchemaArtifacts();
+    const second = getBranchMetadataSchemaArtifacts();
+    expect(first.map((artifact) => artifact.repositoryPath)).toEqual([
+      WORK_ITEM_METADATA_SCHEMA_PATH,
+      RUN_METADATA_SCHEMA_PATH,
+    ]);
+    expect(first.map((artifact) => artifact.source)).toEqual([
+      'WorkItemBranchMetadata',
+      'RunBranchSnapshot',
+    ]);
+    expect(first.map(({ bytes }) => bytes)).toEqual(second.map(({ bytes }) => bytes));
+
+    const workItem = first[0]!;
+    const run = first[1]!;
+    const parsedWorkItem = parseBranchMetadataSchemaArtifact(workItem.repositoryPath, workItem.bytes);
+    const parsedRun = parseBranchMetadataSchemaArtifact(run.repositoryPath, run.bytes);
+    expect(parsedWorkItem).toEqual(JSON.parse(JSON.stringify(WorkItemBranchMetadata)));
+    expect(parsedRun).toEqual(JSON.parse(JSON.stringify(RunBranchSnapshot)));
+    expect(Compile(parsedWorkItem).Check(sampleWorkItemMetadata())).toBe(true);
+    expect(Compile(parsedRun).Check(sampleRunSnapshot())).toBe(true);
+    expect(Compile(parsedWorkItem).Check({ ...sampleWorkItemMetadata(), schemaVersion: 2 })).toBe(false);
+    expect(Compile(parsedRun).Check({ ...sampleRunSnapshot(), kind: 'other' })).toBe(false);
+  });
+
+  it('rejects unsupported, malformed, mismatched and oversized schema artifacts', () => {
+    const artifacts = getBranchMetadataSchemaArtifacts();
+    const workItem = artifacts[0]!;
+    const run = artifacts[1]!;
+
+    expect(() => parseBranchMetadataSchemaArtifact('jobs/schema.json', workItem.bytes))
+      .toThrow('Unsupported branch metadata schema path');
+    expect(() => parseBranchMetadataSchemaArtifact(workItem.repositoryPath, new Uint8Array()))
+      .toThrow('empty');
+    expect(() => parseBranchMetadataSchemaArtifact(workItem.repositoryPath, new TextEncoder().encode('{bad')))
+      .toThrow('not valid UTF-8 JSON');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"string"}'),
+    )).toThrow(`does not match ${workItem.source}`);
+    expect(() => parseBranchMetadataSchemaArtifact(
+      run.repositoryPath,
+      new Uint8Array(run.maxBytes + 1),
+    )).toThrow(`exceeds ${RUN_SNAPSHOT_MAX_BYTES} bytes`);
+  });
+
   it('exports documented size and activity bounds', () => {
     expect(WORK_ITEM_METADATA_MAX_BYTES).toBe(64 * 1024);
     expect(RUN_SNAPSHOT_MAX_BYTES).toBe(512 * 1024);

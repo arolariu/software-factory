@@ -8,13 +8,18 @@ import {
   ArtifactManifest,
   ArtifactManifestV1,
   ArtifactManifestV2,
+  RUN_METADATA_SCHEMA_PATH,
+  WORK_ITEM_METADATA_SCHEMA_PATH,
   artifactBranchName,
   artifactBranchReasons,
   artifactBranchStates,
   artifactNamespaces,
   assertArtifactPath,
+  branchMetadataSchemaPath,
+  branchMetadataSchemaPaths,
   buildArtifactManifest,
   fallbackOwnerAliasFromHash,
+  isBranchMetadataSchemaPath,
   parseArtifactManifest,
   runSnapshotPath,
   sanitizeOwnerAlias,
@@ -27,6 +32,9 @@ describe('shared artifact contracts', () => {
     expect(ARTIFACT_MANIFEST_PATH).toBe('manifest.json');
     expect(ARTIFACT_MANIFEST_SCHEMA_VERSION).toBe(2);
     expect(ARTIFACT_MANIFEST_SUPPORTED_VERSIONS).toEqual([1, 2]);
+    expect(WORK_ITEM_METADATA_SCHEMA_PATH).toBe('work-items/schema.json');
+    expect(RUN_METADATA_SCHEMA_PATH).toBe('runs/schema.json');
+    expect(branchMetadataSchemaPaths).toEqual(['work-items/schema.json', 'runs/schema.json']);
     expect(artifactNamespaces).toEqual(['attachments', 'work-items', 'runs', 'jobs', 'workers']);
     expect(artifactBranchStates).toEqual(['pending', 'provisioning', 'ready', 'drifted', 'unavailable', 'needs_recovery']);
     expect(artifactBranchReasons).toEqual([
@@ -73,6 +81,11 @@ describe('shared artifact contracts', () => {
     expect(workItemMetadataPath('9999999999999999')).toBe('work-items/9999999999999999.json');
     expect(runSnapshotPath('run-abc_1')).toBe('runs/run-abc_1.json');
     expect(runSnapshotPath('550e8400-e29b-41d4-a716-446655440000')).toBe('runs/550e8400-e29b-41d4-a716-446655440000.json');
+    expect(branchMetadataSchemaPath('work-items')).toBe(WORK_ITEM_METADATA_SCHEMA_PATH);
+    expect(branchMetadataSchemaPath('runs')).toBe(RUN_METADATA_SCHEMA_PATH);
+    expect(isBranchMetadataSchemaPath(WORK_ITEM_METADATA_SCHEMA_PATH)).toBe(true);
+    expect(isBranchMetadataSchemaPath(RUN_METADATA_SCHEMA_PATH)).toBe(true);
+    expect(isBranchMetadataSchemaPath('work-items/42.json')).toBe(false);
     for (const bad of [
       'jobs/x.yaml',
       'attachments/../jobs/x.yaml',
@@ -115,6 +128,11 @@ describe('shared artifact contracts', () => {
     for (const badRunId of ['', '-leading', '_leading', 'a/b', 'run.dot', 'a'.repeat(129)]) {
       expect(() => runSnapshotPath(badRunId), badRunId).toThrow(TypeError);
     }
+    expect(() => runSnapshotPath('schema')).toThrow(TypeError);
+    expect(() => assertArtifactPath('work-items', WORK_ITEM_METADATA_SCHEMA_PATH))
+      .toThrow('not a metadata record path');
+    expect(() => assertArtifactPath('runs', RUN_METADATA_SCHEMA_PATH))
+      .toThrow('not a metadata record path');
     expect(() => assertArtifactPath('unknown' as never, 'unknown/a.txt')).toThrow(TypeError);
   });
 
