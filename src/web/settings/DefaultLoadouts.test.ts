@@ -23,7 +23,7 @@ function mountSetup() {
   const root = document.createElement('div');
   document.body.append(root);
   const previous = location.href;
-  history.replaceState(null, '', '/setup');
+  history.replaceState(null, '', '/setup#crew');
   try {
     const app = mount(AppShell, { target: root });
     cleanup = async () => { await unmount(app); root.remove(); };
@@ -186,6 +186,10 @@ function stores({
 
 const pattern = (name: string) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?: |$)`);
 const region = () => page.getByRole('region', { name: 'Default loadouts' });
+const selectRole = async (role: 'Planner' | 'Implementer' | 'Reviewer') => {
+  const btn = page.getByRole('group', { name: 'BYOC role loadouts' }).getByRole('button', { name: new RegExp(`^${role}\\b`) });
+  await btn.click();
+};
 const roleGroup = (role: string) => page.getByRole('group', { name: role, exact: true });
 const serverGroup = (role: string, server: string) => roleGroup(role).getByRole('group', { name: server, exact: true });
 const choice = (role: string, name: string) => roleGroup(role).getByRole('checkbox', { name: pattern(name) });
@@ -200,7 +204,7 @@ const texts = (element: Element | null | undefined, selector: string) =>
   [...element?.querySelectorAll(selector) ?? []].map((entry) => entry.textContent?.replace(/\s+/g, ' ').trim());
 // The servers a role's tools are grouped by, in order.
 const servers = (role: string) =>
-  texts(roleGroup(role).getByRole('group', { name: 'Tools', exact: true }).element(), ':scope fieldset > legend');
+  texts(roleGroup(role).getByRole('group', { name: 'Tools', exact: true }).element(), 'fieldset.server > legend');
 const resolvedRole = (root: HTMLElement, label: string) =>
   [...root.querySelectorAll('h4')].find((heading) => heading.textContent === label)?.closest('.resolved') ?? undefined;
 const term = (element: Element | undefined, name: string) =>
@@ -215,40 +219,52 @@ it('shows each role with its required tools locked', async () => {
   await expect.element(submitPlan).toBeChecked();
   await expect.element(submitPlan).toBeDisabled();
   await expect.element(submitPlan).toHaveAccessibleName('submit_plan declared Required');
-  // The section follows Copilot access.
-  const headings = texts(root, 'h2');
-  expect(headings.slice(headings.indexOf('Copilot access'))).toEqual(['Copilot access', 'Default loadouts', 'Agent capabilities', 'BYOC runners', 'Team runs']);
+  // The Crew & Loadouts tab carries Default loadouts followed by Agent capabilities.
+  const crewPanel = root.querySelector('#panel-crew');
+  expect(texts(crewPanel, 'h2')).toEqual(['Default loadouts', 'Agent capabilities']);
   expect(texts(region().element(), 'form > fieldset > legend')).toEqual(['Planner', 'Implementer', 'Reviewer']);
-  for (const [role, name] of [['Planner', 'get_run_context'], ['Implementer', 'get_run_context'], ['Reviewer', 'get_run_context'],
-    ['Reviewer', 'submit_review']] as const) {
-    await expect.element(choice(role, name)).toBeChecked();
-    await expect.element(choice(role, name)).toBeDisabled();
-    await expect.element(choice(role, name)).toHaveAccessibleName(`${name} declared Required`);
-  }
+  await expect.element(choice('Planner', 'get_run_context')).toBeChecked();
+  await expect.element(choice('Planner', 'get_run_context')).toBeDisabled();
+  await expect.element(choice('Planner', 'get_run_context')).toHaveAccessibleName('get_run_context declared Required');
   // Optional tools can be chosen. A built-in tool appears only for the roles it serves.
   await expect.element(choice('Planner', 'ask_requester')).not.toBeChecked();
   await expect.element(choice('Planner', 'ask_requester')).toBeEnabled();
   await expect.element(choice('Planner', 'ask_requester')).toHaveAccessibleName('ask_requester declared');
   expect(texts(serverGroup('Planner', 'software-factory').element(), 'code'))
     .toEqual(['ask_requester', 'get_run_context', 'report_finding', 'submit_plan']);
-  expect(texts(serverGroup('Implementer', 'software-factory').element(), 'code'))
-    .toEqual(['ask_requester', 'get_run_context', 'report_finding', 'report_progress']);
-  expect(texts(serverGroup('Reviewer', 'software-factory').element(), 'code'))
-    .toEqual(['ask_requester', 'get_run_context', 'report_finding', 'submit_review']);
-  // Tools are grouped by server, and each says where its definition comes from.
-  expect(servers('Implementer')).toEqual(['software-factory', 'sentry']);
-  await expect.element(toolChoice('Implementer', 'sentry', 'get_issue')).toHaveAccessibleName('get_issue listed');
-  await expect.element(toolChoice('Implementer', 'sentry', 'get_issue')).not.toBeChecked();
   // Skills that aren't archived, with their version and a built-in badge.
   await expect.element(choice('Planner', 'factory-planner')).toBeChecked();
   await expect.element(choice('Planner', 'factory-planner')).toHaveAccessibleName('factory-planner v2 built-in');
   await expect.element(choice('Planner', 'factory-reviewer')).not.toBeChecked();
   await expect.element(choice('Planner', 'repo-conventions')).toHaveAccessibleName('repo-conventions v4');
   await expect.element(choice('Planner', 'repo-conventions')).toBeEnabled();
-  // Each role counts its tools.
+  // Each role counts its tools and displays the 25-segment budget meter.
   await expect.element(roleGroup('Planner').getByText('2 tools', { exact: true })).toBeVisible();
-  await expect.element(roleGroup('Implementer').getByText('1 tool', { exact: true })).toBeVisible();
+  expect(roleGroup('Planner').element().querySelectorAll('.segment.filled')).toHaveLength(2);
   expect(region().element().textContent).not.toContain(warning);
+
+  // Switch to Implementer role bench.
+  await selectRole('Implementer');
+  await expect.element(choice('Implementer', 'get_run_context')).toBeChecked();
+  await expect.element(choice('Implementer', 'get_run_context')).toBeDisabled();
+  await expect.element(choice('Implementer', 'get_run_context')).toHaveAccessibleName('get_run_context declared Required');
+  expect(texts(serverGroup('Implementer', 'software-factory').element(), 'code'))
+    .toEqual(['ask_requester', 'get_run_context', 'report_finding', 'report_progress']);
+  // Tools are grouped by server, and each says where its definition comes from.
+  expect(servers('Implementer')).toEqual(['software-factory', 'sentry']);
+  await expect.element(toolChoice('Implementer', 'sentry', 'get_issue')).toHaveAccessibleName('get_issue listed');
+  await expect.element(toolChoice('Implementer', 'sentry', 'get_issue')).not.toBeChecked();
+  await expect.element(roleGroup('Implementer').getByText('1 tool', { exact: true })).toBeVisible();
+
+  // Switch to Reviewer role bench.
+  await selectRole('Reviewer');
+  await expect.element(choice('Reviewer', 'get_run_context')).toBeChecked();
+  await expect.element(choice('Reviewer', 'get_run_context')).toBeDisabled();
+  await expect.element(choice('Reviewer', 'submit_review')).toBeChecked();
+  await expect.element(choice('Reviewer', 'submit_review')).toBeDisabled();
+  await expect.element(choice('Reviewer', 'submit_review')).toHaveAccessibleName('submit_review declared Required');
+  expect(texts(serverGroup('Reviewer', 'software-factory').element(), 'code'))
+    .toEqual(['ask_requester', 'get_run_context', 'report_finding', 'submit_review']);
 });
 
 it('locks exactly the tools the preview marks as required', async () => {
@@ -266,9 +282,11 @@ it('locks exactly the tools the preview marks as required', async () => {
   await expect.element(choice('Planner', 'submit_plan')).toBeChecked();
   await expect.element(choice('Planner', 'submit_plan')).toBeEnabled();
   await expect.element(choice('Planner', 'submit_plan')).toHaveAccessibleName('submit_plan declared');
+  await selectRole('Reviewer');
   await expect.element(choice('Reviewer', 'ask_requester')).toBeChecked();
   await expect.element(choice('Reviewer', 'ask_requester')).toBeDisabled();
   await expect.element(choice('Reviewer', 'ask_requester')).toHaveAccessibleName('ask_requester declared Required');
+  await selectRole('Implementer');
   await expect.element(choice('Implementer', 'ask_requester')).toBeEnabled();
 });
 
@@ -285,6 +303,7 @@ it('saves the chosen skills and tools with the current version', async () => {
     },
   });
   const root = mountSetup();
+  await selectRole('Implementer');
   await toolChoice('Implementer', 'sentry', 'get_issue').click();
   await expect.element(roleGroup('Implementer').getByText('2 tools', { exact: true })).toBeVisible();
   await save();
@@ -292,7 +311,9 @@ it('saves the chosen skills and tools with the current version', async () => {
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
   expect(puts).toEqual([withRole(initial, 'implementer', { tools: [factoryTool('get_run_context'), sentryTool('get_issue')] })]);
   // The saved defaults become the base of the next save.
+  await selectRole('Planner');
   await choice('Planner', 'repo-conventions').click();
+  await selectRole('Implementer');
   await toolChoice('Implementer', 'sentry', 'get_issue').click();
   await expect.element(roleGroup('Implementer').getByText('1 tool', { exact: true })).toBeVisible();
   await save();
@@ -301,6 +322,7 @@ it('saves the chosen skills and tools with the current version', async () => {
     ...withRole(initial, 'planner', { skills: ['factory-planner-id', 'repo-conventions-id'] }), version: 4,
   });
   await expect.element(region().getByRole('status')).toHaveTextContent('Saved your default loadouts.');
+  await selectRole('Planner');
   await expect.element(choice('Planner', 'repo-conventions')).toBeChecked();
   // Each save reads the preview again, since what the defaults resolve to changed.
   expect(wire.mock.calls.filter(([url]) => url === previewUrl)).toHaveLength(3);
@@ -374,7 +396,9 @@ it('warns above 25 tools and reloads after a conflicting save', async () => {
   await toolChoice('Planner', 'bulk', 'bulk_24').click();
   await expect.element(roleGroup('Planner').getByText('26 tools', { exact: true })).toBeVisible();
   await expect.element(roleGroup('Planner').getByText(warning)).toBeVisible();
+  await selectRole('Implementer');
   expect(roleGroup('Implementer').getByText(warning).query()).toBeNull();
+  await selectRole('Planner');
   await toolChoice('Planner', 'bulk', 'bulk_24').click();
   await expect.element(roleGroup('Planner').getByText('25 tools', { exact: true })).toBeVisible();
   expect(region().element().textContent).not.toContain(warning);
@@ -415,14 +439,14 @@ it('previews blocked roles with one sentence per problem', async () => {
   await page.getByRole('button', { name: 'Preview resolved loadouts' }).click();
   await expect.element(page.getByRole('region', { name: 'Resolved loadouts' })).toBeVisible();
   const implementer = resolvedRole(root, 'Implementer');
-  expect(texts(implementer, '.chip')).toEqual(['Blocked', '2 hidden characters']);
+  expect(texts(implementer, '.status, .chip')).toEqual(['Blocked', '2 hidden characters']);
   expect(texts(implementer, '.problems li')).toEqual(['Secret sentry.AUTHORIZATION isn\'t set.']);
   expect(entries(term(implementer, 'Skills'))).toEqual(['factory-implementer v2', 'repo-conventions v4 2 hidden characters']);
   expect(entries(term(implementer, 'Tools')))
     .toEqual(['software-factory v1 · get_run_context · declared, not verified', 'sentry v2 · get_issue · listed']);
   expect(entries(term(implementer, 'Secrets'))).toEqual(['sentry.AUTHORIZATION not set']);
   const planner = resolvedRole(root, 'Planner');
-  expect(texts(planner, '.chip')).toEqual(['Ready']);
+  expect(texts(planner, '.status, .chip')).toEqual(['Ready']);
   expect(planner?.querySelector('.problems')).toBeNull();
   expect(term(planner, 'Secrets')?.textContent?.trim()).toBe('None');
   expect(texts(root, '.resolved h4')).toEqual(['Planner', 'Implementer', 'Reviewer']);
@@ -483,6 +507,7 @@ it('keeps held entries that are no longer offered, with their problems, until th
     },
   });
   const root = mountSetup();
+  await selectRole('Reviewer');
   const archivedSkill = choice('Reviewer', 'release-notes');
   await expect.element(archivedSkill).toBeChecked();
   await expect.element(archivedSkill).toBeEnabled();
@@ -508,10 +533,12 @@ it('keeps held entries that are no longer offered, with their problems, until th
   expect(texts(serverGroup('Reviewer', 'sentry').element(), 'code')).toEqual(['get_issue', 'search_events', 'resolve_issue']);
   await expect.element(roleGroup('Reviewer').getByText('7 tools', { exact: true })).toBeVisible();
   // Only the role that holds them shows them.
+  await selectRole('Planner');
   expect(choice('Planner', 'release-notes').query()).toBeNull();
   expect(servers('Planner')).toEqual(['software-factory', 'sentry']);
 
   // Unticking drops an entry, and the rest stay in the save. A held entry can be ticked again before saving.
+  await selectRole('Reviewer');
   await archivedSkill.click();
   await expect.element(archivedSkill).not.toBeChecked();
   await expect.element(archivedSkill).toBeEnabled();
@@ -539,7 +566,7 @@ it('writes each problem of the preview as a sentence', async () => {
   await page.getByRole('button', { name: 'Preview resolved loadouts' }).click();
   await expect.element(page.getByRole('region', { name: 'Resolved loadouts' })).toBeVisible();
   const reviewer = resolvedRole(root, 'Reviewer');
-  expect(texts(reviewer, '.chip')).toEqual(['Blocked']);
+  expect(texts(reviewer, '.status, .chip')).toEqual(['Blocked']);
   expect(texts(reviewer, '.problems li')).toEqual([
     'Skill release-notes is archived.',
     'Skill gone-id no longer exists.',
@@ -596,6 +623,7 @@ it('disables the tools a save would refuse, with the reason, but lets held ones 
     },
   });
   mountSetup();
+  await selectRole('Implementer');
   const reasons = [
     ['docs', 'get_page', 'Set its secrets first'],
     ['sentry', 'resolve_issue', 'Changed: accept the new listing first'],
@@ -618,9 +646,11 @@ it('disables the tools a save would refuse, with the reason, but lets held ones 
     await expect.element(toolChoice('Implementer', server, name)).not.toHaveAttribute('aria-describedby');
   }
   // Another role can't add them either.
+  await selectRole('Reviewer');
   await expect.element(toolChoice('Reviewer', 'docs', 'search_docs')).toBeDisabled();
   await expect.element(toolChoice('Reviewer', 'docs', 'search_docs')).toHaveAccessibleDescription('Set its secrets first');
 
+  await selectRole('Implementer');
   await toolChoice('Implementer', 'docs', 'search_docs').click();
   await expect.element(toolChoice('Implementer', 'docs', 'search_docs')).not.toBeChecked();
   await expect.element(toolChoice('Implementer', 'docs', 'search_docs')).toBeEnabled();
@@ -647,6 +677,7 @@ it('keeps the declared tools of a server that was never listed selectable after 
     },
   });
   mountSetup();
+  await selectRole('Implementer');
   const searchDocs = toolChoice('Implementer', 'lan-docs', 'search_docs');
   await expect.element(searchDocs).toBeEnabled();
   await expect.element(searchDocs).not.toHaveAttribute('aria-describedby');
@@ -670,6 +701,7 @@ it('offers the listed and declared tools of every active server, reading every p
     'GET /api/settings/mcp-servers?cursor=servers-2': () => json({ items: [hybrid.server], nextCursor: null }),
   });
   mountSetup();
+  await selectRole('Implementer');
   await expect.element(toolChoice('Implementer', 'hybrid', 'fetch')).toHaveAccessibleName('fetch listed 2 hidden characters');
   await expect.element(toolChoice('Implementer', 'hybrid', 'notes')).toHaveAccessibleName('notes declared');
   await expect.element(toolChoice('Implementer', 'hybrid', 'search')).toHaveAccessibleName('search listed');
@@ -702,6 +734,7 @@ it('explains a refused save with a sentence for each field', async () => {
     },
   });
   const root = mountSetup();
+  await selectRole('Implementer');
   await choice('Implementer', 'repo-conventions').click();
   await toolChoice('Implementer', 'sentry', 'get_issue').click();
   const alert = region().getByRole('alert');
@@ -765,7 +798,8 @@ it('says when there is nothing to choose and nothing to resolve', async () => {
   }));
   const root = mountSetup();
   await expect.element(roleGroup('Planner').getByText('0 tools', { exact: true })).toBeVisible();
-  for (const role of ['Planner', 'Implementer', 'Reviewer']) {
+  for (const role of ['Planner', 'Implementer', 'Reviewer'] as const) {
+    await selectRole(role);
     await expect.element(roleGroup(role).getByText('No skills to choose from.')).toBeVisible();
     await expect.element(roleGroup(role).getByText('No tools to choose from.')).toBeVisible();
   }
@@ -773,7 +807,7 @@ it('says when there is nothing to choose and nothing to resolve', async () => {
   await expect.element(page.getByRole('region', { name: 'Resolved loadouts' })).toBeVisible();
   for (const label of ['Planner', 'Implementer', 'Reviewer']) {
     const resolved = resolvedRole(root, label);
-    expect(texts(resolved, '.chip')).toEqual(['Ready']);
+    expect(texts(resolved, '.status, .chip')).toEqual(['Ready']);
     expect(['Skills', 'Tools', 'Secrets'].map((name) => term(resolved, name)?.textContent?.trim())).toEqual(['None', 'None', 'None']);
   }
 });

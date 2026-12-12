@@ -1,13 +1,44 @@
+<script module lang="ts">
+  import type { DefaultLoadouts } from '../../shared/api/capability-schemas.js';
+
+  export type LoadoutRole = keyof DefaultLoadouts['roles'];
+
+  export interface RoleLoadoutSummary {
+    skills: number;
+    tools: number;
+    ready: boolean;
+  }
+
+  export interface LoadoutsSummary {
+    ready: boolean;
+    blockedCount: number;
+    skillCount: number;
+    serverCount: number;
+    totalTools: number;
+    roles: Record<LoadoutRole, RoleLoadoutSummary>;
+  }
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
   import type {
-    DefaultLoadouts, LoadoutPreview, McpServerDetail, McpServerRow, RoleLoadout, RolePreview, SkillRow,
+    LoadoutPreview, McpServerDetail, McpServerRow, RoleLoadout, RolePreview, SkillRow,
   } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { useShell } from '../shell/context.js';
   import { fieldMessage, hiddenCharactersLabel, type LoadoutNames, readStore, sendStore } from './capability-client.js';
 
-  type Role = keyof DefaultLoadouts['roles'];
+  let {
+    activeRole = $bindable<LoadoutRole>('planner'),
+    showRoleSwitcher = true,
+    onSummary,
+  }: {
+    activeRole?: LoadoutRole;
+    showRoleSwitcher?: boolean;
+    onSummary?: (summary: LoadoutsSummary) => void;
+  } = $props();
+
+  type Role = LoadoutRole;
   type Tool = RoleLoadout['tools'][number];
   type Problem = RolePreview['problems'][number];
   type Source = RolePreview['tools'][number]['source'];
@@ -25,6 +56,7 @@
   ];
   // Agents choose worse among many tools, so a role with more than this many, the required ones included, gets a warning.
   const toolWarningThreshold = 25;
+  const meterSegments = Array.from({ length: toolWarningThreshold }, (_, index) => index);
   const loadoutsUrl = '/api/copilot/default-loadouts';
   const previewUrl = `${loadoutsUrl}/preview`;
   // Each problem is about a skill or a server by its name, a tool as server.tool, or a secret as server.NAME.
@@ -66,6 +98,27 @@
   const sameTool = (a: Tool, b: Tool) => a.serverId === b.serverId && a.name === b.name;
   const toolKey = ({ serverId, name }: Tool) => JSON.stringify([serverId, name]);
   const sentence = ({ code, subject }: Problem) => problemTexts[code].sentence(subject);
+
+  $effect(() => {
+    if (!chosen || !preview || !onSummary) return;
+    const roleSummary = (role: Role): RoleLoadoutSummary => ({
+      skills: chosen![role].skills.length,
+      tools: chosen![role].tools.length,
+      ready: preview!.roles[role].ready,
+    });
+    const planner = roleSummary('planner');
+    const implementer = roleSummary('implementer');
+    const reviewer = roleSummary('reviewer');
+    const blockedCount = [planner, implementer, reviewer].filter((entry) => !entry.ready).length;
+    onSummary({
+      ready: blockedCount === 0,
+      blockedCount,
+      skillCount: skills.length,
+      serverCount: servers.length,
+      totalTools: planner.tools + implementer.tools + reviewer.tools,
+      roles: { planner, implementer, reviewer },
+    });
+  });
 
   // The problems the preview found with one entry a role holds: a skill by its name, or a tool by its server's name and as
   // server.tool.
@@ -169,6 +222,9 @@
       readAll<McpServerRow>('/api/settings/mcp-servers').then((rows) => Promise.all(rows.map((row) =>
         readStore<McpServerDetail>(`/api/settings/mcp-servers/${encodeURIComponent(row.id)}`, lifetime.signal)))),
     ]);
+    if (!loadouts?.roles?.planner || !resolution?.roles?.planner) {
+      throw new Error('Invalid default loadouts response.');
+    }
     skills = skillRows;
     servers = details.map(serverOf);
     preview = resolution;
@@ -263,8 +319,32 @@
 </script>
 
 <section class="loadouts" aria-labelledby={`${uid}-heading`}>
-  <h2 id={`${uid}-heading`}>Default loadouts</h2>
-  <p>The skills and tools each role starts with in a BYOC run.</p>
+  <div class="section-head">
+    <div>
+      <h2 id={`${uid}-heading`}>Default loadouts</h2>
+      <p class="muted intro">The skills and tools each role starts with in a BYOC run.</p>
+    </div>
+    {#if showRoleSwitcher && stored && preview && chosen}
+      <div class="role-tabs" role="group" aria-label="BYOC role loadouts">
+        {#each roles as { role, label } (role)}
+          {@const count = chosen[role].tools.length}
+          {@const ready = preview.roles[role].ready}
+          <button
+            type="button"
+            class="role-tab"
+            class:selected={activeRole === role}
+            aria-pressed={activeRole === role}
+            onclick={() => { activeRole = role; }}
+          >
+            <span class="role-dot" class:blocked={!ready} aria-hidden="true"></span>
+            <span>{label}</span>
+            <span class="role-count" data-numeric>{count}/{toolWarningThreshold}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+  </div>
+
   {#if failed}
     <div class="notice" role="alert"><p>Default loadouts couldn't be loaded. Check your session, then try again.</p></div>
     <div class="controls"><button type="button" onclick={() => void open()}>Retry</button></div>
@@ -272,6 +352,9 @@
     {@const held = stored.roles}
     {@const resolution = preview}
     {@const selection = chosen}
+    {@const blockedRoles = roles.filter(({ role }) => !resolution.roles[role].ready).length}
+    {@const unsetSecrets = roles.reduce((sum, { role }) =>
+      sum + (resolution.roles[role].secrets ?? []).filter((secret) => secret.state !== 'set').length, 0)}
     {#if status}<p class="notice" role="status">{status}</p>{/if}
     {#if alert}
       <div class="notice" role="alert">
@@ -283,105 +366,159 @@
       {#each roles as { role, label } (role)}
         {@const resolved = resolution.roles[role]}
         {@const count = selection[role].tools.length}
-        <fieldset class="role" disabled={busy}>
+        {@const overBudget = count > toolWarningThreshold}
+        {@const skillOptions = skillChoices(resolved)}
+        <fieldset class="role" disabled={busy} hidden={activeRole !== role}>
           <legend>{label}</legend>
-          <fieldset class="part">
-            <legend>Skills</legend>
-            {#each skillChoices(resolved) as choice, index (choice.id)}
-              {@const noteId = `${uid}-${role}-skill-${index}`}
-              <div class="choice">
-                <label>
-                  <input type="checkbox" checked={selection[role].skills.includes(choice.id)} aria-describedby={choice.note ? noteId : undefined}
-                    onchange={(event) => setSkill(role, choice.id, event.currentTarget.checked)} />
-                  <span class="name">{choice.name}</span>
-                  {#if choice.version !== null}<span class="chip">{`v${choice.version}`}</span>{/if}
-                  {#if choice.builtIn}<span class="chip">built-in</span>{/if}
-                  {#if choice.hidden > 0}<span class="chip flag">{hiddenCharactersLabel(choice.hidden)}</span>{/if}
-                </label>
-                {#if choice.note}<span class="note" id={noteId}>{choice.note}</span>{/if}
-              </div>
-            {:else}
-              <p class="muted">No skills to choose from.</p>
-            {/each}
-          </fieldset>
-          <fieldset class="part">
-            <legend>Tools</legend>
-            <p class="count">{count === 1 ? '1 tool' : `${count} tools`}</p>
-            {#if count > toolWarningThreshold}
-              <p class="warning">Agents choose worse among many tools. Keep each role under 25.</p>
-            {/if}
-            {#each toolGroups(role, held[role].tools, resolved) as group, g (group.id)}
-              <fieldset class="server">
-                <legend>{group.name}</legend>
-                {#each group.choices as choice, c (choice.name)}
-                  {@const tool = { serverId: group.id, name: choice.name }}
-                  {@const noteId = `${uid}-${role}-tool-${g}-${c}`}
+
+          <div class="meter" class:over={overBudget}>
+            <span class="meter-label">Tool budget</span>
+            <div class="segments" aria-hidden="true">
+              {#each meterSegments as segment (segment)}
+                <span class="segment" class:filled={segment < count} class:over={overBudget && segment < count}></span>
+              {/each}
+            </div>
+            <p class="count" data-numeric>{count === 1 ? '1 tool' : `${count} tools`}</p>
+            <span class="budget-cap muted" data-numeric>/ {toolWarningThreshold}</span>
+          </div>
+
+          {#if overBudget}
+            <p class="warning">Agents choose worse among many tools. Keep each role under 25.</p>
+          {/if}
+
+          <div class="matrix">
+            <fieldset class="part matrix-row">
+              <legend>Skills</legend>
+              <div class="rack">
+                {#each skillOptions as choice, index (choice.id)}
+                  {@const noteId = `${uid}-${role}-skill-${index}`}
+                  {@const checked = selection[role].skills.includes(choice.id)}
                   <div class="choice">
-                    <label>
-                      <input type="checkbox" checked={selection[role].tools.some((entry) => sameTool(entry, tool))} disabled={choice.disabled}
-                        aria-describedby={choice.note ? noteId : undefined}
-                        onchange={(event) => setTool(role, tool, event.currentTarget.checked)} />
-                      <code>{choice.name}</code>
-                      <span class="chip">{choice.source}</span>
-                      {#if choice.required}<span class="chip">Required</span>{/if}
+                    <label class="cartridge" class:checked class:flagged={choice.hidden > 0 || !!choice.note}>
+                      <input type="checkbox" {checked} aria-describedby={choice.note ? noteId : undefined}
+                        onchange={(event) => setSkill(role, choice.id, event.currentTarget.checked)} />
+                      <span class="name">{choice.name}</span>
+                      {#if choice.version !== null}<span class="chip">{`v${choice.version}`}</span>{/if}
+                      {#if choice.builtIn}<span class="chip">built-in</span>{/if}
                       {#if choice.hidden > 0}<span class="chip flag">{hiddenCharactersLabel(choice.hidden)}</span>{/if}
                     </label>
                     {#if choice.note}<span class="note" id={noteId}>{choice.note}</span>{/if}
                   </div>
+                {:else}
+                  <p class="muted empty">No skills to choose from.</p>
                 {/each}
-              </fieldset>
-            {:else}
-              <p class="muted">No tools to choose from.</p>
-            {/each}
-          </fieldset>
+              </div>
+            </fieldset>
+
+            <fieldset class="part tools-part">
+              <legend>Tools</legend>
+              <div class="server-list">
+                {#each toolGroups(role, held[role].tools, resolved) as group, g (group.id)}
+                  <fieldset class="server matrix-row">
+                    <legend>{group.name}</legend>
+                    <div class="rack">
+                      {#each group.choices as choice, c (choice.name)}
+                        {@const tool = { serverId: group.id, name: choice.name }}
+                        {@const noteId = `${uid}-${role}-tool-${g}-${c}`}
+                        {@const checked = selection[role].tools.some((entry) => sameTool(entry, tool))}
+                        <div class="choice">
+                          <label class="cartridge" class:checked class:required={choice.required} class:locked={choice.disabled && !choice.required}
+                            class:flagged={choice.hidden > 0 || !!choice.note}>
+                            <input type="checkbox" {checked} disabled={choice.disabled}
+                              aria-describedby={choice.note ? noteId : undefined}
+                              onchange={(event) => setTool(role, tool, event.currentTarget.checked)} />
+                            {#if choice.required}
+                              <svg class="lock-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <rect x="5" y="11" width="14" height="10" rx="2" />
+                                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                              </svg>
+                            {/if}
+                            <code>{choice.name}</code>
+                            <span class="chip">{choice.source}</span>
+                            {#if choice.required}<span class="chip">Required</span>{/if}
+                            {#if choice.hidden > 0}<span class="chip flag">{hiddenCharactersLabel(choice.hidden)}</span>{/if}
+                          </label>
+                          {#if choice.note}<span class="note" id={noteId}>{choice.note}</span>{/if}
+                        </div>
+                      {/each}
+                    </div>
+                  </fieldset>
+                {:else}
+                  <p class="muted empty">No tools to choose from.</p>
+                {/each}
+              </div>
+            </fieldset>
+          </div>
         </fieldset>
       {/each}
-      <div class="controls">
-        <button class="primary" type="submit" disabled={busy}>Save default loadouts</button>
-        <button type="button" disabled={busy} onclick={showPreview}>Preview resolved loadouts</button>
+
+      <div class="action-bar">
+        <div class="controls">
+          <button class="primary" type="submit" disabled={busy}>Save default loadouts</button>
+          <button type="button" disabled={busy} onclick={showPreview}>Preview resolved loadouts</button>
+        </div>
+        <div class="readiness-strip">
+          {#each roles as { role, label } (role)}
+            {@const ready = resolution.roles[role].ready}
+            <span class="ready-summary">
+              <span>{label}</span>
+              <span class="status" data-family={ready ? 'ready' : 'action'}>{ready ? 'Ready' : 'Blocked'}</span>
+            </span>
+          {/each}
+          <span class="muted summary-meta" data-numeric>
+            {blockedRoles === 0 && unsetSecrets === 0
+              ? 'All roles ready'
+              : `${blockedRoles} blocked · ${unsetSecrets} secrets need attention`}
+          </span>
+        </div>
       </div>
     </form>
+
     {#if previewing}
       <section class="preview" aria-labelledby={`${uid}-preview`}>
-        <h3 id={`${uid}-preview`}>Resolved loadouts</h3>
-        <p class="muted">What a BYOC run starting now would get from your saved defaults.</p>
-        {#each roles as { role, label } (role)}
-          {@const resolved = resolution.roles[role]}
-          <div class="resolved">
-            <div class="row-head">
-              <h4>{label}</h4>
-              <span class="chip" class:flag={!resolved.ready}>{resolved.ready ? 'Ready' : 'Blocked'}</span>
+        <div class="preview-head">
+          <h3 id={`${uid}-preview`}>Resolved loadouts</h3>
+          <p class="muted">What a BYOC run starting now would get from your saved defaults.</p>
+        </div>
+        <div class="resolved-list">
+          {#each roles as { role, label } (role)}
+            {@const resolved = resolution.roles[role]}
+            <div class="resolved">
+              <div class="row-head">
+                <h4>{label}</h4>
+                <span class="status" data-family={resolved.ready ? 'ready' : 'action'}>{resolved.ready ? 'Ready' : 'Blocked'}</span>
+              </div>
+              {#if resolved.problems.length > 0}
+                <ul class="problems">{#each resolved.problems as problem, index (index)}<li>{sentence(problem)}</li>{/each}</ul>
+              {/if}
+              <dl>
+                <dt>Skills</dt>
+                <dd>
+                  {#each resolved.skills as skill (skill.skillId)}
+                    <span>
+                      <code>{skill.name}</code>
+                      {#if skill.version !== null}{`v${skill.version}`}{/if}
+                      {#if skill.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(skill.hiddenCharacters)}</span>{/if}
+                    </span>
+                  {:else}None{/each}
+                </dd>
+                <dt>Tools</dt>
+                <dd>
+                  {#each resolved.tools as tool, index (index)}
+                    {@const server = tool.serverVersion === null ? tool.serverName : `${tool.serverName} v${tool.serverVersion}`}
+                    <span>{`${server} · `}<code>{tool.name}</code>{` · ${sourceLabels[tool.source]}`}</span>
+                  {:else}None{/each}
+                </dd>
+                <dt>Secrets</dt>
+                <dd>
+                  {#each resolved.secrets as secret, index (index)}
+                    <span><code>{`${secret.serverName}.${secret.name}`}</code>{` ${secretLabels[secret.state]}`}</span>
+                  {:else}None{/each}
+                </dd>
+              </dl>
             </div>
-            {#if resolved.problems.length > 0}
-              <ul class="problems">{#each resolved.problems as problem, index (index)}<li>{sentence(problem)}</li>{/each}</ul>
-            {/if}
-            <dl>
-              <dt>Skills</dt>
-              <dd>
-                {#each resolved.skills as skill (skill.skillId)}
-                  <span>
-                    <code>{skill.name}</code>
-                    {#if skill.version !== null}{`v${skill.version}`}{/if}
-                    {#if skill.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(skill.hiddenCharacters)}</span>{/if}
-                  </span>
-                {:else}None{/each}
-              </dd>
-              <dt>Tools</dt>
-              <dd>
-                {#each resolved.tools as tool, index (index)}
-                  {@const server = tool.serverVersion === null ? tool.serverName : `${tool.serverName} v${tool.serverVersion}`}
-                  <span>{`${server} · `}<code>{tool.name}</code>{` · ${sourceLabels[tool.source]}`}</span>
-                {:else}None{/each}
-              </dd>
-              <dt>Secrets</dt>
-              <dd>
-                {#each resolved.secrets as secret, index (index)}
-                  <span><code>{`${secret.serverName}.${secret.name}`}</code>{` ${secretLabels[secret.state]}`}</span>
-                {:else}None{/each}
-              </dd>
-            </dl>
-          </div>
-        {/each}
+          {/each}
+        </div>
       </section>
     {/if}
   {:else}
@@ -390,40 +527,207 @@
 </section>
 
 <style>
-  .loadouts { padding: 1rem 1.25rem; border-top: 1px solid var(--line); }
-  h2 { margin: 0 0 .4rem; font-size: var(--text-section); font-weight: 700; line-height: 1.4; }
-  .loadouts > p { margin: .25rem 0 .65rem; max-inline-size: 68ch; }
-  .notice { margin-block-end: .65rem; border: 1px solid var(--line); border-radius: var(--radius); }
+  .loadouts { display: grid; gap: var(--space-3); min-inline-size: 0; }
+  .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+  h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
+  .intro { margin: 2px 0 0; font-size: var(--text-label); }
+  .role-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  .role-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 2px 9px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--canvas);
+    color: var(--ink);
+    font-size: var(--text-label);
+    font-weight: 600;
+    transition: border-color var(--motion), background-color var(--motion);
+  }
+  .role-tab:hover { border-color: var(--stroke); background: var(--quiet); }
+  .role-tab.selected { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
+  .role-dot { inline-size: 7px; block-size: 7px; border-radius: 99px; background: var(--green-mark); flex: none; }
+  .role-dot.blocked { background: var(--stroke); }
+  .role-count { font-family: var(--mono); font-size: var(--text-label); color: var(--muted); }
+  .notice { margin: 0; border: 1px solid var(--line); border-radius: var(--radius); }
   .notice p { margin: 0; }
   .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
-  form { display: grid; gap: .75rem; }
+  form { display: grid; gap: var(--space-3); min-inline-size: 0; }
   fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
   legend { padding: 0; }
-  .role { padding: .55rem .9rem .8rem; border: 1px solid var(--line); border-radius: var(--radius); }
-  .role > legend { padding-inline: .35rem; font-weight: 700; }
-  .part { display: grid; gap: .25rem; margin-block-start: .5rem; }
-  .part > legend { margin-block-end: .2rem; color: var(--muted); font-size: var(--text-label); font-weight: 650; }
-  .server { display: grid; gap: .1rem; margin-block-start: .2rem; }
-  .server > legend { font: var(--text-body)/1.5 var(--mono); font-weight: 650; }
-  .choice { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .6rem; }
-  .choice label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
-  .choice label:has(input:enabled) { cursor: pointer; }
-  .choice input { min-height: auto; margin: 0; }
-  .name, code { font-family: var(--mono); }
-  .note { color: var(--question); font-size: var(--text-label); }
-  .count { margin: 0; color: var(--muted); font-size: var(--text-label); }
-  .warning { margin: 0; padding: .35rem .6rem; border: 1px solid var(--question); border-radius: var(--radius); color: var(--question); background: var(--question-surface); }
-  .flag { border-color: var(--question); color: var(--question); background: var(--question-surface); }
-  .controls { display: flex; flex-wrap: wrap; gap: .5rem; }
-  .preview { margin-block-start: 1rem; padding-block-start: .75rem; border-top: 1px solid var(--line); }
-  h3 { margin: 0; font-size: var(--text-roomy); }
-  .preview > p { margin: .2rem 0 .5rem; }
-  .resolved { padding-block: .55rem; border-top: 1px solid var(--line); }
-  .row-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-  h4 { margin: 0; font-size: var(--text-body); }
-  .problems { margin: .35rem 0 0; padding-inline-start: 1.2rem; color: var(--danger); }
-  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1rem; margin: .4rem 0 0; }
+  .role {
+    display: grid;
+    gap: var(--space-2);
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .role[hidden] { display: none; }
+  .role > legend {
+    display: block;
+    inline-size: 100%;
+    padding: 6px 0 4px;
+    border-top: 1px solid var(--line);
+    font-size: var(--text-body);
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .meter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: 6px 10px;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    background: var(--canvas);
+  }
+  .meter.over { border-color: var(--danger); background: var(--danger-surface); }
+  .meter-label { font-size: var(--text-label); font-weight: 700; color: var(--ink); }
+  .segments {
+    flex: 1 1 12rem;
+    display: grid;
+    grid-template-columns: repeat(25, minmax(0, 1fr));
+    gap: 2px;
+    block-size: 8px;
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .segment { background: var(--quiet); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent); }
+  .segment.filled { background: var(--action); border-color: var(--action); }
+  .segment.over { background: var(--danger); border-color: var(--danger); }
+  .count { margin: 0; font-family: var(--mono); font-size: var(--text-label); font-weight: 700; color: var(--ink); }
+  .budget-cap { font-family: var(--mono); font-size: var(--text-label); }
+  .warning {
+    margin: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius);
+    color: var(--danger);
+    background: var(--danger-surface);
+    font-size: var(--text-label);
+    font-weight: 600;
+  }
+  .matrix {
+    display: grid;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .matrix-row {
+    display: grid;
+    grid-template-columns: minmax(110px, 148px) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-3) 2px;
+    border-top: 1px solid var(--line);
+  }
+  .matrix > .matrix-row:first-child { border-top: 0; }
+  .part > legend {
+    float: left;
+    font-size: var(--text-label);
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .tools-part { display: block; border-top: 1px solid var(--line); }
+  .tools-part > legend {
+    float: none;
+    display: block;
+    inline-size: 100%;
+    padding: 5px 8px;
+    background: var(--quiet);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-label);
+    font-weight: 700;
+    color: var(--muted);
+  }
+  .server-list { display: grid; }
+  .server-list > .matrix-row:first-child { border-top: 0; }
+  .server > legend {
+    float: left;
+    font: var(--text-label)/1.4 var(--mono);
+    font-weight: 700;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .rack { display: flex; flex-wrap: wrap; gap: 6px; min-inline-size: 0; }
+  .choice { display: inline-flex; flex-direction: column; gap: 2px; max-inline-size: 100%; }
+  .cartridge {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: 1px solid var(--stroke);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--text-label);
+    transition: border-color var(--motion), background-color var(--motion);
+  }
+  .cartridge:has(input:enabled) { cursor: pointer; }
+  .cartridge:has(input:enabled):hover { border-color: var(--action); background: var(--quiet); }
+  .cartridge.checked { border-color: var(--action); background: var(--selection); }
+  .cartridge.required { border-style: dashed; border-color: var(--line); background: var(--quiet); color: var(--muted); }
+  .cartridge.locked { opacity: .65; border-style: dashed; background: var(--quiet); }
+  .cartridge.flagged { border-color: var(--danger); }
+  .cartridge input { inline-size: 14px; block-size: 14px; min-height: auto; margin: 0; accent-color: var(--action); }
+  .lock-icon { inline-size: 12px; block-size: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .name, code { font-family: var(--mono); font-size: var(--text-label); }
+  .note { color: var(--danger); font-size: var(--text-label); padding-inline-start: 2px; }
+  .empty { margin: 0; font-size: var(--text-label); }
+  .flag { border-color: var(--danger); color: var(--danger); background: var(--danger-surface); }
+  .action-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+  .controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .readiness-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    font-size: var(--text-label);
+  }
+  .ready-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .summary-meta { font-size: var(--text-label); }
+  .preview {
+    display: grid;
+    gap: var(--space-2);
+    padding-block-start: var(--space-3);
+    border-top: 1px solid var(--line);
+  }
+  .preview-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+  h3 { margin: 0; font-size: var(--text-section); font-weight: 700; }
+  .preview-head p { margin: 0; font-size: var(--text-label); }
+  .resolved-list { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--surface); }
+  .resolved { padding: var(--space-3) 2px; border-top: 1px solid var(--line); }
+  .resolved:first-child { border-top: 0; }
+  .row-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  h4 { margin: 0; font-size: var(--text-body); font-weight: 700; }
+  .problems { margin: .35rem 0 0; padding-inline-start: 1.2rem; color: var(--danger); font-size: var(--text-label); }
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1rem; margin: .4rem 0 0; font-size: var(--text-label); }
   dt { color: var(--muted); font-weight: 600; }
-  dd { display: grid; justify-items: start; gap: .15rem; margin: 0; }
-  @media (max-width: 480px) { .loadouts { padding-inline: .85rem; } .role { padding-inline: .6rem; } }
+  dd { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0; }
+  @media (max-width: 640px) {
+    .matrix-row { grid-template-columns: 1fr; }
+    .part > legend, .server > legend { float: none; }
+    dl { grid-template-columns: 1fr; gap: 2px; }
+    dt { margin-top: 4px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .role-tab, .cartridge { transition: none; }
+  }
 </style>
+
