@@ -2203,5 +2203,53 @@ it('guards takeoverPort.readRemoteSnapshot against drifted branches after headCh
   expect(runs.pendingTakeoverConnections()).toEqual([{ requesterId: 'alice', connectionId: 'conn' }]);
 });
 
+it('exposes console and consoleStream on runs.port, closes streams on close(), and never leaks local session events or errorDetail into branch snapshots (Review Focus #3 & #4)', async () => {
+  const { runs, store } = syncFixture();
+  const runId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '88', parentIssueNumber: 88, title: 'Local run 88',
+    issueUrl: 'https://github.com/org/repo/issues/88', workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  const sess = store.addSession({
+    runId, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
+    modelSource: 'configured', reasoningEffort: null, sessionId: 'sdk-88', headSha: null, pendingTurnId: 'planner_initial',
+  });
+  store.addLocalTurn({ sessionRowId: sess.id, runId, passKind: 'planner_initial', baseSha: 'a'.repeat(40), promptSummary: 'LOCAL_ONLY_PROMPT' });
+  store.updateLocalTurn(sess.id, {
+    errorDetail: 'LOCAL_ONLY_STACK_TRACE',
+    lastOutputExcerpt: 'LOCAL_ONLY_OUTPUT_EXCERPT',
+  });
+  store.appendLocalSessionEvent({
+    runId,
+    sessionRowId: sess.id,
+    kind: 'tool_result',
+    payload: { summary: 'LOCAL_ONLY_CONSOLE_EVENT' },
+  });
+
+  // 1. ADR 0023 boundary: branch snapshot MUST NEVER include local console events, errorDetail, or lastOutputExcerpt (Review Focus #4)
+  const serialized = runs.serializeRunForBranch(runId);
+  expect(serialized).not.toBeNull();
+  const snapText = serialized!.bytes.toString('utf8');
+  expect(snapText).not.toContain('LOCAL_ONLY_CONSOLE_EVENT');
+  expect(snapText).not.toContain('LOCAL_ONLY_STACK_TRACE');
+  expect(snapText).not.toContain('LOCAL_ONLY_OUTPUT_EXCERPT');
+  expect(snapText).not.toContain('LOCAL_ONLY_PROMPT');
+
+  // 2. console and consoleStream work and close() drains tracked streams (Review Focus #3)
+  const snap = await runs.port.console!(alice, runId, {});
+  expect(snap.events).toHaveLength(1);
+  const stream = await runs.port.consoleStream!(alice, runId, {});
+  expect(stream.initial).toHaveLength(1);
+  expect(stream.live).toBe(true);
+  const onClose = vi.fn();
+  stream.trackStream(onClose);
+  await runs.close();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
 
 

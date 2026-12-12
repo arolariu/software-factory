@@ -12,7 +12,8 @@ import { gateNotes } from './pull-checks.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
 import {
-  runLimits, type ActivityRecord, type AgentTaskState, type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
+  runLimits, type ActivityRecord, type AgentTaskState, type LocalSessionEventRecord, type LocalTurnRecord,
+  type PieceBlocker, type PieceRecord, type RevisionRecord, type RoundRecord,
   type RunRecord, type RunState, type SessionRecord, type SessionRole,
 } from './types.js';
 import { durableUsage, totalUsage } from './usage.js';
@@ -104,12 +105,55 @@ function creditUsage(sessions: readonly { session: SessionRecord; usage: Session
   return usage;
 }
 
-function sessionView(run: RunRecord, session: SessionRecord): Detail['sessions'][number] {
+function localDetailView(turn: LocalTurnRecord): NonNullable<Detail['sessions'][number]['local']> {
+  const durationMs =
+    turn.startedAt !== null && turn.endedAt !== null ? Math.max(0, turn.endedAt - turn.startedAt) : null;
+  return {
+    passKind: turn.passKind,
+    status: turn.status,
+    startedAt: turn.startedAt === null ? null : iso(turn.startedAt),
+    endedAt: turn.endedAt === null ? null : iso(turn.endedAt),
+    durationMs,
+    failureCategory: turn.failureCategory,
+    errorCode: turn.errorCode,
+    errorNote: turn.errorNote,
+    errorDetail: turn.errorDetail,
+    exitCode: turn.exitCode,
+    exitSignal: turn.exitSignal,
+    retryCount: turn.retryCount,
+    toolCallCount: turn.toolCallCount,
+    failedToolCount: turn.failedToolCount,
+    promptSummary: turn.promptSummary,
+    lastOutputExcerpt: turn.lastOutputExcerpt,
+    statusHistory: turn.statusHistory.slice(-64).map(({ status, at, note }) => ({
+      status,
+      at: iso(at),
+      ...(note !== undefined ? { note } : {}),
+    })),
+  };
+}
+
+export function toConsoleEventDto(event: LocalSessionEventRecord): ApiDto<'runConsoleEvent'> {
+  return {
+    seq: event.seq,
+    sessionRowId: event.sessionRowId,
+    kind: event.kind,
+    occurredAt: iso(event.occurredAt),
+    payload: event.payload,
+  };
+}
+
+function sessionView(
+  run: RunRecord,
+  session: SessionRecord,
+  localTurn?: LocalTurnRecord,
+): Detail['sessions'][number] {
   return {
     id: session.id, sessionId: session.sessionId, role: session.role, pieceId: session.pieceId, model: session.model, state: session.providerState,
     observedAt: session.observedAt === null ? null : iso(session.observedAt),
     url: verifiedSessionUrl(run, session),
     usage: session.usageSource === null || session.usage === null ? null : { source: session.usageSource, ...session.usage },
+    ...(localTurn !== undefined ? { local: localDetailView(localTurn) } : {}),
   };
 }
 
@@ -221,6 +265,7 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
       const revisions = store.revisions(runId);
       const pieces = store.pieces(runId);
       const sessions = store.sessions(runId);
+      const localTurns = new Map(store.localTurnsForRun(runId).map((turn) => [turn.sessionRowId, turn]));
       const checkpoints = store.costCheckpoints(runId);
       const costs = durableUsage(sessions, checkpoints);
       const notes = store.latestNotes(runId);
@@ -276,7 +321,7 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
         })),
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
         pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs)),
-        sessions: sessions.map((session) => sessionView(run, session)),
+        sessions: sessions.map((session) => sessionView(run, session, localTurns.get(session.id))),
         costs: costs.map(({ session, usage, source }) => ({
           sessionId: session.id, role: session.role, pieceId: session.pieceId,
           aiCredits: usage?.aiCredits ?? null, premiumRequests: usage?.premiumRequests ?? null, source,
@@ -290,6 +335,43 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
         activity: store.activity(runId, activityLimit)
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),
+      };
+    },
+    console(requester: Requester, runId: string, query: ApiDto<'runConsoleQuery'> = {}): ApiDto<'runConsole'> {
+      const run = store.run(runId);
+      if (!visible(requester, run)) throw new ApiFailure('NOT_FOUND');
+      const limit = Math.min(500, Math.max(1, Number(query.limit ?? 200)));
+      const afterSeq = Number(query.afterSeq ?? 0);
+      const fetched = store.localSessionEvents(runId, {
+        ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+        afterSeq,
+        limit: limit + 1,
+      });
+      const hasMore = fetched.length > limit;
+      const page = hasMore ? fetched.slice(0, limit) : fetched;
+      const sessions = store.sessions(runId);
+      const localTurns = new Map(store.localTurnsForRun(runId).map((turn) => [turn.sessionRowId, turn]));
+      return {
+        runId,
+        live: !isTerminal(run.state),
+        sessions: sessions.map((session) => {
+          const turn = localTurns.get(session.id);
+          return {
+            id: session.id,
+            sessionId: session.sessionId,
+            role: session.role,
+            pieceId: session.pieceId,
+            model: session.model,
+            passKind: turn?.passKind ?? null,
+            state: session.providerState,
+            failureCategory: turn?.failureCategory ?? null,
+            startedAt: turn?.startedAt != null ? iso(turn.startedAt) : null,
+            endedAt: turn?.endedAt != null ? iso(turn.endedAt) : null,
+          };
+        }),
+        events: page.map(toConsoleEventDto),
+        nextSeq: page.at(-1)?.seq ?? (afterSeq > 0 ? afterSeq : null),
+        hasMore,
       };
     },
     overview(requester: Requester, query: ApiDto<'runsOverviewQuery'> = {}): ApiDto<'runsOverview'> {

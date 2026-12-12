@@ -1555,7 +1555,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       options?: { sessionRowId?: string; afterSeq?: number; limit?: number },
     ): LocalSessionEventRecord[] {
       const afterSeq = options?.afterSeq ?? 0;
-      const limit = Math.min(500, Math.max(1, options?.limit ?? 200));
+      const limit = Math.min(501, Math.max(1, options?.limit ?? 200));
       const rows = options?.sessionRowId === undefined
         ? localSessionEventsByRun.all(runId, afterSeq, limit)
         : localSessionEventsBySession.all(runId, options.sessionRowId, afterSeq, limit);

@@ -22,6 +22,7 @@ import { createRunAccess, type AccessIdentity, type RunAccessService } from './a
 import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
 import { createRunCommands, type RunTakeoverPort } from './commands.js';
 import { createRunEngine } from './engine.js';
+import { createConsoleEventBus } from './factory-managed/console-bus.js';
 import type { GitProbeResult } from './factory-managed/git-exec.js';
 import {
   createLocalSessionSupervisor, type LocalClientFactory, type LocalSessionSupervisor,
@@ -31,7 +32,7 @@ import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
-import { createRunReads } from './reads.js';
+import { createRunReads, toConsoleEventDto } from './reads.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
 import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
@@ -90,14 +91,16 @@ export function createRuns(deps: {
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
+  const consoleBus = createConsoleEventBus();
   const workspacesRoot = deps.workspacesRoot ?? options.workspacesRoot;
   const workspace = deps.workspace ?? (workspacesRoot ? createGitWorkspacePort({ workspacesRoot }) : undefined);
   const supervisor = deps.supervisor
-    ?? (workspace ? createLocalSessionSupervisor({ store, now, ...deps.localSessionOptions }) : undefined);
+    ?? (workspace ? createLocalSessionSupervisor({ store, consoleBus, now, ...deps.localSessionOptions }) : undefined);
   const local = workspace && supervisor
     ? {
       workspace,
       supervisor,
+      consoleBus,
       workspacesRoot: workspacesRoot ?? '',
       visualUploader: deps.visualUploader ?? null,
     }
@@ -110,6 +113,9 @@ export function createRuns(deps: {
     change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
   ): void {
     const run = store.run(runId);
+    if (run && change.stateChanged && isTerminal(run.state)) {
+      consoleBus.notifyDone(runId, run.state);
+    }
     if (!run || run.syncMode !== 'owned') return;
     const needsBump = !change.initial
       && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
@@ -502,6 +508,27 @@ export function createRuns(deps: {
     insights: insights.insights,
     insightsRuns: insights.insightsRuns,
     detail: reads.detail,
+    console: reads.console,
+    consoleStream(requester, runId, query) {
+      const run = visibleRun(requester, runId);
+      const afterSeq = Number(query.afterSeq ?? 0);
+      const limit = Math.min(500, Math.max(1, Number(query.limit ?? 500)));
+      const initial = store
+        .localSessionEvents(runId, {
+          ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+          afterSeq,
+          limit,
+        })
+        .map(toConsoleEventDto);
+      const terminal = isTerminal(run.state);
+      return {
+        initial,
+        live: !terminal,
+        terminalState: terminal ? run.state : null,
+        subscribe: (listener) => consoleBus.subscribe(runId, listener),
+        trackStream: (close) => consoleBus.trackStream(close),
+      };
+    },
     async pull(requester, runId) {
       const run = visibleRun(requester, runId);
       if (run.pull === null) return { pull: null };
@@ -655,6 +682,7 @@ export function createRuns(deps: {
     activeSessions: reads.activeSessions,
     statistics: reads.statistics,
     async close(): Promise<void> {
+      consoleBus.closeAllStreams();
       await supervisor?.abortAll();
     },
   };

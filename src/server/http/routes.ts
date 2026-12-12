@@ -255,6 +255,101 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     return readInsightsRuns(p, r.query);
   });
   read('/api/runs/:id', { params: 'byId' }, 'runDetail', (m, p, r) => runs(m).detail(p, r.params.id));
+  read('/api/runs/:id/console', { params: 'byId', querystring: 'runConsoleQuery' }, 'runConsole', (m, p, r) => {
+    const readConsole = runs(m).console;
+    if (!readConsole) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return readConsole(p, r.params.id, r.query);
+  });
+  route('GET', '/api/runs/:id/console/stream', { params: 'byId', querystring: 'runConsoleQuery' }, async (request, reply) => {
+    const principal = await requester(request);
+    const openConsoleStream = runs(modules()).consoleStream;
+    if (!openConsoleStream) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const rawLastEventId = request.headers['last-event-id'];
+    const lastEventHeader = Array.isArray(rawLastEventId) ? rawLastEventId[0] : rawLastEventId;
+    const resumedAfterSeq =
+      typeof lastEventHeader === 'string' && /^(?:0|[1-9][0-9]{0,14})$/.test(lastEventHeader.trim())
+        ? lastEventHeader.trim()
+        : undefined;
+    const query: ApiDto<'runConsoleQuery'> = {
+      ...request.query,
+      ...(resumedAfterSeq !== undefined ? { afterSeq: resumedAfterSeq } : {}),
+    };
+    const stream = await openConsoleStream(principal, request.params.id, query);
+
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    raw.flushHeaders();
+
+    let closed = false;
+    let lastSentSeq = Number(query.afterSeq ?? 0);
+    let unsubscribe = () => {};
+    let untrack = () => {};
+    let keepalive: ReturnType<typeof setInterval> | undefined;
+
+    const closeStream = (): void => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepalive);
+      unsubscribe();
+      untrack();
+      if (!raw.writableEnded) raw.end();
+    };
+
+    const writeEvent = (event: ApiDto<'runConsoleEvent'>): void => {
+      if (closed || event.seq <= lastSentSeq) return;
+      if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return;
+      lastSentSeq = event.seq;
+      raw.write(`id: ${event.seq}\nevent: console\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+
+    const writeDone = (state: string | null): void => {
+      if (closed) return;
+      raw.write(`event: done\ndata: ${JSON.stringify({ runId: request.params.id, state })}\n\n`);
+      closeStream();
+    };
+
+    request.raw.on('close', closeStream);
+    raw.on('error', closeStream);
+    untrack = stream.trackStream(closeStream);
+
+    if (stream.live) {
+      unsubscribe = stream.subscribe((msg) => {
+        if (msg.type === 'done') {
+          writeDone(msg.state);
+          return;
+        }
+        writeEvent({
+          seq: msg.event.seq,
+          sessionRowId: msg.event.sessionRowId,
+          kind: msg.event.kind,
+          occurredAt: new Date(msg.event.occurredAt).toISOString(),
+          payload: msg.event.payload,
+        });
+      });
+    }
+
+    for (const event of stream.initial) {
+      writeEvent(event);
+    }
+
+    if (!stream.live) {
+      writeDone(stream.terminalState);
+      return;
+    }
+
+    keepalive = setInterval(() => {
+      if (!closed && !raw.writableEnded) {
+        raw.write(': keepalive\n\n');
+      }
+    }, 15_000);
+    keepalive.unref();
+  });
   read('/api/runs/:id/pull', { params: 'byId' }, 'runPull', (m, p, r) => {
     const readPull = runs(m).pull;
     if (!readPull) throw new ApiFailure('CAPABILITY_UNAVAILABLE');

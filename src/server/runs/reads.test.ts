@@ -1147,3 +1147,93 @@ it('preserves partially checkpointed cumulative totals through reconstruction an
     expect(snapshot(restartedReads)).toEqual(before);
   }
 });
+
+it('populates sessions[].local telemetry on detail() for factory_managed runs, omits it for github_managed, and serves paginated runConsole snapshots', () => {
+  const { store, reads, create } = fixture();
+  const localRunId = create(42, 1_000, { workMode: 'factory_managed' });
+  const localSess = store.addSession({
+    ...session(localRunId, null, 'planner', 'sdk-local-1'),
+    workMode: 'factory_managed',
+  });
+  store.addLocalTurn({
+    sessionRowId: localSess.id,
+    runId: localRunId,
+    passKind: 'planner_initial',
+    baseSha: 'a'.repeat(40),
+    promptSummary: 'Plan issue #42',
+  });
+  store.updateLocalTurn(localSess.id, {
+    status: 'failed',
+    startedAt: 1_100,
+    endedAt: 1_600,
+    failureCategory: 'tool_error',
+    errorCode: 'LOCAL_TOOL_ERROR_LOOP',
+    errorNote: 'Exceeded consecutive tool failures.',
+    errorDetail: 'Redacted error detail',
+    exitCode: 1,
+    exitSignal: 'SIGTERM',
+    retryCount: 1,
+    toolCallCount: 6,
+    failedToolCount: 5,
+    lastOutputExcerpt: 'Tried running tests',
+    statusHistory: [
+      { status: 'queued', at: 1_000 },
+      { status: 'running', at: 1_100 },
+      { status: 'failed', at: 1_600, note: 'LOCAL_TOOL_ERROR_LOOP' },
+    ],
+  });
+  store.appendLocalSessionEvent({
+    runId: localRunId,
+    sessionRowId: localSess.id,
+    kind: 'status',
+    payload: { summary: 'Starting planner_initial' },
+    occurredAt: 1_100,
+  });
+  store.appendLocalSessionEvent({
+    runId: localRunId,
+    sessionRowId: localSess.id,
+    kind: 'error',
+    payload: { summary: 'Exceeded consecutive tool failures.' },
+    occurredAt: 1_600,
+  });
+
+  const detail = reads.detail(alice, localRunId);
+  expect(Value.Check(ApiSchemas.runDetail, detail)).toBe(true);
+  expect(detail.sessions[0]?.local).toMatchObject({
+    passKind: 'planner_initial',
+    status: 'failed',
+    durationMs: 500,
+    failureCategory: 'tool_error',
+    errorCode: 'LOCAL_TOOL_ERROR_LOOP',
+    errorNote: 'Exceeded consecutive tool failures.',
+    errorDetail: 'Redacted error detail',
+    exitCode: 1,
+    exitSignal: 'SIGTERM',
+    retryCount: 1,
+    toolCallCount: 6,
+    failedToolCount: 5,
+    promptSummary: 'Plan issue #42',
+    lastOutputExcerpt: 'Tried running tests',
+  });
+  expect(detail.sessions[0]?.local?.statusHistory).toHaveLength(3);
+
+  // github_managed session leaves `local` undefined
+  const ghRunId = create(43, 2_000, { workMode: 'github_managed' });
+  store.addSession(session(ghRunId, null, 'planner', 'gh-1'));
+  const ghDetail = reads.detail(alice, ghRunId);
+  expect(Value.Check(ApiSchemas.runDetail, ghDetail)).toBe(true);
+  expect(ghDetail.sessions[0]?.local).toBeUndefined();
+
+  // Paginated console snapshot
+  const page1 = reads.console(alice, localRunId, { limit: '1' });
+  expect(Value.Check(ApiSchemas.runConsole, page1)).toBe(true);
+  expect(page1.events).toHaveLength(1);
+  expect(page1.hasMore).toBe(true);
+  expect(page1.nextSeq).toBe(page1.events[0]!.seq);
+  expect(page1.sessions[0]).toMatchObject({ id: localSess.id, passKind: 'planner_initial', failureCategory: 'tool_error' });
+
+  const page2 = reads.console(alice, localRunId, { afterSeq: String(page1.nextSeq), limit: '10' });
+  expect(page2.events).toHaveLength(1);
+  expect(page2.hasMore).toBe(false);
+  expect(() => reads.console({ id: 'bob' }, localRunId, {})).toThrowError();
+});

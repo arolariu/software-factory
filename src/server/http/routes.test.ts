@@ -1511,3 +1511,117 @@ it('serves GET /api/runs/:id/takeover-preview and POST /api/runs/:id/takeover wi
   expect(staleRes.statusCode).toBe(409);
   expect(staleRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
 });
+
+it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/stream with Last-Event-ID resume, dedup, and clean shutdown (Review Focus #2 & #3)', async () => {
+  const { createConsoleEventBus } = await import('../runs/factory-managed/console-bus.js');
+  const bus = createConsoleEventBus();
+  const base = runFixtures();
+  const consolePayload = {
+    runId: 'run-1',
+    live: true,
+    sessions: [],
+    events: [{
+      seq: 1,
+      sessionRowId: 'sess-1',
+      kind: 'status' as const,
+      occurredAt: '2026-12-12T10:00:00.000Z',
+      payload: { summary: 'Started' },
+    }],
+    nextSeq: 1,
+    hasMore: false,
+  };
+  const consoleRead = vi.fn(() => consolePayload);
+  const consoleStream = vi.fn((_req, runId: string, query: { afterSeq?: string; sessionId?: string }) => {
+    if (runId === 'missing') throw new ApiFailure('NOT_FOUND');
+    const afterSeq = Number(query.afterSeq ?? 0);
+    const initial = consolePayload.events.filter((e) => e.seq > afterSeq);
+    return {
+      initial,
+      live: true,
+      terminalState: null as string | null,
+      subscribe: (listener: (msg: import('../runs/factory-managed/console-bus.js').ConsoleStreamMessage) => void) =>
+        bus.subscribe(runId, listener),
+      trackStream: (close: () => void) => bus.trackStream(close),
+    };
+  });
+
+  const app = await server({
+    ...fixtures(),
+    runs: { ...base, console: consoleRead, consoleStream },
+  });
+
+  // 1. Auth & snapshot endpoint
+  expect((await app.inject({ url: '/api/runs/run-1/console' })).statusCode).toBe(401);
+  const snap = await app.inject({ url: '/api/runs/run-1/console?afterSeq=0&limit=50', headers: { cookie } });
+  expect(snap.statusCode).toBe(200);
+  expect(snap.headers['cache-control']).toBe('no-store');
+  expect(snap.json()).toEqual(consolePayload);
+
+  // 2. SSE auth / 404 errors return normal JSON Problem BEFORE hijack
+  expect((await app.inject({ url: '/api/runs/run-1/console/stream' })).statusCode).toBe(401);
+  expect((await app.inject({ url: '/api/runs/missing/console/stream', headers: { cookie } })).statusCode).toBe(404);
+
+  // 3. Real loopback HTTP SSE streaming: initial replay + live dedup + Last-Event-ID + done
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  try {
+    const res = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let received = '';
+    const readUntil = async (needle: string): Promise<void> => {
+      while (!received.includes(needle)) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        received += decoder.decode(chunk.value, { stream: true });
+      }
+    };
+
+    await readUntil('id: 1');
+    // Duplicate seq 1 pushed live MUST be deduplicated (Review Focus #2); seq 2 MUST arrive
+    bus.publish({ seq: 1, runId: 'run-1', sessionRowId: 'sess-1', kind: 'status', occurredAt: 1_000, payload: { summary: 'Dup' } });
+    bus.publish({ seq: 2, runId: 'run-1', sessionRowId: 'sess-1', kind: 'tool_start', occurredAt: 2_000, payload: { summary: 'Tool view' } });
+    bus.notifyDone('run-1', 'completed');
+    await readUntil('event: done');
+
+    expect(received.match(/^id: 1$/gm)?.length).toBe(1);
+    expect(received).toContain('id: 2');
+    expect(received).toContain('Tool view');
+    expect(received).toContain('event: done');
+
+    // Resume with Last-Event-ID: 1 skips seq 1 cleanly and closes on bus.closeAllStreams() (Review Focus #3)
+    const res2 = await fetch(`${address}/api/runs/run-1/console/stream?sessionId=sess-1`, {
+      headers: { cookie, 'Last-Event-ID': '1' },
+    });
+    expect(res2.status).toBe(200);
+    expect(consoleStream).toHaveBeenLastCalledWith(
+      requester,
+      'run-1',
+      expect.objectContaining({ afterSeq: '1', sessionId: 'sess-1' }),
+    );
+    // Unrelated sessionId event is filtered out
+    bus.publish({ seq: 3, runId: 'run-1', sessionRowId: 'other-sess', kind: 'status', occurredAt: 3_000, payload: { summary: 'Other' } });
+    bus.closeAllStreams();
+    const text2 = await res2.text();
+    expect(text2).not.toContain('id: 1');
+    expect(text2).not.toContain('Other');
+
+    // Terminal run emits initial events + event: done immediately and closes
+    consoleStream.mockReturnValueOnce({
+      initial: consolePayload.events,
+      live: false,
+      terminalState: 'completed',
+      subscribe: () => () => {},
+      trackStream: () => () => {},
+    });
+    const res3 = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    expect(res3.status).toBe(200);
+    const text3 = await res3.text();
+    expect(text3).toContain('id: 1');
+    expect(text3).toContain('event: done');
+  } finally {
+    await app.close();
+  }
+});

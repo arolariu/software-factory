@@ -6,6 +6,7 @@ import type { RunStore } from '../persistence/run-store.js';
 import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
+import type { ConsoleEventBus } from './factory-managed/console-bus.js';
 import { enterFactoryConflictStage, factoryConflicts, recoverFactoryVisual } from './factory-managed/conflicts.js';
 import {
   resolveWorkspacePath, retireLocalSession, workspaceRetentionMs, type LocalPhaseContext,
@@ -42,6 +43,7 @@ export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 6
 export interface LocalEngineDeps {
   workspace: GitWorkspacePort;
   supervisor: LocalSessionSupervisor;
+  consoleBus?: ConsoleEventBus;
   workspacesRoot: string;
   visualUploader?: VisualEvidenceUploader | null;
 }
@@ -279,6 +281,7 @@ export function createRunEngine(deps: {
       host: localPorts.host,
       workspace: local!.workspace,
       supervisor: local!.supervisor,
+      consoleBus: local!.consoleBus,
       store,
       effects: runner,
       phaseCtx,
