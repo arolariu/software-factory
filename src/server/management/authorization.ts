@@ -204,7 +204,9 @@ export function createAuthorizationService({ db, vault, setup, registry, identit
         }
         if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') retry(row.interval_ms + 5_000);
         else {
-          recordSafeFailure('AUTHORIZATION_POLL_FAILED', 'warn');
+          recordSafeFailure('AUTHORIZATION_POLL_FAILED', 'warn', {
+            code: error instanceof ApiFailure ? error.code : 'UNEXPECTED',
+          });
           finish(row, 'failed');
         }
       }

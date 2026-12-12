@@ -15,21 +15,22 @@ function recordException(span: Span, code: string): void {
   span.recordException(new Error(code));
 }
 
-export function recordSafeFailure(reasonCode: string, level: LogLevel = 'error'): void {
+export function recordSafeFailure(reasonCode: string, level: LogLevel = 'error', details?: { code: string }): void {
   const code = safeCode.test(reasonCode) ? reasonCode : 'INTERNAL_ERROR';
+  const fields = { ...(details && { code: details.code }), reasonCode: code };
   let logged = false;
   try {
     const span = trace.getActiveSpan();
     if (span) {
       recordException(span, code);
       span.setStatus({ code: SpanStatusCode.ERROR, message: code });
-      logEvent(level, 'OPERATION_FAILED', { reasonCode: code });
+      logEvent(level, 'OPERATION_FAILED', fields);
       logged = true;
     } else {
       trace.getTracer('software-factory').startActiveSpan('application.error', (errorSpan) => {
         recordException(errorSpan, code);
         errorSpan.setStatus({ code: SpanStatusCode.ERROR, message: code });
-        logEvent(level, 'OPERATION_FAILED', { reasonCode: code });
+        logEvent(level, 'OPERATION_FAILED', fields);
         logged = true;
         errorSpan.end();
       });
@@ -37,7 +38,7 @@ export function recordSafeFailure(reasonCode: string, level: LogLevel = 'error')
   } catch {
     // Telemetry must not change the failure path.
   }
-  if (!logged) logEvent(level, 'OPERATION_FAILED', { reasonCode: code });
+  if (!logged) logEvent(level, 'OPERATION_FAILED', fields);
 }
 
 type ProcessErrorEvents = {

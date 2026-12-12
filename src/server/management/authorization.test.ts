@@ -143,6 +143,7 @@ it('records a redacted authorization polling failure in logs and spans', async (
     expect(span?.status.code).toBe(2);
     expect(span?.events[0]?.attributes?.['exception.message']).toBe('AUTHORIZATION_POLL_FAILED');
     expect(log?.attributes['reasonCode']).toBe('AUTHORIZATION_POLL_FAILED');
+    expect(log?.attributes['code']).toBe('UNEXPECTED');
     expect(log?.attributes['trace_id']).toBe(span?.spanContext().traceId);
     expect(log?.attributes['span_id']).toBe(span?.spanContext().spanId);
     const exported = JSON.stringify([output.mock.calls, log, span]);
