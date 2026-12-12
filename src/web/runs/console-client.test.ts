@@ -118,14 +118,20 @@ it('streams SSE events, deduplicates by seq, tracks connection state transitions
   handle.close();
   expect(es.closed).toBe(true);
 
-  // Default query options (no sessionId/afterSeq) and malformed done payload
+  // Default query options (no sessionId/afterSeq) and malformed done payload + permanent CLOSED onerror
   const done2: (string | null)[] = [];
+  const states2: ConsoleConnectionState[] = [];
   const handle2 = openRunConsoleStream('run-2', {
     onEvent: () => {},
     onDone: (s) => done2.push(s),
+    onStateChange: (s) => states2.push(s),
   });
   const es2 = FakeEventSource.instances[1]!;
   expect(es2.url).toBe('/api/runs/run-2/console/stream');
+  Object.assign(FakeEventSource, { CLOSED: 2 });
+  Object.assign(es2, { readyState: 2 });
+  es2.onerror?.();
+  expect(states2.at(-1)).toBe('closed');
   es2.emit('done', 'invalid-json');
   expect(done2).toEqual([null]);
   handle2.close();

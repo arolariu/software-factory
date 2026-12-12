@@ -63,8 +63,14 @@ export function openRunConsoleStream(
     setState('closed');
   };
 
-  es.onopen = () => setState('live');
-  es.onerror = () => setState('reconnecting');
+  es.onopen = () => {
+    if (!closed) setState('live');
+  };
+  es.onerror = () => {
+    if (closed) return;
+    const closedState = typeof EventSource.CLOSED === 'number' ? EventSource.CLOSED : 2;
+    setState(es.readyState === closedState ? 'closed' : 'reconnecting');
+  };
 
   es.addEventListener('console', (raw: MessageEvent) => {
     try {

@@ -225,23 +225,45 @@
 
     void (async () => {
       try {
-        const snapshot = await readRunConsole(
-          runId,
-          { sessionId: filterId, limit: 500 },
-          ac.signal,
-        );
-        if (ac.signal.aborted) return;
-        events = snapshot.events.slice(-MAX_CLIENT_EVENTS);
-        isLiveRun = snapshot.live;
+        let collected: ConsoleEvent[] = [];
+        let omitted = 0;
+        let afterSeq = 0;
+        let latestLive = false;
+
+        for (let pageIdx = 0; pageIdx < 50; pageIdx += 1) {
+          const snapshot = await readRunConsole(
+            runId,
+            { sessionId: filterId, afterSeq, limit: 500 },
+            ac.signal,
+          );
+          if (ac.signal.aborted) return;
+          latestLive = snapshot.live;
+          if (snapshot.events.length > 0) {
+            collected = [...collected, ...snapshot.events];
+            if (collected.length > maxEvents) {
+              const overflow = collected.length - maxEvents;
+              omitted += overflow;
+              collected = collected.slice(overflow);
+            }
+          }
+          if (snapshot.nextSeq !== null && snapshot.nextSeq > afterSeq) {
+            afterSeq = snapshot.nextSeq;
+          }
+          if (!snapshot.hasMore || snapshot.events.length === 0) break;
+        }
+
+        events = collected;
+        trimmedCount = omitted;
+        isLiveRun = latestLive;
         loading = false;
         if (autoScroll) {
           await tick();
           scrollToBottom();
         }
-        if (snapshot.live && !TERMINAL_STATES.has(runState)) {
+        if (latestLive && !TERMINAL_STATES.has(runState)) {
           streamHandle = openRunConsoleStream(runId, {
             sessionId: filterId,
-            afterSeq: snapshot.nextSeq ?? 0,
+            afterSeq,
             onEvent: appendEvent,
             onDone: () => {
               isLiveRun = false;

@@ -510,22 +510,62 @@ export function createRuns(deps: {
     detail: reads.detail,
     console: reads.console,
     consoleStream(requester, runId, query) {
-      const run = visibleRun(requester, runId);
-      const afterSeq = Number(query.afterSeq ?? 0);
-      const limit = Math.min(500, Math.max(1, Number(query.limit ?? 500)));
-      const initial = store
-        .localSessionEvents(runId, {
+      visibleRun(requester, runId);
+      let cursor = Number(query.afterSeq ?? 0);
+      const buffered: import('./factory-managed/console-bus.js').ConsoleStreamMessage[] = [];
+      let liveListener: ((msg: import('./factory-managed/console-bus.js').ConsoleStreamMessage) => void) | null = null;
+      let busUnsubscribed = false;
+
+      // Subscribe BEFORE querying SQLite so zero live events or `done` signals can slip past the replay boundary.
+      const unsubBus = consoleBus.subscribe(runId, (msg) => {
+        if (liveListener) {
+          liveListener(msg);
+        } else {
+          buffered.push(msg);
+        }
+      });
+
+      const initial: ApiDto<'runConsoleEvent'>[] = [];
+      for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
+        const page = store.localSessionEvents(runId, {
           ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
-          afterSeq,
-          limit,
-        })
-        .map(toConsoleEventDto);
-      const terminal = isTerminal(run.state);
+          afterSeq: cursor,
+          limit: 500,
+        });
+        for (const ev of page) {
+          initial.push(toConsoleEventDto(ev));
+          cursor = ev.seq;
+        }
+        if (page.length < 500) break;
+      }
+
+      const latestRun = store.run(runId);
+      const terminal = !latestRun || isTerminal(latestRun.state);
+      const terminalState = terminal ? (latestRun?.state ?? null) : null;
+      if (terminal) {
+        busUnsubscribed = true;
+        unsubBus();
+      }
+
       return {
         initial,
         live: !terminal,
-        terminalState: terminal ? run.state : null,
-        subscribe: (listener) => consoleBus.subscribe(runId, listener),
+        terminalState,
+        subscribe(listener) {
+          if (busUnsubscribed) return () => {};
+          liveListener = listener;
+          const pending = buffered.splice(0, buffered.length);
+          for (const msg of pending) {
+            if (busUnsubscribed) break;
+            listener(msg);
+          }
+          return () => {
+            if (busUnsubscribed) return;
+            busUnsubscribed = true;
+            liveListener = null;
+            unsubBus();
+          };
+        },
         trackStream: (close) => consoleBus.trackStream(close),
       };
     },
@@ -681,6 +721,9 @@ export function createRuns(deps: {
     operation: reads.operation,
     activeSessions: reads.activeSessions,
     statistics: reads.statistics,
+    closeStreams(): void {
+      consoleBus.closeAllStreams();
+    },
     async close(): Promise<void> {
       consoleBus.closeAllStreams();
       await supervisor?.abortAll();

@@ -1553,5 +1553,17 @@ describe('createLocalSessionSupervisor', () => {
       failureCategory: 'tool_error',
       errorCode: 'LOCAL_PERMISSION_ORCHESTRATOR_ERROR',
     });
+
+    // 4. ApiFailure AUTH_REQUIRED & ACCESS_DENIED classify as 'auth'
+    const tApiAuth = seedTurn(store, 974, {
+      copilotToken: async () => { throw new ApiFailure('AUTH_REQUIRED'); },
+    });
+    supervisor.enqueue(tApiAuth);
+    await waitFor(() => !supervisor.isLive(tApiAuth.sessionRowId));
+    expect(store.localTurn(tApiAuth.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'auth',
+      errorCode: 'AUTH_REQUIRED',
+    });
   });
 });

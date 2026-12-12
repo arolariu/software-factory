@@ -336,6 +336,17 @@ function classifyAttemptFailure(
         exitSignal: null,
       };
     }
+    if (error.code === 'AUTH_REQUIRED' || error.code === 'ACCESS_DENIED') {
+      return {
+        category: 'auth',
+        code: error.code,
+        note: 'Copilot authorization is required to run a local session.',
+        detail: redactedDetail,
+        retryable: false,
+        exitCode: null,
+        exitSignal: null,
+      };
+    }
     return {
       category: context.turnStarted ? 'unknown' : 'startup',
       code: error.code,

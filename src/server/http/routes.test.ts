@@ -1621,6 +1621,16 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
     const text3 = await res3.text();
     expect(text3).toContain('id: 1');
     expect(text3).toContain('event: done');
+
+    // Critical #1 regression: app.close() resolves promptly while an SSE client is actively connected (without manual bus.closeAllStreams)
+    const openStreamRes = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    expect(openStreamRes.status).toBe(200);
+    const closePromise = app.close();
+    await Promise.race([
+      closePromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('app.close() deadlocked with open SSE client')), 2_000)),
+    ]);
+    await openStreamRes.text();
   } finally {
     await app.close();
   }

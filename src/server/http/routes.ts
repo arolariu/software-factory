@@ -260,6 +260,11 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (!readConsole) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return readConsole(p, r.params.id, r.query);
   });
+  const activeConsoleStreams = new Set<() => void>();
+  app.addHook('preClose', async () => {
+    for (const close of [...activeConsoleStreams]) close();
+  });
+
   route('GET', '/api/runs/:id/console/stream', { params: 'byId', querystring: 'runConsoleQuery' }, async (request, reply) => {
     const principal = await requester(request);
     const openConsoleStream = runs(modules()).consoleStream;
@@ -278,14 +283,6 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
 
     reply.hijack();
     const raw = reply.raw;
-    raw.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-store, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
-    raw.flushHeaders();
-
     let closed = false;
     let lastSentSeq = Number(query.afterSeq ?? 0);
     let unsubscribe = () => {};
@@ -295,11 +292,26 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const closeStream = (): void => {
       if (closed) return;
       closed = true;
+      activeConsoleStreams.delete(closeStream);
       clearInterval(keepalive);
       unsubscribe();
       untrack();
       if (!raw.writableEnded) raw.end();
     };
+
+    if (request.raw.destroyed || raw.destroyed) {
+      unsubscribe = stream.subscribe(() => {});
+      closeStream();
+      return;
+    }
+
+    raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    raw.flushHeaders();
 
     const writeEvent = (event: ApiDto<'runConsoleEvent'>): void => {
       if (closed || event.seq <= lastSentSeq) return;
@@ -314,26 +326,13 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       closeStream();
     };
 
+    activeConsoleStreams.add(closeStream);
     request.raw.on('close', closeStream);
+    raw.on('close', closeStream);
     raw.on('error', closeStream);
     untrack = stream.trackStream(closeStream);
 
-    if (stream.live) {
-      unsubscribe = stream.subscribe((msg) => {
-        if (msg.type === 'done') {
-          writeDone(msg.state);
-          return;
-        }
-        writeEvent({
-          seq: msg.event.seq,
-          sessionRowId: msg.event.sessionRowId,
-          kind: msg.event.kind,
-          occurredAt: new Date(msg.event.occurredAt).toISOString(),
-          payload: msg.event.payload,
-        });
-      });
-    }
-
+    // Flush ALL SQLite replay rows BEFORE attaching the live subscriber (which drains buffered live messages).
     for (const event of stream.initial) {
       writeEvent(event);
     }
@@ -342,6 +341,22 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       writeDone(stream.terminalState);
       return;
     }
+
+    unsubscribe = stream.subscribe((msg) => {
+      if (msg.type === 'done') {
+        writeDone(msg.state);
+        return;
+      }
+      writeEvent({
+        seq: msg.event.seq,
+        sessionRowId: msg.event.sessionRowId,
+        kind: msg.event.kind,
+        occurredAt: new Date(msg.event.occurredAt).toISOString(),
+        payload: msg.event.payload,
+      });
+    });
+
+    if (closed) return;
 
     keepalive = setInterval(() => {
       if (!closed && !raw.writableEnded) {

@@ -297,4 +297,30 @@ it('exercises all event kinds, session selector, filter chips, scroll pause/jump
   });
   await expect.element(page.getByText(/Earlier output trimmed \(1 lines omitted/)).toBeVisible();
   await expect.element(page.getByText('Third')).toBeVisible();
+  await unmount(instance);
+
+  // Paginates snapshot while hasMore is true so completed multi-page runs show the tail
+  let pageCall = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    pageCall += 1;
+    if (pageCall === 1) {
+      return Response.json({
+        runId: 'run-42', live: false, sessions: [],
+        events: [{ seq: 1, sessionRowId: 'sess-1', kind: 'status', occurredAt: '2026-12-12T10:00:00.000Z', payload: { summary: 'Page 1 event' } }],
+        nextSeq: 1, hasMore: true,
+      });
+    }
+    expect(url).toContain('afterSeq=1');
+    return Response.json({
+      runId: 'run-42', live: false, sessions: [],
+      events: [{ seq: 2, sessionRowId: 'sess-1', kind: 'error', occurredAt: '2026-12-12T10:00:05.000Z', payload: { summary: 'Page 2 final failure' } }],
+      nextSeq: 2, hasMore: false,
+    });
+  }));
+  instance = mount(SessionConsole, {
+    target,
+    props: { runId: 'run-42', runState: 'failed', workMode: 'factory_managed', sessions },
+  });
+  await expect.element(page.getByText('Page 2 final failure')).toBeVisible();
+  expect(pageCall).toBe(2);
 });

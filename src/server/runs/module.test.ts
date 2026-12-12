@@ -2249,6 +2249,32 @@ it('exposes console and consoleStream on runs.port, closes streams on close(), a
   stream.trackStream(onClose);
   await runs.close();
   expect(onClose).toHaveBeenCalledOnce();
+
+  // Critical #2 regression: consoleStream replays >500 persisted events across pages without cap gaps, and closeStreams() drains streams
+  const runIdMany = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '89', parentIssueNumber: 89, title: 'Local run 89',
+    issueUrl: 'https://github.com/org/repo/issues/89', workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  const sessMany = store.addSession({
+    runId: runIdMany, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
+    modelSource: 'configured', reasoningEffort: null, sessionId: 'sdk-89', headSha: null, pendingTurnId: 'planner_initial',
+  });
+  for (let i = 1; i <= 520; i += 1) {
+    store.appendLocalSessionEvent({
+      runId: runIdMany, sessionRowId: sessMany.id, kind: 'status', payload: { summary: `Event ${i}` },
+    });
+  }
+  const bigStream = await runs.port.consoleStream!(alice, runIdMany, {});
+  expect(bigStream.initial).toHaveLength(520);
+  const onClose2 = vi.fn();
+  bigStream.trackStream(onClose2);
+  runs.closeStreams();
+  expect(onClose2).toHaveBeenCalledOnce();
 });
 
 
