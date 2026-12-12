@@ -6,6 +6,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar.js';
 import * as main from '../main.js';
+import * as bootstrap from '../bootstrap.js';
 import { lockDataDirectory } from '../persistence/instance-lock.js';
 import { openDatabase } from '../persistence/open.js';
 import { migrate } from '../persistence/migrations.js';
@@ -26,6 +27,36 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(root, { recursive: true }));
+
+it('shuts down telemetry after desktop startup failure and server cleanup', async () => {
+  const shutdown = vi.spyOn(bootstrap, 'shutdownBackendTelemetry').mockResolvedValue();
+  try {
+    const invalidControl = new PassThrough();
+    const failed = runDesktopSidecar(invalidControl, new PassThrough(), { dataDir, artifactDir });
+    invalidControl.end(Buffer.alloc(1));
+    await expect(failed).rejects.toThrow();
+    expect(shutdown).toHaveBeenCalledTimes(1);
+
+    const close = vi.fn().mockRejectedValue(new Error('close failed'));
+    const start = vi.spyOn(main, 'startServer').mockResolvedValueOnce({ address: 'http://127.0.0.1:1234', close });
+    try {
+      const control = new PassThrough();
+      const readiness = new PassThrough();
+      const ready = once(readiness, 'data');
+      const running = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+      control.write(Buffer.alloc(64));
+      await ready;
+      control.end();
+      await expect(running).rejects.toThrow('close failed');
+      expect(close).toHaveBeenCalledOnce();
+      expect(shutdown).toHaveBeenCalledTimes(2);
+    } finally {
+      start.mockRestore();
+    }
+  } finally {
+    shutdown.mockRestore();
+  }
+});
 
 it('advertises readiness only after private startup and closes when the parent pipe closes', async () => {
   const control = new PassThrough();

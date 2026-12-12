@@ -1,11 +1,11 @@
 import { FastifyOtelInstrumentation } from '@fastify/otel';
-import type { Span } from '@opentelemetry/api';
+import { SpanKind, type Attributes, type Span } from '@opentelemetry/api';
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { resourceFromAttributes } from '@opentelemetry/resources';
-import { PeriodicExportingMetricReader, type IMetricReader } from '@opentelemetry/sdk-metrics';
+import { AggregationType, PeriodicExportingMetricReader, type IMetricReader } from '@opentelemetry/sdk-metrics';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import {
   AlwaysOffSampler,
@@ -14,6 +14,7 @@ import {
   ParentBasedSampler,
   TraceIdRatioBasedSampler,
   type Sampler,
+  type ReadableSpan,
   type SpanProcessor,
 } from '@opentelemetry/sdk-trace';
 import {
@@ -60,6 +61,59 @@ export function backendSampler(config: BackendTelemetryConfig): Sampler {
 
 function removeUrlQuery(span: Span): void {
   for (const attribute of sensitiveUrlAttributes) span.setAttribute(attribute, '');
+}
+
+function safeSpan(span: ReadableSpan): ReadableSpan {
+  const attributes: Attributes = {};
+  const method = span.attributes['http.request.method'] ?? span.attributes['http.method'];
+  if (typeof method === 'string') {
+    attributes['http.request.method'] = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']
+      .includes(method) ? method : 'OTHER';
+  }
+  const status = span.attributes['http.response.status_code'] ?? span.attributes['http.status_code'];
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599) {
+    attributes['http.response.status_code'] = status;
+  }
+  const route = span.attributes['http.route'];
+  if (span.instrumentationScope.name === '@fastify/otel' && typeof route === 'string' && route.length <= 160) {
+    attributes['http.route'] = route;
+  }
+  const context = (value: ReturnType<ReadableSpan['spanContext']>) => ({
+    traceId: value.traceId, spanId: value.spanId, traceFlags: value.traceFlags,
+  });
+  return {
+    name: span.kind === SpanKind.SERVER ? 'http.server.request'
+      : span.kind === SpanKind.CLIENT ? 'http.client.request' : 'operation',
+    kind: span.kind,
+    spanContext: () => context(span.spanContext()),
+    ...(span.parentSpanContext && { parentSpanContext: context(span.parentSpanContext) }),
+    startTime: span.startTime,
+    endTime: span.endTime,
+    status: { code: span.status.code },
+    attributes,
+    links: span.links.map((link) => ({ context: context(link.context) })),
+    events: span.events.filter((event) => event.name === 'exception').map((event) => ({
+      name: 'exception',
+      time: event.time,
+      attributes: { 'exception.type': 'Error', 'exception.message': 'INTERNAL_ERROR' },
+    })),
+    duration: span.duration,
+    ended: span.ended,
+    resource: span.resource,
+    instrumentationScope: span.instrumentationScope,
+    droppedAttributesCount: span.droppedAttributesCount,
+    droppedEventsCount: span.droppedEventsCount,
+    droppedLinksCount: span.droppedLinksCount,
+  };
+}
+
+function privacyProcessor(processor: SpanProcessor): SpanProcessor {
+  return {
+    onStart: (span, parent) => processor.onStart(span, parent),
+    onEnd: (span) => processor.onEnd(safeSpan(span)),
+    forceFlush: () => processor.forceFlush(),
+    shutdown: () => processor.shutdown(),
+  };
 }
 
 export function startBackendTelemetry(
@@ -109,8 +163,13 @@ export function startBackendTelemetry(
     resourceDetectors: [],
     autoDetectResources: false,
     sampler: backendSampler(config),
-    spanProcessors,
+    spanProcessors: spanProcessors.map(privacyProcessor),
     metricReaders,
+    views: ['@opentelemetry/instrumentation-http', '@opentelemetry/instrumentation-undici'].map((meterName) => ({
+      meterName,
+      instrumentName: '*',
+      aggregation: { type: AggregationType.DROP },
+    })),
     logRecordProcessors: [],
     instrumentations,
   });

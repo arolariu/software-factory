@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
-import { context, metrics, propagation, SpanKind, trace } from '@opentelemetry/api';
+import { context, metrics, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import {
   AggregationTemporality,
   InMemoryMetricExporter,
@@ -40,7 +40,7 @@ async function rawRequest(origin: string, path: string, traceparent: string): Pr
   return new Promise((resolve, reject) => {
     const socket = connect(Number(url.port), url.hostname, () => {
       socket.write(
-        `GET ${path} HTTP/1.1\r\nHost: ${url.host}\r\ntraceparent: ${traceparent}\r\nConnection: close\r\n\r\n`,
+        `GET ${path} HTTP/1.1\r\nHost: ${url.host}\r\ntraceparent: ${traceparent}\r\nUser-Agent: agent-canary\r\nX-Forwarded-For: 192.0.2.123\r\nConnection: close\r\n\r\n`,
       );
     });
     let status = '';
@@ -75,6 +75,7 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
     return { ok: true };
   });
   app.get('/unavailable', async (_request, reply) => reply.code(503).send({ ok: false }));
+  app.get('/failure', async () => { throw new Error('exception-canary'); });
   const traceId = '0123456789abcdef0123456789abcdef';
   const parentId = '0123456789abcdef';
 
@@ -86,6 +87,13 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
       `00-${traceId}-${parentId}-01`,
     )).toBe(200);
     expect((await fetch(`${app.listeningOrigin}/unavailable`)).status).toBe(503);
+    expect(await rawRequest(app.listeningOrigin, '/failure?secret=query-canary', `00-${traceId}-${parentId}-01`)).toBe(500);
+    const unsafe = trace.getTracer('test').startSpan('name-canary');
+    unsafe.setAttribute('private', 'attribute-canary');
+    unsafe.addEvent('event-canary', { private: 'event-attribute-canary' });
+    unsafe.recordException(new Error('manual-exception-canary'));
+    unsafe.setStatus({ code: SpanStatusCode.ERROR, message: 'status-canary' });
+    unsafe.end();
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     const spans = spanExporter.getFinishedSpans();
@@ -124,10 +132,15 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
     expect(serialized).toContain('5xx');
     expect(serialized).not.toContain('/probe/secret');
     expect(serialized).not.toContain('token');
-    expect(JSON.stringify(spans.map((span) => ({
-      name: span.name,
-      attributes: span.attributes,
-    })))).not.toContain('hidden');
+    expect(JSON.stringify(metrics)).not.toContain('127.0.0.1');
+    expect(JSON.stringify(metrics)).not.toContain('192.0.2.123');
+    const exportedSpans = JSON.stringify(spans);
+    for (const canary of ['hidden', '/probe/secret', '/private', 'agent-canary', '192.0.2.123',
+      'query-canary', 'exception-canary', 'name-canary', 'attribute-canary', 'event-canary',
+      'event-attribute-canary', 'manual-exception-canary', 'status-canary']) {
+      expect(exportedSpans).not.toContain(canary);
+    }
+    expect(exportedSpans).toContain('INTERNAL_ERROR');
   } finally {
     await app.close();
     await new Promise<void>((resolve, reject) =>
