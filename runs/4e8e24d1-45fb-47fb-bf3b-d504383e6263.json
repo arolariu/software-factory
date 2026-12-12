@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T14:03:52.841Z"
+    "lastHeartbeatAt": "2026-12-12T14:03:56.863Z"
   },
-  "snapshotVersion": 2,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-12T14:03:52.076Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
@@ -92,6 +92,26 @@
   "costCheckpoints": [],
   "conflictStage": null,
   "conflictAttempts": [],
-  "effects": [],
-  "activity": []
+  "effects": [
+    {
+      "id": "33e15d30-65ac-4bd9-9a89-765e3f0614a3",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-12T14:03:53.094Z",
+      "updatedAt": "2026-12-12T14:03:54.140Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-12T14:03:54.140Z"
+    }
+  ]
 }
