@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T16:36:30.300Z"
+    "lastHeartbeatAt": "2026-12-12T16:37:00.393Z"
   },
-  "snapshotVersion": 370,
-  "updatedAt": "2026-12-12T15:58:04.036Z",
+  "snapshotVersion": 376,
+  "updatedAt": "2026-12-12T16:36:59.581Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "working",
-    "resumeState": null,
-    "attentionCode": null,
+    "state": "needs_attention",
+    "resumeState": "working",
+    "attentionCode": "PIECES_BLOCKED",
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -271,7 +271,7 @@
         "define-schema-artifacts"
       ],
       "state": "revising",
-      "blocker": null,
+      "blocker": "implementer_failed",
       "issueNumber": null,
       "issueId": null,
       "issueUrl": null,
@@ -289,7 +289,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-12T16:28:52.222Z"
+      "updatedAt": "2026-12-12T16:36:59.580Z"
     },
     {
       "pieceId": "consume-schema-read",
@@ -598,19 +598,19 @@
       "sessionId": "594621fc-80de-407b-a831-27f05e5ef456",
       "sessionUrl": null,
       "headSha": "64bed018486a648419d84b6d8ae8a0e47aa60462",
-      "pendingTurnId": "mention:fix:publish-schema-batch:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-12T16:36:28.973Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-12T16:36:59.264Z",
       "readMarker": 1797092970764,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-12T16:36:59.264Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 6.7914315,
+        "aiCredits": 8.7099845,
         "premiumRequests": null
       },
       "createdAt": "2026-12-12T16:28:51.520Z",
-      "updatedAt": "2026-12-12T16:36:28.973Z"
+      "updatedAt": "2026-12-12T16:36:59.580Z"
     }
   ],
   "reviewRounds": [
@@ -1015,16 +1015,16 @@
       "source": "tasks_api",
       "sourceId": "594621fc-80de-407b-a831-27f05e5ef456",
       "usage": {
-        "aiCredits": 6.7914315,
+        "aiCredits": 8.7099845,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 6.7914315,
+        "aiCredits": 8.7099845,
         "premiumRequests": null
       },
-      "observationMarker": 1797093384181,
+      "observationMarker": 1797093414985,
       "createdAt": "2026-12-12T16:29:52.221Z",
-      "updatedAt": "2026-12-12T16:36:28.974Z"
+      "updatedAt": "2026-12-12T16:36:59.264Z"
     }
   ],
   "conflictStage": null,
@@ -1313,6 +1313,18 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-12T16:28:52.222Z"
+    },
+    {
+      "pieceId": "publish-schema-batch",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-12T16:36:59.580Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-12T16:36:59.581Z"
     }
   ]
 }
