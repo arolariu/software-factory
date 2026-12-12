@@ -1,6 +1,6 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
-import { Compile } from 'typebox/schema';
+import { Check as CheckSchema, Compile, Meta } from 'typebox/schema';
 import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   artifactProviders,
@@ -430,6 +430,78 @@ const branchMetadataSchemaDefinitions: readonly BranchMetadataSchemaDefinition[]
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 const serializeSchema = (schema: TSchema): string => JSON.stringify(schema);
+const jsonSchemaMeta = Meta['https://json-schema.org/draft/2020-12/schema'];
+const supportedSchemaKeywords = new Set([
+  '$comment',
+  '$id',
+  '$schema',
+  'additionalProperties',
+  'anyOf',
+  'const',
+  'default',
+  'deprecated',
+  'description',
+  'enum',
+  'examples',
+  'format',
+  'items',
+  'maxItems',
+  'maxLength',
+  'maximum',
+  'minLength',
+  'minimum',
+  'pattern',
+  'properties',
+  'readOnly',
+  'required',
+  'title',
+  'type',
+  'writeOnly',
+]);
+
+function assertSupportedJsonSchema(value: unknown, depth = 0): asserts value is TSchema {
+  if (depth > 64 || value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('Invalid branch metadata schema structure.');
+  }
+  const schema = value as Record<string, unknown>;
+  const keys = Object.keys(schema);
+  if (keys.length === 0 || keys.some((key) => !supportedSchemaKeywords.has(key))) {
+    throw new TypeError('Unsupported branch metadata schema keyword.');
+  }
+  if (!keys.some((key) => key === 'type' || key === 'anyOf' || key === 'const' || key === 'enum')) {
+    throw new TypeError('Branch metadata schema node has no type or value definition.');
+  }
+  if (!CheckSchema(jsonSchemaMeta, schema)) {
+    throw new TypeError('Schema does not match the JSON Schema draft 2020-12 meta-schema.');
+  }
+
+  const properties = schema['properties'];
+  if (properties !== undefined) {
+    if (properties === null || typeof properties !== 'object' || Array.isArray(properties)) {
+      throw new TypeError('Schema properties must be an object.');
+    }
+    for (const child of Object.values(properties)) {
+      assertSupportedJsonSchema(child, depth + 1);
+    }
+  }
+  const items = schema['items'];
+  if (items !== undefined) {
+    assertSupportedJsonSchema(items, depth + 1);
+  }
+  const additionalProperties = schema['additionalProperties'];
+  if (additionalProperties !== undefined && typeof additionalProperties === 'object') {
+    assertSupportedJsonSchema(additionalProperties, depth + 1);
+  }
+  const anyOf = schema['anyOf'];
+  if (anyOf !== undefined) {
+    if (!Array.isArray(anyOf)) {
+      throw new TypeError('Schema anyOf must be an array.');
+    }
+    for (const child of anyOf) {
+      assertSupportedJsonSchema(child, depth + 1);
+    }
+  }
+}
 
 function definitionForPath(repositoryPath: string): BranchMetadataSchemaDefinition {
   const definition = branchMetadataSchemaDefinitions.find((candidate) => candidate.repositoryPath === repositoryPath);
@@ -459,10 +531,8 @@ export function parseBranchMetadataSchemaArtifact(
   } catch {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" is not valid UTF-8 JSON.`);
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new TypeError(`Branch metadata schema "${repositoryPath}" must contain a JSON object.`);
-  }
   try {
+    assertSupportedJsonSchema(parsed);
     Compile(parsed as TSchema);
   } catch {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" is not a valid JSON Schema.`);

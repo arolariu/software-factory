@@ -347,6 +347,26 @@ describe('branch metadata schemas and parsers', () => {
       .toThrow('not valid UTF-8 JSON');
     expect(() => parseBranchMetadataSchemaArtifact(
       workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"wat"}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"string","minLength":-1}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"unknownKeyword":true}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"object","properties":{"bad":{"unknownKeyword":true}}}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
       new TextEncoder().encode('{"type":"string"}'),
     )).toThrow(`does not match ${workItem.source}`);
     expect(() => parseBranchMetadataSchemaArtifact(
