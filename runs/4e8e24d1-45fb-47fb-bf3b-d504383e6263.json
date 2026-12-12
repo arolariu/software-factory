@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T15:41:17.948Z"
+    "lastHeartbeatAt": "2026-12-12T15:42:46.278Z"
   },
-  "snapshotVersion": 270,
+  "snapshotVersion": 274,
   "updatedAt": "2026-12-12T15:40:46.980Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
@@ -543,20 +543,24 @@
       "role": "implementer",
       "workMode": "github_managed",
       "model": "auto",
+      "modelSource": "provider",
       "reasoningEffort": null,
-      "sessionId": null,
+      "sessionId": "f8d0c084-a25d-4958-bcbb-f581ef41d5bc",
       "sessionUrl": null,
       "headSha": "c5e613ca709e455f27711b09ad5ab7a847fbe975",
       "pendingTurnId": "mention:fix:publish-schema-batch:1",
-      "providerState": null,
-      "observedAt": null,
-      "readMarker": null,
+      "providerState": "in_progress",
+      "observedAt": "2026-12-12T15:42:16.112Z",
+      "readMarker": 1797090118716,
       "turnEndedAt": null,
       "active": true,
-      "usageSource": null,
-      "usage": null,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 59.5694088,
+        "premiumRequests": null
+      },
       "createdAt": "2026-12-12T15:41:15.868Z",
-      "updatedAt": "2026-12-12T15:41:15.868Z"
+      "updatedAt": "2026-12-12T15:42:16.112Z"
     }
   ],
   "reviewRounds": [
@@ -866,6 +870,23 @@
       "observationMarker": 1797090041087,
       "createdAt": "2026-12-12T15:36:41.093Z",
       "updatedAt": "2026-12-12T15:40:46.150Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d385b87f-efbd-4ebd-9dcd-f0d28e5be1c5",
+      "source": "tasks_api",
+      "sourceId": "f8d0c084-a25d-4958-bcbb-f581ef41d5bc",
+      "usage": {
+        "aiCredits": 0,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 59.5694088,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797090132456,
+      "createdAt": "2026-12-12T15:41:45.394Z",
+      "updatedAt": "2026-12-12T15:42:16.113Z"
     }
   ],
   "conflictStage": null,
