@@ -4,29 +4,62 @@
     informationRecords,
     informationSections,
     type InformationRecord,
+    type InformationRecordId,
     type InformationSectionId,
   } from './information-content.js';
-  import type { InformationSelection } from './information-model.js';
-  import { runtimeInformation } from './runtime-information.js';
+  import {
+    recordForRuntime,
+    recordForStage,
+    runtimeForRecord,
+    type InformationSelection,
+    type InformationStageId,
+  } from './information-model.js';
+  import { runtimeInformation, type InformationRuntimeId } from './runtime-information.js';
 
   const {
     selection,
     onSelectSection,
+    onSelectRecord,
   }: {
     selection: InformationSelection;
     onSelectSection: (section: InformationSectionId) => void;
+    onSelectRecord?: (record: InformationRecordId) => void;
   } = $props();
 
   const uid = $props.id();
   let renderedSelection = $state<InformationSelection | null>(null);
   let outgoingSelection = $state<InformationSelection | null>(null);
   let transitionCleanupTimer: ReturnType<typeof setTimeout> | undefined;
+  let tableWrap = $state<HTMLDivElement | null>(null);
+  let tableCanScrollLeft = $state(false);
+  let tableCanScrollRight = $state(false);
+
   const currentSelection = $derived(renderedSelection ?? selection);
   const record = $derived(informationRecords[currentSelection.record]);
+  const selectedRuntime = $derived(runtimeForRecord(selection.record));
   const panelId = (section: InformationSectionId) => `${uid}-${section}-panel`;
+
+  const productionStages: readonly { id: InformationStageId; label: string }[] = [
+    { id: 'scope', label: 'Scope' },
+    { id: 'plan', label: 'Plan' },
+    { id: 'implement', label: 'Implement' },
+    { id: 'review', label: 'Review' },
+    { id: 'deliver', label: 'Deliver' },
+  ];
 
   function isOpen(section: InformationSectionId): boolean {
     return selection.section === section;
+  }
+
+  function updateTableScrollCues(element: HTMLElement): void {
+    const maxScroll = element.scrollWidth - element.clientWidth;
+    tableCanScrollLeft = element.scrollLeft > 4;
+    tableCanScrollRight = maxScroll - element.scrollLeft > 4;
+  }
+
+  function handleRowClick(runtime: InformationRuntimeId): void {
+    if (!onSelectRecord || window.getSelection()?.toString()) return;
+    onSelectRecord(recordForRuntime(runtime));
   }
 
   $effect(() => {
@@ -67,7 +100,16 @@
     };
     retireForReducedMotion();
     query.addEventListener('change', retireForReducedMotion);
-    return () => query.removeEventListener('change', retireForReducedMotion);
+
+    const wrap = tableWrap!;
+    updateTableScrollCues(wrap);
+    const observer = new ResizeObserver(() => updateTableScrollCues(wrap));
+    observer.observe(wrap);
+
+    return () => {
+      query.removeEventListener('change', retireForReducedMotion);
+      observer.disconnect();
+    };
   });
 
   onDestroy(() => clearTimeout(transitionCleanupTimer));
@@ -131,105 +173,181 @@
   current: InformationRecord,
   motion: 'incoming' | 'outgoing' | 'static',
 )}
-    <article
-      class="report-record"
-      class:record-incoming={motion === 'incoming'}
-      class:record-outgoing={motion === 'outgoing'}
-      data-record={current.id}
-      aria-hidden={motion === 'outgoing' ? 'true' : undefined}
-      inert={motion === 'outgoing'}
-      onanimationend={motion === 'incoming' ? retireOutgoingRecord : undefined}
-    >
-      <div class="record-copy">
-        <span class="record-label">{current.label}</span>
-        <h2 id={`${uid}-${section}-${current.id}-heading`}>{current.title}</h2>
-        <p class="record-summary">{current.summary}</p>
-        <div class="record-pull">
-          <strong>Why this matters</strong>
-          <span>{current.evidence[0]}</span>
-        </div>
+  <article
+    class="report-record"
+    class:record-incoming={motion === 'incoming'}
+    class:record-outgoing={motion === 'outgoing'}
+    data-record={current.id}
+    aria-hidden={motion === 'outgoing' ? 'true' : undefined}
+    inert={motion === 'outgoing'}
+    onanimationend={motion === 'incoming' ? retireOutgoingRecord : undefined}
+  >
+    <div class="record-copy">
+      <h2 id={`${uid}-${section}-${current.id}-heading`}>{current.title}</h2>
+      <p class="record-summary">{current.summary}</p>
+      <div class="record-pull">
+        <strong>Why this matters</strong>
+        <span>{current.evidence[0]}</span>
       </div>
+    </div>
 
-      <div class="record-facts">
-        <div class="column-heading">
-          <h3>Field notes</h3>
-          <span>Selected record</span>
-        </div>
-        <dl class="facts">
-          {#each current.fields as field (field.label)}
-            <div>
-              <dt>{field.label}</dt>
-              <dd>{field.value}</dd>
+    <div class="record-facts">
+      <div class="column-heading">
+        <h3>Field notes</h3>
+        <span class="chip">{current.label}</span>
+      </div>
+      <dl class="facts">
+        {#each current.fields as field (field.label)}
+          <div>
+            <dt>{field.label}</dt>
+            <dd>{field.value}</dd>
+          </div>
+        {/each}
+      </dl>
+    </div>
+
+    <aside class="record-proof" aria-label="Evidence and boundaries">
+      <div class="column-heading">
+        <h3>Evidence</h3>
+        <span class="proof-tag">Read-only</span>
+      </div>
+      <ul>
+        {#each current.evidence as item, index (item)}
+          <li>
+            <span class="proof-mark" data-numeric aria-hidden="true">{index + 1}</span>
+            <span>{item}</span>
+          </li>
+        {/each}
+      </ul>
+    </aside>
+
+    <div class="production-chain" aria-label="Production path stages">
+      <span class="chain-heading">Production stages</span>
+      <div class="chain-track">
+        {#each productionStages as stage, index (stage.id)}
+          {#if onSelectRecord}
+            <button
+              type="button"
+              class="stage-pill"
+              class:on={current.stage === stage.id}
+              aria-pressed={current.stage === stage.id}
+              aria-label={`Stage ${index + 1}: ${stage.label}`}
+              onclick={() => onSelectRecord(recordForStage(stage.id, selectedRuntime))}
+            >
+              <b data-numeric>{index + 1}</b>
+              <span>{stage.label}</span>
+            </button>
+          {:else}
+            <div class="stage-pill" class:on={current.stage === stage.id}>
+              <b data-numeric>{index + 1}</b>
+              <span>{stage.label}</span>
             </div>
-          {/each}
-        </dl>
-        <div class="production-chain" aria-label="Production path stages">
-          <div class:on={current.stage === 'scope'}><b>1</b><span>Scope</span></div>
-          <div class:on={current.stage === 'plan'}><b>2</b><span>Plan</span></div>
-          <div class:on={current.stage === 'implement'}><b>3</b><span>Implement</span></div>
-          <div class:on={current.stage === 'review'}><b>4</b><span>Review</span></div>
-          <div class:on={current.stage === 'deliver'}><b>5</b><span>Deliver</span></div>
-        </div>
+          {/if}
+        {/each}
       </div>
-
-      <aside class="record-proof" aria-label="Evidence and boundaries">
-        <div class="column-heading"><h3>Evidence</h3></div>
-        <ul>
-          {#each current.evidence as item, index (item)}
-            <li>
-              <span class="proof-mark" aria-hidden="true">{index + 1}</span>
-              <span>{item}</span>
-            </li>
-          {/each}
-        </ul>
-        <span class="proof-tag">Read-only disclosure</span>
-      </aside>
-
-    </article>
+    </div>
+  </article>
 {/snippet}
 
 {#snippet runtimeComparison()}
 <section class="runtime-comparison" aria-labelledby={`${uid}-runtime-comparison`}>
   <div class="comparison-heading">
     <h3 id={`${uid}-runtime-comparison`}>Runtime comparison</h3>
-    <span>Original issue #44 facts, plus current runtime behavior</span>
+    <span>
+      Original issue #44 facts, plus current runtime behavior
+      {#if tableCanScrollLeft || tableCanScrollRight}
+        · Scroll table horizontally for all criteria
+      {/if}
+    </span>
   </div>
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="table-wrap" tabindex="0" role="region" aria-label="Scrollable runtime comparison">
-    <table aria-label="Runtime comparison">
-      <thead>
-        <tr>
-          <th scope="col">Runtime</th>
-          <th scope="col">Repository support</th>
-          <th scope="col">Recommended task size</th>
-          <th scope="col">Session creation</th>
-          <th scope="col">Compute location</th>
-          <th scope="col">Communication</th>
-          <th scope="col">Session shape</th>
-          <th scope="col">Plan</th>
-          <th scope="col">Review</th>
-          <th scope="col">Customizations</th>
-          <th scope="col">Pull-request output</th>
-        </tr>
-      </thead>
-      <tbody>
-        {#each runtimeInformation as runtime (runtime.id)}
+  <div
+    class="table-frame"
+    data-scroll-left={tableCanScrollLeft ? 'true' : 'false'}
+    data-scroll-right={tableCanScrollRight ? 'true' : 'false'}
+  >
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div
+      class="table-wrap"
+      tabindex="0"
+      role="region"
+      aria-label="Scrollable runtime comparison"
+      bind:this={tableWrap}
+      onscroll={(event) => updateTableScrollCues(event.currentTarget)}
+    >
+      <table aria-label="Runtime comparison">
+        <colgroup>
+          <col class="col-runtime" />
+          <col class="col-compact" />
+          <col class="col-medium" />
+          <col class="col-wide" />
+          <col class="col-compact" />
+          <col class="col-medium" />
+          <col class="col-wide" />
+          <col class="col-wide" />
+          <col class="col-wide" />
+          <col class="col-medium" />
+          <col class="col-compact" />
+        </colgroup>
+        <thead>
           <tr>
-            <th scope="row">{runtime.name}</th>
-            <td>{runtime.repositorySupport}</td>
-            <td>{runtime.recommendedUse}</td>
-            <td>{runtime.sessionCreation}</td>
-            <td>{runtime.computeLocation}</td>
-            <td>{runtime.communication}</td>
-            <td>{runtime.sessionModel}</td>
-            <td>{runtime.plan}</td>
-            <td>{runtime.review}</td>
-            <td>{runtime.customizations}</td>
-            <td>{runtime.pullRequestOutput}</td>
+            <th scope="col">Runtime</th>
+            <th scope="col">Repository support</th>
+            <th scope="col">Recommended task size</th>
+            <th scope="col">Session creation</th>
+            <th scope="col">Compute location</th>
+            <th scope="col">Communication</th>
+            <th scope="col">Session shape</th>
+            <th scope="col">Plan</th>
+            <th scope="col">Review</th>
+            <th scope="col">Customizations</th>
+            <th scope="col">Pull-request output</th>
           </tr>
-        {/each}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {#each runtimeInformation as runtime (runtime.id)}
+            <tr
+              class:selected={selectedRuntime === runtime.id}
+              class:interactive={Boolean(onSelectRecord)}
+              data-runtime={runtime.id}
+              data-selected={selectedRuntime === runtime.id ? 'true' : 'false'}
+              onclick={() => handleRowClick(runtime.id)}
+            >
+              <th scope="row">
+                {#if onSelectRecord}
+                  <button
+                    type="button"
+                    class={`runtime-row-trigger runtime-${runtime.id}`}
+                    aria-pressed={selectedRuntime === runtime.id}
+                    onclick={(event) => {
+                      event.stopPropagation();
+                      onSelectRecord(recordForRuntime(runtime.id));
+                    }}
+                  >
+                    <span class="runtime-swatch" aria-hidden="true"></span>
+                    <span>{runtime.name}</span>
+                  </button>
+                {:else}
+                  <span class={`runtime-row-label runtime-${runtime.id}`}>
+                    <span class="runtime-swatch" aria-hidden="true"></span>
+                    <span>{runtime.name}</span>
+                  </span>
+                {/if}
+              </th>
+              <td>{runtime.repositorySupport}</td>
+              <td>{runtime.recommendedUse}</td>
+              <td>{runtime.sessionCreation}</td>
+              <td>{runtime.computeLocation}</td>
+              <td>{runtime.communication}</td>
+              <td>{runtime.sessionModel}</td>
+              <td>{runtime.plan}</td>
+              <td>{runtime.review}</td>
+              <td>{runtime.customizations}</td>
+              <td>{runtime.pullRequestOutput}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
   </div>
 </section>
 {/snippet}
@@ -244,24 +362,27 @@
   }
   .report-headers button {
     display: grid;
-    grid-template-columns: 28px 1fr 20px;
+    grid-template-columns: 28px minmax(0, 1fr) 18px;
     align-items: center;
     gap: var(--space-3);
-    min-block-size: 48px;
-    padding: 7px var(--space-4);
+    min-block-size: 50px;
+    padding: 8px var(--space-4);
     border: 0;
+    border-block-start: 2px solid transparent;
     border-inline-end: 1px solid var(--line);
     border-radius: 0;
     background: transparent;
     color: var(--muted);
     text-align: start;
+    transition: background-color var(--motion), color var(--motion), border-color var(--motion);
   }
   .report-headers button:last-child { border-inline-end: 0; }
-  .report-headers button:hover { background: var(--selection); }
+  .report-headers button:hover { background: var(--selection); color: var(--ink); }
+  .report-headers button:focus-visible { outline-offset: -2px; }
   .report-headers button.open {
     background: var(--surface);
     color: var(--action-hover);
-    border-block-start: 2px solid var(--action);
+    border-block-start-color: var(--action);
   }
   .section-index {
     display: grid;
@@ -273,17 +394,19 @@
     font-size: var(--text-label);
     font-weight: 700;
   }
-  .open .section-index { border-color: var(--action); background: var(--selection); }
+  .open .section-index { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
   .section-copy { min-inline-size: 0; }
-  .section-copy strong { display: block; font-size: var(--text-label); }
-  .section-copy > span { display: block; margin-block-start: 1px; color: var(--muted); font-size: var(--text-label); font-weight: 400; }
-  .section-mark { justify-self: end; font-size: var(--text-section); }
+  .section-copy strong { display: block; color: var(--ink); font-size: var(--text-label); line-height: 1.3; }
+  .open .section-copy strong { color: var(--action-hover); }
+  .section-copy > span { display: block; margin-block-start: 1px; color: var(--muted); font-size: var(--text-label); font-weight: 400; line-height: 1.35; }
+  .section-mark { justify-self: end; font-size: var(--text-section); line-height: 1; }
   .report-panel { display: grid; }
   .report-panel[hidden] { display: none; }
   .report-record {
     grid-area: 1 / 1;
     display: grid;
-    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr) minmax(190px, .58fr);
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr) minmax(220px, .72fr);
+    grid-template-rows: 1fr auto;
     background: var(--surface);
   }
   .record-incoming { animation: sf-record-reveal 240ms cubic-bezier(.16, 1, .3, 1) both; }
@@ -292,95 +415,151 @@
     from { opacity: 1; clip-path: inset(0 0 100% 0); }
     to { opacity: 1; clip-path: inset(0); }
   }
-  .record-copy, .record-facts, .record-proof { min-inline-size: 0; padding: var(--space-5); }
-  .record-copy, .record-facts { min-block-size: 432px; }
-  .record-proof { min-block-size: 260px; }
+  .record-copy, .record-facts, .record-proof {
+    min-inline-size: 0;
+    min-block-size: 272px;
+    padding: var(--space-5);
+  }
   .record-copy, .record-facts { border-inline-end: 1px solid var(--line); }
   .record-facts { background: color-mix(in srgb, var(--surface) 72%, var(--rail)); }
   .record-proof { background: var(--canvas); }
-  .record-label {
-    display: block;
-    margin-block-end: var(--space-1);
-    color: var(--action-hover);
-    font-size: var(--text-label);
-    font-weight: 750;
-    letter-spacing: .04em;
-    text-transform: uppercase;
+  h2 {
+    margin: 0 0 var(--space-3);
+    font-size: var(--text-title);
+    line-height: 1.18;
+    letter-spacing: -.025em;
+    text-wrap: balance;
   }
-  h2 { margin: 0 0 var(--space-2); font-size: var(--text-title); line-height: 1.15; letter-spacing: -.025em; }
-  .record-summary { margin: 0; color: var(--muted); line-height: 1.5; }
+  .record-summary { margin: 0; color: var(--muted); font-size: var(--text-body); line-height: 1.52; }
   .record-pull {
     margin-block-start: var(--space-4);
-    padding: 10px var(--space-4);
+    padding: var(--space-3) var(--space-4);
     border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--rail);
   }
-  .record-pull strong { display: block; margin-block-end: 3px; font-size: var(--text-label); }
-  .record-pull span { color: var(--muted); font-size: var(--text-label); line-height: 1.4; }
-  .column-heading { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-block-end: var(--space-3); }
-  .column-heading h3 { margin: 0; font-size: var(--text-label); }
-  .column-heading span { color: var(--muted); font-size: var(--text-label); }
+  .record-pull strong { display: block; margin-block-end: 3px; color: var(--ink); font-size: var(--text-label); }
+  .record-pull span { color: var(--muted); font-size: var(--text-label); line-height: 1.45; }
+  .column-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin-block-end: var(--space-3);
+  }
+  .column-heading h3 { margin: 0; font-size: var(--text-label); font-weight: 700; color: var(--ink); }
   .facts { margin: 0; border-block: 1px solid var(--line); }
   .facts > div {
     display: grid;
-    grid-template-columns: minmax(7rem, .42fr) minmax(0, 1fr);
+    grid-template-columns: minmax(6.8rem, .38fr) minmax(0, 1fr);
     gap: var(--space-3);
     padding: 7px 0;
     border-block-start: 1px solid var(--line);
   }
   .facts > div:first-child { border-block-start: 0; }
   dt { color: var(--muted); font-size: var(--text-label); font-weight: 650; }
-  dd { margin: 0; font-size: var(--text-label); line-height: 1.4; }
-  .production-chain { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-1); margin-block-start: var(--space-4); }
-  .production-chain div {
-    display: grid;
-    place-items: center;
-    gap: 1px;
-    min-block-size: 43px;
-    padding: var(--space-1);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--muted);
-    text-align: center;
-  }
-  .production-chain div.on { border-color: color-mix(in srgb, var(--action) 55%, var(--line)); background: var(--selection); color: var(--action-hover); }
-  .production-chain b { font-size: var(--text-label); font-variant-numeric: tabular-nums; }
-  .production-chain span { font-size: var(--text-label); }
+  dd { margin: 0; color: var(--ink); font-size: var(--text-label); line-height: 1.45; }
   .record-proof ul { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
   .record-proof li {
     display: grid;
     grid-template-columns: 18px minmax(0, 1fr);
+    align-items: start;
     gap: var(--space-3);
     padding-block-end: var(--space-3);
     border-block-end: 1px solid var(--line);
     color: var(--muted);
     font-size: var(--text-label);
-    line-height: 1.4;
+    line-height: 1.45;
   }
-  .record-proof li:last-child { border-block-end: 0; }
+  .record-proof li:last-child { padding-block-end: 0; border-block-end: 0; }
   .proof-mark {
     display: grid;
     place-items: center;
+    margin-block-start: 1px;
     inline-size: 18px;
     block-size: 18px;
-    border: 1px solid color-mix(in srgb, var(--action) 55%, var(--line));
+    border: 1px solid color-mix(in srgb, var(--action) 50%, var(--line));
     border-radius: 99px;
+    background: var(--surface);
     color: var(--action-hover);
     font-size: var(--text-label);
     font-weight: 700;
   }
   .proof-tag {
     display: inline-flex;
-    margin-block-start: var(--space-3);
-    padding: 2px 7px;
-    border: 1px solid color-mix(in srgb, var(--action) 35%, var(--line));
+    align-items: center;
+    padding: 1px 7px;
+    border: 1px solid var(--line);
     border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--action-hover);
+    background: var(--quiet);
+    color: var(--muted);
+    font-size: var(--text-label);
+    font-weight: 600;
+  }
+  .production-chain {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-4);
+    padding: var(--space-3) var(--space-5);
+    border-block-start: 1px solid var(--line);
+    background: var(--rail);
+  }
+  .chain-heading {
+    color: var(--muted);
     font-size: var(--text-label);
     font-weight: 650;
+    letter-spacing: .03em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .chain-track {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    flex: 1 1 480px;
+    gap: var(--space-2);
+  }
+  .stage-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    min-block-size: 32px;
+    padding: var(--space-1) var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: var(--text-label);
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background-color var(--motion), border-color var(--motion), color var(--motion);
+  }
+  button.stage-pill:hover {
+    border-color: color-mix(in srgb, var(--action) 50%, var(--line));
+    background: var(--quiet);
+    color: var(--ink);
+  }
+  .stage-pill.on {
+    border-color: var(--action);
+    background: var(--selection);
+    color: var(--action-hover);
+  }
+  .stage-pill b {
+    display: grid;
+    place-items: center;
+    inline-size: 18px;
+    block-size: 18px;
+    border-radius: 99px;
+    background: var(--quiet);
+    color: var(--muted);
+    font-size: var(--text-label);
+    font-weight: 700;
+  }
+  .stage-pill.on b {
+    background: var(--action);
+    color: var(--surface);
   }
   .runtime-comparison {
     grid-column: 1 / -1;
@@ -388,30 +567,175 @@
     border-block-start: 1px solid var(--line);
     background: var(--surface);
   }
-  .comparison-heading { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); margin-block-end: var(--space-3); }
+  .comparison-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+    margin-block-end: var(--space-3);
+  }
   .comparison-heading h3 { margin: 0; font-size: var(--text-section); }
   .comparison-heading span { color: var(--muted); font-size: var(--text-label); }
+  .table-frame {
+    position: relative;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .table-frame::before,
+  .table-frame::after {
+    content: '';
+    position: absolute;
+    z-index: 3;
+    inset-block: 0;
+    inline-size: 24px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--motion);
+  }
+  .table-frame::before {
+    inset-inline-start: 10.5rem;
+    background: linear-gradient(to right, color-mix(in srgb, var(--ink) 8%, transparent), transparent);
+  }
+  .table-frame::after {
+    inset-inline-end: 0;
+    background: linear-gradient(to left, color-mix(in srgb, var(--ink) 10%, transparent), transparent);
+  }
+  .table-frame[data-scroll-left='true']::before { opacity: 1; }
+  .table-frame[data-scroll-right='true']::after { opacity: 1; }
   .table-wrap { max-inline-size: 100%; overflow-x: auto; }
-  table { inline-size: 100%; min-inline-size: 76rem; border-collapse: collapse; text-align: start; }
-  th, td { padding: 7px 9px; border-block-start: 1px solid var(--line); vertical-align: top; font-size: var(--text-label); line-height: 1.4; }
-  thead th { border-block-start: 0; background: var(--canvas); color: var(--muted); font-size: var(--text-label); }
-  tbody th { min-inline-size: 10rem; color: var(--ink); }
-  @media (max-width: 930px) {
-    .report-record { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-    .record-proof { grid-column: 1 / -1; border-block-start: 1px solid var(--line); }
+  .table-wrap:focus-visible { outline-offset: -3px; }
+  table {
+    inline-size: 100%;
+    min-inline-size: 120rem;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+    text-align: start;
+  }
+  .col-runtime { inline-size: 10.5rem; }
+  .col-compact { inline-size: 9.75rem; }
+  .col-medium { inline-size: 11.5rem; }
+  .col-wide { inline-size: 12.75rem; }
+  th, td {
+    padding: 10px 12px;
+    border-block-start: 1px solid var(--line);
+    vertical-align: top;
+    font-size: var(--text-label);
+    line-height: 1.48;
+  }
+  thead th {
+    border-block-start: 0;
+    background: var(--canvas);
+    color: var(--muted);
+    font-size: var(--text-label);
+    font-weight: 650;
+  }
+  thead th:first-child,
+  tbody th {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 2;
+    inline-size: 10.5rem;
+    min-inline-size: 10.5rem;
+    box-shadow: 1px 0 0 var(--line);
+  }
+  thead th:first-child { z-index: 3; }
+  tbody th { background: var(--surface); color: var(--ink); font-weight: 650; }
+  tbody td { background: var(--surface); color: var(--ink); }
+  tbody tr.interactive { cursor: pointer; }
+  tbody tr.interactive:hover th,
+  tbody tr.interactive:hover td { background: var(--quiet); }
+  tbody tr.selected th,
+  tbody tr.selected td { background: var(--selection); }
+  .runtime-row-trigger,
+  .runtime-row-label {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    inline-size: 100%;
+    text-align: start;
+  }
+  .runtime-row-trigger {
+    min-height: 0;
+    padding: 3px var(--space-2);
+    margin: -3px calc(var(--space-2) * -1);
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--ink);
+    font-weight: 650;
+  }
+  .runtime-row-trigger:hover { background: transparent; color: var(--action-hover); }
+  tbody tr.selected .runtime-row-trigger { color: var(--action-hover); }
+  .runtime-swatch {
+    flex: none;
+    margin-block-start: 5px;
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 99px;
+    background: var(--action);
+  }
+  .runtime-factory .runtime-swatch { background: var(--chart-3); }
+  .runtime-byoc .runtime-swatch { background: var(--blue-mark); }
+
+  @container information (max-width: 960px) {
+    .report-record {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-rows: auto auto auto;
+    }
+    .record-copy, .record-facts { min-block-size: 274px; }
+    .record-facts { border-inline-end: 0; }
+    .record-proof {
+      grid-column: 1 / -1;
+      min-block-size: 118px;
+      border-block-start: 1px solid var(--line);
+    }
     .record-proof ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .record-proof li { padding-block-end: var(--space-2); }
+    .record-proof li:nth-last-child(-n+2) { padding-block-end: 0; border-block-end: 0; }
     .runtime-comparison { padding: var(--space-4); }
+  }
+  @container information (max-width: 640px) {
+    .report-headers { grid-template-columns: 1fr; }
+    .report-headers button {
+      border-inline-end: 0;
+      border-block-start: 0;
+      border-inline-start: 3px solid transparent;
+      border-block-end: 1px solid var(--line);
+    }
+    .report-headers button:last-child { border-block-end: 0; }
+    .report-headers button.open { border-inline-start-color: var(--action); }
+    .report-record { grid-template-columns: 1fr; }
+    .record-copy, .record-facts, .record-proof { min-block-size: 0; padding: var(--space-4); }
+    .record-copy, .record-facts { border-inline-end: 0; border-block-end: 1px solid var(--line); }
+    .record-proof { grid-column: auto; border-block-start: 0; }
+    .record-proof ul { grid-template-columns: 1fr; }
+    .record-proof li:nth-last-child(2) { padding-block-end: var(--space-3); border-block-end: 1px solid var(--line); }
+    .production-chain { padding: var(--space-3) var(--space-4); }
+    .chain-track { grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); }
+    .comparison-heading { align-items: flex-start; flex-direction: column; gap: 2px; }
   }
   @media (max-width: 767.98px) {
     .report-headers { grid-template-columns: 1fr; }
-    .report-headers button { border-inline-end: 0; border-block-end: 1px solid var(--line); }
+    .report-headers button {
+      border-inline-end: 0;
+      border-block-start: 0;
+      border-inline-start: 3px solid transparent;
+      border-block-end: 1px solid var(--line);
+    }
+    .report-headers button:last-child { border-block-end: 0; }
+    .report-headers button.open { border-inline-start-color: var(--action); }
     .report-record { grid-template-columns: 1fr; }
+    .record-copy, .record-facts, .record-proof { min-block-size: 0; }
     .record-copy, .record-facts { border-inline-end: 0; border-block-end: 1px solid var(--line); }
-    .record-proof { grid-column: auto; }
+    .record-proof { grid-column: auto; border-block-start: 0; }
     .record-proof ul { grid-template-columns: 1fr; }
     .comparison-heading { align-items: flex-start; flex-direction: column; gap: 2px; }
   }
   @media (prefers-reduced-motion: reduce) {
     .record-incoming { animation: none; }
+    .report-headers button, .stage-pill, .table-frame::before, .table-frame::after { transition: none; }
   }
 </style>

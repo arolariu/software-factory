@@ -1,4 +1,4 @@
-import { mount, unmount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import InformationReport from './InformationReport.svelte';
@@ -99,3 +99,39 @@ for (const [section, record, heading, evidence] of routeRecords) {
     expect(target.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
   });
 }
+
+it('lets the owner jump to stages and runtimes from the stage rail and comparison table', async () => {
+  const onSelectRecord = vi.fn();
+  app = mount(InformationReport, {
+    target,
+    props: {
+      selection: { section: 'runtimes', record: 'byoc' },
+      onSelectSection: vi.fn(),
+      onSelectRecord,
+    },
+  });
+
+  expect(target.querySelector('tr[data-runtime="byoc"]')?.getAttribute('data-selected')).toBe('true');
+
+  await page.getByRole('button', { name: 'Stage 3: Implement' }).click();
+  expect(onSelectRecord).toHaveBeenLastCalledWith('byoc-implement');
+
+  await page.getByRole('button', { name: 'Factory-managed' }).click();
+  expect(onSelectRecord).toHaveBeenLastCalledWith('factory-managed');
+
+  const githubRow = target.querySelector<HTMLTableRowElement>('tr[data-runtime="github"]')!;
+  githubRow.click();
+  expect(onSelectRecord).toHaveBeenLastCalledWith('github-managed');
+
+  target.style.inlineSize = '720px';
+  const wrap = target.querySelector<HTMLDivElement>('.table-wrap')!;
+  wrap.scrollLeft = 120;
+  flushSync(() => wrap.dispatchEvent(new Event('scroll')));
+  expect(target.querySelector('.table-frame')?.getAttribute('data-scroll-left')).toBe('true');
+});
+
+it('ignores row clicks when no record selector is supplied', () => {
+  mountReport('runtimes', 'runtime-contract');
+  const row = target.querySelector<HTMLTableRowElement>('tr[data-runtime="byoc"]')!;
+  expect(() => row.click()).not.toThrow();
+});

@@ -97,3 +97,27 @@ it('keeps review stations on their route before converging', () => {
     expect(path?.getAttribute('d')).toContain('H 960 L 1020');
   }
 });
+
+it('supports arrow-key navigation across switchyard stations and route previews', () => {
+  const onSelect = vi.fn();
+  app = mount(RuntimeSwitchyard, {
+    target,
+    props: { selectedRecord: 'factory-managed', onSelect },
+  });
+
+  const factoryButton = target.querySelector<HTMLButtonElement>('button[data-record="factory-managed"]')!;
+  factoryButton.focus();
+  factoryButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  expect(onSelect).toHaveBeenLastCalledWith('byoc');
+  expect(document.activeElement?.getAttribute('data-record')).toBe('byoc');
+
+  const byocButton = target.querySelector<HTMLButtonElement>('button[data-record="byoc"]')!;
+  byocButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  expect(onSelect).toHaveBeenLastCalledWith('byoc-plan');
+
+  byocButton.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
+  byocButton.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true }));
+  byocButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  factoryButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  expect(onSelect).toHaveBeenCalledTimes(2);
+});

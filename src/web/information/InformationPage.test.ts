@@ -196,3 +196,27 @@ it('keeps presentation independent from the route fragment', async () => {
   expect(scrollIntoView).not.toHaveBeenCalled();
   expect(location.hash).toBe('#information-report');
 });
+
+it('syncs the thesis evidence chain, stage rail and comparison table with the switchyard', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  app = mount(InformationPage, { target });
+
+  await page.getByRole('button', { name: 'Step 1: Intent — open work item record' }).click();
+  await expect.element(page.getByRole('heading', { name: 'The work item fixes the entry contract.' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'BYOC (Bring-Your-Own-Compute)' }).click();
+  await expect.element(page.getByRole('heading', { name: 'BYOC puts deeper work on owner compute.' })).toBeVisible();
+  expect(target.querySelector('path[data-runtime-route="byoc"]')?.getAttribute('data-active')).toBe('true');
+
+  await page.getByRole('button', { name: 'Stage 4: Review' }).click();
+  await expect.element(page.getByRole('heading', { name: 'A reviewer checks each BYOC pull-request head.' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Step 4: Review — open review stage' }).element().getAttribute('aria-pressed'))
+    .toBe('true');
+
+  await page.getByRole('button', { name: 'Step 5: Proof — open pull request record' }).click();
+  await expect.element(page.getByRole('heading', {
+    name: 'The pull request returns the work to the source platform.',
+  })).toBeVisible();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
