@@ -9,6 +9,8 @@ import { createIssueUpdates, issueUpdateFingerprint } from './issue-updates.js';
 import type { MetadataStore } from './metadata-store.js';
 import { classifyIssueView, type IssueRow, type PullRequestRow, type RepositoryAccess, type RepositoryProvider } from './provider.js';
 import type { IssueChanges, IssueEdit } from './provider.js';
+import { logEvent } from '../telemetry/logger.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
 
 interface Access {
   resolve(id: string, requester: Requester): RepositoryAccess | undefined;
@@ -214,14 +216,10 @@ export function createRepositoryService({
         if (!queued.created) return;
         automaticTriggers.set(id, now());
         automaticJobs.add(queued.operationId);
-        console.info('Automatic repository Sync queued.', {
-          connectionId: id, operationId: queued.operationId, reason: automaticReason,
-        });
+        logEvent('info', 'AUTOMATIC_REPOSITORY_SYNC_QUEUED', { reasonCode: automaticReason });
       } catch {
         automaticTriggers.set(id, now());
-        console.error('Automatic repository Sync could not be queued.', {
-          connectionId: id, reason: automaticReason,
-        });
+        recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED');
       }
     });
   }
@@ -372,12 +370,9 @@ export function createRepositoryService({
     }).immediate();
   }
 
-  function reportAutomaticOutcome(job: Job, state: Job['state'], problemCode: string | null, terminal: boolean) {
+  function reportAutomaticOutcome(job: Job, state: Job['state'], terminal: boolean) {
     if (!terminal || !automaticJobs.delete(job.id) || state === 'completed') return;
-    console.error('Automatic repository Sync failed.', {
-      connectionId: job.connection_id, operationId: job.id, reason: automaticReason,
-      reasonCode: problemCode ?? 'PROVIDER_ERROR',
-    });
+    recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_FAILED');
   }
 
   return {
@@ -516,12 +511,12 @@ export function createRepositoryService({
             // Artifact branch checks are non-fatal to issue/PR sync snapshots.
           }
         }
-        reportAutomaticOutcome(job, outcome.state, outcome.state === 'completed' ? null : 'PROVIDER_ERROR', outcome.terminal);
+        reportAutomaticOutcome(job, outcome.state, outcome.terminal);
       } catch (error) {
         if (signal?.aborted) return true;
         const code = errorCode(error);
         const outcome = failJob(job, requester, original, code);
-        reportAutomaticOutcome(job, outcome.state, code, outcome.terminal);
+        reportAutomaticOutcome(job, outcome.state, outcome.terminal);
       }
       return true;
     },

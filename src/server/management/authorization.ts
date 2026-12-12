@@ -10,6 +10,7 @@ import { purposeOf, type Intent } from '../identity/records.js';
 import type { Registry } from '../identity/github-hosts.js';
 import { RepositoryAuthorizationDenied, type createOAuthTransport, type VerifiedAuthorization } from '../identity/oauth.js';
 import { sessionHash, type SetupStore, type VerifiedPortalAccount } from './setup.js';
+import { logEvent } from '../telemetry/logger.js';
 
 type Identity = Pick<ReturnType<typeof createIdentity>,
   'resolveRequester' | 'selectAuthorization' | 'persistAuthorization' | 'isRequesterSession' | 'recordRepositoryDenial'>;
@@ -203,10 +204,9 @@ export function createAuthorizationService({ db, vault, setup, registry, identit
         }
         if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') retry(row.interval_ms + 5_000);
         else {
-          console.warn('Authorization poll failed:', {
-            flowId: row.id,
+          logEvent('warn', 'AUTHORIZATION_POLL_FAILED', {
             purpose: context.purpose,
-            code: error instanceof ApiFailure ? error.code : 'UNEXPECTED',
+            reasonCode: error instanceof ApiFailure ? error.code : 'UNEXPECTED',
           });
           finish(row, 'failed');
         }

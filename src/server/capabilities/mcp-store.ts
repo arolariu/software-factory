@@ -16,6 +16,7 @@ import {
   type Transport,
 } from './mcp-format.js';
 import { canonicalJson, diffTools, toToolDefinition, type ListedToolInput, type ToolDefinition } from './tool-definitions.js';
+import { logEvent } from '../telemetry/logger.js';
 
 type Origin = 'builtin' | 'owner';
 type Author = 'release' | 'owner';
@@ -571,7 +572,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
       db.transaction(() => {
         const existing = byName.get(builtInServer.name);
         if (existing?.origin === 'owner') {
-          console.warn(`Built-in server ${builtInServer.name} was not installed: the name is in use.`);
+          logEvent('warn', 'BUILT_IN_SERVER_NAME_IN_USE');
           return;
         }
         if (existing && sameContent(existing, builtInContent)) return;

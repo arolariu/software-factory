@@ -3,6 +3,9 @@ import { SpanKind, type Attributes, type Span } from '@opentelemetry/api';
 import { OTLPMetricExporter as GrpcMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
 import { OTLPMetricExporter as JsonMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
 import { OTLPMetricExporter as ProtoMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
+import { OTLPLogExporter as GrpcLogExporter } from '@opentelemetry/exporter-logs-otlp-grpc';
+import { OTLPLogExporter as JsonLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
+import { OTLPLogExporter as ProtoLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
 import { OTLPTraceExporter as GrpcTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
 import { OTLPTraceExporter as JsonTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { OTLPTraceExporter as ProtoTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
@@ -10,6 +13,12 @@ import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { AggregationType, PeriodicExportingMetricReader, type IMetricReader } from '@opentelemetry/sdk-metrics';
+import {
+  BatchLogRecordProcessor,
+  ConsoleLogRecordExporter,
+  SimpleLogRecordProcessor,
+  type LogRecordProcessor,
+} from '@opentelemetry/sdk-logs';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import {
   AlwaysOffSampler,
@@ -26,6 +35,8 @@ import {
   type BackendTelemetryConfig,
   type OtlpProtocol,
 } from './config.js';
+import { logEvent } from './logger.js';
+import { recordSafeFailure } from './errors.js';
 
 const defaultSamplingRatio = 0.1;
 const sensitiveUrlAttributes = ['http.target', 'http.url', 'url.full', 'url.path', 'url.query'] as const;
@@ -33,6 +44,7 @@ const sensitiveUrlAttributes = ['http.target', 'http.url', 'url.full', 'url.path
 export interface BackendTelemetryOverrides {
   spanProcessors?: SpanProcessor[];
   metricReaders?: IMetricReader[];
+  logRecordProcessors?: LogRecordProcessor[];
   instrumentations?: NonNullable<ConstructorParameters<typeof NodeSDK>[0]>['instrumentations'];
 }
 
@@ -121,7 +133,12 @@ function privacyProcessor(processor: SpanProcessor): SpanProcessor {
   };
 }
 
-function exporterUrl(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS', endpoint: string | null, protocol: OtlpProtocol): string | null {
+function exporterUrl(
+  env: NodeJS.ProcessEnv,
+  signal: 'TRACES' | 'METRICS' | 'LOGS',
+  endpoint: string | null,
+  protocol: OtlpProtocol,
+): string | null {
   if (!endpoint) return null;
   try {
     if (protocol === 'grpc') {
@@ -135,7 +152,7 @@ function exporterUrl(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS', endpo
     }
     return url.toString();
   } catch {
-    console.error('Invalid telemetry endpoint; export disabled.');
+    logEvent('error', 'TELEMETRY_ENDPOINT_INVALID');
     return null;
   }
 }
@@ -149,6 +166,9 @@ export function startBackendTelemetry(
 
   const traceUrl = overrides.spanProcessors ? null : exporterUrl(env, 'TRACES', config.traceEndpoint, config.traceProtocol);
   const metricUrl = overrides.metricReaders ? null : exporterUrl(env, 'METRICS', config.metricEndpoint, config.metricProtocol);
+  const logUrl = overrides.logRecordProcessors || config.logsExporter !== 'otlp'
+    ? null
+    : exporterUrl(env, 'LOGS', config.logEndpoint, config.logProtocol);
   const spanProcessors = overrides.spanProcessors
     ?? (traceUrl
       ? [new BatchSpanProcessor({ exporter: new ({
@@ -160,6 +180,16 @@ export function startBackendTelemetry(
       ? [new PeriodicExportingMetricReader({ exporter: new ({
         grpc: GrpcMetricExporter, 'http/json': JsonMetricExporter, 'http/protobuf': ProtoMetricExporter,
       }[config.metricProtocol])({ url: metricUrl }) })]
+      : []);
+  const logRecordProcessors = overrides.logRecordProcessors
+    ?? (config.logsExporter === 'console'
+      ? [new SimpleLogRecordProcessor({ exporter: new ConsoleLogRecordExporter() })]
+      : logUrl
+      ? [new BatchLogRecordProcessor({
+        exporter: new ({
+          grpc: GrpcLogExporter, 'http/json': JsonLogExporter, 'http/protobuf': ProtoLogExporter,
+        }[config.logProtocol])({ url: logUrl }),
+      })]
       : []);
   const instrumentations = overrides.instrumentations ?? [
     new HttpInstrumentation({
@@ -200,7 +230,7 @@ export function startBackendTelemetry(
       instrumentName: '*',
       aggregation: { type: AggregationType.DROP },
     })),
-    logRecordProcessors: [],
+    logRecordProcessors,
     instrumentations,
   });
   sdk.start();
@@ -209,7 +239,7 @@ export function startBackendTelemetry(
   return {
     config,
     shutdown: () => shutdown ??= sdk.shutdown().catch(() => {
-      console.error('Telemetry shutdown failed.');
+      recordSafeFailure('TELEMETRY_SHUTDOWN_FAILED');
     }),
   };
 }

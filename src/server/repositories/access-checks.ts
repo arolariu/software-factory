@@ -2,6 +2,7 @@ import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RepositoryAccess } from './provider.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
 
 type Connection = ApiDto<'connections'>['items'][number];
 
@@ -20,8 +21,8 @@ export interface AccessCheckPorts {
   onError?: (error: unknown, connectionId: string) => void;
 }
 
-const logUnexpected = (error: unknown, connectionId: string) => {
-  console.error(`Access check failed for ${connectionId}: ${error instanceof Error ? error.message : 'unexpected error'}`);
+const logUnexpected = () => {
+  recordSafeFailure('REPOSITORY_ACCESS_CHECK_FAILED');
 };
 
 export function createAccessChecks(ports: AccessCheckPorts):

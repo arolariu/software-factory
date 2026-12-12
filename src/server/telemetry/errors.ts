@@ -1,0 +1,64 @@
+import { SpanStatusCode, trace } from '@opentelemetry/api';
+import { logEvent, type LogLevel } from './logger.js';
+
+const safeCode = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+export function recordSafeFailure(reasonCode: string, level: LogLevel = 'error'): void {
+  const code = safeCode.test(reasonCode) ? reasonCode : 'INTERNAL_ERROR';
+  let logged = false;
+  try {
+    const span = trace.getActiveSpan();
+    if (span) {
+      span.recordException(new Error(code));
+      span.setStatus({ code: SpanStatusCode.ERROR, message: code });
+      logEvent(level, 'OPERATION_FAILED', { reasonCode: code });
+      logged = true;
+    } else {
+      trace.getTracer('software-factory').startActiveSpan('application.error', (errorSpan) => {
+        errorSpan.recordException(new Error(code));
+        errorSpan.setStatus({ code: SpanStatusCode.ERROR, message: code });
+        logEvent(level, 'OPERATION_FAILED', { reasonCode: code });
+        logged = true;
+        errorSpan.end();
+      });
+    }
+  } catch {
+    // Telemetry must not change the failure path.
+  }
+  if (!logged) logEvent(level, 'OPERATION_FAILED', { reasonCode: code });
+}
+
+type ProcessErrorEvents = {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
+  on(event: 'uncaughtException', listener: (error: Error) => void): unknown;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
+  off(event: 'uncaughtException', listener: (error: Error) => void): unknown;
+};
+
+interface ProcessErrorHandlers {
+  escalate(reasonCode: string): void;
+  terminate(reasonCode: string): void;
+}
+
+export function installProcessErrorLogging(
+  target: ProcessErrorEvents = process,
+  handlers: ProcessErrorHandlers = {
+    escalate: (reasonCode) => { setImmediate(() => { throw new Error(reasonCode); }); },
+    terminate: () => process.exit(1),
+  },
+): () => void {
+  const onUnhandledRejection = () => {
+    recordSafeFailure('UNHANDLED_REJECTION');
+    handlers.escalate('UNHANDLED_REJECTION');
+  };
+  const onUncaughtException = () => {
+    recordSafeFailure('UNCAUGHT_EXCEPTION');
+    handlers.terminate('UNCAUGHT_EXCEPTION');
+  };
+  target.on('unhandledRejection', onUnhandledRejection);
+  target.on('uncaughtException', onUncaughtException);
+  return () => {
+    target.off('unhandledRejection', onUnhandledRejection);
+    target.off('uncaughtException', onUncaughtException);
+  };
+}

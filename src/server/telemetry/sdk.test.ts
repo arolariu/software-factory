@@ -37,7 +37,7 @@ it('treats a failed shutdown as best-effort, safe and idempotent', async () => {
     await Promise.all([telemetry.shutdown(), telemetry.shutdown()]);
     expect(shutdown).toHaveBeenCalledTimes(1);
     expect(diagnostic).toHaveBeenCalledOnce();
-    expect(diagnostic).toHaveBeenCalledWith('Telemetry shutdown failed.');
+    expect(diagnostic.mock.calls[0]?.[0]).toContain('"reasonCode":"TELEMETRY_SHUTDOWN_FAILED"');
   } finally {
     diagnostic.mockRestore();
   }

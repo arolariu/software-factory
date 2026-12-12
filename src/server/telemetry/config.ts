@@ -10,8 +10,11 @@ export interface BackendTelemetryConfig {
   deploymentEnvironment: string;
   traceEndpoint: string | null;
   metricEndpoint: string | null;
+  logEndpoint: string | null;
   traceProtocol: OtlpProtocol;
   metricProtocol: OtlpProtocol;
+  logProtocol: OtlpProtocol;
+  logsExporter: 'otlp' | 'console' | 'none';
   sampler: string;
   samplerArgument: number | null;
 }
@@ -28,15 +31,20 @@ function trueValue(value: string | undefined): boolean {
   return value === '1' || value?.toLowerCase() === 'true';
 }
 
-function endpoint(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS'): string | null {
+function endpoint(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS' | 'LOGS'): string | null {
   return env[`OTEL_EXPORTER_OTLP_${signal}_ENDPOINT`]?.trim()
     || env['OTEL_EXPORTER_OTLP_ENDPOINT']?.trim() || null;
 }
 
-function protocol(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS'): OtlpProtocol {
+function protocol(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS' | 'LOGS'): OtlpProtocol {
   const value = env[`OTEL_EXPORTER_OTLP_${signal}_PROTOCOL`]?.trim()
     || env['OTEL_EXPORTER_OTLP_PROTOCOL']?.trim();
   return value === 'grpc' || value === 'http/json' ? value : 'http/protobuf';
+}
+
+function logsExporter(value: string | undefined): BackendTelemetryConfig['logsExporter'] {
+  const exporter = value?.trim().toLowerCase();
+  return exporter === 'none' || exporter === 'console' ? exporter : 'otlp';
 }
 
 function resourceAttributes(value: string | undefined): Record<string, string> {
@@ -78,8 +86,11 @@ export function parseBackendTelemetryConfig(
       ?? 'development',
     traceEndpoint: endpoint(env, 'TRACES'),
     metricEndpoint: endpoint(env, 'METRICS'),
+    logEndpoint: endpoint(env, 'LOGS'),
     traceProtocol: protocol(env, 'TRACES'),
     metricProtocol: protocol(env, 'METRICS'),
+    logProtocol: protocol(env, 'LOGS'),
+    logsExporter: logsExporter(env['OTEL_LOGS_EXPORTER']),
     sampler: env['OTEL_TRACES_SAMPLER']?.trim().toLowerCase() || 'parentbased_traceidratio',
     samplerArgument: samplerArgument(env['OTEL_TRACES_SAMPLER_ARG']),
   };

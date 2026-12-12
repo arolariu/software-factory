@@ -150,7 +150,7 @@ it('skips overlapping authorization polls and logs worker errors when polling fa
     await Promise.resolve();
     await Promise.resolve();
 
-    // Close DB so next pollNext rejects -> triggers `.catch(() => console.error(...))`
+    // Close DB so next pollNext rejects and the worker failure logger runs.
     db.close();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(errorLog).toHaveBeenCalledWith('Authorization worker failed.');

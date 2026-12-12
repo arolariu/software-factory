@@ -10,6 +10,8 @@ import {
 } from '../../shared/jobs-schema.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import { logEvent } from '../telemetry/logger.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
 import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,
@@ -635,7 +637,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           errorDetail: safeErrorDetail(error, 'Failed to launch GitHub Copilot job.'),
         }).catch(ignoreError);
       } else {
-        console.warn('GitHub-managed job launch result was uncertain; will reconcile on next tick.');
+        recordSafeFailure('GITHUB_JOB_LAUNCH_UNCERTAIN', 'warn');
       }
       return;
     }
@@ -650,7 +652,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         `Record GitHub issue #${launched.issueNumber} for job ${job.jobId} run ${run.runKey}`,
       );
     } catch {
-      console.warn('Failed to record GitHub-managed job tracking issue; will retry on next tick.');
+      recordSafeFailure('GITHUB_JOB_TRACKING_FAILED', 'warn');
     }
   }
 
@@ -738,11 +740,11 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
               store.deletePendingCompletion(connectionId, job.jobId, run.runKey);
             } else {
               store.recordPendingCompletionAttempt(connectionId, job.jobId, run.runKey);
-              console.warn('Failed to commit completed factory-managed job run; retained for retry.');
+              recordSafeFailure('FACTORY_JOB_COMPLETION_COMMIT_FAILED', 'warn');
             }
           } catch {
             store.recordPendingCompletionAttempt(connectionId, job.jobId, run.runKey);
-            console.warn('Failed to commit completed factory-managed job run; retained for retry.');
+            recordSafeFailure('FACTORY_JOB_COMPLETION_COMMIT_FAILED', 'warn');
           }
         } finally {
           activeLocalControllers.delete(key);
@@ -794,11 +796,11 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           store.deletePendingCompletion(pending.connectionId, pending.jobId, pending.runKey);
         } else {
           store.recordPendingCompletionAttempt(pending.connectionId, pending.jobId, pending.runKey);
-          console.warn('Failed to flush pending factory-managed job completion; will retry on next tick.');
+          recordSafeFailure('FACTORY_JOB_COMPLETION_FLUSH_FAILED', 'warn');
         }
       } catch {
         store.recordPendingCompletionAttempt(pending.connectionId, pending.jobId, pending.runKey);
-        console.warn('Failed to flush pending factory-managed job completion; will retry on next tick.');
+        recordSafeFailure('FACTORY_JOB_COMPLETION_FLUSH_FAILED', 'warn');
       }
     }
   }
@@ -1067,10 +1069,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       } catch (error) {
         const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
         if (code !== 'JOB_RUN_ALREADY_ACTIVE') {
-          console.warn(
-            { connectionId: job.connectionId, jobId: job.jobId, code },
-            'Scheduled job slot skipped',
-          );
+          logEvent('warn', 'SCHEDULED_JOB_SLOT_SKIPPED', { reasonCode: code });
           store.recordScheduleProblem(job.connectionId, job.jobId, code, new Date(now()).toISOString());
         }
       }

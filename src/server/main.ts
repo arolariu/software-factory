@@ -17,6 +17,7 @@ import { createSetupStore } from './management/setup.js';
 import { inspectCatalogWithSdk } from './identity/copilot-catalog.js';
 import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
 import { parseRepositoryAutoSyncPolicy } from './repositories/sync.js';
+import { recordSafeFailure } from './telemetry/errors.js';
 
 await backendTelemetryReady;
 
@@ -249,9 +250,9 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
     };
     process.once('SIGTERM', stop).once('SIGINT', stop);
     return { ...server, close: stop };
-  } catch (error) {
+  } catch {
     await shutdownBackendTelemetry();
-    console.error('Software Factory failed to start:', error);
+    recordSafeFailure('SERVER_START_FAILED');
     process.exitCode = 1;
     return undefined;
   }

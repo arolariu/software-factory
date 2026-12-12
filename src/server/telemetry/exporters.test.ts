@@ -82,7 +82,7 @@ it('disables invalid endpoints without revealing their values or failing startup
     }, { instrumentations: [] });
     expect(calls).toEqual([]);
     expect(diagnostic).toHaveBeenCalledTimes(2);
-    expect(diagnostic).toHaveBeenCalledWith('Invalid telemetry endpoint; export disabled.');
+    expect(diagnostic).toHaveBeenCalledWith('[ERROR] TELEMETRY_ENDPOINT_INVALID');
     await telemetry.shutdown();
   } finally {
     diagnostic.mockRestore();
