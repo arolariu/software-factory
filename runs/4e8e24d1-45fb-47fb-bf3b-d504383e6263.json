@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T14:45:52.078Z"
+    "lastHeartbeatAt": "2026-12-12T14:45:56.086Z"
   },
-  "snapshotVersion": 158,
-  "updatedAt": "2026-12-12T14:34:13.353Z",
+  "snapshotVersion": 161,
+  "updatedAt": "2026-12-12T14:45:52.363Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 125,
       "url": "https://github.com/arolariu/software-factory/pull/125",
-      "headSha": "0d918b5e0a3ab2c5dba2c1d777a88269b9fc97ce",
+      "headSha": "2a0db622e07726bd4c248f91675c8c832ba9db94",
       "draft": true
     }
   },
@@ -234,7 +234,7 @@
         "Malformed or oversized catalog entries are rejected with a clear error."
       ],
       "dependsOn": [],
-      "state": "revising",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -253,7 +253,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-12T14:34:46.603Z"
+      "updatedAt": "2026-12-12T14:45:52.363Z"
     },
     {
       "pieceId": "publish-schema-batch",
@@ -448,19 +448,19 @@
       "sessionId": "c6fdbd9a-d4a7-4c8c-80d1-c1a01a7983d8",
       "sessionUrl": null,
       "headSha": "0d918b5e0a3ab2c5dba2c1d777a88269b9fc97ce",
-      "pendingTurnId": "mention:fix:define-schema-artifacts:1",
+      "pendingTurnId": null,
       "providerState": "completed",
       "observedAt": "2026-12-12T14:45:51.982Z",
       "readMarker": 1797086132764,
       "turnEndedAt": "2026-12-12T14:45:51.982Z",
-      "active": true,
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 167.1422485,
         "premiumRequests": null
       },
       "createdAt": "2026-12-12T14:34:45.376Z",
-      "updatedAt": "2026-12-12T14:45:51.982Z"
+      "updatedAt": "2026-12-12T14:45:52.363Z"
     }
   ],
   "reviewRounds": [
