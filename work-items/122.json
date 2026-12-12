@@ -9,12 +9,19 @@
   "createdInFactory": true,
   "origin": "composer",
   "createdAt": "2026-12-12T14:01:03.000Z",
-  "updatedAt": "2026-12-12T14:01:04.086Z",
+  "updatedAt": "2026-12-12T14:01:26.035Z",
   "createdBy": {
     "ownerAlias": "arolariu",
     "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
     "deviceName": "aolariu-devbox"
   },
   "attachments": [],
-  "runs": []
+  "runs": [
+    {
+      "runId": "0fdd6f7a-5874-4980-bbe1-343c424ce74d",
+      "relation": "parent",
+      "state": "planning",
+      "startedAt": "2026-12-12T14:01:26.034Z"
+    }
+  ]
 }
