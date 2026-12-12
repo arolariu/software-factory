@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-work-item",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "workItemKey": "124",
+  "issueUrl": "https://github.com/arolariu/software-factory/issues/124",
+  "title": "Publish metadata schema files alongside metadata on the software-factory git branch",
+  "createdInFactory": true,
+  "origin": "composer",
+  "createdAt": "2026-12-12T14:03:44.000Z",
+  "updatedAt": "2026-12-12T14:03:44.432Z",
+  "createdBy": {
+    "ownerAlias": "arolariu",
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox"
+  },
+  "attachments": [],
+  "runs": []
+}
