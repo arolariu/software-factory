@@ -1,5 +1,3 @@
-import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { ApiFailure } from '../../http/problems.js';
 import {
   planProblemNote,
@@ -115,9 +113,8 @@ function holdStartFailure(
   });
 }
 
-function ensurePlanDir(workspacePath: string, issueNumber: number): void {
-  if (!existsSync(workspacePath)) return;
-  mkdirSync(join(workspacePath, 'docs', 'plans', `issue-${issueNumber}`), { recursive: true });
+async function ensurePlanDir(ctx: LocalPhaseContext, workspacePath: string, issueNumber: number): Promise<void> {
+  await ctx.workspace.ensureDirectory?.(workspacePath, documentPaths(issueNumber).directory);
 }
 
 function localPlanProblemNote(
@@ -266,7 +263,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   }
 
   await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
-  ensurePlanDir(ensured.workspacePath, run.parentIssueNumber);
+  await ensurePlanDir(ctx, ensured.workspacePath, run.parentIssueNumber);
 
   const visualEvidence = ctx.visualEvidenceEnabled !== false;
   let passKind: 'planner_initial' | 'planner_revise' | 'planner_replan';
@@ -331,7 +328,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     prompt: rendered.text,
     prepareRetry: async () => {
       await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
-      ensurePlanDir(ensured.workspacePath, run.parentIssueNumber);
+      await ensurePlanDir(ctx, ensured.workspacePath, run.parentIssueNumber);
     },
     workspace,
   });
@@ -423,7 +420,7 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
         detail: detail || null,
       });
       if (!run.planCorrectionUsed) {
-        ensurePlanDir(wsPath, run.parentIssueNumber);
+        await ensurePlanDir(ctx, wsPath, run.parentIssueNumber);
         const fixRendered = renderLocalInstruction({
           pass: 'planner_fix',
           issueNumber: run.parentIssueNumber,

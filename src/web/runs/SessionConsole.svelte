@@ -349,6 +349,7 @@
       <div
         class="console-log"
         role="log"
+        aria-live="off"
         aria-label="Session output stream"
         tabindex="0"
         bind:this={logEl}

@@ -14,6 +14,9 @@ describe('redactSecrets (Review Focus #4)', () => {
       `ghu: ${rawToken}`,
       `header1: Authorization: Bearer some-bearer-token-value`,
       `header2: Authorization: Basic dXNlcjpwYXNz`,
+      `jsonBasic: {"Authorization":"Basic am9objpzZWNyZXQ="}`,
+      `jsonBearer: {"authorization": "Bearer json-bearer-secret", "ok": true}`,
+      `singleQuoted: {'Authorization': 'token single-quoted-secret'}`,
       `jwt: ${jwt}`,
       `pem: ${pem}`,
       `explicit: ${explicitSecret}`,
@@ -28,6 +31,9 @@ describe('redactSecrets (Review Focus #4)', () => {
     expect(output).not.toContain(rawToken);
     expect(output).not.toContain('some-bearer-token-value');
     expect(output).not.toContain('dXNlcjpwYXNz');
+    expect(output).not.toContain('am9objpzZWNyZXQ=');
+    expect(output).not.toContain('json-bearer-secret');
+    expect(output).not.toContain('single-quoted-secret');
     expect(output).not.toContain('eyJhbGci');
     expect(output).not.toContain('MIIEvQIBADAN');
     expect(output).not.toContain(explicitSecret);

@@ -57,6 +57,7 @@ export interface GitWorkspacePort {
     diverged: boolean;
   }>;
   resetToHead(workspacePath: string, expectedSha: string, signal?: AbortSignal): Promise<void>;
+  ensureDirectory?(workspacePath: string, relativeDir: string): Promise<void>;
   validateChanges(
     workspacePath: string,
     signal?: AbortSignal,
@@ -978,9 +979,70 @@ export function createGitWorkspacePort(options: {
     await rm(safeTarget, { recursive: true, force: true });
   }
 
+  async function ensureDirectory(workspacePath: string, relativeDir: string): Promise<void> {
+    const rootCanonical = existsSync(options.workspacesRoot)
+      ? realpathSync(options.workspacesRoot)
+      : resolve(options.workspacesRoot);
+    const resolvedWorkspace = resolve(workspacePath);
+    if (!existsSync(resolvedWorkspace)) {
+      throw new Error(`WORKSPACE_ESCAPE: Workspace "${workspacePath}" does not exist.`);
+    }
+    const workspaceCanonical = realpathSync(resolvedWorkspace);
+    if (!isPathInside(rootCanonical, workspaceCanonical)) {
+      throw new Error(`WORKSPACE_ESCAPE: Workspace "${workspacePath}" is outside workspaces root.`);
+    }
+
+    const normalized = normalizeGitPath(relativeDir).replace(/\/+$/, '');
+    if (
+      normalized.length === 0 ||
+      normalized.startsWith('/') ||
+      normalized.includes('\0') ||
+      WINDOWS_DRIVE_PATTERN.test(normalized)
+    ) {
+      throw new Error(`WORKSPACE_ESCAPE: Invalid relative directory "${relativeDir}".`);
+    }
+
+    const segments = normalized.split('/');
+    if (segments.some((seg) => seg.length === 0 || seg === '.' || seg === '..')) {
+      throw new Error(`WORKSPACE_ESCAPE: Unsafe path traversal in "${relativeDir}".`);
+    }
+
+    let current = workspaceCanonical;
+    let builtRel = '';
+    for (const seg of segments) {
+      builtRel = builtRel.length === 0 ? seg : `${builtRel}/${seg}`;
+      if (isGitMetadataPath(builtRel) || isWorkflowPath(builtRel)) {
+        throw new Error(`FORBIDDEN_PATH_MODIFIED: Refusing to create protected directory "${builtRel}".`);
+      }
+      current = join(current, seg);
+      let stat: ReturnType<typeof lstatSync> | null = null;
+      try {
+        stat = lstatSync(current);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      if (stat !== null) {
+        if (stat.isSymbolicLink() || !stat.isDirectory()) {
+          throw new Error(`WORKSPACE_ESCAPE: Refusing to traverse non-directory or symlink "${builtRel}".`);
+        }
+        const canonical = realpathSync(current);
+        if (!isPathInside(workspaceCanonical, canonical)) {
+          throw new Error(`WORKSPACE_ESCAPE: Directory "${builtRel}" resolves outside workspace.`);
+        }
+      } else {
+        mkdirSync(current);
+        const canonical = realpathSync(current);
+        if (!isPathInside(workspaceCanonical, canonical)) {
+          throw new Error(`WORKSPACE_ESCAPE: Created directory "${builtRel}" resolves outside workspace.`);
+        }
+      }
+    }
+  }
+
   return {
     ensureWorkspace,
     resetToHead,
+    ensureDirectory,
     validateChanges,
     diffFiles,
     readFile,

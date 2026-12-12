@@ -48,10 +48,25 @@ const MODEL_UNAVAILABLE_ERROR =
   /model\s+["']?[^"'\n]+["']?\s+is\s+not\s+available|model_not_found|unsupported model/i;
 const AUTH_ERROR =
   /\b401\b|\b403\b|unauthorized|forbidden|bad credentials|token.*expired|reauth/i;
-const TRANSIENT_STARTUP_ERROR =
-  /econnreset|etimedout|epipe|eai_again|enotfound|spawn|socket hang up|connection refused|temporarily unavailable/i;
+const TRANSIENT_TRANSPORT_CODES = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'ECONNREFUSED',
+]);
+const TRANSIENT_TRANSPORT_ERROR =
+  /\b(?:econnreset|etimedout|epipe|eai_again|enotfound|econnrefused)\b|socket hang up|connection refused|temporarily unavailable/i;
+const TRANSIENT_STARTUP_ERROR = /\bspawn\b/i;
 const PROCESS_EXIT_ERROR =
   /exited unexpectedly|process exited|child process exited|sigkill|sigterm|sigsegv/i;
+const BOUNDED_LIFECYCLE_EVENT_KINDS = new Set<LocalSessionEventKind>([
+  'status',
+  'retry',
+  'usage',
+  'error',
+]);
 
 const TOOL_LABELS: readonly (readonly [RegExp, string])[] = [
   [/^(?:apply_patch|create|edit)$/, 'Edited files'],
@@ -223,7 +238,19 @@ function toSessionUsage(raw: unknown): SessionUsage | null {
   return [usage.aiCredits, usage.premiumRequests].some((value) => value !== null && value > 0) ? usage : null;
 }
 
+function isTransientTransportError(error: unknown): boolean {
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && TRANSIENT_TRANSPORT_CODES.has(code.toUpperCase())) {
+      return true;
+    }
+  }
+  const text = stringifyCompact(error);
+  return TRANSIENT_TRANSPORT_ERROR.test(text);
+}
+
 function isTimeoutError(error: unknown): boolean {
+  if (isTransientTransportError(error)) return false;
   return error instanceof Error && (error.name === 'TimeoutError' || /timed?\s*out/i.test(error.message));
 }
 
@@ -406,7 +433,21 @@ function classifyAttemptFailure(
     };
   }
 
-  if (!context.turnStarted && TRANSIENT_STARTUP_ERROR.test(rawMessage)) {
+  if (isTransientTransportError(error)) {
+    return {
+      category: context.turnStarted ? 'process_exit' : 'startup',
+      code: context.turnStarted ? 'LOCAL_TRANSPORT_FAILED' : 'LOCAL_STARTUP_FAILED',
+      note: context.turnStarted
+        ? 'Local Copilot session lost connection unexpectedly.'
+        : 'Local Copilot session failed to start.',
+      detail: redactedDetail,
+      retryable: true,
+      exitCode,
+      exitSignal,
+    };
+  }
+
+  if (!context.turnStarted && TRANSIENT_STARTUP_ERROR.test(rawMessage) && !/enoent/i.test(rawMessage)) {
     return {
       category: 'startup',
       code: 'LOCAL_STARTUP_FAILED',
@@ -475,18 +516,25 @@ async function readBestEffortUsage(session: LocalSdkSession, timeoutMs: number):
   }
 }
 
-async function boundedIgnore(work: () => Promise<void>, timeoutMs: number): Promise<void> {
+async function boundedConfirm(work: () => Promise<void>, timeoutMs: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([
-      work().catch(() => undefined),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
+    return await Promise.race([
+      work().then(
+        () => true,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
       }),
     ]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function boundedIgnore(work: () => Promise<void>, timeoutMs: number): Promise<void> {
+  await boundedConfirm(work, timeoutMs);
 }
 
 export function createLocalSessionSupervisor(deps: {
@@ -563,6 +611,7 @@ export function createLocalSessionSupervisor(deps: {
     const at = now();
     let event: LocalSessionEventRecord | null = null;
     store.atomic(() => {
+      if (!store.run(item.runId) || !store.localTurn(item.sessionRowId)) return;
       const history = appendStatusHistory(item.sessionRowId, 'aborted', at, 'Aborted while queued');
       store.updateLocalTurn(item.sessionRowId, {
         status: 'aborted',
@@ -646,7 +695,8 @@ export function createLocalSessionSupervisor(deps: {
         },
       ): void => {
         try {
-          if (eventCount >= maxEventsLimit) {
+          const isLifecycle = BOUNDED_LIFECYCLE_EVENT_KINDS.has(kind);
+          if (!isLifecycle && eventCount >= maxEventsLimit) {
             if (!truncatedEmitted) {
               truncatedEmitted = true;
               const marker = store.appendLocalSessionEvent({
@@ -663,7 +713,7 @@ export function createLocalSessionSupervisor(deps: {
             }
             return;
           }
-          eventCount += 1;
+          if (!isLifecycle) eventCount += 1;
           const payload: Record<string, unknown> = {
             summary: safeRedact(summary, MAX_SUMMARY_CHARS),
             ...(opts?.toolName ? { toolName: opts.toolName } : {}),
@@ -851,7 +901,8 @@ export function createLocalSessionSupervisor(deps: {
           const guardRejectedToolCallIds = new Set<string>();
           let lastHeartbeatAt = now();
 
-          const teardownAttempt = async (): Promise<void> => {
+          const teardownAttempt = async (): Promise<boolean> => {
+            let clientStopped = true;
             unsubscribe?.();
             unsubscribe = null;
             if (entry.session) {
@@ -859,8 +910,9 @@ export function createLocalSessionSupervisor(deps: {
               entry.session = null;
             }
             if (entry.client) {
-              await boundedIgnore(() => entry.client!.forceStop(), CLEANUP_TIMEOUT_MS);
+              const client = entry.client;
               entry.client = null;
+              clientStopped = await boundedConfirm(() => client.forceStop(), CLEANUP_TIMEOUT_MS);
             }
             if (ephemeralHome) {
               try {
@@ -870,6 +922,7 @@ export function createLocalSessionSupervisor(deps: {
               }
               ephemeralHome = null;
             }
+            return clientStopped;
           };
 
           const clearStallTimer = (): void => {
@@ -1206,7 +1259,10 @@ export function createLocalSessionSupervisor(deps: {
             return;
           } catch (error) {
             clearStallTimer();
-            const isTimedOut = !entry.aborted && (entry.timedOut || (!stalled && isTimeoutError(error)));
+            const isTransportFailure = isTransientTransportError(error);
+            const isTimedOut =
+              !entry.aborted &&
+              (entry.timedOut || (!stalled && !isTransportFailure && isTimeoutError(error)));
             const shouldAbortSession =
               entry.aborted || isTimedOut || stalled || circuitBreak !== null;
             if (shouldAbortSession && entry.session) {
@@ -1240,11 +1296,49 @@ export function createLocalSessionSupervisor(deps: {
               !outerController.signal.aborted;
 
             if (shouldRetry) {
+              // Persist failed attempt's SDK usage before teardown clears entry.session and the next attempt replaces sessionId.
+              if (usage !== null && entry.session && entry.session.sessionId.length > 0) {
+                const usageAt = now();
+                const failedSessionId = entry.session.sessionId;
+                store.atomic(() => {
+                  store.updateSession(input.sessionRowId, {
+                    observedAt: usageAt,
+                    usageSource: 'sdk',
+                    usage,
+                  });
+                  recordSdkUsage(input.sessionRowId, input.runId, failedSessionId, usage, usageAt);
+                });
+                recordConsoleEvent('usage', 'Recorded SDK usage metrics from failed attempt.', {
+                  extra: {
+                    aiCredits: usage.aiCredits,
+                    premiumRequests: usage.premiumRequests,
+                  },
+                  at: usageAt,
+                });
+              }
+
+              const clientStopped = await teardownAttempt();
+              if (!clientStopped) {
+                recordTerminalFailure(
+                  {
+                    category: 'process_exit',
+                    code: 'LOCAL_CLEANUP_FAILED',
+                    note: 'Local Copilot child process could not be terminated cleanly before retry.',
+                    detail: classified.detail,
+                    retryable: false,
+                    exitCode: classified.exitCode,
+                    exitSignal: classified.exitSignal,
+                  },
+                  now(),
+                  null,
+                  attemptNumber,
+                );
+                return;
+              }
+
               const backoffIndex = Math.min(retryCount, Math.max(0, retryBackoffMs.length - 1));
               const delayMs = retryBackoffMs[backoffIndex] ?? 0;
               retryCount += 1;
-
-              await teardownAttempt();
 
               const retryAt = now();
               store.atomic(() => {

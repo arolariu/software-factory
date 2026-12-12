@@ -1625,6 +1625,23 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
     // Critical #1 regression: app.close() resolves promptly while an SSE client is actively connected (without manual bus.closeAllStreams)
     const openStreamRes = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
     expect(openStreamRes.status).toBe(200);
+    // Thread 6 regression: synchronous done inside stream.subscribe() invokes the returned unsubscribe callback
+    const syncDoneUnsub = vi.fn();
+    consoleStream.mockReturnValueOnce({
+      initial: [],
+      live: true,
+      terminalState: null,
+      subscribe: (listener) => {
+        listener({ type: 'done', runId: 'run-1', state: 'completed' });
+        return syncDoneUnsub;
+      },
+      trackStream: () => () => {},
+    });
+    const syncDoneRes = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    expect(syncDoneRes.status).toBe(200);
+    expect(await syncDoneRes.text()).toContain('event: done');
+    expect(syncDoneUnsub).toHaveBeenCalledOnce();
+
     const closePromise = app.close();
     await Promise.race([
       closePromise,

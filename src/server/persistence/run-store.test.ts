@@ -1893,3 +1893,37 @@ it('persists, lists, deletes, and auto-clears run_takeover_intents and marks fac
   store.deleteTakeoverIntent('takeover-delete-intent');
   expect(store.getTakeoverIntent('takeover-delete-intent')).toBeUndefined();
 });
+
+it('preserves run_local_session_events across ownership hydration session replacement while still cascading on run delete', () => {
+  const { db, store } = fixture();
+  const bundle = makeHydratedBundle('takeover-keep-console', {
+    workItemKey: '97',
+    ownershipEpoch: 1,
+    snapshotVersion: 1,
+    includeChildren: true,
+  });
+  expect(store.hydrateMirroredRun(bundle)).toBe('inserted');
+  const originalSessionId = store.sessions('takeover-keep-console')[0]!.id;
+
+  store.appendLocalSessionEvent({
+    runId: 'takeover-keep-console',
+    sessionRowId: originalSessionId,
+    kind: 'status',
+    payload: { summary: 'Preserved transcript event' },
+  });
+  expect(store.localSessionEvents('takeover-keep-console')).toHaveLength(1);
+
+  // Re-hydrating a newer epoch deletes and recreates run_sessions rows; console transcript MUST survive.
+  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-keep-console', {
+    workItemKey: '97',
+    ownershipEpoch: 2,
+    snapshotVersion: 2,
+    includeChildren: true,
+  }))).toBe('updated');
+  expect(store.localSessionEvents('takeover-keep-console')).toHaveLength(1);
+  expect(store.localSessionEvents('takeover-keep-console')[0]?.payload['summary']).toBe('Preserved transcript event');
+
+  // Deleting the run itself cascades and cleans up its console transcript.
+  db.prepare('DELETE FROM runs WHERE id = ?').run('takeover-keep-console');
+  expect(store.localSessionEvents('takeover-keep-console')).toEqual([]);
+});

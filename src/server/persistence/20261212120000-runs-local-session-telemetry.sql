@@ -24,7 +24,7 @@ ALTER TABLE run_local_turns ADD COLUMN status_history_json TEXT NOT NULL DEFAULT
 CREATE TABLE run_local_session_events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-  session_row_id TEXT NOT NULL REFERENCES run_sessions(id) ON DELETE CASCADE,
+  session_row_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN (
     'status', 'prompt', 'assistant_message', 'tool_start', 'tool_result',
     'permission', 'retry', 'error', 'usage', 'truncated'

@@ -342,7 +342,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       return;
     }
 
-    unsubscribe = stream.subscribe((msg) => {
+    const nextUnsubscribe = stream.subscribe((msg) => {
       if (msg.type === 'done') {
         writeDone(msg.state);
         return;
@@ -356,7 +356,11 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       });
     });
 
-    if (closed) return;
+    if (closed) {
+      nextUnsubscribe();
+      return;
+    }
+    unsubscribe = nextUnsubscribe;
 
     keepalive = setInterval(() => {
       if (!closed && !raw.writableEnded) {

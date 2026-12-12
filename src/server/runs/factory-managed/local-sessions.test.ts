@@ -1566,4 +1566,96 @@ describe('createLocalSessionSupervisor', () => {
       errorCode: 'AUTH_REQUIRED',
     });
   });
+
+  it('addresses PR review hardening: takeover-removed queued abort, failed forceStop blocks retry, transport retries, lifecycle events past cap, and retried attempt cost checkpoints', async () => {
+    const { db, store, clock } = createTestStore();
+
+    // 1. Thread 2: queued session deleted before abortForRun (ownership hydration) does not reject or block remaining aborts
+    const { factory: fQ, handles: hQ } = createFakeClientFactory();
+    const supQ = createLocalSessionSupervisor({ store, createClient: fQ, maxConcurrent: 1, now: () => (clock.now += 10) });
+    const q1 = seedTurn(store, 980);
+    const q2 = seedTurn(store, 981);
+    const q3 = seedTurn(store, 982);
+    supQ.enqueue(q1);
+    supQ.enqueue(q2);
+    supQ.enqueue(q3);
+    await waitFor(() => hQ.length === 1 && hQ[0]!.sendPrompt !== null);
+    // Simulate hydration deleting q2's run_sessions row (cascading run_local_turns)
+    db.prepare('DELETE FROM run_sessions WHERE id = ?').run(q2.sessionRowId);
+    await expect(supQ.abortForRun(q2.runId)).resolves.toBeUndefined();
+    await expect(supQ.abortAll()).resolves.toBeUndefined();
+    expect(store.localTurn(q3.sessionRowId)?.status).toBe('aborted');
+
+    // 2. Thread 3: failed forceStop during retry teardown refuses prepareRetry and fails safely with LOCAL_CLEANUP_FAILED
+    const { factory: baseF3, handles: h3 } = createFakeClientFactory();
+    const failingForceStopFactory: LocalClientFactory = async (opts) => {
+      const client = await baseF3(opts);
+      return {
+        ...client,
+        forceStop: async () => { throw new Error('EPERM cannot kill child'); },
+      };
+    };
+    const sup3 = createLocalSessionSupervisor({
+      store, createClient: failingForceStopFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+    });
+    const prepNeverCalled = vi.fn(async () => {});
+    const t3 = seedTurn(store, 983);
+    sup3.enqueue({ ...t3, prepareRetry: prepNeverCalled });
+    await waitFor(() => h3.length === 1 && h3[0]!.sendPrompt !== null);
+    h3[0]!.fail(Object.assign(new Error('Child process exited unexpectedly'), { exitCode: 1 }));
+    await waitFor(() => !sup3.isLive(t3.sessionRowId));
+    expect(prepNeverCalled).not.toHaveBeenCalled();
+    expect(h3).toHaveLength(1);
+    expect(store.localTurn(t3.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'process_exit',
+      errorCode: 'LOCAL_CLEANUP_FAILED',
+    });
+
+    // 3. Thread 7 & Thread 9: startup ETIMEDOUT retries, mid-turn ECONNRESET retries with prepareRetry AND preserves failed attempt's SDK usage checkpoint!
+    let startAttempts = 0;
+    const { factory: baseF7, handles: h7 } = createFakeClientFactory({
+      metrics: { aiCreditsStatus: 'complete', totalNanoAiu: 2_000_000_000, totalPremiumRequestCost: 1 },
+    });
+    const transportFactory: LocalClientFactory = async (opts) => {
+      startAttempts += 1;
+      if (startAttempts === 1) throw Object.assign(new Error('connect ETIMEDOUT 1.2.3.4:443'), { code: 'ETIMEDOUT' });
+      return baseF7(opts);
+    };
+    const sup7 = createLocalSessionSupervisor({
+      store, createClient: transportFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+    });
+    const prepTransport = vi.fn(async () => {});
+    const t7 = seedTurn(store, 984);
+    sup7.enqueue({ ...t7, prepareRetry: prepTransport });
+    // Attempt 1 failed startup ETIMEDOUT -> retried into handle 0; fail handle 0 mid-turn with ECONNRESET -> retried into handle 1!
+    await waitFor(() => h7.length === 1 && h7[0]!.sendPrompt !== null);
+    h7[0]!.fail(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+    await waitFor(() => h7.length === 2 && h7[1]!.sendPrompt !== null);
+    h7[1]!.finish();
+    await waitFor(() => !sup7.isLive(t7.sessionRowId));
+    expect(prepTransport).toHaveBeenCalledOnce();
+    expect(store.localTurn(t7.sessionRowId)).toMatchObject({ status: 'completed', retryCount: 2 });
+    // Both failed attempt (session 1) AND final attempt (session 2) SDK usage checkpoints persisted!
+    const checkpoints = store.costCheckpoints(t7.runId);
+    expect(checkpoints).toHaveLength(2);
+    expect(new Set(checkpoints.map((c) => c.sourceId)).size).toBe(2);
+
+    // 4. Thread 8: lifecycle events (error, status) STILL persist after output event cap + truncated marker
+    const { factory: f8, handles: h8 } = createFakeClientFactory();
+    const sup8 = createLocalSessionSupervisor({
+      store, createClient: f8, maxEventsPerTurn: 3, maxTransientRetries: 0, now: () => (clock.now += 10),
+    });
+    const t8 = seedTurn(store, 985);
+    sup8.enqueue(t8);
+    await waitFor(() => h8.length === 1 && h8[0]!.sendPrompt !== null);
+    for (let i = 0; i < 6; i += 1) {
+      h8[0]!.emit({ type: 'tool.execution_complete', data: { toolCallId: `cap-${i}`, toolName: 'view', success: true, result: 'ok' } });
+    }
+    h8[0]!.fail(new Error('Terminal failure after cap'));
+    await waitFor(() => !sup8.isLive(t8.sessionRowId));
+    const events8 = store.localSessionEvents(t8.runId);
+    expect(events8.some((e) => e.kind === 'truncated')).toBe(true);
+    expect(events8.some((e) => e.kind === 'error')).toBe(true);
+  });
 });

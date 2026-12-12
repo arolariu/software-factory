@@ -149,9 +149,10 @@ it('renders live SSE events across kinds, collapses large tool output, filters b
   es.onerror?.();
   await expect.element(page.getByText('Reconnecting…')).toBeVisible();
 
-  // Log container is keyboard-focusable
+  // Log container is keyboard-focusable and suppresses live screen-reader flooding
   const logEl = target.querySelector('[role="log"]');
   expect(logEl?.getAttribute('tabindex')).toBe('0');
+  expect(logEl?.getAttribute('aria-live')).toBe('off');
 });
 
 it('shows waiting state for active empty run, persisted transcript for terminal run, and empty state for github_managed or unrecorded runs', async () => {

@@ -1090,8 +1090,13 @@ describe('factoryPlanning', () => {
       });
 
       const baseCtx = f.ctx();
+      const realWsPort = (await import('./workspace.js')).createGitWorkspacePort({ workspacesRoot: tempRoot });
       const ctxWithRealRoot = (): LocalPhaseContext => ({
         ...f.ctx(),
+        workspace: {
+          ...f.mockWs.workspace,
+          ...(realWsPort.ensureDirectory ? { ensureDirectory: realWsPort.ensureDirectory } : {}),
+        },
         workspacesRoot: tempRoot,
         consoleBus: bus,
       });

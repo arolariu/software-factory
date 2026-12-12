@@ -95,7 +95,15 @@ export function createRuns(deps: {
   const workspacesRoot = deps.workspacesRoot ?? options.workspacesRoot;
   const workspace = deps.workspace ?? (workspacesRoot ? createGitWorkspacePort({ workspacesRoot }) : undefined);
   const supervisor = deps.supervisor
-    ?? (workspace ? createLocalSessionSupervisor({ store, consoleBus, now, ...deps.localSessionOptions }) : undefined);
+    ?? (workspace
+      ? createLocalSessionSupervisor({
+        store,
+        consoleBus,
+        log: (entry) => { console.info('Local Copilot session lifecycle.', entry); },
+        now,
+        ...deps.localSessionOptions,
+      })
+      : undefined);
   const local = workspace && supervisor
     ? {
       workspace,
