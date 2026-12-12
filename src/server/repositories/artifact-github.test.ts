@@ -8182,4 +8182,84 @@ describe('artifact-github', () => {
       });
     });
   });
+
+  it('fails closed on sparse and malformed GitHub response shapes', async () => {
+    const sparse = createFixture();
+    sparse.hooks.onRepo = () => Response.json({
+      id: 7,
+      permissions: [],
+      default_branch: '   ',
+      node_id: '   ',
+    });
+    expect(await sparse.service.ensureBranch(alice, 'conn-1')).toMatchObject({ state: 'ready' });
+
+    for (const response of [
+      () => Response.json({ object: {} }),
+      () => Response.json({ object: { sha: 'not-a-sha' } }),
+      () => Response.json({ object: null }),
+    ]) {
+      const f = createFixture();
+      f.hooks.onGetRef = response;
+      f.hooks.onRepo = () => Response.json({ id: 7, permissions: { push: true } });
+      await expect(f.service.ensureBranch(alice, 'conn-1')).rejects.toThrow();
+    }
+
+    const emptyBody = createFixture();
+    emptyBody.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: emptyBody.validManifestText() });
+    emptyBody.hooks.onGetContent = () => new Response(null, { status: 200 });
+    expect(await emptyBody.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+    });
+
+    const invalidLength = createFixture();
+    invalidLength.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: invalidLength.validManifestText() });
+    invalidLength.hooks.onGetContent = () =>
+      new Response('x', { status: 200, headers: { 'content-length': 'invalid' } });
+    expect(await invalidLength.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+    });
+
+    const directory = createFixture();
+    directory.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: directory.validManifestText() });
+    directory.hooks.onGetContent = () => Response.json({ type: 'dir', sha: fakeSha('directory') });
+    expect(await directory.service.ensureBranch(alice, 'conn-1')).toMatchObject({ state: 'drifted' });
+
+    const badContentSha = createFixture();
+    badContentSha.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: badContentSha.validManifestText() });
+    badContentSha.hooks.onGetContent = () => Response.json({ type: 'file', sha: 'not-a-sha' });
+    await expect(badContentSha.service.ensureBranch(alice, 'conn-1'))
+      .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+
+    const badBlob = createFixture();
+    badBlob.seedBranch(branchName, { [ARTIFACT_MANIFEST_PATH]: badBlob.validManifestText() });
+    badBlob.hooks.onGetBlob = () => Response.json({
+      sha: fakeSha('wrong'),
+      size: 1,
+      encoding: 'base64',
+      content: '%%%bad%%%',
+    });
+    expect(await badBlob.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+      state: 'drifted',
+      reasonCode: 'FOREIGN_BRANCH_CONTENT',
+    });
+
+    const graphErrors = [
+      [{ type: 'RATE_LIMITED', message: 'secondary rate limit' }],
+      [{ type: 'FORBIDDEN', message: 'permission denied' }],
+      [{ type: 'NOT_FOUND', message: 'branch does not exist' }],
+      [{ type: 'UNPROCESSABLE', message: 'expectedHeadOid mismatch' }],
+      [{ type: 'INTERNAL', message: 'unexpected failure' }],
+    ];
+    for (const errors of graphErrors) {
+      const f = createFixture();
+      await f.service.ensureBranch(alice, 'conn-1');
+      f.hooks.onCreateCommitOnBranch = () => Response.json({ errors });
+      await expect(f.service.putMetadataBatch(alice, 'conn-1', {
+        files: [{ repositoryPath: 'work-items/42.json', bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('42'))) }],
+        commitMessage: 'Coverage response variants',
+      })).rejects.toThrow();
+    }
+  });
 });
