@@ -139,11 +139,14 @@ const failingCheckSchema = strictObject({
   url: Type.Union([Type.String({ maxLength: 2_000 }), Type.Null()]),
 });
 
+const optionalWorkspacePathSchema = Type.Optional(Type.Union([nonBlankString(1_000), Type.Null()]));
+
 const plannerInitialSpecSchema = strictObject({
   pass: Type.Literal('planner_initial'),
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
   repository: nonBlankString(256),
+  workspacePath: optionalWorkspacePathSchema,
   issue: strictObject({
     title: nonBlankString(1_000),
     body: Type.String(),
@@ -158,6 +161,7 @@ const plannerReviseSpecSchema = strictObject({
   pass: Type.Literal('planner_revise'),
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  workspacePath: optionalWorkspacePathSchema,
   feedback: Type.String({ minLength: 1, pattern: '\\S' }),
   visualEvidence: Type.Boolean(),
   customInstructions: optionalTextSchema,
@@ -167,6 +171,7 @@ const plannerFixSpecSchema = strictObject({
   pass: Type.Literal('planner_fix'),
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  workspacePath: optionalWorkspacePathSchema,
   problem: planDocumentProblemSchema,
   diagnostics: Type.Array(diagnosticSchema, { maxItems: 12 }),
   visualEvidence: Type.Boolean(),
@@ -177,6 +182,7 @@ const plannerReplanSpecSchema = strictObject({
   pass: Type.Literal('planner_replan'),
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  workspacePath: optionalWorkspacePathSchema,
   visualEvidence: Type.Boolean(),
   customInstructions: optionalTextSchema,
 });
@@ -185,6 +191,7 @@ const implementPieceSpecSchema = strictObject({
   pass: Type.Literal('implement_piece'),
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  workspacePath: optionalWorkspacePathSchema,
   visualEvidence: Type.Boolean(),
   piece: planPieceSpecSchema,
   planContext: planContextSpecSchema,
@@ -201,6 +208,7 @@ const reviewPieceSpecSchema = strictObject({
   pass: Type.Literal('review_piece'),
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  workspacePath: optionalWorkspacePathSchema,
   headSha: shaSchema,
   reviewPath: repoRelativePathSchema,
   previousReviewPath: Type.Optional(Type.Union([repoRelativePathSchema, Type.Null()])),
@@ -222,6 +230,7 @@ const fixPieceSpecSchema = strictObject({
   pass: Type.Literal('fix_piece'),
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  workspacePath: optionalWorkspacePathSchema,
   reviewPath: repoRelativePathSchema,
   round: Type.Integer({ minimum: 1 }),
   visualEvidence: Type.Boolean(),
@@ -236,6 +245,7 @@ const resolveConflictsSpecSchema = strictObject({
   pass: Type.Literal('resolve_conflicts'),
   pullNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  workspacePath: optionalWorkspacePathSchema,
   planDirectory: repoRelativePathSchema,
   baseSha: shaSchema,
   headSha: shaSchema,
@@ -251,6 +261,7 @@ const fixVisualEvidenceSpecSchema = strictObject({
   pass: Type.Literal('fix_visual_evidence'),
   pullNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  workspacePath: optionalWorkspacePathSchema,
   planDirectory: repoRelativePathSchema,
   problem: nonBlankString(1_000),
   customInstructions: optionalTextSchema,
@@ -315,7 +326,7 @@ export interface LocalFailingCheck {
   url: string | null;
 }
 
-export type LocalInstructionSpec =
+export type LocalInstructionSpec = (
   | {
     pass: 'planner_initial';
     issueNumber: number;
@@ -413,7 +424,10 @@ export type LocalInstructionSpec =
     planDirectory: string;
     problem: string;
     customInstructions?: string | null | undefined;
-  };
+  }
+) & {
+  workspacePath?: string | null | undefined;
+};
 
 // Keep schema static type aligned with LocalInstructionSpec.
 type _AssertSchemaMatchesSpec = Static<typeof LocalInstructionSpecSchema> extends LocalInstructionSpec ? true : never;
@@ -1004,5 +1018,13 @@ export function renderLocalInstruction(spec: LocalInstructionSpec): RenderInstru
     const details = diagnostics.map((item) => `${item.path}: ${item.message}`).join('; ');
     throw new Error(`Invalid local instruction spec: ${details}`);
   }
-  return renderInstruction(buildBlueprint(spec), localSdkProfile);
+  const blueprint = buildBlueprint(spec);
+  const wsPath = spec.workspacePath?.trim();
+  if (wsPath) {
+    blueprint.context.unshift({ label: 'Workspace root', value: safeCode(wsPath) });
+    blueprint.rules.unshift(
+      `When calling built-in file tools (\`create\`, \`edit\`, \`view\`), always use absolute paths rooted at ${safeCode(wsPath)} (never target a temporary home directory).`,
+    );
+  }
+  return renderInstruction(blueprint, localSdkProfile);
 }

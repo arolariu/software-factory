@@ -9,6 +9,8 @@ export type GuardPermissionFileEdit = {
 
 export type GuardPermissionRequest = {
   kind: string;
+  toolCallId?: string;
+  managedApprovalRequired?: boolean;
   path?: string;
   fileName?: string;
   resolvedPath?: string;
@@ -23,12 +25,28 @@ export type GuardPermissionRequest = {
   [key: string]: unknown;
 };
 
+// Matches @github/copilot-sdk@1.0.34 PermissionRequestResult accepted by the native permission orchestrator.
 export type GuardPermissionResult =
-  | { kind: 'approved' }
-  | { kind: 'denied-by-rules'; rules: readonly unknown[] };
+  | { kind: 'approve-once' }
+  | { kind: 'reject'; feedback: string }
+  | { kind: 'no-result' };
 
-const APPROVED: GuardPermissionResult = { kind: 'approved' };
-const DENIED: GuardPermissionResult = { kind: 'denied-by-rules', rules: [] };
+export interface PermissionDecisionEvent {
+  kind: string;
+  decision: GuardPermissionResult['kind'];
+  toolCallId?: string;
+  target?: string;
+  reason?: string;
+}
+
+const APPROVED: GuardPermissionResult = { kind: 'approve-once' };
+const NO_RESULT: GuardPermissionResult = { kind: 'no-result' };
+const reject = (feedback: string): GuardPermissionResult => ({ kind: 'reject', feedback });
+const DENY_SANDBOX_BYPASS = reject('Sandbox bypass requests are not permitted in Factory-managed sessions.');
+const DENY_OUTSIDE_WORKSPACE = reject('Path is outside the Factory-managed run workspace.');
+const DENY_PROTECTED_PATH = reject('Modifying .git or .github/workflows is not permitted by Software Factory workspace policy.');
+const DENY_SHELL_POLICY = reject('Command blocked by Software Factory workspace policy (git push/remote, credential access, and protected paths are owned by Software Factory).');
+const DENY_UNSUPPORTED_KIND = reject('External URL, MCP, and non-workspace tool requests are disabled in Factory-managed sessions.');
 const MAX_SYMLINK_DEPTH = 40;
 
 const DENIED_SHELL_PATTERNS: readonly RegExp[] = [
@@ -261,16 +279,16 @@ function checkFileRequest(
   canonicalRoot: string,
 ): GuardPermissionResult {
   const paths = extractFilePaths(request);
-  if (paths === null) return DENIED;
+  if (paths === null) return DENY_OUTSIDE_WORKSPACE;
 
   for (const candidate of paths) {
     const canonical = resolveCanonicalTarget(candidate, canonicalRoot);
-    if (canonical === null) return DENIED;
+    if (canonical === null) return DENY_OUTSIDE_WORKSPACE;
     const segments = relativeSegments(canonicalRoot, canonical);
-    if (segments === null) return DENIED;
-    if (kind === 'write' && segments.length === 0) return DENIED;
-    if (isGitPath(segments)) return DENIED;
-    if (kind === 'write' && isWorkflowsPath(segments)) return DENIED;
+    if (segments === null) return DENY_OUTSIDE_WORKSPACE;
+    if (kind === 'write' && segments.length === 0) return DENY_OUTSIDE_WORKSPACE;
+    if (isGitPath(segments)) return DENY_PROTECTED_PATH;
+    if (kind === 'write' && isWorkflowsPath(segments)) return DENY_PROTECTED_PATH;
   }
 
   return APPROVED;
@@ -280,29 +298,29 @@ function checkShellRequest(request: GuardPermissionRequest, canonicalRoot: strin
   let shellBaseDir = canonicalRoot;
   if (request.resolvedWorkingDirectory !== undefined) {
     const canonicalCwd = resolveCanonicalTarget(request.resolvedWorkingDirectory, canonicalRoot);
-    if (canonicalCwd === null) return DENIED;
+    if (canonicalCwd === null) return DENY_OUTSIDE_WORKSPACE;
     const cwdSegments = relativeSegments(canonicalRoot, canonicalCwd);
-    if (cwdSegments === null || isGitPath(cwdSegments) || isWorkflowsPath(cwdSegments)) return DENIED;
+    if (cwdSegments === null || isGitPath(cwdSegments) || isWorkflowsPath(cwdSegments)) return DENY_SHELL_POLICY;
     shellBaseDir = canonicalCwd;
   }
 
   if (request.possiblePaths !== undefined) {
-    if (!Array.isArray(request.possiblePaths)) return DENIED;
+    if (!Array.isArray(request.possiblePaths)) return DENY_SHELL_POLICY;
     for (const candidate of request.possiblePaths) {
-      if (!isAllowedShellPath(candidate, canonicalRoot, shellBaseDir)) return DENIED;
+      if (!isAllowedShellPath(candidate, canonicalRoot, shellBaseDir)) return DENY_SHELL_POLICY;
     }
   }
 
   if (request.resolvedPaths !== undefined) {
-    if (request.resolvedPaths === null || typeof request.resolvedPaths !== 'object') return DENIED;
+    if (request.resolvedPaths === null || typeof request.resolvedPaths !== 'object') return DENY_SHELL_POLICY;
     if (Array.isArray(request.resolvedPaths)) {
       for (const candidate of request.resolvedPaths) {
-        if (!isAllowedShellPath(candidate, canonicalRoot)) return DENIED;
+        if (!isAllowedShellPath(candidate, canonicalRoot)) return DENY_SHELL_POLICY;
       }
     } else {
       for (const [key, value] of Object.entries(request.resolvedPaths)) {
         const candidate: unknown = value === undefined ? key : value;
-        if (!isAllowedShellPath(candidate, canonicalRoot)) return DENIED;
+        if (!isAllowedShellPath(candidate, canonicalRoot)) return DENY_SHELL_POLICY;
       }
     }
   }
@@ -329,23 +347,32 @@ function checkShellRequest(request: GuardPermissionRequest, canonicalRoot: strin
       }
     }
   }
-  if (commandTexts.length === 0) return DENIED;
+  if (commandTexts.length === 0) return DENY_SHELL_POLICY;
 
   for (const text of commandTexts) {
-    if (DENIED_SHELL_PATTERNS.some((pattern) => pattern.test(text))) return DENIED;
-    if (hasDeniedGitCommand(text)) return DENIED;
+    if (DENIED_SHELL_PATTERNS.some((pattern) => pattern.test(text))) return DENY_SHELL_POLICY;
+    if (hasDeniedGitCommand(text)) return DENY_SHELL_POLICY;
   }
 
   return APPROVED;
 }
 
+function summarizeTarget(request: GuardPermissionRequest): string | undefined {
+  const raw = request.fileName ?? request.path ?? request.fullCommandText ?? request['url'];
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length === 0 ? undefined : trimmed.slice(0, 200);
+}
+
 export function createPermissionGuard(
   workspaceRoot: string,
+  options?: { onDecision?: (event: PermissionDecisionEvent) => void },
 ): (request: GuardPermissionRequest) => GuardPermissionResult {
   const canonicalRoot = realpathSync(resolve(workspaceRoot));
 
-  return (request: GuardPermissionRequest): GuardPermissionResult => {
-    if (request.requestSandboxBypass) return DENIED;
+  const decide = (request: GuardPermissionRequest): GuardPermissionResult => {
+    if (request.managedApprovalRequired === true) return NO_RESULT;
+    if (request.requestSandboxBypass) return DENY_SANDBOX_BYPASS;
     switch (request.kind) {
       case 'read':
       case 'write':
@@ -355,7 +382,22 @@ export function createPermissionGuard(
       case 'mcp':
       case 'url':
       default:
-        return DENIED;
+        return DENY_UNSUPPORTED_KIND;
     }
+  };
+
+  return (request: GuardPermissionRequest): GuardPermissionResult => {
+    const result = decide(request);
+    if (options?.onDecision) {
+      const target = summarizeTarget(request);
+      options.onDecision({
+        kind: request.kind,
+        decision: result.kind,
+        ...(typeof request.toolCallId === 'string' && request.toolCallId.length > 0 && { toolCallId: request.toolCallId }),
+        ...(target !== undefined && { target }),
+        ...(result.kind === 'reject' && { reason: result.feedback }),
+      });
+    }
+    return result;
   };
 }
