@@ -10,6 +10,7 @@ import { ApiFailure, sendProblem } from './http/problems.js';
 import { registerManagementRoutes, type ManagementRoutes } from './http/management-routes.js';
 import { registerPortalRoutes } from './http/routes.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
+import { registerFastifyTelemetry } from './telemetry/fastify.js';
 
 export interface BuildMetadata {
   revision: string | null;
@@ -41,6 +42,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
     frameworkErrors: sendProblem,
   });
+  registerFastifyTelemetry(app);
   if (options.allowRequest) {
     const allowRequest = options.allowRequest;
     app.addHook('onRequest', async (request, reply) => {

@@ -1,3 +1,4 @@
+import { backendTelemetryReady, shutdownBackendTelemetry } from './bootstrap.js';
 import { timingSafeEqual } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -16,6 +17,8 @@ import { createSetupStore } from './management/setup.js';
 import { inspectCatalogWithSdk } from './identity/copilot-catalog.js';
 import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
 import { parseRepositoryAutoSyncPolicy } from './repositories/sync.js';
+
+await backendTelemetryReady;
 
 interface StartupOptions {
   dataDir: string;
@@ -235,7 +238,11 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
       process.off('SIGTERM', stop).off('SIGINT', stop);
       const deadline = setTimeout(() => process.exit(1), 8_000).unref();
       try {
-        await server.close();
+        try {
+          await server.close();
+        } finally {
+          await shutdownBackendTelemetry();
+        }
       } finally {
         clearTimeout(deadline);
       }
@@ -243,6 +250,7 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
     process.once('SIGTERM', stop).once('SIGINT', stop);
     return { ...server, close: stop };
   } catch (error) {
+    await shutdownBackendTelemetry();
     console.error('Software Factory failed to start:', error);
     process.exitCode = 1;
     return undefined;
