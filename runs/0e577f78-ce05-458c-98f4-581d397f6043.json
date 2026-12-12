@@ -1,0 +1,2782 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "0e577f78-ce05-458c-98f4-581d397f6043",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-06T08:33:37.074Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:01.879Z"
+  },
+  "snapshotVersion": 2,
+  "updatedAt": "2026-12-06T20:58:11.365Z",
+  "createdAt": "2026-12-06T08:33:37.074Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "77",
+    "parentIssueNumber": 77,
+    "title": "Require before/after screenshots in frontend work items",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/77"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 80,
+      "url": "https://github.com/arolariu/software-factory/pull/80",
+      "headSha": "e2fa91621a5aceb39e39423b46ea1ea47624c138",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Centralize frontend classification and before/after screenshot parsing, add the section to Generate with AI and manual work-item validation, then revalidate live issue and pull-request evidence at readiness while instructing agents to capture and attach real screenshots. Drafts may use two labeled capture placeholders; completion requires actual before and after images.",
+        "pieces": [
+          {
+            "id": "visual-evidence-policy",
+            "title": "Add the centralized frontend visual-evidence policy",
+            "scope": "Add one pure work-item policy for frontend-related classification, exact section extraction, Markdown/HTML image counting, before/after labels, descriptive alt text or captions, and draft-placeholder versus completion validation. Classify normalized frontend, ui, ux, and accessibility labels or an explicit UI/UX behavior signal. Leave prompt, API, and run integration to later pieces, but add focused colocated tests and exported structured errors.",
+            "acceptanceChecks": [
+              "All four frontend labels classify case-insensitively, while non-frontend labels do not",
+              "The parser accepts Markdown and HTML images only inside the named section and rejects 0 or 1 images",
+              "Validation distinguishes missing before, missing after, and missing caption or alt text",
+              "Draft mode accepts two explicit labeled placeholders and completion mode rejects them for real image references"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "draft-and-create",
+            "title": "Require visual evidence in generated and created work items",
+            "scope": "Integrate the policy with the existing work-item drafting prompt and response correction, including Generate with AI and Enhance. Validate owner-edited create requests before the existing GitHub write, reusing live labels and keeping non-frontend requests unchanged. Show a concise portal error that retains the draft, and update the work-item format/drafting documentation and its tests. Do not add run or pull-request readiness validation here.",
+            "acceptanceChecks": [
+              "A generated frontend work item contains the Before and after section with two labeled capture placeholders",
+              "A frontend draft or manual create request with 0 or 1 entries receives the precise visual-evidence error and is not published",
+              "A non-frontend create request passes without the section",
+              "The Issues page retains editable form content after visual validation fails",
+              "Drafting and format documentation defines placeholders for new UI, including an absent previous state"
+            ],
+            "dependsOn": [
+              "visual-evidence-policy"
+            ]
+          },
+          {
+            "id": "agent-and-pr-evidence",
+            "title": "Enforce screenshots in agent runs and pull requests",
+            "scope": "Feed the shared policy fresh issue labels, pull-request descriptions, and existing changed-file evidence. Add frontend capture and attachment guidance to planner, implementer, piece issue, and reviewer prompts; validate frontend pull-request completion evidence before the existing ready/merge boundary and reclassify after label changes. Surface an actionable run failure without adding a state. Do not redesign screenshot tooling or change backend-only readiness.",
+            "acceptanceChecks": [
+              "Agent guidance requires capturing an explicit before state, attaching after evidence, replacing placeholders, and labeling both images",
+              "A frontend pull request with missing, placeholder-only, or one-sided evidence cannot become ready",
+              "A PR containing at least one real before and one real after image continues through existing readiness",
+              "Adding or removing a qualifying live issue label or UI behavior change re-evaluates the rule",
+              "Non-frontend pull requests retain their existing readiness behavior"
+            ],
+            "dependsOn": [
+              "draft-and-create"
+            ]
+          },
+          {
+            "id": "verify-and-document",
+            "title": "Complete edge-case verification and cross-reference documentation",
+            "scope": "Add integration-level coverage across drafting, work-item creation, run prompts, live labels, UI-file classification, PR readiness, 0/1/2+ screenshots, and non-frontend behavior. Update the related factory-managed drafting/run specs, work-item format guidance, architecture overview, and ADR references to describe draft placeholders and completion evidence. Keep existing coverage thresholds and do not add persistence, tooling, or unrelated UI.",
+            "acceptanceChecks": [
+              "Tests demonstrate 0, 1, 2, and more than 2 screenshots in frontend and non-frontend cases",
+              "Integration tests prove a changed label and a changed UI/UX file each re-evaluate completion validation",
+              "Generate, Enhance, manual create, planner, implementer, reviewer, and ready/merge paths all use the same policy",
+              "Type checks, targeted suites, coverage, and documentation agree on placeholder and real-image behavior",
+              "No screenshot bytes, prompts, transcripts, tokens, or personal data enter run events or persistence"
+            ],
+            "dependsOn": [
+              "agent-and-pr-evidence"
+            ]
+          }
+        ]
+      },
+      "headSha": "6193af685ee453cb489765bb7154798ba241d469",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-06T08:47:35.369Z",
+      "createdAt": "2026-12-06T08:38:58.347Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "visual-evidence-policy",
+      "ordinal": 1,
+      "title": "Add the centralized frontend visual-evidence policy",
+      "scope": "Add one pure work-item policy for frontend-related classification, exact section extraction, Markdown/HTML image counting, before/after labels, descriptive alt text or captions, and draft-placeholder versus completion validation. Classify normalized frontend, ui, ux, and accessibility labels or an explicit UI/UX behavior signal. Leave prompt, API, and run integration to later pieces, but add focused colocated tests and exported structured errors.",
+      "acceptanceChecks": [
+        "All four frontend labels classify case-insensitively, while non-frontend labels do not",
+        "The parser accepts Markdown and HTML images only inside the named section and rejects 0 or 1 images",
+        "Validation distinguishes missing before, missing after, and missing caption or alt text",
+        "Draft mode accepts two explicit labeled placeholders and completion mode rejects them for real image references"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 2,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T08:47:40.881Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T09:37:50.236Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "ordinal": 2,
+      "title": "Require visual evidence in generated and created work items",
+      "scope": "Integrate the policy with the existing work-item drafting prompt and response correction, including Generate with AI and Enhance. Validate owner-edited create requests before the existing GitHub write, reusing live labels and keeping non-frontend requests unchanged. Show a concise portal error that retains the draft, and update the work-item format/drafting documentation and its tests. Do not add run or pull-request readiness validation here.",
+      "acceptanceChecks": [
+        "A generated frontend work item contains the Before and after section with two labeled capture placeholders",
+        "A frontend draft or manual create request with 0 or 1 entries receives the precise visual-evidence error and is not published",
+        "A non-frontend create request passes without the section",
+        "The Issues page retains editable form content after visual validation fails",
+        "Drafting and format documentation defines placeholders for new UI, including an absent previous state"
+      ],
+      "dependsOn": [
+        "visual-evidence-policy"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T09:38:24.091Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T10:58:04.448Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "ordinal": 3,
+      "title": "Enforce screenshots in agent runs and pull requests",
+      "scope": "Feed the shared policy fresh issue labels, pull-request descriptions, and existing changed-file evidence. Add frontend capture and attachment guidance to planner, implementer, piece issue, and reviewer prompts; validate frontend pull-request completion evidence before the existing ready/merge boundary and reclassify after label changes. Surface an actionable run failure without adding a state. Do not redesign screenshot tooling or change backend-only readiness.",
+      "acceptanceChecks": [
+        "Agent guidance requires capturing an explicit before state, attaching after evidence, replacing placeholders, and labeling both images",
+        "A frontend pull request with missing, placeholder-only, or one-sided evidence cannot become ready",
+        "A PR containing at least one real before and one real after image continues through existing readiness",
+        "Adding or removing a qualifying live issue label or UI behavior change re-evaluates the rule",
+        "Non-frontend pull requests retain their existing readiness behavior"
+      ],
+      "dependsOn": [
+        "draft-and-create"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": null,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T13:08:55.616Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T14:44:08.600Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "ordinal": 4,
+      "title": "Complete edge-case verification and cross-reference documentation",
+      "scope": "Add integration-level coverage across drafting, work-item creation, run prompts, live labels, UI-file classification, PR readiness, 0/1/2+ screenshots, and non-frontend behavior. Update the related factory-managed drafting/run specs, work-item format guidance, architecture overview, and ADR references to describe draft placeholders and completion evidence. Keep existing coverage thresholds and do not add persistence, tooling, or unrelated UI.",
+      "acceptanceChecks": [
+        "Tests demonstrate 0, 1, 2, and more than 2 screenshots in frontend and non-frontend cases",
+        "Integration tests prove a changed label and a changed UI/UX file each re-evaluate completion validation",
+        "Generate, Enhance, manual create, planner, implementer, reviewer, and ready/merge paths all use the same policy",
+        "Type checks, targeted suites, coverage, and documentation agree on placeholder and real-image behavior",
+        "No screenshot bytes, prompts, transcripts, tokens, or personal data enter run events or persistence"
+      ],
+      "dependsOn": [
+        "agent-and-pr-evidence"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 5,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T14:44:38.673Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T15:18:21.175Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "a6197036-3f37-4ae2-a331-8b1746c04634",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T08:38:57.734Z",
+      "readMarker": 1796546045594,
+      "turnEndedAt": "2026-12-06T08:38:57.734Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 15.883397,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:33:37.414Z",
+      "updatedAt": "2026-12-06T08:38:58.347Z"
+    },
+    {
+      "id": "48cc6938-cee7-4790-b89f-c940064e242f",
+      "pieceId": "visual-evidence-policy",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "6193af685ee453cb489765bb7154798ba241d469",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:02:24.082Z",
+      "readMarker": 1796546886050,
+      "turnEndedAt": "2026-12-06T09:02:24.082Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 53.544185,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:47:40.141Z",
+      "updatedAt": "2026-12-06T09:02:24.514Z"
+    },
+    {
+      "id": "220b82c9-a707-495b-a8f7-5c0ea68764d9",
+      "pieceId": "visual-evidence-policy",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "119a366500323342beb7744fe54726d3eed3a6bd",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:06:57.411Z",
+      "readMarker": 1796547800769,
+      "turnEndedAt": "2026-12-06T09:06:57.411Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 66.531375,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:02:54.309Z",
+      "updatedAt": "2026-12-06T09:06:58.075Z"
+    },
+    {
+      "id": "7ef4b39d-e13c-48fe-8ac1-68fcb84c3a8c",
+      "pieceId": "visual-evidence-policy",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "9ed8e1b5590dfa85d093dbb68bedf85de2f1de18",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:14:34.631Z",
+      "readMarker": 1796548070383,
+      "turnEndedAt": "2026-12-06T09:14:34.631Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 82.448615,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:07:29.132Z",
+      "updatedAt": "2026-12-06T09:14:35.058Z"
+    },
+    {
+      "id": "6c18fb80-064f-4e6e-8727-4dc4d69e455c",
+      "pieceId": "visual-evidence-policy",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "cd5697da89dcf935681dfd3011df769c4f41a45e",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:18:07.601Z",
+      "readMarker": 1796548525103,
+      "turnEndedAt": "2026-12-06T09:18:07.601Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 112.420615,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:15:05.161Z",
+      "updatedAt": "2026-12-06T09:18:08.248Z"
+    },
+    {
+      "id": "2a785f8d-b27b-43f5-b7fc-bb82683b7c33",
+      "pieceId": "visual-evidence-policy",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "9d335c1c2de97d0afe927d1f3b1433e6aaaca732",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:30:17.744Z",
+      "readMarker": 1796548744413,
+      "turnEndedAt": "2026-12-06T09:30:17.744Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 146.533815,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:18:38.831Z",
+      "updatedAt": "2026-12-06T09:30:18.140Z"
+    },
+    {
+      "id": "2b38d9cb-edd3-42ce-80dd-0e572cdde3cc",
+      "pieceId": "visual-evidence-policy",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "fcae5814cba51e0e58d329b25a8e18d8c97d6b8d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:37:21.878Z",
+      "readMarker": 1796549662477,
+      "turnEndedAt": "2026-12-06T09:37:21.878Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 159.709875,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:30:47.391Z",
+      "updatedAt": "2026-12-06T09:37:22.560Z"
+    },
+    {
+      "id": "9df1536d-3b80-42ec-bda7-09ebcec12b68",
+      "pieceId": "draft-and-create",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "e0d755cfaa4b2db701a9f41dc88c953255b088cd",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:55:12.526Z",
+      "readMarker": 1796549926350,
+      "turnEndedAt": "2026-12-06T09:55:12.526Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 217.456877,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:38:22.599Z",
+      "updatedAt": "2026-12-06T09:55:13.026Z"
+    },
+    {
+      "id": "32c827d1-d521-42d7-9d58-e8a525e21f53",
+      "pieceId": "draft-and-create",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "3ed192f63886b74171fc2945691cf207dff5de2b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:59:17.309Z",
+      "readMarker": 1796550970968,
+      "turnEndedAt": "2026-12-06T09:59:17.309Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 240.428607,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:55:44.160Z",
+      "updatedAt": "2026-12-06T09:59:18.012Z"
+    },
+    {
+      "id": "c153e2f2-8528-4ab1-9139-dacf2325f0fd",
+      "pieceId": "draft-and-create",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "93eb70b827717f635adab57f4dbda061a852de19",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T10:11:27.337Z",
+      "readMarker": 1796551210248,
+      "turnEndedAt": "2026-12-06T10:11:27.337Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 309.397647,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:59:47.479Z",
+      "updatedAt": "2026-12-06T10:11:27.921Z"
+    },
+    {
+      "id": "91a546fb-4334-42c6-8077-b5f99940940d",
+      "pieceId": "draft-and-create",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "07f2cb240a9605415298bfb71c894bc3b7cd0356",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T10:15:30.911Z",
+      "readMarker": 1796551945902,
+      "turnEndedAt": "2026-12-06T10:15:30.911Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 327.606727,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T10:11:58.445Z",
+      "updatedAt": "2026-12-06T10:15:31.580Z"
+    },
+    {
+      "id": "c812fd5c-d653-4455-bcad-7e4497a4a8ef",
+      "pieceId": "draft-and-create",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "62ecbd2a956bd5162af041ecdb799537127ad99c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T10:23:08.070Z",
+      "readMarker": 1796552187449,
+      "turnEndedAt": "2026-12-06T10:23:08.070Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 347.246187,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T10:16:02.189Z",
+      "updatedAt": "2026-12-06T10:23:08.493Z"
+    },
+    {
+      "id": "cb19ac45-af12-4ace-a0d5-bc76078e80e3",
+      "pieceId": "draft-and-create",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "sessionUrl": null,
+      "headSha": "5927aa4d09527e9eaa254578ab05022162d5592e",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T10:27:11.247Z",
+      "readMarker": 1796552643937,
+      "turnEndedAt": "2026-12-06T10:27:11.247Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 388.277567,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T10:23:38.693Z",
+      "updatedAt": "2026-12-06T10:27:11.930Z"
+    },
+    {
+      "id": "4e1e6ac0-4bf5-4184-ae84-4d747e257d92",
+      "pieceId": "agent-and-pr-evidence",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "ba01ffe885f14df31920ba820f8445d7a1b59ab4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T11:03:11.761Z",
+      "readMarker": 1796554740077,
+      "turnEndedAt": "2026-12-06T11:03:11.761Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 71.852763,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T10:58:36.621Z",
+      "updatedAt": "2026-12-06T11:03:12.181Z"
+    },
+    {
+      "id": "575ba5fc-391a-430a-8edd-22b9842e9386",
+      "pieceId": "agent-and-pr-evidence",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "ba01ffe885f14df31920ba820f8445d7a1b59ab4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T13:18:02.541Z",
+      "readMarker": 1796562556938,
+      "turnEndedAt": "2026-12-06T13:18:02.541Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 227.755808,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T13:08:54.863Z",
+      "updatedAt": "2026-12-06T13:18:03.035Z"
+    },
+    {
+      "id": "69e6adea-3b1f-47e5-b325-3f9431a27bfd",
+      "pieceId": "agent-and-pr-evidence",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "e1ea3562bd2a2c91cf9df3d3e234c799c4ec5e26",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T13:24:13.164Z",
+      "readMarker": 1796563135542,
+      "turnEndedAt": "2026-12-06T13:24:13.164Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 367.413473,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T13:18:32.226Z",
+      "updatedAt": "2026-12-06T13:24:14.073Z"
+    },
+    {
+      "id": "77a8114a-6b4f-4f1f-8ce9-7f307149dcb7",
+      "pieceId": "agent-and-pr-evidence",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "aee0bcdad4491bb1b598c76cf834b798a7caa90d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T13:29:21.353Z",
+      "readMarker": 1796563506369,
+      "turnEndedAt": "2026-12-06T13:29:21.353Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 406.415663,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T13:24:44.332Z",
+      "updatedAt": "2026-12-06T13:29:21.736Z"
+    },
+    {
+      "id": "7a685d3d-4c2b-45e5-af36-835ce9c01cc6",
+      "pieceId": "agent-and-pr-evidence",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "2dc34db4670bbd5f49490423ace6349abb434093",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T13:33:58.501Z",
+      "readMarker": 1796563814614,
+      "turnEndedAt": "2026-12-06T13:33:58.500Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 478.863668,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T13:29:53.940Z",
+      "updatedAt": "2026-12-06T13:33:59.159Z"
+    },
+    {
+      "id": "e3090c15-959f-4bc9-b51c-fd7d7f2d911a",
+      "pieceId": "agent-and-pr-evidence",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "1ce3e5726dbddcd8862d2e7d7ebcb156e3e2bf4c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T13:39:32.537Z",
+      "readMarker": 1796564089035,
+      "turnEndedAt": "2026-12-06T13:39:32.537Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 571.573128,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T13:34:28.760Z",
+      "updatedAt": "2026-12-06T13:39:32.965Z"
+    },
+    {
+      "id": "ea66cea1-3a36-4c85-98a8-e07983c85863",
+      "pieceId": "agent-and-pr-evidence",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "351104d5ef5085bdc16541d84462401ebbc40dec",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-06T13:40:04.393Z",
+      "updatedAt": "2026-12-06T13:50:12.285Z"
+    },
+    {
+      "id": "2a3f04dd-0a1c-42e7-be24-9c55fba1cd9b",
+      "pieceId": "agent-and-pr-evidence",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "351104d5ef5085bdc16541d84462401ebbc40dec",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T14:44:08.103Z",
+      "readMarker": 1796568059954,
+      "turnEndedAt": "2026-12-06T14:44:08.103Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 660.425923,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T14:40:35.346Z",
+      "updatedAt": "2026-12-06T14:44:08.600Z"
+    },
+    {
+      "id": "875e1f7f-8ce2-48a5-bbac-c19d7b01dc10",
+      "pieceId": "verify-and-document",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "60ee7efd0cb7e09ba509c893dd65ad9c19b0e819",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T14:54:21.989Z",
+      "readMarker": 1796568301392,
+      "turnEndedAt": "2026-12-06T14:54:21.989Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 704.516128,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T14:44:37.917Z",
+      "updatedAt": "2026-12-06T14:54:22.405Z"
+    },
+    {
+      "id": "9fb796c7-63ac-4ff7-820f-7bff40c999ac",
+      "pieceId": "verify-and-document",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "fcd45bbbbd3aeacd9c88fadd9a05e3cbca3eb44f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T14:57:24.308Z",
+      "readMarker": 1796568917447,
+      "turnEndedAt": "2026-12-06T14:57:24.308Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 751.077653,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T14:54:52.460Z",
+      "updatedAt": "2026-12-06T14:57:25.020Z"
+    },
+    {
+      "id": "9dbd1b5f-81b3-4806-911a-82030f4b5c21",
+      "pieceId": "verify-and-document",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "538db6341b51d339e7383110d063d2d49ab99d8b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T15:03:42.558Z",
+      "readMarker": 1796569099040,
+      "turnEndedAt": "2026-12-06T15:03:42.558Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 811.252203,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T14:57:55.814Z",
+      "updatedAt": "2026-12-06T15:03:43.131Z"
+    },
+    {
+      "id": "9660be0e-7a30-4fc5-9bac-f0878e675712",
+      "pieceId": "verify-and-document",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "2a569bed7d5507c2b23b4ee861657a9209abec9e",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T15:08:16.747Z",
+      "readMarker": 1796569476959,
+      "turnEndedAt": "2026-12-06T15:08:16.747Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 875.853908,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T15:04:13.094Z",
+      "updatedAt": "2026-12-06T15:08:17.521Z"
+    },
+    {
+      "id": "8b0bbb89-4be8-456f-b2eb-2e2efc8547fc",
+      "pieceId": "verify-and-document",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "4fe345cf956b878713dd285ff0d250ee9df09ba5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T15:15:21.449Z",
+      "readMarker": 1796569755735,
+      "turnEndedAt": "2026-12-06T15:15:21.449Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 954.318753,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T15:08:48.130Z",
+      "updatedAt": "2026-12-06T15:15:21.958Z"
+    },
+    {
+      "id": "74bccadf-d772-4d4d-88f6-444502f871d1",
+      "pieceId": "verify-and-document",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "500266ed204759ad9c2e701e0da46750e3ab1579",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T15:17:54.423Z",
+      "readMarker": 1796570176047,
+      "turnEndedAt": "2026-12-06T15:17:54.423Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1035.714488,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T15:15:52.395Z",
+      "updatedAt": "2026-12-06T15:17:55.121Z"
+    },
+    {
+      "id": "86f5f3c7-01b1-4795-9c51-8d257318a879",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "modelSource": "provider",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "b8c51d0ea62dafada2b75b9dcf221b5e212c4fe4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T15:23:28.920Z",
+      "readMarker": 1796570362463,
+      "turnEndedAt": "2026-12-06T15:22:28.544Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1063.445993,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T15:19:00.454Z",
+      "updatedAt": "2026-12-06T15:23:32.256Z"
+    },
+    {
+      "id": "aab59582-d3c0-4426-a53f-44250cc81089",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "modelSource": "provider",
+      "reasoningEffort": null,
+      "sessionId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "sessionUrl": null,
+      "headSha": "d9ed460a59a36bf9d1d9fe987eb8ebc358a89844",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T20:57:37.563Z",
+      "readMarker": 1796590467910,
+      "turnEndedAt": "2026-12-06T20:56:32.842Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1097.606688,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:54:04.985Z",
+      "updatedAt": "2026-12-06T20:57:41.777Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "attempt": 1,
+      "headSha": "e1ea3562bd2a2c91cf9df3d3e234c799c4ec5e26",
+      "reviewerSession": "69e6adea-3b1f-47e5-b325-3f9431a27bfd",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/phases/planning.ts",
+            "line": 52,
+            "summary": "The planner receives the issue title and body but not its labels. When frontend classification is conveyed by a live label alone, the planner cannot apply its label-based screenshot guidance or preserve that context in the relevant piece.",
+            "suggestion": "Pass the live issue labels or a safely derived frontend classification into the planner prompt and preserve the applicable context in the generated piece."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 58,
+            "summary": "For a piece PR, the piece issue replaces the parent issue as the label source. Filed piece issues have no inherited labels, so adding a frontend label to the parent can leave a frontend piece unclassified and allow its PR through without screenshots when the file heuristic also misses the change.",
+            "suggestion": "Preserve the relevant parent frontend context for each frontend piece and re-evaluate live labels at its readiness boundary without imposing screenshots on unrelated backend-only pieces."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 39,
+            "summary": "The changed-file heuristic misses UI behavior changes in ordinary JavaScript or TypeScript outside its named directories, such as src/client/navigation.ts. With no qualifying label, such a frontend PR can become ready without any visual evidence.",
+            "suggestion": "Use a sufficiently reliable UI-change signal for supported repository layouts, including client-side JavaScript and TypeScript, and cover an unlabeled UI change outside the current directory list."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 39,
+            "summary": "Every HTML or SVG file outside the excluded directories is treated as a UI change. A backend-only change to a server-side invoice HTML template or an SVG processing fixture therefore requires screenshots despite changing no UI/UX behavior.",
+            "suggestion": "Distinguish frontend UI assets from non-UI server files when deriving the behavior signal, and test backend-only HTML and SVG changes."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 54,
+            "summary": "An incomplete file listing blocks readiness before frontend classification, even for backend-only PRs. GitHub listings reaching 3,000 files are always marked incomplete, so an otherwise ready backend-only PR of that size remains in visual-evidence attention indefinitely.",
+            "suggestion": "Provide a reliable way to resolve incomplete listings or otherwise preserve backend-only readiness without silently bypassing validation for frontend changes."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T13:18:32.975Z",
+      "updatedAt": "2026-12-06T13:24:45.024Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "attempt": 2,
+      "headSha": "2dc34db4670bbd5f49490423ace6349abb434093",
+      "reviewerSession": "7a685d3d-4c2b-45e5-af36-835ce9c01cc6",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 59,
+            "summary": "A piece issue replaces its parent as the label source. Piece issues are filed without inherited labels, so adding a frontend label to the parent does not activate the rule for an applicable piece whose changed files do not match the heuristic.",
+            "suggestion": "Preserve and re-evaluate the parent frontend context for applicable pieces while avoiding a screenshot requirement for unrelated backend-only pieces."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 39,
+            "summary": "The unconditional server and backend directory exclusion also skips rendered UI files, such as a server-rendered src/server/views/dashboard.html. An unlabeled PR changing that page can become ready without screenshots.",
+            "suggestion": "Distinguish rendered UI paths from backend-only templates and fixtures, including server-rendered pages, and add an unlabeled frontend regression."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 40,
+            "summary": "HTML and SVG files outside the excluded directories are still all classified as UI changes. For example, a backend-only templates/invoice.html or test-data/diagram.svg change requires screenshots even if it changes no UI behavior.",
+            "suggestion": "Use a more discriminating UI-change signal for HTML and SVG assets and test backend-only templates and processing data outside the named exclusions."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 55,
+            "summary": "An incomplete file listing blocks readiness before classification or evidence validation. GitHub listings reaching 3,000 files are always marked incomplete, so backend-only PRs and frontend PRs with valid evidence can remain blocked indefinitely.",
+            "suggestion": "Provide a reliable way to resolve incomplete listings or preserve readiness for verified backend-only and valid-evidence PRs without silently bypassing frontend enforcement."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/github-managed/pull.ts",
+            "line": 25,
+            "summary": "A merged PR transitions directly to completed from any live state without checking visual evidence. If an owner merges a frontend PR on GitHub while the run is waiting for missing screenshots, the next poll accepts the run as completed despite the missing evidence.",
+            "suggestion": "Revalidate the merged PR's live labels, changed files, and description before accepting run completion, and retain an actionable attention path when the evidence is invalid."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T13:29:54.701Z",
+      "updatedAt": "2026-12-06T13:34:29.457Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "attempt": 3,
+      "headSha": "351104d5ef5085bdc16541d84462401ebbc40dec",
+      "reviewerSession": "ea66cea1-3a36-4c85-98a8-e07983c85863",
+      "state": "failed",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T13:40:06.084Z",
+      "updatedAt": "2026-12-06T13:50:12.285Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "attempt": 4,
+      "headSha": "351104d5ef5085bdc16541d84462401ebbc40dec",
+      "reviewerSession": "2a3f04dd-0a1c-42e7-be24-9c55fba1cd9b",
+      "state": "discarded",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T14:40:36.128Z",
+      "updatedAt": "2026-12-06T14:44:08.600Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "attempt": 1,
+      "headSha": "3ed192f63886b74171fc2945691cf207dff5de2b",
+      "reviewerSession": "32c827d1-d521-42d7-9d58-e8a525e21f53",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/identity/visual-evidence-policy.ts",
+            "line": 49,
+            "summary": "The img regular expression terminates at a > inside a quoted attribute, so valid HTML evidence loses its remaining attributes and fails publication validation with missing labels or targets.",
+            "suggestion": "Use the existing quote-aware HTML tag ranges to parse complete img tags, and add a create/draft regression with > inside alt text."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/identity/visual-evidence-policy.ts",
+            "line": 139,
+            "summary": "cleanText preserves HTML entity names, so invisible entities such as &nbsp; can satisfy both description and capture-instruction checks even though reviewers see no text.",
+            "suggestion": "Decode or remove HTML entities before the letter-or-number checks, and add cases for whitespace/invisible-only entities in alt text and captions."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T09:55:44.815Z",
+      "updatedAt": "2026-12-06T09:59:48.241Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "attempt": 2,
+      "headSha": "07f2cb240a9605415298bfb71c894bc3b7cd0356",
+      "reviewerSession": "91a546fb-4334-42c6-8077-b5f99940940d",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/identity/portal.ts",
+            "line": 230,
+            "summary": "Create validation runs after neutralization inserts a zero-width character into HTML entity references, so invisible descriptions and capture instructions can pass the visual-evidence checks and be published.",
+            "suggestion": "Validate the original title/body/labels before neutralization, then neutralize accepted text before the provider write. Apply the same ordering to parsed AI drafts and optionally recognize neutralized entity forms defensively."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T10:11:59.130Z",
+      "updatedAt": "2026-12-06T10:16:03.138Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "attempt": 3,
+      "headSha": "5927aa4d09527e9eaa254578ab05022162d5592e",
+      "reviewerSession": "cb19ac45-af12-4ace-a0d5-bc76078e80e3",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "ba01ffe885f14df31920ba820f8445d7a1b59ab4",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875KM02",
+      "apiReviewRequestedAt": "2026-12-06T10:27:38.814Z",
+      "apiReviewCompletedAt": "2026-12-06T10:58:03.451Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T10:23:39.786Z",
+      "updatedAt": "2026-12-06T10:58:04.448Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "attempt": 1,
+      "headSha": "fcd45bbbbd3aeacd9c88fadd9a05e3cbca3eb44f",
+      "reviewerSession": "9fb796c7-63ac-4ff7-820f-7bff40c999ac",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/engine.ts",
+            "line": 451,
+            "summary": "The owner merge path completes an already-merged pull request before applying the shared visual-evidence policy. A frontend label or missing evidence introduced after readiness can therefore be accepted without validation, despite the ready/merge acceptance check.",
+            "suggestion": "Revalidate the live merged pull request before completing it and add an integration test invoking merge after an external merge with missing evidence, followed by recovery after correction."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 70,
+            "summary": "Piece classification still relies on UI keywords in its title or scope before applying the live parent label. A frontend navigation piece without those keywords can bypass evidence, while a backend piece saying 'No UI changes' can be incorrectly held. The new recheck tests exercise only a piece's own label and a recognized Svelte path.",
+            "suggestion": "Cover parent-label changes for relevant and unrelated pieces, including negated UI mentions and UI changes outside recognized directories, and use a reliable piece-specific signal when applying the parent label."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 42,
+            "summary": "The changed-file heuristic excludes server templates, including rendered UI pages such as src/server/templates/dashboard.html. An unlabeled change to that page can pass readiness without screenshots, so the existing Svelte-file recheck does not verify UI-file classification generally.",
+            "suggestion": "Distinguish rendered UI templates from backend-only templates and add readiness recheck coverage for both."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 65,
+            "summary": "An incomplete GitHub file listing blocks a backend-only pull request without screenshots, including listings exceeding the 3,000-file limit. Rechecking cannot resolve the truncated listing, contrary to unchanged non-frontend readiness.",
+            "suggestion": "Use a complete changed-file source or another reliable classification method and test both frontend and backend-only pull requests above the provider listing limit."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/persistence/migrations.test.ts",
+            "line": 306,
+            "summary": "The reported full coverage run fails before producing a server coverage report: two migration tests expect schema version 18 although migration 19 is registered. The separate UI coverage run also reported six failing tests, so the required coverage verification is not complete.",
+            "suggestion": "Resolve the failing suites in their appropriate scope and rerun the existing full coverage command on the pinned Node version without lowering thresholds."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/conflicts.test.ts",
+            "line": 94,
+            "summary": "The new confidentiality assertions inspect only an image URL in the run projection and activity. They do not verify other run persistence or events, or detect copied captions, prompts, transcripts, or image content, leaving the piece's no-sensitive-data acceptance check unproven.",
+            "suggestion": "Add integration assertions using synthetic markers across the evidence flow and inspect the relevant persisted run records and emitted events for absence of provider text and image content."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T14:54:53.140Z",
+      "updatedAt": "2026-12-06T14:57:56.637Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "attempt": 2,
+      "headSha": "2a569bed7d5507c2b23b4ee861657a9209abec9e",
+      "reviewerSession": "9660be0e-7a30-4fc5-9bac-f0878e675712",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 70,
+            "summary": "Parent frontend labels apply to a piece only when its title or scope matches UI keywords. A navigation piece changing src/lib/router.ts can bypass evidence after a parent label is added, while a backend piece saying 'No UI changes' can be held incorrectly.",
+            "suggestion": "Use a reliable piece-specific UI signal with live parent labels and cover both relevant and unrelated pieces, including negated UI mentions and UI changes outside recognized directories."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 42,
+            "summary": "The blanket server/templates exclusion classifies an unlabeled server-rendered page such as src/server/templates/dashboard.html as backend-only, allowing readiness without visual evidence.",
+            "suggestion": "Distinguish rendered UI templates from backend-only templates and exercise their addition and removal at a readiness recheck."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 65,
+            "summary": "A backend-only pull request exceeding GitHub's 3,000-file limit remains blocked without screenshots because its listing is incomplete. Rechecking cannot make that listing complete, contrary to unchanged non-frontend readiness.",
+            "suggestion": "Use a complete changed-file source or another reliable classification method and test frontend and backend-only pull requests above the provider listing limit."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/persistence/run-store.ts",
+            "line": 172,
+            "summary": "The due-run query excludes VISUAL_EVIDENCE_INVALID holds, so the worker does not automatically recheck corrected evidence as the run spec promises. The recovery test calls refreshRun directly and does not exercise worker polling.",
+            "suggestion": "Make the scheduler and documented recovery contract agree, and test recovery through runNext after the polling interval without an owner refresh."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/persistence/migrations.test.ts",
+            "line": 306,
+            "summary": "The pinned-Node coverage run still fails on two assertions expecting schema version 18 even though migration 19 is registered. The separate UI coverage run also reports seven failures, so coverage thresholds have not been verified.",
+            "suggestion": "Resolve the failing suites in their appropriate scope and rerun the existing full coverage command without lowering thresholds."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/conflicts.test.ts",
+            "line": 163,
+            "summary": "The confidentiality test places all synthetic markers in a PR body and checks run tables and activity only. It does not exercise actual planner or reviewer prompts and transcripts, image content, or emitted events, so the broader no-sensitive-data acceptance check remains unverified.",
+            "suggestion": "Exercise synthetic markers through the relevant drafting and run session/evidence paths and inspect persisted records and emitted events for leakage, including image-content and prompt/transcript markers."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T15:04:13.896Z",
+      "updatedAt": "2026-12-06T15:08:49.078Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "attempt": 3,
+      "headSha": "500266ed204759ad9c2e701e0da46750e3ab1579",
+      "reviewerSession": "74bccadf-d772-4d4d-88f6-444502f871d1",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 70,
+            "summary": "Parent frontend labels apply to a piece only when its title or scope matches UI keywords. A navigation piece changing src/lib/router.ts can bypass evidence after a parent label is added, while a backend piece saying 'No UI changes' can be held incorrectly.",
+            "suggestion": "Use a reliable piece-specific UI signal with live parent labels and test relevant and unrelated pieces, including negated UI mentions and UI changes outside recognized directories."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 42,
+            "summary": "The blanket server/templates exclusion classifies an unlabeled server-rendered page such as src/server/templates/dashboard.html as backend-only, allowing readiness without visual evidence.",
+            "suggestion": "Distinguish rendered UI templates from backend-only templates and exercise their addition and removal at a readiness recheck."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/pull-checks.ts",
+            "line": 65,
+            "summary": "A backend-only pull request exceeding GitHub's 3,000-file limit remains blocked without screenshots because its listing is incomplete. Rechecking cannot make that listing complete, contrary to unchanged non-frontend readiness.",
+            "suggestion": "Use a complete changed-file source or another reliable classification method and test frontend and backend-only pull requests above the provider listing limit."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/plan.ts",
+            "line": 71,
+            "summary": "The planner response text before the JSON block is accepted as the plan summary and persisted in a revision without checking for image data. If a planner copies a data-URL screenshot from the issue into that summary, screenshot bytes enter run storage despite the documented guarantee; the new test only puts its image marker in the prompt and its transcript marker after the block.",
+            "suggestion": "Prevent screenshot bytes and other prohibited session content from entering persisted plan fields, and test the planner and reviewer response paths as well as emitted events with synthetic markers."
+          },
+          {
+            "severity": "medium",
+            "path": "vitest.config.ts",
+            "line": 13,
+            "summary": "The last full server coverage run passed its tests but reached only 93.93% branch coverage against the unchanged 95% threshold; a separate UI coverage run reported seven failures. The full coverage acceptance check is therefore not met.",
+            "suggestion": "Resolve the coverage and UI suite failures in their appropriate scope and rerun the existing full coverage command without lowering thresholds."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T15:15:53.162Z",
+      "updatedAt": "2026-12-06T15:18:21.175Z"
+    },
+    {
+      "pieceId": "visual-evidence-policy",
+      "attempt": 1,
+      "headSha": "119a366500323342beb7744fe54726d3eed3a6bd",
+      "reviewerSession": "220b82c9-a707-495b-a8f7-5c0ea68764d9",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/identity/visual-evidence-policy.ts",
+            "line": 48,
+            "summary": "The HTML attribute regular expression matches suffixes in data-alt and data-src, so an img without a real alt or src can pass validation even though it is not an accessible renderable image.",
+            "suggestion": "Require a whole attribute name preceded by whitespace (or otherwise parse the tag attributes) so only the actual alt and src attributes are accepted, and add tests for data-alt/data-src."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/identity/visual-evidence-policy.ts",
+            "line": 194,
+            "summary": "cleanText retains punctuation and describe only checks for a non-empty result, so alt text or captions such as 'Before: !!!' count as descriptive evidence.",
+            "suggestion": "Require descriptive text to contain at least one letter or number after labels and formatting are removed, and add punctuation-only cases."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/identity/visual-evidence-policy.ts",
+            "line": 165,
+            "summary": "Any recognized placeholder is marked independently of its entry label, so swapped placeholders or two BEFORE_SCREENSHOT_URL values labeled Before and After pass draft validation.",
+            "suggestion": "Track the placeholder side and require a Before-labeled entry to use BEFORE_SCREENSHOT_URL and an After-labeled entry to use AFTER_SCREENSHOT_URL, with tests for swapped and duplicated placeholders."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T09:02:55.054Z",
+      "updatedAt": "2026-12-06T09:07:29.849Z"
+    },
+    {
+      "pieceId": "visual-evidence-policy",
+      "attempt": 2,
+      "headSha": "cd5697da89dcf935681dfd3011df769c4f41a45e",
+      "reviewerSession": "6c18fb80-064f-4e6e-8727-4dc4d69e455c",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/identity/visual-evidence-policy.ts",
+            "line": 154,
+            "summary": "The Markdown image parser runs across HTML tags, so image-like text inside an img attribute can be counted as a second screenshot even though only one image renders.",
+            "suggestion": "Mask or exclude HTML tag ranges before scanning for Markdown images, or reject Markdown matches that overlap an HTML tag. Add a regression test using data-note or another img attribute containing Markdown image syntax."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T09:15:05.968Z",
+      "updatedAt": "2026-12-06T09:18:39.535Z"
+    },
+    {
+      "pieceId": "visual-evidence-policy",
+      "attempt": 3,
+      "headSha": "fcae5814cba51e0e58d329b25a8e18d8c97d6b8d",
+      "reviewerSession": "2b38d9cb-edd3-42ce-80dd-0e572cdde3cc",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/identity/visual-evidence-policy.ts",
+            "line": 48,
+            "summary": "The img regular expression stops at a > inside a quoted attribute, so a valid image tag can lose its src and be rejected with MISSING_TARGET.",
+            "suggestion": "Read img elements from quote-aware HTML tag ranges rather than terminating tags at the first >, and add a regression test with > inside alt text."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/identity/visual-evidence-policy.ts",
+            "line": 123,
+            "summary": "cleanText retains HTML entities such as &nbsp;, allowing entries with no visible description to pass the letter-or-number check.",
+            "suggestion": "Decode supported HTML entities or remove entity syntax before checking descriptive text, and test whitespace or other invisible-only entities."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T09:30:48.192Z",
+      "updatedAt": "2026-12-06T09:37:50.236Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "a6197036-3f37-4ae2-a331-8b1746c04634",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 15.883397,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 15.883397,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796546337734,
+      "createdAt": "2026-12-06T21:26:15.353Z",
+      "updatedAt": "2026-12-06T21:26:15.353Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "48cc6938-cee7-4790-b89f-c940064e242f",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 37.660788,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 53.544185,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796547744082,
+      "createdAt": "2026-12-06T21:26:15.353Z",
+      "updatedAt": "2026-12-06T21:26:15.353Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "220b82c9-a707-495b-a8f7-5c0ea68764d9",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 12.987189999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 66.531375,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796548017411,
+      "createdAt": "2026-12-06T21:26:15.353Z",
+      "updatedAt": "2026-12-06T21:26:15.353Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "7ef4b39d-e13c-48fe-8ac1-68fcb84c3a8c",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 15.917240000000007,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 82.448615,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796548474631,
+      "createdAt": "2026-12-06T21:26:15.354Z",
+      "updatedAt": "2026-12-06T21:26:15.354Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "6c18fb80-064f-4e6e-8727-4dc4d69e455c",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 29.971999999999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 112.420615,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796548687601,
+      "createdAt": "2026-12-06T21:26:15.354Z",
+      "updatedAt": "2026-12-06T21:26:15.354Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "2a785f8d-b27b-43f5-b7fc-bb82683b7c33",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 34.113200000000006,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 146.533815,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796549417744,
+      "createdAt": "2026-12-06T21:26:15.354Z",
+      "updatedAt": "2026-12-06T21:26:15.354Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "2b38d9cb-edd3-42ce-80dd-0e572cdde3cc",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 13.176060000000007,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 159.709875,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796549841878,
+      "createdAt": "2026-12-06T21:26:15.355Z",
+      "updatedAt": "2026-12-06T21:26:15.355Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "9df1536d-3b80-42ec-bda7-09ebcec12b68",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 57.74700199999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 217.456877,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796550910071,
+      "createdAt": "2026-12-06T09:46:06.152Z",
+      "updatedAt": "2026-12-06T21:26:15.356Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "32c827d1-d521-42d7-9d58-e8a525e21f53",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 22.971730000000008,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 240.428607,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796551153673,
+      "createdAt": "2026-12-06T09:56:13.819Z",
+      "updatedAt": "2026-12-06T09:59:17.309Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c153e2f2-8528-4ab1-9139-dacf2325f0fd",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 68.96904,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 309.397647,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796551884779,
+      "createdAt": "2026-12-06T10:00:17.797Z",
+      "updatedAt": "2026-12-06T10:11:27.338Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "91a546fb-4334-42c6-8077-b5f99940940d",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 18.20907999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 327.606727,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796552128215,
+      "createdAt": "2026-12-06T10:12:30.058Z",
+      "updatedAt": "2026-12-06T10:15:30.911Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c812fd5c-d653-4455-bcad-7e4497a4a8ef",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 19.639460000000042,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 347.246187,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796552584784,
+      "createdAt": "2026-12-06T10:16:31.651Z",
+      "updatedAt": "2026-12-06T10:23:08.070Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "4e1e6ac0-4bf5-4184-ae84-4d747e257d92",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 71.852763,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 71.852763,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796554987908,
+      "createdAt": "2026-12-06T10:59:39.723Z",
+      "updatedAt": "2026-12-06T11:03:11.762Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "575ba5fc-391a-430a-8edd-22b9842e9386",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 155.90304500000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 227.755808,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796563078104,
+      "createdAt": "2026-12-06T13:09:25.382Z",
+      "updatedAt": "2026-12-06T13:18:02.541Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "69e6adea-3b1f-47e5-b325-3f9431a27bfd",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 139.657665,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 367.413473,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796563449060,
+      "createdAt": "2026-12-06T13:19:02.731Z",
+      "updatedAt": "2026-12-06T13:24:13.165Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "77a8114a-6b4f-4f1f-8ce9-7f307149dcb7",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 39.002189999999985,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 406.415663,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796563757524,
+      "createdAt": "2026-12-06T13:25:15.915Z",
+      "updatedAt": "2026-12-06T13:29:21.354Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "7a685d3d-4c2b-45e5-af36-835ce9c01cc6",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 72.44800500000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 478.863668,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796564033839,
+      "createdAt": "2026-12-06T13:30:24.247Z",
+      "updatedAt": "2026-12-06T13:33:58.501Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "e3090c15-959f-4bc9-b51c-fd7d7f2d911a",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 92.70945999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 571.573128,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796564368584,
+      "createdAt": "2026-12-06T13:34:59.097Z",
+      "updatedAt": "2026-12-06T13:39:32.538Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "2a3f04dd-0a1c-42e7-be24-9c55fba1cd9b",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 88.85279500000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 660.425923,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796568243626,
+      "createdAt": "2026-12-06T14:41:06.089Z",
+      "updatedAt": "2026-12-06T14:44:08.104Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "875e1f7f-8ce2-48a5-bbac-c19d7b01dc10",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 44.09020499999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 704.516128,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796568857522,
+      "createdAt": "2026-12-06T14:45:08.907Z",
+      "updatedAt": "2026-12-06T14:54:21.990Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "9fb796c7-63ac-4ff7-820f-7bff40c999ac",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 46.561525000000074,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 751.077653,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796569040132,
+      "createdAt": "2026-12-06T14:55:23.091Z",
+      "updatedAt": "2026-12-06T14:57:24.309Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "9dbd1b5f-81b3-4806-911a-82030f4b5c21",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 60.174549999999954,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 811.252203,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796569418474,
+      "createdAt": "2026-12-06T14:58:33.896Z",
+      "updatedAt": "2026-12-06T15:03:42.559Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "9660be0e-7a30-4fc5-9bac-f0878e675712",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 64.60170500000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 875.853908,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796569692601,
+      "createdAt": "2026-12-06T15:04:43.235Z",
+      "updatedAt": "2026-12-06T15:08:16.748Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "8b0bbb89-4be8-456f-b2eb-2e2efc8547fc",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 78.46484499999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 954.318753,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796570117931,
+      "createdAt": "2026-12-06T15:09:19.759Z",
+      "updatedAt": "2026-12-06T15:15:21.450Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "74bccadf-d772-4d4d-88f6-444502f871d1",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 81.39573500000006,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1035.714488,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796570269998,
+      "createdAt": "2026-12-06T15:16:22.941Z",
+      "updatedAt": "2026-12-06T15:17:54.424Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "86f5f3c7-01b1-4795-9c51-8d257318a879",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 27.73150499999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1063.445993,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796570604701,
+      "createdAt": "2026-12-06T15:19:27.032Z",
+      "updatedAt": "2026-12-06T15:23:28.921Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "aab59582-d3c0-4426-a53f-44250cc81089",
+      "source": "tasks_api",
+      "sourceId": "4f2c7923-2056-4de5-9dc9-d27214d49380",
+      "usage": {
+        "aiCredits": 34.16069500000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1097.606688,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796823180067,
+      "createdAt": "2026-12-06T20:54:32.056Z",
+      "updatedAt": "2026-12-09T13:33:01.489Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "cb19ac45-af12-4ace-a0d5-bc76078e80e3",
+      "source": "tasks_api",
+      "sourceId": "993bc955-714e-407e-8bfd-28a06fb7e0b1",
+      "usage": {
+        "aiCredits": 41.031379999999956,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 388.277567,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797068186119,
+      "createdAt": "2026-12-06T10:24:08.586Z",
+      "updatedAt": "2026-12-12T09:36:27.631Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "resolved",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "bd8083f5160c19cc53faa2eac4d5a4e66ce485ed",
+    "expectedHeadSha": "e2fa91621a5aceb39e39423b46ea1ea47624c138",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-06T20:53:54.706Z",
+    "deadlineAt": "2026-12-06T21:23:54.706Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-06T20:57:41.776Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "4f9891b7-7d07-4c19-a26f-10335edc657d",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:33:37.720Z",
+      "updatedAt": "2026-12-06T08:33:39.110Z"
+    },
+    {
+      "id": "5eab9526-d3b8-4be1-bfd9-db77f071be54",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7454638592",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:47:36.754Z",
+      "updatedAt": "2026-12-06T08:47:37.436Z"
+    },
+    {
+      "id": "67426cc3-69cb-4dae-8386-07890170dbfb",
+      "pieceId": "visual-evidence-policy",
+      "kind": "post_comment",
+      "subject": "mention:implement:visual-evidence-policy:1",
+      "state": "confirmed",
+      "providerRef": "7454639239",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:47:40.141Z",
+      "updatedAt": "2026-12-06T08:47:40.881Z"
+    },
+    {
+      "id": "4969aee0-8589-4a4e-b03a-f2870f71ea82",
+      "pieceId": "visual-evidence-policy",
+      "kind": "post_comment",
+      "subject": "mention:review:visual-evidence-policy:1",
+      "state": "confirmed",
+      "providerRef": "7454822871",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:02:54.310Z",
+      "updatedAt": "2026-12-06T09:02:55.053Z"
+    },
+    {
+      "id": "3efb2060-4d11-4e96-9e71-33c927f1f2ba",
+      "pieceId": "visual-evidence-policy",
+      "kind": "post_comment",
+      "subject": "mention:fix:visual-evidence-policy:1",
+      "state": "confirmed",
+      "providerRef": "7454881066",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:07:29.132Z",
+      "updatedAt": "2026-12-06T09:07:29.848Z"
+    },
+    {
+      "id": "c9335355-e0e8-4a8b-9f63-7b54dc33d1fa",
+      "pieceId": "visual-evidence-policy",
+      "kind": "post_comment",
+      "subject": "mention:review:visual-evidence-policy:2",
+      "state": "confirmed",
+      "providerRef": "7454975119",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:15:05.161Z",
+      "updatedAt": "2026-12-06T09:15:05.968Z"
+    },
+    {
+      "id": "bf5fd50b-beaf-4627-a018-ead72f7a7051",
+      "pieceId": "visual-evidence-policy",
+      "kind": "post_comment",
+      "subject": "mention:fix:visual-evidence-policy:2",
+      "state": "confirmed",
+      "providerRef": "7455018715",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:18:38.831Z",
+      "updatedAt": "2026-12-06T09:18:39.535Z"
+    },
+    {
+      "id": "69f9c531-e2e4-4fb4-8b6c-026e95d83b9c",
+      "pieceId": "visual-evidence-policy",
+      "kind": "post_comment",
+      "subject": "mention:review:visual-evidence-policy:3",
+      "state": "confirmed",
+      "providerRef": "7455168326",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:30:47.391Z",
+      "updatedAt": "2026-12-06T09:30:48.192Z"
+    },
+    {
+      "id": "07afa037-190e-4b66-a33c-5bfc047888c2",
+      "pieceId": "draft-and-create",
+      "kind": "post_comment",
+      "subject": "mention:implement:draft-and-create:1",
+      "state": "confirmed",
+      "providerRef": "7455262165",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:38:22.599Z",
+      "updatedAt": "2026-12-06T09:38:24.091Z"
+    },
+    {
+      "id": "b20918b5-6990-4543-ab49-46db9d37c055",
+      "pieceId": "draft-and-create",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-and-create:1",
+      "state": "confirmed",
+      "providerRef": "7455474242",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:55:44.160Z",
+      "updatedAt": "2026-12-06T09:55:44.814Z"
+    },
+    {
+      "id": "f6b2c7f4-0274-4e3b-a321-8034f5ed5d67",
+      "pieceId": "draft-and-create",
+      "kind": "post_comment",
+      "subject": "mention:fix:draft-and-create:1",
+      "state": "confirmed",
+      "providerRef": "7455523071",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:59:47.480Z",
+      "updatedAt": "2026-12-06T09:59:48.241Z"
+    },
+    {
+      "id": "414e4103-f813-4cf3-90d1-b65bb7dbdd2d",
+      "pieceId": "draft-and-create",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-and-create:2",
+      "state": "confirmed",
+      "providerRef": "7455677748",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T10:11:58.445Z",
+      "updatedAt": "2026-12-06T10:11:59.130Z"
+    },
+    {
+      "id": "086e2c14-5dc5-4e75-b082-d79b0d21e649",
+      "pieceId": "draft-and-create",
+      "kind": "post_comment",
+      "subject": "mention:fix:draft-and-create:2",
+      "state": "confirmed",
+      "providerRef": "7455728917",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T10:16:02.190Z",
+      "updatedAt": "2026-12-06T10:16:03.137Z"
+    },
+    {
+      "id": "da5584bb-2bff-45ac-809f-5686fe761a91",
+      "pieceId": "draft-and-create",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-and-create:3",
+      "state": "confirmed",
+      "providerRef": "7455824030",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T10:23:38.693Z",
+      "updatedAt": "2026-12-06T10:23:39.785Z"
+    },
+    {
+      "id": "10e73c30-499a-4ddd-b1f1-d3af60cb698a",
+      "pieceId": "draft-and-create",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:80:ba01ffe885f14df31920ba820f8445d7a1b59ab4",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875KM02",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T10:27:38.814Z",
+      "updatedAt": "2026-12-06T10:27:39.708Z"
+    },
+    {
+      "id": "0702adb9-859d-48b3-9167-e5beb2d635c5",
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "post_comment",
+      "subject": "mention:implement:agent-and-pr-evidence:1",
+      "state": "confirmed",
+      "providerRef": "7456251735",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T10:58:36.621Z",
+      "updatedAt": "2026-12-06T10:58:37.353Z"
+    },
+    {
+      "id": "612a0341-b67e-4a2a-8fa9-de14b9797de8",
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "post_comment",
+      "subject": "mention:implement:agent-and-pr-evidence:2",
+      "state": "confirmed",
+      "providerRef": "7457925008",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T13:08:54.864Z",
+      "updatedAt": "2026-12-06T13:08:55.616Z"
+    },
+    {
+      "id": "a6c4038c-3f27-4c67-a145-f7dbd82bdf6a",
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "post_comment",
+      "subject": "mention:review:agent-and-pr-evidence:1",
+      "state": "confirmed",
+      "providerRef": "7458055186",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T13:18:32.226Z",
+      "updatedAt": "2026-12-06T13:18:32.975Z"
+    },
+    {
+      "id": "57b6528f-72d1-4493-b876-a2e75e63d8c4",
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "post_comment",
+      "subject": "mention:fix:agent-and-pr-evidence:1",
+      "state": "confirmed",
+      "providerRef": "7458139978",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T13:24:44.333Z",
+      "updatedAt": "2026-12-06T13:24:45.023Z"
+    },
+    {
+      "id": "eac23087-484c-4591-ae83-c11eca5af16f",
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "post_comment",
+      "subject": "mention:review:agent-and-pr-evidence:2",
+      "state": "confirmed",
+      "providerRef": "7458210555",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T13:29:53.941Z",
+      "updatedAt": "2026-12-06T13:29:54.701Z"
+    },
+    {
+      "id": "4178c04c-04d9-4aa2-98d9-1418845c6860",
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "post_comment",
+      "subject": "mention:fix:agent-and-pr-evidence:2",
+      "state": "confirmed",
+      "providerRef": "7458273694",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T13:34:28.760Z",
+      "updatedAt": "2026-12-06T13:34:29.457Z"
+    },
+    {
+      "id": "a042969a-7929-4170-8ae1-9574842ba195",
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "post_comment",
+      "subject": "mention:review:agent-and-pr-evidence:3",
+      "state": "confirmed",
+      "providerRef": "7458349292",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T13:40:04.393Z",
+      "updatedAt": "2026-12-06T13:40:06.084Z"
+    },
+    {
+      "id": "44c684b2-f477-45b0-9d39-6c98ea529574",
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "post_comment",
+      "subject": "mention:review:agent-and-pr-evidence:4",
+      "state": "confirmed",
+      "providerRef": "7459194468",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T14:40:35.347Z",
+      "updatedAt": "2026-12-06T14:40:36.128Z"
+    },
+    {
+      "id": "44ae2a94-dfef-40e8-9e9c-2286cb1292cd",
+      "pieceId": "verify-and-document",
+      "kind": "post_comment",
+      "subject": "mention:implement:verify-and-document:1",
+      "state": "confirmed",
+      "providerRef": "7459251778",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T14:44:37.917Z",
+      "updatedAt": "2026-12-06T14:44:38.672Z"
+    },
+    {
+      "id": "2c22d7ea-d0ce-4a7a-9b94-68d0674ce955",
+      "pieceId": "verify-and-document",
+      "kind": "post_comment",
+      "subject": "mention:review:verify-and-document:1",
+      "state": "confirmed",
+      "providerRef": "7459396493",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T14:54:52.460Z",
+      "updatedAt": "2026-12-06T14:54:53.140Z"
+    },
+    {
+      "id": "75147271-ab7a-47dd-8b72-fcb8c8fd77c3",
+      "pieceId": "verify-and-document",
+      "kind": "post_comment",
+      "subject": "mention:fix:verify-and-document:1",
+      "state": "confirmed",
+      "providerRef": "7459439275",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T14:57:55.814Z",
+      "updatedAt": "2026-12-06T14:57:56.637Z"
+    },
+    {
+      "id": "e44a2d90-ad75-4633-82d7-c35898899ae6",
+      "pieceId": "verify-and-document",
+      "kind": "post_comment",
+      "subject": "mention:review:verify-and-document:2",
+      "state": "confirmed",
+      "providerRef": "7459532115",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T15:04:13.095Z",
+      "updatedAt": "2026-12-06T15:04:13.896Z"
+    },
+    {
+      "id": "78834d09-46ac-4759-a128-4073d537f231",
+      "pieceId": "verify-and-document",
+      "kind": "post_comment",
+      "subject": "mention:fix:verify-and-document:2",
+      "state": "confirmed",
+      "providerRef": "7459598826",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T15:08:48.130Z",
+      "updatedAt": "2026-12-06T15:08:49.077Z"
+    },
+    {
+      "id": "39b96df4-9869-4716-bf79-958a28a8ac70",
+      "pieceId": "verify-and-document",
+      "kind": "post_comment",
+      "subject": "mention:review:verify-and-document:3",
+      "state": "confirmed",
+      "providerRef": "7459700625",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T15:15:52.395Z",
+      "updatedAt": "2026-12-06T15:15:53.161Z"
+    },
+    {
+      "id": "ab913eb8-296c-4289-8c12-a2e6852fa300",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:80:1:f6d11ecebc5ac878c9b1aea187bc19df0d11f21a:b8c51d0ea62dafada2b75b9dcf221b5e212c4fe4",
+      "state": "confirmed",
+      "providerRef": "7459744906",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T15:19:00.454Z",
+      "updatedAt": "2026-12-06T15:19:01.164Z"
+    },
+    {
+      "id": "5400d73c-bfe5-415f-b2c8-a21463bfa50d",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:80:1:bd8083f5160c19cc53faa2eac4d5a4e66ce485ed:d9ed460a59a36bf9d1d9fe987eb8ebc358a89844",
+      "state": "confirmed",
+      "providerRef": "7464755609",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:54:04.985Z",
+      "updatedAt": "2026-12-06T20:54:05.701Z"
+    },
+    {
+      "id": "eeda78a1-b5d9-40bd-862f-97ffbc8e8479",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:80:ca3891f8-cb62-4b00-9b91-d8cf6b2ed199",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:58:07.179Z",
+      "updatedAt": "2026-12-06T20:58:08.255Z"
+    },
+    {
+      "id": "2708f705-c78e-4803-9005-799cce7045ca",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:80:e2fa91621a5aceb39e39423b46ea1ea47624c138",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:58:08.677Z",
+      "updatedAt": "2026-12-06T20:58:11.364Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-06T08:33:39.110Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T08:38:58.347Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T08:47:35.369Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:47:37.436Z"
+    },
+    {
+      "pieceId": "visual-evidence-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:47:40.881Z"
+    },
+    {
+      "pieceId": "visual-evidence-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:02:55.053Z"
+    },
+    {
+      "pieceId": "visual-evidence-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:07:29.848Z"
+    },
+    {
+      "pieceId": "visual-evidence-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:15:05.968Z"
+    },
+    {
+      "pieceId": "visual-evidence-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:18:39.535Z"
+    },
+    {
+      "pieceId": "visual-evidence-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:30:48.192Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:38:24.091Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:55:44.814Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:59:48.241Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T10:11:59.130Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T10:16:03.138Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T10:23:39.785Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T10:27:39.708Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T10:27:39.708Z"
+    },
+    {
+      "pieceId": "draft-and-create",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T10:58:03.451Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T10:58:37.353Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-06T11:03:12.181Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T11:03:12.182Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-06T13:08:49.632Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T13:08:49.633Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T13:08:55.616Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T13:18:32.975Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T13:24:45.023Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T13:29:54.701Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T13:34:29.457Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T13:40:06.084Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-06T13:50:12.285Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T13:50:12.286Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T14:40:30.032Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T14:40:36.128Z"
+    },
+    {
+      "pieceId": "agent-and-pr-evidence",
+      "kind": "note",
+      "label": "The last review also changed code.",
+      "occurredAt": "2026-12-06T14:44:08.600Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T14:44:38.672Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T14:54:53.140Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T14:57:56.637Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T15:04:13.896Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T15:08:49.077Z"
+    },
+    {
+      "pieceId": "verify-and-document",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T15:15:53.162Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-06T15:18:51.491Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-06T15:18:51.491Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T15:19:01.164Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T15:23:32.256Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-06T15:23:32.256Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-06T20:26:16.498Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-06T20:26:16.498Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T20:27:21.196Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-06T20:27:21.196Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-06T20:53:54.706Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-06T20:53:54.706Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:54:05.701Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T20:57:41.777Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-06T20:57:41.777Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-06T20:58:08.255Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-06T20:58:11.365Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-06T20:58:11.365Z"
+    }
+  ]
+}

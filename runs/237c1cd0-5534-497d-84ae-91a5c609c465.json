@@ -1,0 +1,1872 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "237c1cd0-5534-497d-84ae-91a5c609c465",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T18:51:34.447Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:01.918Z"
+  },
+  "snapshotVersion": 2,
+  "updatedAt": "2026-12-06T15:07:29.225Z",
+  "createdAt": "2026-12-04T18:51:34.447Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "55",
+    "parentIssueNumber": 55,
+    "title": "Add \"Generate with AI\" option to the create skill flow in the Skills page",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/55"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 56,
+      "url": "https://github.com/arolariu/software-factory/pull/56",
+      "headSha": "56c5adc04f8958c4812f99215e1bad10f325e53e",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Add a synchronous, owner-only Copilot generation command for the create-skill flow. A fresh tool-less local session returns unpersisted SKILL.md text only after the existing parser validates it. The create editor then supports accessible loading/cancel/error states, regeneration, editing, and exact undo to the pre-generation draft, while manual creation and the existing explicit Save path remain unchanged.",
+        "pieces": [
+          {
+            "id": "generation-service",
+            "title": "Add the validated skill generation service and API",
+            "scope": "Add shared request/response schemas, a testable prompt builder, optional-fence response cleanup, and an owner-scoped generation route backed by the existing pinned Copilot SDK runtime. Resolve the owner's default connected Copilot account, use a fresh tool-less temporary session, propagate cancellation and a server deadline, validate the proposal with parseSkill, and normalize provider errors. Add mocked unit and route tests. Do not persist prompts, responses, sessions, or skills, and do not add UI.",
+            "acceptanceChecks": [
+              "The route rejects empty or oversized descriptions and requires the existing owner, Origin, and CSRF checks",
+              "The prompt builder fences the description and asks for one complete SKILL.md with required name and description frontmatter plus instructions",
+              "Valid model output is fence-stripped, parsed by the authoritative skill parser, and returned without touching the skill store",
+              "Empty, malformed, or parser-invalid model output returns actionable fields; auth, quota, timeout, and provider failures are friendly and redact raw details",
+              "Cancellation and every failure force-stop or otherwise clean up the temporary runtime",
+              "Mocked tests cover prompt construction, success, validation failure, provider failure, timeout, and cancellation"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "create-editor-ai",
+            "title": "Add Generate with AI to the create-skill editor",
+            "scope": "Expose Generate with AI alongside the existing manual New skill path, with a labelled bounded description field and submit disabled while empty or busy. Call the new endpoint with an AbortController; render accessible loading, error, and cancellation states; block duplicate submits; apply only a successful validated proposal; preserve the complete pre-generation draft for Undo; support regeneration and free editing. Keep uploads, preview, note, Cancel, Save, conflict handling, and the manual template flow unchanged. Add component tests for these states with mocked fetches.",
+            "acceptanceChecks": [
+              "Manual New skill creation still opens the existing editable template and Save behavior is unchanged",
+              "Empty descriptions cannot be submitted, and in-flight generation has a status announcement and disabled duplicate submission",
+              "Cancel aborts the request and retains the description and exact current draft",
+              "A valid proposal populates the editable SKILL.md field and can be changed or saved through the existing create request",
+              "Undo restores SKILL.md, note, and other files exactly as they were immediately before the latest successful replacement",
+              "Validation, provider, auth, timeout, empty-response, and malformed-response failures show an accessible actionable message without data loss",
+              "Component tests mock all model requests and cover success, cancel, failure, validation failure, regeneration, Undo, keyboard labels, and the explicit no-save boundary"
+            ],
+            "dependsOn": [
+              "generation-service"
+            ]
+          },
+          {
+            "id": "integration-regression",
+            "title": "Complete cross-layer regression coverage and skill authoring docs",
+            "scope": "Connect any final shared API wiring exposed by the two implementation pieces, add cross-layer tests for the create page and capability route, and update the existing skill-store design text to describe manual or AI-assisted authoring and the no-persistence-before-Save boundary. Confirm existing upload, conflict, version, preview, accessibility, and save paths remain intact, then run the repository checks and coverage. Do not alter storage, other tabs, existing skills, or unrelated architecture.",
+            "acceptanceChecks": [
+              "A mocked end-to-end browser flow generates, edits, and explicitly saves a skill while observing that generation itself makes no create-skill request",
+              "Existing create, upload, conflict, list, detail, preview, and save component tests still pass",
+              "Server and browser tests cover the new branches and preserve the repository's 95 percent coverage thresholds",
+              "npm run check and npm run build pass with no TypeScript or Svelte diagnostics",
+              "The related skill authoring documentation states that AI output is a validated editable proposal and is persisted only by Save",
+              "The final diff is limited to the generation contract/service, route, editor/client, tests, and directly related documentation"
+            ],
+            "dependsOn": [
+              "create-editor-ai"
+            ]
+          }
+        ]
+      },
+      "headSha": "4b7ae646c49ca4f4da3949689a6cae37d6069aa8",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T19:05:21.748Z",
+      "createdAt": "2026-12-04T18:57:25.657Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "generation-service",
+      "ordinal": 1,
+      "title": "Add the validated skill generation service and API",
+      "scope": "Add shared request/response schemas, a testable prompt builder, optional-fence response cleanup, and an owner-scoped generation route backed by the existing pinned Copilot SDK runtime. Resolve the owner's default connected Copilot account, use a fresh tool-less temporary session, propagate cancellation and a server deadline, validate the proposal with parseSkill, and normalize provider errors. Add mocked unit and route tests. Do not persist prompts, responses, sessions, or skills, and do not add UI.",
+      "acceptanceChecks": [
+        "The route rejects empty or oversized descriptions and requires the existing owner, Origin, and CSRF checks",
+        "The prompt builder fences the description and asks for one complete SKILL.md with required name and description frontmatter plus instructions",
+        "Valid model output is fence-stripped, parsed by the authoritative skill parser, and returned without touching the skill store",
+        "Empty, malformed, or parser-invalid model output returns actionable fields; auth, quota, timeout, and provider failures are friendly and redact raw details",
+        "Cancellation and every failure force-stop or otherwise clean up the temporary runtime",
+        "Mocked tests cover prompt construction, success, validation failure, provider failure, timeout, and cancellation"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T19:05:36.042Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-05T21:05:06.297Z"
+    },
+    {
+      "pieceId": "create-editor-ai",
+      "ordinal": 2,
+      "title": "Add Generate with AI to the create-skill editor",
+      "scope": "Expose Generate with AI alongside the existing manual New skill path, with a labelled bounded description field and submit disabled while empty or busy. Call the new endpoint with an AbortController; render accessible loading, error, and cancellation states; block duplicate submits; apply only a successful validated proposal; preserve the complete pre-generation draft for Undo; support regeneration and free editing. Keep uploads, preview, note, Cancel, Save, conflict handling, and the manual template flow unchanged. Add component tests for these states with mocked fetches.",
+      "acceptanceChecks": [
+        "Manual New skill creation still opens the existing editable template and Save behavior is unchanged",
+        "Empty descriptions cannot be submitted, and in-flight generation has a status announcement and disabled duplicate submission",
+        "Cancel aborts the request and retains the description and exact current draft",
+        "A valid proposal populates the editable SKILL.md field and can be changed or saved through the existing create request",
+        "Undo restores SKILL.md, note, and other files exactly as they were immediately before the latest successful replacement",
+        "Validation, provider, auth, timeout, empty-response, and malformed-response failures show an accessible actionable message without data loss",
+        "Component tests mock all model requests and cover success, cancel, failure, validation failure, regeneration, Undo, keyboard labels, and the explicit no-save boundary"
+      ],
+      "dependsOn": [
+        "generation-service"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-05T21:06:02.902Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-05T21:56:43.356Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "ordinal": 3,
+      "title": "Complete cross-layer regression coverage and skill authoring docs",
+      "scope": "Connect any final shared API wiring exposed by the two implementation pieces, add cross-layer tests for the create page and capability route, and update the existing skill-store design text to describe manual or AI-assisted authoring and the no-persistence-before-Save boundary. Confirm existing upload, conflict, version, preview, accessibility, and save paths remain intact, then run the repository checks and coverage. Do not alter storage, other tabs, existing skills, or unrelated architecture.",
+      "acceptanceChecks": [
+        "A mocked end-to-end browser flow generates, edits, and explicitly saves a skill while observing that generation itself makes no create-skill request",
+        "Existing create, upload, conflict, list, detail, preview, and save component tests still pass",
+        "Server and browser tests cover the new branches and preserve the repository's 95 percent coverage thresholds",
+        "npm run check and npm run build pass with no TypeScript or Svelte diagnostics",
+        "The related skill authoring documentation states that AI output is a validated editable proposal and is persisted only by Save",
+        "The final diff is limited to the generation contract/service, route, editor/client, tests, and directly related documentation"
+      ],
+      "dependsOn": [
+        "create-editor-ai"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T13:23:15.171Z",
+      "attempts": 3,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T13:35:32.060Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "a4c203f3-c111-49a1-9540-cfd8ead0c924",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:57:24.988Z",
+      "readMarker": 1796410323163,
+      "turnEndedAt": "2026-12-04T18:57:24.988Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 29.070474,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:51:37.528Z",
+      "updatedAt": "2026-12-04T18:57:25.657Z"
+    },
+    {
+      "id": "2ae15166-d27d-4b0b-ae2f-1ea9798d6dbd",
+      "pieceId": "generation-service",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "sessionUrl": null,
+      "headSha": "4b7ae646c49ca4f4da3949689a6cae37d6069aa8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:29:34.645Z",
+      "readMarker": 1796411155637,
+      "turnEndedAt": "2026-12-04T19:29:34.645Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 142.088581,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:05:35.145Z",
+      "updatedAt": "2026-12-04T19:29:35.211Z"
+    },
+    {
+      "id": "4c0adb5a-31f3-4710-9eb8-a323940a3c30",
+      "pieceId": "generation-service",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "sessionUrl": null,
+      "headSha": "f5cd429c1c2f5e76eb7556e1f765c46baddaf838",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:36:42.250Z",
+      "readMarker": 1796412651434,
+      "turnEndedAt": "2026-12-04T19:36:42.250Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 191.189371,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:30:16.371Z",
+      "updatedAt": "2026-12-04T19:36:43.158Z"
+    },
+    {
+      "id": "a2fed993-c0cb-4d55-95de-e61ee155805f",
+      "pieceId": "generation-service",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "sessionUrl": null,
+      "headSha": "16e98e933adec3b52d61f06f77682131e37eee87",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:54:14.644Z",
+      "readMarker": 1796413064427,
+      "turnEndedAt": "2026-12-04T19:54:14.644Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 240.842971,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:37:23.211Z",
+      "updatedAt": "2026-12-04T19:54:15.101Z"
+    },
+    {
+      "id": "b5c67e74-4c08-4e6f-ab33-62427ec4e0a1",
+      "pieceId": "generation-service",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "eed8240796bdb9ffc84bb8176ea4c9d99c3cd2a0",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T19:55:10.786Z",
+      "updatedAt": "2026-12-04T20:05:43.727Z"
+    },
+    {
+      "id": "2035ab1b-6943-4134-bbed-0f4f7cacbcbc",
+      "pieceId": "generation-service",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "eed8240796bdb9ffc84bb8176ea4c9d99c3cd2a0",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T20:08:59.423Z",
+      "updatedAt": "2026-12-04T20:19:08.166Z"
+    },
+    {
+      "id": "4f552bd8-806b-47d8-b93d-282fd431f2fa",
+      "pieceId": "generation-service",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "sessionUrl": null,
+      "headSha": "ff9251ead03996e9124297cc82742b259b91760a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:10:35.019Z",
+      "readMarker": 1796501275549,
+      "turnEndedAt": "2026-12-05T20:10:35.019Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 324.304941,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:07:33.057Z",
+      "updatedAt": "2026-12-05T20:10:35.744Z"
+    },
+    {
+      "id": "6ef74c27-e2dd-4ca6-b5db-ff3e4826b012",
+      "pieceId": "generation-service",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "sessionUrl": null,
+      "headSha": "f266a153fa0fe73b9e2c4dc4d6da19006b0006e1",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:26:51.243Z",
+      "readMarker": 1796501487852,
+      "turnEndedAt": "2026-12-05T20:26:51.243Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 458.711181,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:11:06.133Z",
+      "updatedAt": "2026-12-05T20:26:51.655Z"
+    },
+    {
+      "id": "bb4bf1ba-e84b-49f8-af73-f518d33f63e6",
+      "pieceId": "generation-service",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "sessionUrl": null,
+      "headSha": "b193f81cea1aa95222c0fbc3f5f95115c4620c73",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:34:28.076Z",
+      "readMarker": 1796502472826,
+      "turnEndedAt": "2026-12-05T20:34:28.076Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 482.362931,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:27:21.558Z",
+      "updatedAt": "2026-12-05T20:34:28.751Z"
+    },
+    {
+      "id": "8649a063-c84a-43ce-a2a4-3e5e8d887c2b",
+      "pieceId": "create-editor-ai",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "87c1f358-1ac3-4dc7-b526-4d4dc6f44ad4",
+      "sessionUrl": null,
+      "headSha": "f6de56ee09cb3a0cd44a90eab9b78c34295a31e2",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T21:23:17.226Z",
+      "readMarker": 1796504787363,
+      "turnEndedAt": "2026-12-05T21:23:17.226Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 7.6713858,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T21:06:02.151Z",
+      "updatedAt": "2026-12-05T21:23:17.666Z"
+    },
+    {
+      "id": "d24cf0e9-be82-4046-8bc5-07ce553e9bc4",
+      "pieceId": "create-editor-ai",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "87c1f358-1ac3-4dc7-b526-4d4dc6f44ad4",
+      "sessionUrl": null,
+      "headSha": "219892b297cdbfe98f44b4ac1a9470e6e96baafa",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T21:25:49.502Z",
+      "readMarker": 1796505853246,
+      "turnEndedAt": "2026-12-05T21:25:49.502Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 12.7967543,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T21:23:47.816Z",
+      "updatedAt": "2026-12-05T21:25:50.154Z"
+    },
+    {
+      "id": "c5d4389d-b1d7-470a-8ab3-91afeb9d877a",
+      "pieceId": "integration-regression",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "sessionUrl": null,
+      "headSha": "9ccccd20612c2d74876f139b00209a6375c23ae2",
+      "pendingTurnId": null,
+      "providerState": "timed_out",
+      "observedAt": "2026-12-05T22:56:58.679Z",
+      "readMarker": 1796507866415,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 35.1128475,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T21:57:16.952Z",
+      "updatedAt": "2026-12-05T22:56:58.679Z"
+    },
+    {
+      "id": "5e822606-8fce-45bf-b3f7-724e882caae5",
+      "pieceId": "integration-regression",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "sessionUrl": null,
+      "headSha": "121b24886c6804bcd539c63ec6c7cd33b2c6f9b2",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T08:56:13.025Z",
+      "readMarker": 1796546932895,
+      "turnEndedAt": "2026-12-06T08:56:13.025Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 57.9529225,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:48:30.782Z",
+      "updatedAt": "2026-12-06T08:56:14.025Z"
+    },
+    {
+      "id": "bdda4a77-7dbb-4109-8ad3-4d81bc455651",
+      "pieceId": "integration-regression",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "sessionUrl": null,
+      "headSha": "7db31e830dbc2c086abce1ffa645e4940525ad39",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:00:01.347Z",
+      "readMarker": 1796547433019,
+      "turnEndedAt": "2026-12-06T09:00:01.347Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 87.9224575,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:56:44.245Z",
+      "updatedAt": "2026-12-06T09:00:02.133Z"
+    },
+    {
+      "id": "60b7fdce-0a00-4323-ad69-3f81d2f07db1",
+      "pieceId": "integration-regression",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "sessionUrl": null,
+      "headSha": "c9d943bffbb26f4242bef24bd48273410c5a74de",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:06:09.818Z",
+      "readMarker": 1796547655908,
+      "turnEndedAt": "2026-12-06T09:06:09.818Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 122.7429475,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:00:32.660Z",
+      "updatedAt": "2026-12-06T09:06:10.233Z"
+    },
+    {
+      "id": "825e8716-d230-4923-9e70-82bb42500e46",
+      "pieceId": "integration-regression",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "sessionUrl": null,
+      "headSha": "b1abca9bdd382cfe5dba1bdc2450bf6eb7600c60",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:08:41.167Z",
+      "readMarker": 1796548022727,
+      "turnEndedAt": "2026-12-06T09:08:41.167Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 165.8093625,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:06:38.969Z",
+      "updatedAt": "2026-12-06T09:08:41.831Z"
+    },
+    {
+      "id": "b8605af5-2550-4553-9c09-76e70f386a31",
+      "pieceId": "integration-regression",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "sessionUrl": null,
+      "headSha": "06f267196bf3e02c7d28c49719705f7fe7a20ceb",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T09:10:43.196Z",
+      "readMarker": 1796548176339,
+      "turnEndedAt": "2026-12-06T09:10:43.196Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 179.2785475,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T09:09:13.147Z",
+      "updatedAt": "2026-12-06T09:10:43.552Z"
+    },
+    {
+      "id": "c976199a-d808-4915-b4da-a86f7bdf7d22",
+      "pieceId": "integration-regression",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "sessionUrl": null,
+      "headSha": "06f267196bf3e02c7d28c49719705f7fe7a20ceb",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T13:29:29.246Z",
+      "readMarker": 1796563415599,
+      "turnEndedAt": "2026-12-06T13:29:29.246Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 250.6140075,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T13:23:14.286Z",
+      "updatedAt": "2026-12-06T13:29:29.849Z"
+    },
+    {
+      "id": "0df80239-01ae-4577-b1ef-515615881597",
+      "pieceId": "integration-regression",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "sessionUrl": null,
+      "headSha": "74a9df81c86bc50f2a315bb7a4f6341a158ca050",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T13:35:07.379Z",
+      "readMarker": 1796563824485,
+      "turnEndedAt": "2026-12-06T13:35:07.379Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 318.5652175,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T13:30:01.095Z",
+      "updatedAt": "2026-12-06T13:35:08.100Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "create-editor-ai",
+      "attempt": 1,
+      "headSha": "219892b297cdbfe98f44b4ac1a9470e6e96baafa",
+      "reviewerSession": "d24cf0e9-be82-4046-8bc5-07ce553e9bc4",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "9ccccd20612c2d74876f139b00209a6375c23ae2",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875FJeo",
+      "apiReviewRequestedAt": "2026-12-05T21:26:16.060Z",
+      "apiReviewCompletedAt": "2026-12-05T21:56:42.240Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T21:23:48.542Z",
+      "updatedAt": "2026-12-05T21:56:43.356Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "attempt": 1,
+      "headSha": "f5cd429c1c2f5e76eb7556e1f765c46baddaf838",
+      "reviewerSession": "4c0adb5a-31f3-4710-9eb8-a323940a3c30",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/http/capability-routes.ts",
+            "line": 94,
+            "summary": "The generation route does not reliably propagate a browser abort because it listens for the incoming request's close event and checks request.raw.aborted, which does not represent a later response-side disconnect.",
+            "suggestion": "Observe the response/socket closure, abort on a premature connection close, and distinguish it from a normally completed response. Add an integration test that disconnects while generation is pending and verifies the generator signal aborts."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/capabilities/skill-generation.ts",
+            "line": 51,
+            "summary": "The turn reader ignores asynchronous terminal SDK error events after send() admits the request, so quota, auth, and model failures can time out as TEMPORARILY_UNAVAILABLE instead of receiving the intended provider or precondition problem.",
+            "suggestion": "Handle the SDK's terminal error event or a documented completion primitive, normalize recognized precondition/quota errors safely, and add mocked tests proving those failures do not wait for the deadline."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/capabilities/skill-generation.ts",
+            "line": 84,
+            "summary": "The timeout and caller cancellation signal are established after await token(requester), leaving default-account token resolution unbounded and uncancellable.",
+            "suggestion": "Create the combined signal before token acquisition and race or propagate it through credential resolution. Add a test with a stalled token reader that verifies cancellation and timeout."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:30:17.222Z",
+      "updatedAt": "2026-12-04T19:37:24.097Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "attempt": 2,
+      "headSha": "eed8240796bdb9ffc84bb8176ea4c9d99c3cd2a0",
+      "reviewerSession": "b5c67e74-4c08-4e6f-ab33-62427ec4e0a1",
+      "state": "failed",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:55:11.701Z",
+      "updatedAt": "2026-12-04T20:05:43.727Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "attempt": 3,
+      "headSha": "eed8240796bdb9ffc84bb8176ea4c9d99c3cd2a0",
+      "reviewerSession": "2035ab1b-6943-4134-bbed-0f4f7cacbcbc",
+      "state": "failed",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:09:00.243Z",
+      "updatedAt": "2026-12-04T20:19:08.166Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "attempt": 4,
+      "headSha": "ff9251ead03996e9124297cc82742b259b91760a",
+      "reviewerSession": "4f552bd8-806b-47d8-b93d-282fd431f2fa",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/capabilities/skill-generation.ts",
+            "line": 49,
+            "summary": "Turn correlation still depends on optional interactionId, so valid assistant events may be ignored and session.error events are not proven to belong to the submitted message.",
+            "suggestion": "Correlate with the messageId returned by send(), user.message.data.messageId, and completion/error originatingMessageId; buffer events received before send resolves and add coverage for omitted or reused interactionId."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T20:07:33.825Z",
+      "updatedAt": "2026-12-05T20:11:07.475Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "attempt": 5,
+      "headSha": "b193f81cea1aa95222c0fbc3f5f95115c4620c73",
+      "reviewerSession": "bb4bf1ba-e84b-49f8-af73-f518d33f63e6",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "f6de56ee09cb3a0cd44a90eab9b78c34295a31e2",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875E2YH",
+      "apiReviewRequestedAt": "2026-12-05T20:34:55.639Z",
+      "apiReviewCompletedAt": "2026-12-05T21:05:05.314Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T20:27:22.433Z",
+      "updatedAt": "2026-12-05T21:05:06.297Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "attempt": 1,
+      "headSha": "7db31e830dbc2c086abce1ffa645e4940525ad39",
+      "reviewerSession": "bdda4a77-7dbb-4109-8ad3-4d81bc455651",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/settings/SkillEditor.svelte",
+            "line": 124,
+            "summary": "Generate with AI also appears when editing an existing skill.",
+            "suggestion": "Restrict generation to the create editor and add a regression asserting that existing-skill editing does not expose it."
+          },
+          {
+            "severity": "medium",
+            "path": "vitest.config.ts",
+            "line": 13,
+            "summary": "The required 95% coverage check fails: server branch coverage is 94.32%, so UI coverage is not reached.",
+            "suggestion": "Restore passing coverage without lowering the threshold, then run both server and browser coverage and resolve or coordinate the reported UI test failures."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T08:56:44.938Z",
+      "updatedAt": "2026-12-06T09:00:33.363Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "attempt": 2,
+      "headSha": "b1abca9bdd382cfe5dba1bdc2450bf6eb7600c60",
+      "reviewerSession": "825e8716-d230-4923-9e70-82bb42500e46",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "vitest.config.ts",
+            "line": 13,
+            "summary": "The required 95% coverage check still fails: server branch coverage is 94.32%, and the separate UI suite has failing tests.",
+            "suggestion": "Coordinate the out-of-scope server coverage and UI test failures, then verify both coverage suites pass without lowering the thresholds."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T09:06:39.707Z",
+      "updatedAt": "2026-12-06T09:09:13.904Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "attempt": 3,
+      "headSha": "74a9df81c86bc50f2a315bb7a4f6341a158ca050",
+      "reviewerSession": "0df80239-01ae-4577-b1ef-515615881597",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/management/runtime.test.ts",
+            "line": 38,
+            "summary": "The required full coverage run fails because this fixture requires a private umask, while vault-key.test.ts:23 requires a non-private umask.",
+            "suggestion": "Coordinate a fix for the inherited fixture permissions, then rerun the unmodified coverage command without lowering thresholds."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T13:30:01.874Z",
+      "updatedAt": "2026-12-06T13:35:32.060Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "a4c203f3-c111-49a1-9540-cfd8ead0c924",
+      "source": "tasks_api",
+      "sourceId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "usage": {
+        "aiCredits": 29.070474,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 29.070474,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796410644988,
+      "createdAt": "2026-12-06T09:46:18.434Z",
+      "updatedAt": "2026-12-06T09:46:18.434Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "2ae15166-d27d-4b0b-ae2f-1ea9798d6dbd",
+      "source": "tasks_api",
+      "sourceId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "usage": {
+        "aiCredits": 113.018107,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 142.088581,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412574645,
+      "createdAt": "2026-12-06T09:46:18.434Z",
+      "updatedAt": "2026-12-06T09:46:18.434Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "4c0adb5a-31f3-4710-9eb8-a323940a3c30",
+      "source": "tasks_api",
+      "sourceId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "usage": {
+        "aiCredits": 49.10078999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 191.189371,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796413002250,
+      "createdAt": "2026-12-06T09:46:18.434Z",
+      "updatedAt": "2026-12-06T09:46:18.434Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "a2fed993-c0cb-4d55-95de-e61ee155805f",
+      "source": "tasks_api",
+      "sourceId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "usage": {
+        "aiCredits": 49.65360000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 240.842971,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796414054644,
+      "createdAt": "2026-12-06T09:46:18.435Z",
+      "updatedAt": "2026-12-06T09:46:18.435Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "4f552bd8-806b-47d8-b93d-282fd431f2fa",
+      "source": "tasks_api",
+      "sourceId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "usage": {
+        "aiCredits": 83.46196999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 324.304941,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796501435019,
+      "createdAt": "2026-12-06T09:46:18.435Z",
+      "updatedAt": "2026-12-06T09:46:18.435Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "6ef74c27-e2dd-4ca6-b5db-ff3e4826b012",
+      "source": "tasks_api",
+      "sourceId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "usage": {
+        "aiCredits": 134.40624000000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 458.711181,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796502411243,
+      "createdAt": "2026-12-06T09:46:18.435Z",
+      "updatedAt": "2026-12-06T09:46:18.435Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "8649a063-c84a-43ce-a2a4-3e5e8d887c2b",
+      "source": "tasks_api",
+      "sourceId": "87c1f358-1ac3-4dc7-b526-4d4dc6f44ad4",
+      "usage": {
+        "aiCredits": 7.6713858,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 7.6713858,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796505797226,
+      "createdAt": "2026-12-06T09:46:22.753Z",
+      "updatedAt": "2026-12-06T09:46:22.753Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c5d4389d-b1d7-470a-8ab3-91afeb9d877a",
+      "source": "tasks_api",
+      "sourceId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "usage": {
+        "aiCredits": 35.1128475,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 35.1128475,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796511418679,
+      "createdAt": "2026-12-06T21:26:19.631Z",
+      "updatedAt": "2026-12-06T21:26:19.631Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "5e822606-8fce-45bf-b3f7-724e882caae5",
+      "source": "tasks_api",
+      "sourceId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "usage": {
+        "aiCredits": 22.840075,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 57.9529225,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796547373025,
+      "createdAt": "2026-12-06T21:26:19.632Z",
+      "updatedAt": "2026-12-06T21:26:19.632Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "bdda4a77-7dbb-4109-8ad3-4d81bc455651",
+      "source": "tasks_api",
+      "sourceId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "usage": {
+        "aiCredits": 29.969534999999993,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 87.9224575,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796547601347,
+      "createdAt": "2026-12-06T21:26:19.632Z",
+      "updatedAt": "2026-12-06T21:26:19.632Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "60b7fdce-0a00-4323-ad69-3f81d2f07db1",
+      "source": "tasks_api",
+      "sourceId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "usage": {
+        "aiCredits": 34.82049000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 122.7429475,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796547969818,
+      "createdAt": "2026-12-06T21:26:19.632Z",
+      "updatedAt": "2026-12-06T21:26:19.632Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "825e8716-d230-4923-9e70-82bb42500e46",
+      "source": "tasks_api",
+      "sourceId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "usage": {
+        "aiCredits": 43.06641499999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 165.8093625,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796548121167,
+      "createdAt": "2026-12-06T21:26:19.633Z",
+      "updatedAt": "2026-12-06T21:26:19.633Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "b8605af5-2550-4553-9c09-76e70f386a31",
+      "source": "tasks_api",
+      "sourceId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "usage": {
+        "aiCredits": 13.46918500000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 179.2785475,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796548243196,
+      "createdAt": "2026-12-06T21:26:19.633Z",
+      "updatedAt": "2026-12-06T21:26:19.633Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c976199a-d808-4915-b4da-a86f7bdf7d22",
+      "source": "tasks_api",
+      "sourceId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "usage": {
+        "aiCredits": 71.33546000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 250.6140075,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796563763333,
+      "createdAt": "2026-12-06T13:23:48.477Z",
+      "updatedAt": "2026-12-06T21:26:19.633Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "bb4bf1ba-e84b-49f8-af73-f518d33f63e6",
+      "source": "tasks_api",
+      "sourceId": "b040f7ea-77d0-4587-bece-acbcae6807e1",
+      "usage": {
+        "aiCredits": 23.651749999999993,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 482.362931,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796828185960,
+      "createdAt": "2026-12-06T09:46:18.436Z",
+      "updatedAt": "2026-12-09T14:56:27.325Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "d24cf0e9-be82-4046-8bc5-07ce553e9bc4",
+      "source": "tasks_api",
+      "sourceId": "87c1f358-1ac3-4dc7-b526-4d4dc6f44ad4",
+      "usage": {
+        "aiCredits": 5.1253684999999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 12.7967543,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796897516980,
+      "createdAt": "2026-12-06T09:46:22.753Z",
+      "updatedAt": "2026-12-10T10:11:58.236Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "0df80239-01ae-4577-b1ef-515615881597",
+      "source": "tasks_api",
+      "sourceId": "6a9890fc-9b20-49df-9e2b-bb121a44c200",
+      "usage": {
+        "aiCredits": 67.95121,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 318.5652175,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797068190052,
+      "createdAt": "2026-12-06T13:30:31.742Z",
+      "updatedAt": "2026-12-12T09:36:31.307Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "skipped",
+    "attempts": 0,
+    "maxAttempts": 3,
+    "expectedBaseSha": "cb86b32d39a7bc17ac4f88101a2dbb5552a79913",
+    "expectedHeadSha": "56c5adc04f8958c4812f99215e1bad10f325e53e",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-06T14:53:21.686Z",
+    "deadlineAt": "2026-12-06T15:23:21.686Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-06T14:53:56.496Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "8057a114-00f8-4d6c-8007-874c9f7ea89e",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:51:37.860Z",
+      "updatedAt": "2026-12-04T18:51:40.307Z"
+    },
+    {
+      "id": "7ddd16da-7ad8-4ebb-a47a-b565b9e8d578",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7421372200",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:05:31.158Z",
+      "updatedAt": "2026-12-04T19:05:32.283Z"
+    },
+    {
+      "id": "0acf2935-a327-4ae8-b7eb-877a7f6707f2",
+      "pieceId": "generation-service",
+      "kind": "post_comment",
+      "subject": "mention:implement:generation-service:1",
+      "state": "confirmed",
+      "providerRef": "7421373748",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:05:35.146Z",
+      "updatedAt": "2026-12-04T19:05:36.042Z"
+    },
+    {
+      "id": "a78065e1-1311-46e1-879a-e9d6e6b6b95e",
+      "pieceId": "generation-service",
+      "kind": "post_comment",
+      "subject": "mention:review:generation-service:1",
+      "state": "confirmed",
+      "providerRef": "7421973851",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:30:16.371Z",
+      "updatedAt": "2026-12-04T19:30:17.222Z"
+    },
+    {
+      "id": "22e3296c-b493-4793-ae91-13a503cba60b",
+      "pieceId": "generation-service",
+      "kind": "post_comment",
+      "subject": "mention:fix:generation-service:1",
+      "state": "confirmed",
+      "providerRef": "7422154863",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:37:23.211Z",
+      "updatedAt": "2026-12-04T19:37:24.096Z"
+    },
+    {
+      "id": "48e679a4-f829-4e69-bf32-efd500cb0000",
+      "pieceId": "generation-service",
+      "kind": "post_comment",
+      "subject": "mention:review:generation-service:2",
+      "state": "confirmed",
+      "providerRef": "7422567258",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:55:10.786Z",
+      "updatedAt": "2026-12-04T19:55:11.700Z"
+    },
+    {
+      "id": "cf306c9b-52ca-451b-9baf-48e52719af49",
+      "pieceId": "generation-service",
+      "kind": "post_comment",
+      "subject": "mention:review:generation-service:3",
+      "state": "confirmed",
+      "providerRef": "7422894054",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:08:59.423Z",
+      "updatedAt": "2026-12-04T20:09:00.243Z"
+    },
+    {
+      "id": "122d31ee-bd15-4cfd-a890-56292513efba",
+      "pieceId": "generation-service",
+      "kind": "post_comment",
+      "subject": "mention:review:generation-service:4",
+      "state": "confirmed",
+      "providerRef": "7444550840",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:07:33.057Z",
+      "updatedAt": "2026-12-05T20:07:33.825Z"
+    },
+    {
+      "id": "2fe9d4bf-05b2-4d1a-a113-8c2aea80f9d0",
+      "pieceId": "generation-service",
+      "kind": "post_comment",
+      "subject": "mention:fix:generation-service:4",
+      "state": "confirmed",
+      "providerRef": "7444601033",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:11:06.134Z",
+      "updatedAt": "2026-12-05T20:11:07.475Z"
+    },
+    {
+      "id": "cf84f6db-d753-450a-a045-a1f8960ba0f1",
+      "pieceId": "generation-service",
+      "kind": "post_comment",
+      "subject": "mention:review:generation-service:5",
+      "state": "confirmed",
+      "providerRef": "7444831096",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:27:21.558Z",
+      "updatedAt": "2026-12-05T20:27:22.432Z"
+    },
+    {
+      "id": "5eff23c7-6367-4c2a-ab9a-36283b0eadfb",
+      "pieceId": "generation-service",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:56:f6de56ee09cb3a0cd44a90eab9b78c34295a31e2",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875E2YH",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:34:55.640Z",
+      "updatedAt": "2026-12-05T20:34:56.344Z"
+    },
+    {
+      "id": "3d2f8071-9177-4ad7-9e30-1c377e5d8f1b",
+      "pieceId": "create-editor-ai",
+      "kind": "post_comment",
+      "subject": "mention:implement:create-editor-ai:1",
+      "state": "confirmed",
+      "providerRef": "7445361460",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T21:06:02.151Z",
+      "updatedAt": "2026-12-05T21:06:02.902Z"
+    },
+    {
+      "id": "a53e323a-1778-4c7c-8515-04ddbb89cc94",
+      "pieceId": "create-editor-ai",
+      "kind": "post_comment",
+      "subject": "mention:review:create-editor-ai:1",
+      "state": "confirmed",
+      "providerRef": "7445617988",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T21:23:47.817Z",
+      "updatedAt": "2026-12-05T21:23:48.541Z"
+    },
+    {
+      "id": "4eb7eb8f-be80-46c7-837b-ad605dc4ede2",
+      "pieceId": "create-editor-ai",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:56:9ccccd20612c2d74876f139b00209a6375c23ae2",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875FJeo",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T21:26:16.060Z",
+      "updatedAt": "2026-12-05T21:26:16.961Z"
+    },
+    {
+      "id": "f045dc8e-2082-4e27-a677-a118506628b9",
+      "pieceId": "integration-regression",
+      "kind": "post_comment",
+      "subject": "mention:implement:integration-regression:1",
+      "state": "confirmed",
+      "providerRef": "7446180759",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T21:57:16.952Z",
+      "updatedAt": "2026-12-05T21:57:17.838Z"
+    },
+    {
+      "id": "91f6375f-418d-4993-8eb1-225aeed68b9d",
+      "pieceId": "integration-regression",
+      "kind": "post_comment",
+      "subject": "mention:implement:integration-regression:2",
+      "state": "confirmed",
+      "providerRef": "7454649290",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:48:30.782Z",
+      "updatedAt": "2026-12-06T08:48:31.542Z"
+    },
+    {
+      "id": "747ecda3-f3b6-4371-9c94-276d3afe3156",
+      "pieceId": "integration-regression",
+      "kind": "post_comment",
+      "subject": "mention:review:integration-regression:1",
+      "state": "confirmed",
+      "providerRef": "7454746765",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:56:44.245Z",
+      "updatedAt": "2026-12-06T08:56:44.937Z"
+    },
+    {
+      "id": "2022efb6-d95b-46bf-bd01-2fbc2a0df1a0",
+      "pieceId": "integration-regression",
+      "kind": "post_comment",
+      "subject": "mention:fix:integration-regression:1",
+      "state": "confirmed",
+      "providerRef": "7454792332",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:00:32.661Z",
+      "updatedAt": "2026-12-06T09:00:33.362Z"
+    },
+    {
+      "id": "fb2e3ecf-f2d0-4afc-8a6a-251174dc1929",
+      "pieceId": "integration-regression",
+      "kind": "post_comment",
+      "subject": "mention:review:integration-regression:2",
+      "state": "confirmed",
+      "providerRef": "7454870405",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:06:38.969Z",
+      "updatedAt": "2026-12-06T09:06:39.707Z"
+    },
+    {
+      "id": "bbe29860-e927-4899-a662-9722d50ec534",
+      "pieceId": "integration-regression",
+      "kind": "post_comment",
+      "subject": "mention:fix:integration-regression:2",
+      "state": "confirmed",
+      "providerRef": "7454902688",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T09:09:13.147Z",
+      "updatedAt": "2026-12-06T09:09:13.903Z"
+    },
+    {
+      "id": "d4f33fdf-0f5e-43e4-88ac-0e7c079539bb",
+      "pieceId": "integration-regression",
+      "kind": "post_comment",
+      "subject": "mention:implement:integration-regression:3",
+      "state": "confirmed",
+      "providerRef": "7458119329",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T13:23:14.286Z",
+      "updatedAt": "2026-12-06T13:23:15.170Z"
+    },
+    {
+      "id": "3becca04-23e6-4896-b266-700342909f30",
+      "pieceId": "integration-regression",
+      "kind": "post_comment",
+      "subject": "mention:review:integration-regression:3",
+      "state": "confirmed",
+      "providerRef": "7458212160",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T13:30:01.096Z",
+      "updatedAt": "2026-12-06T13:30:01.874Z"
+    },
+    {
+      "id": "52ba01c3-f94e-4513-b287-96bcb8a8801d",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:56:7342d361-0e31-4f62-99db-8412c01a2327",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T15:07:23.694Z",
+      "updatedAt": "2026-12-06T15:07:25.805Z"
+    },
+    {
+      "id": "11f3f231-f36f-4aa1-a902-7702e519f415",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:56:56c5adc04f8958c4812f99215e1bad10f325e53e",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T15:07:26.169Z",
+      "updatedAt": "2026-12-06T15:07:29.224Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T18:51:40.307Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T18:57:25.657Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T19:05:21.749Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:05:32.283Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:05:36.042Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:30:17.222Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:37:24.097Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:55:11.701Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T20:05:43.727Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:05:43.727Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T20:08:50.217Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:09:00.243Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T20:19:08.166Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:19:08.167Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-05T20:07:28.870Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:07:33.825Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:11:07.475Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:27:22.432Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-05T20:34:56.344Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-05T20:34:56.344Z"
+    },
+    {
+      "pieceId": "generation-service",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-05T21:05:05.314Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "GitHub status check failed (PROVIDER_ERROR); retrying automatically",
+      "occurredAt": "2026-12-05T21:05:38.402Z"
+    },
+    {
+      "pieceId": "create-editor-ai",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T21:06:02.902Z"
+    },
+    {
+      "pieceId": "create-editor-ai",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T21:23:48.542Z"
+    },
+    {
+      "pieceId": "create-editor-ai",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-05T21:26:16.961Z"
+    },
+    {
+      "pieceId": "create-editor-ai",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-05T21:26:16.961Z"
+    },
+    {
+      "pieceId": "create-editor-ai",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-05T21:56:42.240Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T21:57:17.838Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "note",
+      "label": "Copilot's session ended as timed_out",
+      "occurredAt": "2026-12-05T22:56:58.680Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-05T22:56:58.680Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-06T08:48:15.614Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T08:48:15.615Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:48:31.542Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:56:44.938Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:00:33.362Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:06:39.707Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T09:09:13.903Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-06T09:10:43.553Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T09:10:43.553Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-06T13:23:06.740Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T13:23:06.740Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T13:23:15.171Z"
+    },
+    {
+      "pieceId": "integration-regression",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T13:30:01.874Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T13:36:01.551Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution skipped: no merge conflicts",
+      "occurredAt": "2026-12-06T13:36:01.551Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-06T14:53:21.686Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-06T14:53:21.686Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T14:53:56.496Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-06T14:53:56.496Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-06T15:07:25.805Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-06T15:07:29.224Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-06T15:07:29.225Z"
+    }
+  ]
+}

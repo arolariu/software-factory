@@ -1,0 +1,845 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "b53cf60e-3012-4e0e-8746-e345e489c0ea",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T18:36:09.603Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.237Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-05T20:14:54.540Z",
+  "createdAt": "2026-12-04T18:36:09.603Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "52",
+    "parentIssueNumber": 52,
+    "title": "Show clickable toast when an issue agentic run starts",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/52"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 53,
+      "url": "https://github.com/arolariu/software-factory/pull/53",
+      "headSha": "9387428bd68ad39210295106f7ae6d3ad112530b",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Add a shell-owned, accessible toast queue and host, then publish one clickable toast from the shared confirmed issue-run start flow. Keep failures and existing settings notices unchanged, preserve the returned run identifier in each toast, and verify activation, navigation, dismissal, rapid starts and failure behavior.",
+        "pieces": [
+          {
+            "id": "toast-host",
+            "title": "Add the shared accessible shell toast host",
+            "scope": "Create a reusable shell-level toast queue/helper and bottom-right host. Support independent messages and timers, auto-dismiss, optional activation, explicit dismissal, native keyboard activation, status/live-region semantics, and navigation-safe lifetime outside keyed pages. Keep existing inline notices unchanged and add focused unit/component coverage for multiple toasts and dismissal without changing API or run-start behavior.",
+            "acceptanceChecks": [
+              "The toast host is bottom-right, uses role status or aria-live, and each toast has a visible keyboard focus state.",
+              "Each toast auto-dismisses independently on the shared duration, and explicit dismissal does not activate navigation.",
+              "Optional activation runs at most once and the destination remains usable after an unrelated page navigation.",
+              "Existing settings status and alert text remains unchanged."
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "run-start-toast",
+            "title": "Show a toast for each confirmed issue-run start",
+            "scope": "Use the shared toast helper at the confirmed-success boundary in RunLaunch, which serves the Issues page and repository workbench. Include the issue reference/title when available, route to /runs/<returned-runId> through the portal navigation service, preserve the page's existing post-start callback when an id is safe, and publish a non-activating success toast if a planning response has no safe route. Do not emit on pending, rejected, stale or otherwise unconfirmed requests, and leave the legacy single-task launcher and create-work-item behavior alone.",
+            "acceptanceChecks": [
+              "A successful start from either current UI entry point displays a success toast with the issue context.",
+              "No toast is added while the request is pending or after a failed or unconfirmed start.",
+              "Click, Enter and Space on the toast dismiss it and navigate once to the exact returned run identifier.",
+              "Two rapid starts create two separate toasts with different correct routes.",
+              "A confirmed response without a safe run identifier still shows a non-navigating toast without throwing.",
+              "Focused RunLaunch and shell tests pass, then npm run check and the existing component tests remain clean."
+            ],
+            "dependsOn": [
+              "toast-host"
+            ]
+          }
+        ]
+      },
+      "headSha": "03f23f30fe0caf03b2402a8d58f77e3aca12b4f4",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T18:42:52.937Z",
+      "createdAt": "2026-12-04T18:40:56.516Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "toast-host",
+      "ordinal": 1,
+      "title": "Add the shared accessible shell toast host",
+      "scope": "Create a reusable shell-level toast queue/helper and bottom-right host. Support independent messages and timers, auto-dismiss, optional activation, explicit dismissal, native keyboard activation, status/live-region semantics, and navigation-safe lifetime outside keyed pages. Keep existing inline notices unchanged and add focused unit/component coverage for multiple toasts and dismissal without changing API or run-start behavior.",
+      "acceptanceChecks": [
+        "The toast host is bottom-right, uses role status or aria-live, and each toast has a visible keyboard focus state.",
+        "Each toast auto-dismisses independently on the shared duration, and explicit dismissal does not activate navigation.",
+        "Optional activation runs at most once and the destination remains usable after an unrelated page navigation.",
+        "Existing settings status and alert text remains unchanged."
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T18:43:00.683Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T19:04:09.057Z"
+    },
+    {
+      "pieceId": "run-start-toast",
+      "ordinal": 2,
+      "title": "Show a toast for each confirmed issue-run start",
+      "scope": "Use the shared toast helper at the confirmed-success boundary in RunLaunch, which serves the Issues page and repository workbench. Include the issue reference/title when available, route to /runs/<returned-runId> through the portal navigation service, preserve the page's existing post-start callback when an id is safe, and publish a non-activating success toast if a planning response has no safe route. Do not emit on pending, rejected, stale or otherwise unconfirmed requests, and leave the legacy single-task launcher and create-work-item behavior alone.",
+      "acceptanceChecks": [
+        "A successful start from either current UI entry point displays a success toast with the issue context.",
+        "No toast is added while the request is pending or after a failed or unconfirmed start.",
+        "Click, Enter and Space on the toast dismiss it and navigate once to the exact returned run identifier.",
+        "Two rapid starts create two separate toasts with different correct routes.",
+        "A confirmed response without a safe run identifier still shows a non-navigating toast without throwing.",
+        "Focused RunLaunch and shell tests pass, then npm run check and the existing component tests remain clean."
+      ],
+      "dependsOn": [
+        "toast-host"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T19:04:45.372Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T19:18:20.083Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "7c56b510-b843-4ffd-8e2e-327404026d80",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:40:55.770Z",
+      "readMarker": 1796409398710,
+      "turnEndedAt": "2026-12-04T18:40:55.770Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 26.731912,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:36:12.392Z",
+      "updatedAt": "2026-12-04T18:40:56.516Z"
+    },
+    {
+      "id": "372d81a0-23ad-443a-96c2-659d0942f259",
+      "pieceId": "toast-host",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "sessionUrl": null,
+      "headSha": "03f23f30fe0caf03b2402a8d58f77e3aca12b4f4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:57:33.497Z",
+      "readMarker": 1796409800936,
+      "turnEndedAt": "2026-12-04T18:57:33.497Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 93.812746,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:42:59.761Z",
+      "updatedAt": "2026-12-04T18:57:34.059Z"
+    },
+    {
+      "id": "6ddc39f0-c2eb-470e-947f-07bf7f88de7c",
+      "pieceId": "toast-host",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "sessionUrl": null,
+      "headSha": "a228d91775d9159b19704cf7adad7019774d60f8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:03:31.703Z",
+      "readMarker": 1796410705461,
+      "turnEndedAt": "2026-12-04T19:03:31.703Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 124.773776,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:58:04.970Z",
+      "updatedAt": "2026-12-04T19:03:32.440Z"
+    },
+    {
+      "id": "b300ebe2-969e-42c8-9747-cd7168e82ea0",
+      "pieceId": "run-start-toast",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "sessionUrl": null,
+      "headSha": "29f3312caae0d16a51958831769311ee64f12444",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:13:23.788Z",
+      "readMarker": 1796411135534,
+      "turnEndedAt": "2026-12-04T19:13:23.788Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 150.721801,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:04:44.446Z",
+      "updatedAt": "2026-12-04T19:13:24.309Z"
+    },
+    {
+      "id": "25f7376c-1f05-45f7-868a-a9dd91c6c7db",
+      "pieceId": "run-start-toast",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "sessionUrl": null,
+      "headSha": "27c9cb779cff563298020c51ce0ecb202d5f29c5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:17:40.374Z",
+      "readMarker": 1796411660703,
+      "turnEndedAt": "2026-12-04T19:17:40.374Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 168.583541,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:13:59.261Z",
+      "updatedAt": "2026-12-04T19:17:41.129Z"
+    },
+    {
+      "id": "3279fb5e-e195-4d58-8a88-14e2938b365e",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "sessionUrl": null,
+      "headSha": "66636dec5d7b2242a2eccff53fbc7345ca182497",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T18:40:21.145Z",
+      "readMarker": 1796495742612,
+      "turnEndedAt": "2026-12-05T18:40:21.145Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 192.337081,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T18:35:21.178Z",
+      "updatedAt": "2026-12-05T18:40:27.515Z"
+    },
+    {
+      "id": "06136d73-2ff7-4e03-bdfd-b38e67dfe72e",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "sessionUrl": null,
+      "headSha": "a799c713b8bc5747dfaf97cd7e52e8b027f7fd32",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T19:51:51.440Z",
+      "readMarker": 1796500102560,
+      "turnEndedAt": "2026-12-05T19:51:51.440Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 214.136731,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T19:48:03.586Z",
+      "updatedAt": "2026-12-05T19:51:58.734Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "run-start-toast",
+      "attempt": 1,
+      "headSha": "27c9cb779cff563298020c51ce0ecb202d5f29c5",
+      "reviewerSession": "25f7376c-1f05-45f7-868a-a9dd91c6c7db",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:14:00.105Z",
+      "updatedAt": "2026-12-04T19:18:20.083Z"
+    },
+    {
+      "pieceId": "toast-host",
+      "attempt": 1,
+      "headSha": "a228d91775d9159b19704cf7adad7019774d60f8",
+      "reviewerSession": "6ddc39f0-c2eb-470e-947f-07bf7f88de7c",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T18:58:06.093Z",
+      "updatedAt": "2026-12-04T19:04:09.057Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "7c56b510-b843-4ffd-8e2e-327404026d80",
+      "source": "tasks_api",
+      "sourceId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "usage": {
+        "aiCredits": 26.731912,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 26.731912,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796409655770,
+      "createdAt": "2026-12-06T09:46:12.963Z",
+      "updatedAt": "2026-12-06T09:46:12.963Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "372d81a0-23ad-443a-96c2-659d0942f259",
+      "source": "tasks_api",
+      "sourceId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "usage": {
+        "aiCredits": 67.08083400000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 93.812746,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796410653497,
+      "createdAt": "2026-12-06T09:46:12.963Z",
+      "updatedAt": "2026-12-06T09:46:12.963Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "6ddc39f0-c2eb-470e-947f-07bf7f88de7c",
+      "source": "tasks_api",
+      "sourceId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "usage": {
+        "aiCredits": 30.961029999999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 124.773776,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411011703,
+      "createdAt": "2026-12-06T09:46:12.963Z",
+      "updatedAt": "2026-12-06T09:46:12.963Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "b300ebe2-969e-42c8-9747-cd7168e82ea0",
+      "source": "tasks_api",
+      "sourceId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "usage": {
+        "aiCredits": 25.948025,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 150.721801,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411603788,
+      "createdAt": "2026-12-06T09:46:12.964Z",
+      "updatedAt": "2026-12-06T09:46:12.964Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "25f7376c-1f05-45f7-868a-a9dd91c6c7db",
+      "source": "tasks_api",
+      "sourceId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "usage": {
+        "aiCredits": 17.861739999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 168.583541,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411860374,
+      "createdAt": "2026-12-06T09:46:12.964Z",
+      "updatedAt": "2026-12-06T09:46:12.964Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "3279fb5e-e195-4d58-8a88-14e2938b365e",
+      "source": "tasks_api",
+      "sourceId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "usage": {
+        "aiCredits": 23.753540000000015,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 192.337081,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796496021145,
+      "createdAt": "2026-12-06T09:46:12.964Z",
+      "updatedAt": "2026-12-06T09:46:12.964Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "06136d73-2ff7-4e03-bdfd-b38e67dfe72e",
+      "source": "tasks_api",
+      "sourceId": "752ba5e7-3b0a-4763-9e52-a3a2bfd2cedb",
+      "usage": {
+        "aiCredits": 21.799649999999986,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 214.136731,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796828179825,
+      "createdAt": "2026-12-06T09:46:12.964Z",
+      "updatedAt": "2026-12-09T14:56:21.305Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "resolved",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "baf65bbacc57bbb71c1ab4e6febb26740d568577",
+    "expectedHeadSha": "9387428bd68ad39210295106f7ae6d3ad112530b",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-05T19:47:54.515Z",
+    "deadlineAt": "2026-12-05T20:17:54.515Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-05T19:51:58.733Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "163b3c9d-2e73-42b8-84d9-a2b0f2032002",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:36:12.743Z",
+      "updatedAt": "2026-12-04T18:36:14.539Z"
+    },
+    {
+      "id": "3f9b3c59-4e98-4c25-a588-8769323e24b8",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7420816102",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:42:55.736Z",
+      "updatedAt": "2026-12-04T18:42:56.558Z"
+    },
+    {
+      "id": "3c199c72-a716-4403-b21b-975339467fb4",
+      "pieceId": "toast-host",
+      "kind": "post_comment",
+      "subject": "mention:implement:toast-host:1",
+      "state": "confirmed",
+      "providerRef": "7420817736",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:42:59.761Z",
+      "updatedAt": "2026-12-04T18:43:00.683Z"
+    },
+    {
+      "id": "67849d63-7dd2-4dfc-b311-8eeb03f8f15e",
+      "pieceId": "toast-host",
+      "kind": "post_comment",
+      "subject": "mention:review:toast-host:1",
+      "state": "confirmed",
+      "providerRef": "7421184541",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:58:04.970Z",
+      "updatedAt": "2026-12-04T18:58:06.093Z"
+    },
+    {
+      "id": "b769da1d-0cd9-4978-915f-58a6cecf7c11",
+      "pieceId": "run-start-toast",
+      "kind": "post_comment",
+      "subject": "mention:implement:run-start-toast:1",
+      "state": "confirmed",
+      "providerRef": "7421353893",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:04:44.447Z",
+      "updatedAt": "2026-12-04T19:04:45.372Z"
+    },
+    {
+      "id": "28e62537-4d13-4d8f-a55e-fae710fbd364",
+      "pieceId": "run-start-toast",
+      "kind": "post_comment",
+      "subject": "mention:review:run-start-toast:1",
+      "state": "confirmed",
+      "providerRef": "7421573115",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:13:59.261Z",
+      "updatedAt": "2026-12-04T19:14:00.105Z"
+    },
+    {
+      "id": "149b6b0b-ba86-431c-aeaa-2904045bfe4b",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:53",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:19:06.269Z",
+      "updatedAt": "2026-12-04T19:19:07.728Z"
+    },
+    {
+      "id": "bbd4e3e4-73df-45a5-b88a-0a508c861fce",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:53:1:f4129ba80ba0e9896d50dbf7d487e8a4879e06e8:66636dec5d7b2242a2eccff53fbc7345ca182497",
+      "state": "confirmed",
+      "providerRef": "7443257351",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T18:35:21.178Z",
+      "updatedAt": "2026-12-05T18:35:21.874Z"
+    },
+    {
+      "id": "fe7cfd04-4cae-41a0-a282-69e6d17fb876",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:53:1:baf65bbacc57bbb71c1ab4e6febb26740d568577:a799c713b8bc5747dfaf97cd7e52e8b027f7fd32",
+      "state": "confirmed",
+      "providerRef": "7444282665",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T19:48:03.586Z",
+      "updatedAt": "2026-12-05T19:48:04.275Z"
+    },
+    {
+      "id": "6af2ba4b-cd55-4b4a-969e-aa99b6601572",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:53:9387428bd68ad39210295106f7ae6d3ad112530b",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:14:51.568Z",
+      "updatedAt": "2026-12-05T20:14:54.539Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T18:36:14.539Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T18:40:56.516Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T18:42:52.937Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:42:56.559Z"
+    },
+    {
+      "pieceId": "toast-host",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:43:00.683Z"
+    },
+    {
+      "pieceId": "toast-host",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:58:06.093Z"
+    },
+    {
+      "pieceId": "run-start-toast",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:04:45.372Z"
+    },
+    {
+      "pieceId": "run-start-toast",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:14:00.105Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-04T19:19:07.728Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-04T19:19:07.728Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T18:34:56.000Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-05T18:35:14.985Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T18:35:21.874Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T18:40:27.515Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-05T18:40:27.515Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T18:45:59.462Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T18:45:59.462Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T18:46:13.792Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-05T18:46:13.792Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T19:46:16.256Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T19:46:16.256Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T19:46:24.416Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-05T19:46:24.416Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T19:47:54.515Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T19:47:54.515Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T19:48:04.275Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T19:51:58.734Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-05T19:51:58.734Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-05T20:14:54.539Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-05T20:14:54.540Z"
+    }
+  ]
+}

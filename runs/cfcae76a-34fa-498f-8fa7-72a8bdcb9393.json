@@ -1,0 +1,1919 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "cfcae76a-34fa-498f-8fa7-72a8bdcb9393",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T19:45:20.039Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.295Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-05T18:31:13.231Z",
+  "createdAt": "2026-12-04T19:45:20.039Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "64",
+    "parentIssueNumber": 64,
+    "title": "Add optional automatic merge-conflict resolution stage before merge phase",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/64"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 65,
+      "url": "https://github.com/arolariu/software-factory/pull/65",
+      "headSha": "fddfa6b780866215c55ec302e38ad0aac86db9e3"
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Add a durable, capability-driven resolve-conflicts stage after review and before owner-initiated merge. The stage detects GitHub conflicts separately, skips clean PRs, automatically resolves dirty PRs with a bounded agent pass, validates the new head and checks, and exposes every outcome without permitting a conflicted merge.",
+        "pieces": [
+          {
+            "id": "model-conflict-stage",
+            "title": "Model conflict detection and the optional pre-merge stage",
+            "scope": "Add the shared resolving_conflicts state, a run-owned conflict-stage record and migration, copied limits (three attempts and a 30-minute deadline), a pure GitHub mergeability classifier, state-machine transitions, and capability-gated stage selection. Record skipped, running, resolved, and failed outcomes in run status/activity. Do not implement the resolver or alter the merge action in this piece; update state and adapter contract tests plus the affected state-model docs.",
+            "acceptanceChecks": [
+              "Clean and checks-only states skip the stage and reach ready_for_review without changing the PR head",
+              "dirty or mergeable=false is represented distinctly from blocked, failing checks, and unknown mergeability",
+              "Unknown mergeability and a missing resolution capability cannot be treated as success",
+              "The forward-only migration preserves existing run/effect rows and tests the new stage record"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "resolve-and-revalidate",
+            "title": "Implement bounded automatic resolution and revalidation",
+            "scope": "Add the GitHub-managed resolver capability and dedicated agent pass, ledger subject/effect handling, no-force/no-markers/expected-base prompt rules, head reconciliation, marker and complete-file-list validation, check revalidation, and final merge conflict guards. Enforce at most three resolution attempts and the 30-minute stage deadline, fail closed on uncertainty, and never fall back or call merge from a failed stage. Leave reporting and final documentation cross-links to the next piece.",
+            "acceptanceChecks": [
+              "A dirty main-target PR automatically receives a resolver request immediately before merge with no human trigger",
+              "A resolved new head is mergeable, marker-free, check-validated, and then reaches ready_for_review",
+              "An unresolvable conflict, timeout, incomplete marker scan, or exhausted attempts halts with an actionable conflict-resolution error",
+              "Uncertain effects reconcile without duplicate resolver comments, and stale or conflicted merge attempts never call mergePull",
+              "Mocked unit and integration tests cover no conflict, resolvable conflict, unresolvable conflict, retry, uncertainty, and timeout"
+            ],
+            "dependsOn": [
+              "model-conflict-stage"
+            ]
+          },
+          {
+            "id": "report-stage-outcome",
+            "title": "Expose conflict-stage outcomes in the portal and pipeline docs",
+            "scope": "Add stage DTO/control-room projection fields and a Resolve conflicts station between Review and Merge. Show skipped, running, resolved, and failed facts in the Run page and activity, keep merge-ready decisions absent until resolution passes, and add actionable failure copy. Update the run engine/runtime specs, capability matrix, M1 state diagram, affected architecture overview, and ADR references. Do not redesign merge or add unrelated reporting.",
+            "acceptanceChecks": [
+              "Run status, Control Room, and the lifecycle strip show the conflict stage and its durable outcome",
+              "A skipped stage visibly says no conflicts while a failed stage never shows a merge-ready action",
+              "Activity/log copy is safe and contains no prompt, transcript, token, conflict text, or raw provider error",
+              "Portal and model tests cover skipped, running, resolved, and failed rendering",
+              "Pipeline/state diagrams and related architecture documentation match the implemented ordering and ADR 0026 owner-merge rule"
+            ],
+            "dependsOn": [
+              "resolve-and-revalidate"
+            ]
+          }
+        ]
+      },
+      "headSha": "4365608a985473eaf93393f7c1e36de9e0693753",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T19:54:19.536Z",
+      "createdAt": "2026-12-04T19:52:33.997Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "model-conflict-stage",
+      "ordinal": 1,
+      "title": "Model conflict detection and the optional pre-merge stage",
+      "scope": "Add the shared resolving_conflicts state, a run-owned conflict-stage record and migration, copied limits (three attempts and a 30-minute deadline), a pure GitHub mergeability classifier, state-machine transitions, and capability-gated stage selection. Record skipped, running, resolved, and failed outcomes in run status/activity. Do not implement the resolver or alter the merge action in this piece; update state and adapter contract tests plus the affected state-model docs.",
+      "acceptanceChecks": [
+        "Clean and checks-only states skip the stage and reach ready_for_review without changing the PR head",
+        "dirty or mergeable=false is represented distinctly from blocked, failing checks, and unknown mergeability",
+        "Unknown mergeability and a missing resolution capability cannot be treated as success",
+        "The forward-only migration preserves existing run/effect rows and tests the new stage record"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T21:23:53.609Z",
+      "attempts": 4,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T21:49:46.204Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "ordinal": 2,
+      "title": "Implement bounded automatic resolution and revalidation",
+      "scope": "Add the GitHub-managed resolver capability and dedicated agent pass, ledger subject/effect handling, no-force/no-markers/expected-base prompt rules, head reconciliation, marker and complete-file-list validation, check revalidation, and final merge conflict guards. Enforce at most three resolution attempts and the 30-minute stage deadline, fail closed on uncertainty, and never fall back or call merge from a failed stage. Leave reporting and final documentation cross-links to the next piece.",
+      "acceptanceChecks": [
+        "A dirty main-target PR automatically receives a resolver request immediately before merge with no human trigger",
+        "A resolved new head is mergeable, marker-free, check-validated, and then reaches ready_for_review",
+        "An unresolvable conflict, timeout, incomplete marker scan, or exhausted attempts halts with an actionable conflict-resolution error",
+        "Uncertain effects reconcile without duplicate resolver comments, and stale or conflicted merge attempts never call mergePull",
+        "Mocked unit and integration tests cover no conflict, resolvable conflict, unresolvable conflict, retry, uncertainty, and timeout"
+      ],
+      "dependsOn": [
+        "model-conflict-stage"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T21:50:19.544Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T22:58:09.981Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "ordinal": 3,
+      "title": "Expose conflict-stage outcomes in the portal and pipeline docs",
+      "scope": "Add stage DTO/control-room projection fields and a Resolve conflicts station between Review and Merge. Show skipped, running, resolved, and failed facts in the Run page and activity, keep merge-ready decisions absent until resolution passes, and add actionable failure copy. Update the run engine/runtime specs, capability matrix, M1 state diagram, affected architecture overview, and ADR references. Do not redesign merge or add unrelated reporting.",
+      "acceptanceChecks": [
+        "Run status, Control Room, and the lifecycle strip show the conflict stage and its durable outcome",
+        "A skipped stage visibly says no conflicts while a failed stage never shows a merge-ready action",
+        "Activity/log copy is safe and contains no prompt, transcript, token, conflict text, or raw provider error",
+        "Portal and model tests cover skipped, running, resolved, and failed rendering",
+        "Pipeline/state diagrams and related architecture documentation match the implemented ordering and ADR 0026 owner-merge rule"
+      ],
+      "dependsOn": [
+        "resolve-and-revalidate"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 2,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T22:58:44.621Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T23:49:49.103Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "7a4210fe-4c2b-4533-b4ad-f64125971638",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:52:33.243Z",
+      "readMarker": 1796413570930,
+      "turnEndedAt": "2026-12-04T19:52:33.243Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 41.763358,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:45:26.349Z",
+      "updatedAt": "2026-12-04T19:52:33.997Z"
+    },
+    {
+      "id": "39e41698-cf2b-4b91-8ce6-a37135c48c4d",
+      "pieceId": "model-conflict-stage",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "4365608a985473eaf93393f7c1e36de9e0693753",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T19:54:36.529Z",
+      "updatedAt": "2026-12-04T20:04:47.854Z"
+    },
+    {
+      "id": "69dab6dc-d37f-4edf-8f71-c3fb76e8a098",
+      "pieceId": "model-conflict-stage",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "4365608a985473eaf93393f7c1e36de9e0693753",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T20:05:29.712Z",
+      "updatedAt": "2026-12-04T20:15:42.094Z"
+    },
+    {
+      "id": "7069f2fc-ab1c-48b7-947f-933464c4ec85",
+      "pieceId": "model-conflict-stage",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "4365608a985473eaf93393f7c1e36de9e0693753",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:01:15.496Z",
+      "readMarker": 1796416804841,
+      "turnEndedAt": "2026-12-04T21:01:15.496Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 154.747902,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:39:24.919Z",
+      "updatedAt": "2026-12-04T21:01:16.116Z"
+    },
+    {
+      "id": "666ae1cd-3ca5-48bb-b956-6e35d33bf4c2",
+      "pieceId": "model-conflict-stage",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "c6d32112055565a4f63fa78e2c076264918c768f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:08:23.862Z",
+      "readMarker": 1796418156679,
+      "turnEndedAt": "2026-12-04T21:08:23.862Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 211.250272,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:01:46.386Z",
+      "updatedAt": "2026-12-04T21:08:24.835Z"
+    },
+    {
+      "id": "a8be639d-a26f-4a7c-8a66-72c055952db2",
+      "pieceId": "model-conflict-stage",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "b5dd6747ee8003f1ef1afd38b4696b941bf09186",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T21:08:55.351Z",
+      "updatedAt": "2026-12-04T21:19:02.844Z"
+    },
+    {
+      "id": "6876cf6f-e512-4f23-8225-d96e851aaf44",
+      "pieceId": "model-conflict-stage",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "b5dd6747ee8003f1ef1afd38b4696b941bf09186",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:30:33.032Z",
+      "readMarker": 1796419472550,
+      "turnEndedAt": "2026-12-04T21:30:33.032Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 260.027967,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:23:52.816Z",
+      "updatedAt": "2026-12-04T21:30:33.543Z"
+    },
+    {
+      "id": "d37e1ced-9e15-483e-984e-bad511aa73cd",
+      "pieceId": "model-conflict-stage",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "8bcec914e5289dfd16ff5d3b3937cdd3e9ea9c91",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:35:06.538Z",
+      "readMarker": 1796419898568,
+      "turnEndedAt": "2026-12-04T21:35:06.538Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 296.993237,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:31:03.901Z",
+      "updatedAt": "2026-12-04T21:35:07.251Z"
+    },
+    {
+      "id": "c832941e-e70c-4e40-bd09-15667a4d1e47",
+      "pieceId": "model-conflict-stage",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "01e9ebf706dea1c82f6d89620fd92a8bd2f0e1ca",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:42:12.519Z",
+      "readMarker": 1796420179214,
+      "turnEndedAt": "2026-12-04T21:42:12.519Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 319.362172,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:35:37.363Z",
+      "updatedAt": "2026-12-04T21:42:13.026Z"
+    },
+    {
+      "id": "904af85a-ce50-4851-b8db-306419d3957b",
+      "pieceId": "model-conflict-stage",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "e5073f1beffd319153e01de956f811815b603041",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:49:18.233Z",
+      "readMarker": 1796420606764,
+      "turnEndedAt": "2026-12-04T21:49:18.233Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 354.761152,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:42:43.113Z",
+      "updatedAt": "2026-12-04T21:49:18.966Z"
+    },
+    {
+      "id": "d5e24d68-217a-439c-9204-ed8185f32db6",
+      "pieceId": "resolve-and-revalidate",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "07fc4d878b891e06dcca7c8537a55ccc69339678",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:26:16.607Z",
+      "readMarker": 1796421046669,
+      "turnEndedAt": "2026-12-04T22:26:16.607Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 655.086052,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:50:18.701Z",
+      "updatedAt": "2026-12-04T22:26:17.087Z"
+    },
+    {
+      "id": "ce9c2a5a-0748-4f12-a85d-bfc429857e59",
+      "pieceId": "resolve-and-revalidate",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "875b56a73e6bfbef7d2e6bb95888acedab54b71c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:31:51.283Z",
+      "readMarker": 1796423232879,
+      "turnEndedAt": "2026-12-04T22:31:51.283Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 709.180802,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:26:47.289Z",
+      "updatedAt": "2026-12-04T22:31:52.018Z"
+    },
+    {
+      "id": "e6789914-76fb-4c76-a89b-7f2ed775e66b",
+      "pieceId": "resolve-and-revalidate",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "a5e8b84158c34c4228eaefc50cc01b1843f2cf9d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:39:57.020Z",
+      "readMarker": 1796423586008,
+      "turnEndedAt": "2026-12-04T22:39:57.020Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 748.624664,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:32:23.280Z",
+      "updatedAt": "2026-12-04T22:39:57.540Z"
+    },
+    {
+      "id": "eaa90040-e516-4665-8883-916e8e4b0c0a",
+      "pieceId": "resolve-and-revalidate",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "f7140e46a6b54981f82acf058d852e50cbb396be",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:44:30.569Z",
+      "readMarker": 1796424050517,
+      "turnEndedAt": "2026-12-04T22:44:30.569Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 773.568154,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:40:26.875Z",
+      "updatedAt": "2026-12-04T22:44:31.276Z"
+    },
+    {
+      "id": "d61aefc3-829b-4178-aafc-62afe66b4761",
+      "pieceId": "resolve-and-revalidate",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "8fec4a3b04c12f8e2d73ea8861442029bdba4a18",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:50:35.569Z",
+      "readMarker": 1796424323217,
+      "turnEndedAt": "2026-12-04T22:50:35.569Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 795.360934,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:45:01.631Z",
+      "updatedAt": "2026-12-04T22:50:36.012Z"
+    },
+    {
+      "id": "4ecd2322-a7bb-4d67-994b-579fd49aa152",
+      "pieceId": "resolve-and-revalidate",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "73e53aaf90e5d8aa2769d69b541a162c366b4717",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:57:41.557Z",
+      "readMarker": 1796424689160,
+      "turnEndedAt": "2026-12-04T22:57:41.557Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 847.769994,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:51:06.441Z",
+      "updatedAt": "2026-12-04T22:57:42.360Z"
+    },
+    {
+      "id": "b9003893-7cd1-4a91-a90d-eea77eb6b51d",
+      "pieceId": "report-stage-outcome",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "49f2797b1722043626ad39e97a4de23b8bd99914",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T23:18:28.177Z",
+      "readMarker": 1796425152564,
+      "turnEndedAt": "2026-12-04T23:18:28.177Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 991.184964,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:58:43.779Z",
+      "updatedAt": "2026-12-04T23:18:28.669Z"
+    },
+    {
+      "id": "3422a6f6-8a6c-4721-8b51-42fc833085ba",
+      "pieceId": "report-stage-outcome",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "2205395fe687136e08b7229e7806be4bdb236969",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T23:23:31.234Z",
+      "readMarker": 1796426363063,
+      "turnEndedAt": "2026-12-04T23:23:31.234Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1020.371694,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T23:18:58.344Z",
+      "updatedAt": "2026-12-04T23:23:31.907Z"
+    },
+    {
+      "id": "ec96c8f0-68d3-4616-a441-e92ad197cdf6",
+      "pieceId": "report-stage-outcome",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "196a8f3fe8f06321484e0af0dc68bb7e415ed7dd",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T23:32:38.485Z",
+      "readMarker": 1796426670062,
+      "turnEndedAt": "2026-12-04T23:32:38.485Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1097.868454,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T23:24:02.468Z",
+      "updatedAt": "2026-12-04T23:32:38.948Z"
+    },
+    {
+      "id": "5837e8c7-e269-4e01-a178-0f687efd5862",
+      "pieceId": "report-stage-outcome",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "b93e5353883402e8e782951fc7d19bf9c6ed0d24",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T23:37:11.779Z",
+      "readMarker": 1796427216304,
+      "turnEndedAt": "2026-12-04T23:37:11.779Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1126.347154,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T23:33:09.945Z",
+      "updatedAt": "2026-12-04T23:37:12.507Z"
+    },
+    {
+      "id": "04f2ccd5-b711-45a3-be1a-25546b0915d6",
+      "pieceId": "report-stage-outcome",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "3726c3215fcb8f748abc2988fd5e95dbecfa93ef",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T23:44:16.963Z",
+      "readMarker": 1796427490742,
+      "turnEndedAt": "2026-12-04T23:44:16.963Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1191.084114,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T23:37:43.407Z",
+      "updatedAt": "2026-12-04T23:44:17.440Z"
+    },
+    {
+      "id": "6d4b66e9-227b-45f9-a6bb-af3e69ac6795",
+      "pieceId": "report-stage-outcome",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "sessionUrl": null,
+      "headSha": "c5029263ee941af89942718dd60f94d97ebefb2e",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T23:49:21.052Z",
+      "readMarker": 1796427911331,
+      "turnEndedAt": "2026-12-04T23:49:21.052Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1225.196124,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T23:44:48.168Z",
+      "updatedAt": "2026-12-04T23:49:21.752Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "model-conflict-stage",
+      "attempt": 1,
+      "headSha": "c6d32112055565a4f63fa78e2c076264918c768f",
+      "reviewerSession": "666ae1cd-3ca5-48bb-b956-6e35d33bf4c2",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/persistence/20261204204000-runs-conflict-stage.sql",
+            "line": 61,
+            "summary": "Existing active ready_for_review runs are preserved without a conflict-stage record or a transition through resolving_conflicts, so they can bypass the new pre-merge gate after upgrade.",
+            "suggestion": "Backfill or transition eligible nonterminal merge-ready GitHub runs into the conflict stage during migration, while leaving unrelated and terminal historical runs unchanged; add an upgrade-path test."
+          },
+          {
+            "severity": "low",
+            "path": "src/server/runs/github-managed/conflicts.ts",
+            "line": 13,
+            "summary": "The failure path can persist the conflict stage's original expected head instead of the pull-request head observed on the failing tick.",
+            "suggestion": "Record pull.headSha when marking the stage failed and add a repeated-poll test where the pull-request head changes before timeout or capability failure."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T21:01:47.485Z",
+      "updatedAt": "2026-12-04T21:08:56.159Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "attempt": 2,
+      "headSha": "8bcec914e5289dfd16ff5d3b3937cdd3e9ea9c91",
+      "reviewerSession": "d37e1ced-9e15-483e-984e-bad511aa73cd",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/persistence/20261204204000-runs-conflict-stage.sql",
+            "line": 82,
+            "summary": "The migration aborts for empty or overlong historical pull heads and leaves NULL-head GitHub runs merge-ready, so malformed pre-upgrade evidence can bypass or block the new stage.",
+            "suggestion": "Backfill only heads satisfying the stage length constraint and move malformed or NULL-head GitHub merge-ready rows to a safe needs_attention state with safe activity. Add migration tests for NULL, empty, and over-200-character heads while proving other runtimes are unchanged."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T21:31:04.879Z",
+      "updatedAt": "2026-12-04T21:35:38.261Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "attempt": 3,
+      "headSha": "e5073f1beffd319153e01de956f811815b603041",
+      "reviewerSession": "904af85a-ce50-4851-b8db-306419d3957b",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T21:42:43.992Z",
+      "updatedAt": "2026-12-04T21:49:46.205Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "attempt": 1,
+      "headSha": "2205395fe687136e08b7229e7806be4bdb236969",
+      "reviewerSession": "3422a6f6-8a6c-4721-8b51-42fc833085ba",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunsPage.svelte",
+            "line": 118,
+            "summary": "Runs and Overview status rendering ignores the projected conflictStage, so skipped and resolved outcomes disappear as soon as a run reaches ready_for_review.",
+            "suggestion": "Include durable conflict-stage outcomes in the Control Room stage/status text and add tests for skipped, resolved, running, and failed list rows."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/run-detail-model.ts",
+            "line": 149,
+            "summary": "Completed runs with no conflict-stage record are marked done for Resolve conflicts while the fact says after review, presenting an unrecorded historical stage as completed.",
+            "suggestion": "Show an explicit legacy/not-recorded state for absent stage history on completed runs while preserving normal done states for skipped or resolved records."
+          },
+          {
+            "severity": "medium",
+            "path": "docs/architecture/diagrams/s5-github-managed-run.md",
+            "line": 64,
+            "summary": "The GitHub-managed sequence still goes directly from review to ready_for_review and omits conditional conflict resolution and revalidation.",
+            "suggestion": "Update S5 and M1 to show Resolve conflicts between Review and ready_for_review, including skipped, resolved, running, timeout and failure paths while retaining owner-only merge per ADR 0026."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T23:18:59.426Z",
+      "updatedAt": "2026-12-04T23:24:03.384Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "attempt": 2,
+      "headSha": "b93e5353883402e8e782951fc7d19bf9c6ed0d24",
+      "reviewerSession": "5837e8c7-e269-4e01-a178-0f687efd5862",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunsPage.svelte",
+            "line": 118,
+            "summary": "Runs and Overview return the merge_ready pending-item label before durable conflictStage text, so realistic ready_for_review rows hide skipped or resolved outcomes.",
+            "suggestion": "Render settled conflict-stage text before or alongside the merge-ready decision in both Control Room views and add a test with the server-realistic pending item present."
+          },
+          {
+            "severity": "medium",
+            "path": "docs/architecture/diagrams/s5-github-managed-run.md",
+            "line": 84,
+            "summary": "S5 sends retryable resolver refusal, ancestry, marker, and check failures directly to needs_attention even though the implementation retries while attempts remain.",
+            "suggestion": "Diagram retryable validation/refusal outcomes returning to the bounded attempt loop and reserve needs_attention for exhaustion, timeout, incomplete evidence, or terminal capability/approval conditions."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T23:33:10.846Z",
+      "updatedAt": "2026-12-04T23:37:44.246Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "attempt": 3,
+      "headSha": "c5029263ee941af89942718dd60f94d97ebefb2e",
+      "reviewerSession": "6d4b66e9-227b-45f9-a6bb-af3e69ac6795",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "docs/architecture/diagrams/s5-github-managed-run.md",
+            "line": 64,
+            "summary": "S5 still emits ready_for_review on the review 422 path and omits indeterminate mergeability polling before merge readiness.",
+            "suggestion": "Route every review terminal path into conflict inspection, show unknown mergeability polling until deadline, and emit ready_for_review only after skipped or resolved settlement."
+          },
+          {
+            "severity": "medium",
+            "path": "docs/superpowers/specs/2026-11-29-github-managed-runtime-design.md",
+            "line": 139,
+            "summary": "The GitHub-managed runtime spec, ADR 0012, L1, and M2 still document review completion as directly producing ready_for_review, omitting the required conflict stage.",
+            "suggestion": "Update the affected state transitions, event tables, sequence steps, and ADR rule references so conflict inspection/resolution settles between review completion and owner merge readiness while preserving ADR 0026 owner-only merge."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T23:44:49.030Z",
+      "updatedAt": "2026-12-04T23:49:49.103Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "attempt": 1,
+      "headSha": "875b56a73e6bfbef7d2e6bb95888acedab54b71c",
+      "reviewerSession": "ce9c2a5a-0748-4f12-a85d-bfc429857e59",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/conflicts.ts",
+            "line": 216,
+            "summary": "Indeterminate mergeability falls through to requestResolution and posts an automatic Copilot write while GitHub is still computing mergeability.",
+            "suggestion": "Return and continue polling for an indeterminate state, enforcing only the copied stage deadline, without posting a resolver request or requiring resolver capability."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/conflicts.ts",
+            "line": 65,
+            "summary": "retryOrFail consumes a future attempt count after each failure, so a three-attempt limit results in only two posted resolver requests.",
+            "suggestion": "Keep attempts as the number of resolver requests actually posted, increment only when a new request is reserved, and fail after the third posted request completes unsuccessfully."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/github-managed/conflicts.ts",
+            "line": 190,
+            "summary": "A PR that becomes transiently clean is validated and made merge-ready before its active resolver session ends, allowing the resolver to push later commits after validation.",
+            "suggestion": "Follow any active resolver session to a terminal turn before entering clean-head revalidation, regardless of the live mergeability snapshot."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T22:26:48.356Z",
+      "updatedAt": "2026-12-04T22:32:24.146Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "attempt": 2,
+      "headSha": "f7140e46a6b54981f82acf058d852e50cbb396be",
+      "reviewerSession": "eaa90040-e516-4665-8883-916e8e4b0c0a",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/persistence/run-store.ts",
+            "line": 310,
+            "summary": "resetConflictStage preserves the previous expected base SHA, so a conflicted stale head can post a resolver request without incrementing attempts and later exceed the configured request limit.",
+            "suggestion": "Clear expectedBaseSha on a stale-head reset while retaining manualRecheck, then verify that every non-revalidation resolver comment reserves and increments exactly one attempt. Add a stale-head test across the attempt ceiling."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T22:40:27.754Z",
+      "updatedAt": "2026-12-04T22:45:02.522Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "attempt": 3,
+      "headSha": "73e53aaf90e5d8aa2769d69b541a162c366b4717",
+      "reviewerSession": "4ecd2322-a7bb-4d67-994b-579fd49aa152",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/conflicts.ts",
+            "line": 137,
+            "summary": "A completed resolver session that leaves GitHub mergeability conflicted returns without clearing expectedBaseSha, so the confirmed attempt is reused instead of reserving the next bounded retry.",
+            "suggestion": "Keep polling indeterminate mergeability, but when final revalidation is definitively conflicted, route through retryOrFail to clear base evidence and permit the next distinct resolver attempt. Add a terminal-session/still-dirty regression test."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T22:51:07.301Z",
+      "updatedAt": "2026-12-04T22:58:09.981Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "7a4210fe-4c2b-4533-b4ad-f64125971638",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 41.763358,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 41.763358,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796413953243,
+      "createdAt": "2026-12-06T09:46:10.547Z",
+      "updatedAt": "2026-12-06T09:46:10.547Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "7069f2fc-ab1c-48b7-947f-933464c4ec85",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 112.98454400000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 154.747902,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796418075496,
+      "createdAt": "2026-12-06T09:46:10.548Z",
+      "updatedAt": "2026-12-06T09:46:10.548Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "666ae1cd-3ca5-48bb-b956-6e35d33bf4c2",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 56.502369999999985,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 211.250272,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796418503862,
+      "createdAt": "2026-12-06T09:46:10.548Z",
+      "updatedAt": "2026-12-06T09:46:10.548Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "6876cf6f-e512-4f23-8225-d96e851aaf44",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 48.777694999999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 260.027967,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796419833032,
+      "createdAt": "2026-12-06T09:46:10.549Z",
+      "updatedAt": "2026-12-06T09:46:10.549Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "d37e1ced-9e15-483e-984e-bad511aa73cd",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 36.96527000000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 296.993237,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796420106538,
+      "createdAt": "2026-12-06T09:46:10.549Z",
+      "updatedAt": "2026-12-06T09:46:10.549Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c832941e-e70c-4e40-bd09-15667a4d1e47",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 22.368934999999965,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 319.362172,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796420532519,
+      "createdAt": "2026-12-06T09:46:10.550Z",
+      "updatedAt": "2026-12-06T09:46:10.550Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "904af85a-ce50-4851-b8db-306419d3957b",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 35.398979999999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 354.761152,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796420958233,
+      "createdAt": "2026-12-06T09:46:10.550Z",
+      "updatedAt": "2026-12-06T09:46:10.550Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d5e24d68-217a-439c-9204-ed8185f32db6",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 300.3249,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 655.086052,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796423176607,
+      "createdAt": "2026-12-06T09:46:10.551Z",
+      "updatedAt": "2026-12-06T09:46:10.551Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "ce9c2a5a-0748-4f12-a85d-bfc429857e59",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 54.094749999999976,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 709.180802,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796423511283,
+      "createdAt": "2026-12-06T09:46:10.551Z",
+      "updatedAt": "2026-12-06T09:46:10.551Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "e6789914-76fb-4c76-a89b-7f2ed775e66b",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 39.44386200000008,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 748.624664,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796423997020,
+      "createdAt": "2026-12-06T09:46:10.552Z",
+      "updatedAt": "2026-12-06T09:46:10.552Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "eaa90040-e516-4665-8883-916e8e4b0c0a",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 24.943489999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 773.568154,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796424270569,
+      "createdAt": "2026-12-06T09:46:10.552Z",
+      "updatedAt": "2026-12-06T09:46:10.552Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d61aefc3-829b-4178-aafc-62afe66b4761",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 21.792779999999993,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 795.360934,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796424635569,
+      "createdAt": "2026-12-06T09:46:10.553Z",
+      "updatedAt": "2026-12-06T09:46:10.553Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "4ecd2322-a7bb-4d67-994b-579fd49aa152",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 52.409059999999954,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 847.769994,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796425061557,
+      "createdAt": "2026-12-06T09:46:10.553Z",
+      "updatedAt": "2026-12-06T09:46:10.553Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "b9003893-7cd1-4a91-a90d-eea77eb6b51d",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 143.41497000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 991.184964,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796426308177,
+      "createdAt": "2026-12-06T09:46:10.554Z",
+      "updatedAt": "2026-12-06T09:46:10.554Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "3422a6f6-8a6c-4721-8b51-42fc833085ba",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 29.18673000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1020.371694,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796426611234,
+      "createdAt": "2026-12-06T09:46:10.554Z",
+      "updatedAt": "2026-12-06T09:46:10.554Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "ec96c8f0-68d3-4616-a441-e92ad197cdf6",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 77.49675999999988,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1097.868454,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796427158485,
+      "createdAt": "2026-12-06T09:46:10.554Z",
+      "updatedAt": "2026-12-06T09:46:10.554Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "5837e8c7-e269-4e01-a178-0f687efd5862",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 28.478700000000117,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1126.347154,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796427431779,
+      "createdAt": "2026-12-06T09:46:10.555Z",
+      "updatedAt": "2026-12-06T09:46:10.555Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "04f2ccd5-b711-45a3-be1a-25546b0915d6",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 64.73695999999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1191.084114,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796427856963,
+      "createdAt": "2026-12-06T09:46:10.555Z",
+      "updatedAt": "2026-12-06T09:46:10.555Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "6d4b66e9-227b-45f9-a6bb-af3e69ac6795",
+      "source": "tasks_api",
+      "sourceId": "7effee2f-becb-4a66-9a08-a64ae3a4018d",
+      "usage": {
+        "aiCredits": 34.112010000000055,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1225.196124,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796828176973,
+      "createdAt": "2026-12-06T09:46:10.556Z",
+      "updatedAt": "2026-12-09T14:56:18.869Z"
+    }
+  ],
+  "conflictStage": null,
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "266adc1f-b8bd-4697-a086-d0cac5f7b2a2",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:45:26.641Z",
+      "updatedAt": "2026-12-04T19:45:28.585Z"
+    },
+    {
+      "id": "e3296cb6-dc2f-4bdf-a8e7-595c22780a7f",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7422552306",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:54:32.556Z",
+      "updatedAt": "2026-12-04T19:54:33.342Z"
+    },
+    {
+      "id": "f1eec792-39bf-47ab-83e2-07646a412b1a",
+      "pieceId": "model-conflict-stage",
+      "kind": "post_comment",
+      "subject": "mention:implement:model-conflict-stage:1",
+      "state": "confirmed",
+      "providerRef": "7422553879",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:54:36.530Z",
+      "updatedAt": "2026-12-04T19:54:37.367Z"
+    },
+    {
+      "id": "74ed6171-6fa5-453c-8714-3d4b3cd5ef53",
+      "pieceId": "model-conflict-stage",
+      "kind": "post_comment",
+      "subject": "mention:implement:model-conflict-stage:2",
+      "state": "confirmed",
+      "providerRef": "7422813202",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:05:29.712Z",
+      "updatedAt": "2026-12-04T20:05:30.547Z"
+    },
+    {
+      "id": "a5a5d073-4169-4ce8-a727-3369eb5ba0cf",
+      "pieceId": "model-conflict-stage",
+      "kind": "post_comment",
+      "subject": "mention:implement:model-conflict-stage:3",
+      "state": "confirmed",
+      "providerRef": "7423628573",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:39:24.920Z",
+      "updatedAt": "2026-12-04T20:39:25.824Z"
+    },
+    {
+      "id": "f36ae814-8039-4e28-9d35-a3081ecf85c1",
+      "pieceId": "model-conflict-stage",
+      "kind": "post_comment",
+      "subject": "mention:review:model-conflict-stage:1",
+      "state": "confirmed",
+      "providerRef": "7424133912",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:01:46.386Z",
+      "updatedAt": "2026-12-04T21:01:47.484Z"
+    },
+    {
+      "id": "3f1ad40d-9495-4a24-b59b-b86f77ed6194",
+      "pieceId": "model-conflict-stage",
+      "kind": "post_comment",
+      "subject": "mention:fix:model-conflict-stage:1",
+      "state": "confirmed",
+      "providerRef": "7424296578",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:08:55.352Z",
+      "updatedAt": "2026-12-04T21:08:56.158Z"
+    },
+    {
+      "id": "e6f2887a-eb4a-4889-ba37-07a60586640b",
+      "pieceId": "model-conflict-stage",
+      "kind": "post_comment",
+      "subject": "mention:implement:model-conflict-stage:4",
+      "state": "confirmed",
+      "providerRef": "7424628111",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:23:52.816Z",
+      "updatedAt": "2026-12-04T21:23:53.608Z"
+    },
+    {
+      "id": "558355f9-5b80-4350-9c81-7ba46b57df12",
+      "pieceId": "model-conflict-stage",
+      "kind": "post_comment",
+      "subject": "mention:review:model-conflict-stage:2",
+      "state": "confirmed",
+      "providerRef": "7424783839",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:31:03.901Z",
+      "updatedAt": "2026-12-04T21:31:04.879Z"
+    },
+    {
+      "id": "3539b144-3a9f-406e-87ac-8651bfb6526c",
+      "pieceId": "model-conflict-stage",
+      "kind": "post_comment",
+      "subject": "mention:fix:model-conflict-stage:2",
+      "state": "confirmed",
+      "providerRef": "7424882376",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:35:37.363Z",
+      "updatedAt": "2026-12-04T21:35:38.261Z"
+    },
+    {
+      "id": "690224f2-b426-40f5-96a9-7f7b918a2314",
+      "pieceId": "model-conflict-stage",
+      "kind": "post_comment",
+      "subject": "mention:review:model-conflict-stage:3",
+      "state": "confirmed",
+      "providerRef": "7425041577",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:42:43.114Z",
+      "updatedAt": "2026-12-04T21:42:43.992Z"
+    },
+    {
+      "id": "28b0ffca-b628-4dcf-a52e-76736bb029fe",
+      "pieceId": "resolve-and-revalidate",
+      "kind": "post_comment",
+      "subject": "mention:implement:resolve-and-revalidate:1",
+      "state": "confirmed",
+      "providerRef": "7425203536",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:50:18.701Z",
+      "updatedAt": "2026-12-04T21:50:19.544Z"
+    },
+    {
+      "id": "359df27b-4f00-4600-9988-25222bbe9ddb",
+      "pieceId": "resolve-and-revalidate",
+      "kind": "post_comment",
+      "subject": "mention:review:resolve-and-revalidate:1",
+      "state": "confirmed",
+      "providerRef": "7425944989",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:26:47.289Z",
+      "updatedAt": "2026-12-04T22:26:48.355Z"
+    },
+    {
+      "id": "bf089095-49c7-4635-8992-afaece34512f",
+      "pieceId": "resolve-and-revalidate",
+      "kind": "post_comment",
+      "subject": "mention:fix:resolve-and-revalidate:1",
+      "state": "confirmed",
+      "providerRef": "7426054984",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:32:23.280Z",
+      "updatedAt": "2026-12-04T22:32:24.146Z"
+    },
+    {
+      "id": "3d54d2a0-803f-45fa-a730-145c5fe0381c",
+      "pieceId": "resolve-and-revalidate",
+      "kind": "post_comment",
+      "subject": "mention:review:resolve-and-revalidate:2",
+      "state": "confirmed",
+      "providerRef": "7426209474",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:40:26.875Z",
+      "updatedAt": "2026-12-04T22:40:27.754Z"
+    },
+    {
+      "id": "4cf1367c-ce02-410d-8c65-203ef1b175d0",
+      "pieceId": "resolve-and-revalidate",
+      "kind": "post_comment",
+      "subject": "mention:fix:resolve-and-revalidate:2",
+      "state": "confirmed",
+      "providerRef": "7426295986",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:45:01.631Z",
+      "updatedAt": "2026-12-04T22:45:02.522Z"
+    },
+    {
+      "id": "2f2aa116-b1df-4cbd-916c-13e4b35202d7",
+      "pieceId": "resolve-and-revalidate",
+      "kind": "post_comment",
+      "subject": "mention:review:resolve-and-revalidate:3",
+      "state": "confirmed",
+      "providerRef": "7426410351",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:51:06.441Z",
+      "updatedAt": "2026-12-04T22:51:07.301Z"
+    },
+    {
+      "id": "b677481c-adf5-4984-baef-01beae5b569d",
+      "pieceId": "report-stage-outcome",
+      "kind": "post_comment",
+      "subject": "mention:implement:report-stage-outcome:1",
+      "state": "confirmed",
+      "providerRef": "7426556545",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:58:43.779Z",
+      "updatedAt": "2026-12-04T22:58:44.621Z"
+    },
+    {
+      "id": "2187f1d8-7b60-49cd-8b7d-5be760ca8977",
+      "pieceId": "report-stage-outcome",
+      "kind": "post_comment",
+      "subject": "mention:review:report-stage-outcome:1",
+      "state": "confirmed",
+      "providerRef": "7426944991",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T23:18:58.345Z",
+      "updatedAt": "2026-12-04T23:18:59.426Z"
+    },
+    {
+      "id": "e99ebde0-e04a-484b-8633-86d43e7df7bd",
+      "pieceId": "report-stage-outcome",
+      "kind": "post_comment",
+      "subject": "mention:fix:report-stage-outcome:1",
+      "state": "confirmed",
+      "providerRef": "7427040340",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T23:24:02.468Z",
+      "updatedAt": "2026-12-04T23:24:03.384Z"
+    },
+    {
+      "id": "8136d178-ee45-4388-876f-8d4dabefa68d",
+      "pieceId": "report-stage-outcome",
+      "kind": "post_comment",
+      "subject": "mention:review:report-stage-outcome:2",
+      "state": "confirmed",
+      "providerRef": "7427206913",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T23:33:09.946Z",
+      "updatedAt": "2026-12-04T23:33:10.846Z"
+    },
+    {
+      "id": "6c892e2b-854e-45ca-8230-57b0658d4c25",
+      "pieceId": "report-stage-outcome",
+      "kind": "post_comment",
+      "subject": "mention:fix:report-stage-outcome:2",
+      "state": "confirmed",
+      "providerRef": "7427293401",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T23:37:43.408Z",
+      "updatedAt": "2026-12-04T23:37:44.246Z"
+    },
+    {
+      "id": "f9750a23-6232-4e47-bd20-c839abcde6d4",
+      "pieceId": "report-stage-outcome",
+      "kind": "post_comment",
+      "subject": "mention:review:report-stage-outcome:3",
+      "state": "confirmed",
+      "providerRef": "7427435928",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T23:44:48.168Z",
+      "updatedAt": "2026-12-04T23:44:49.029Z"
+    },
+    {
+      "id": "4832c314-8e6b-4e89-a6b1-161040fa2c1c",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:65",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T23:50:18.618Z",
+      "updatedAt": "2026-12-04T23:50:20.586Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T19:45:28.585Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T19:52:33.998Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T19:54:19.537Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:54:33.342Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:54:37.367Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T20:04:47.854Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:04:47.854Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T20:05:24.316Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:05:30.547Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T20:15:42.094Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:15:42.094Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T20:39:19.923Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:39:25.824Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:01:47.485Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:08:56.158Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T21:19:02.844Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T21:19:02.844Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T21:23:47.229Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:23:53.608Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:31:04.879Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:35:38.261Z"
+    },
+    {
+      "pieceId": "model-conflict-stage",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:42:43.992Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:50:19.544Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:26:48.355Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:32:24.146Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:40:27.754Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:45:02.522Z"
+    },
+    {
+      "pieceId": "resolve-and-revalidate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:51:07.301Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:58:44.621Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T23:18:59.426Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T23:24:03.384Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T23:33:10.846Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T23:37:44.246Z"
+    },
+    {
+      "pieceId": "report-stage-outcome",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T23:44:49.029Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-04T23:50:20.586Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-04T23:50:20.586Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-05T18:31:13.232Z"
+    }
+  ]
+}

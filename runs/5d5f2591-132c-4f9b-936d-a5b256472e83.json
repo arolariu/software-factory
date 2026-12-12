@@ -1,0 +1,2300 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "5d5f2591-132c-4f9b-936d-a5b256472e83",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T18:34:40.594Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.166Z"
+  },
+  "snapshotVersion": 3,
+  "updatedAt": "2026-12-06T09:08:45.848Z",
+  "createdAt": "2026-12-04T18:34:40.594Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "42",
+    "parentIssueNumber": 42,
+    "title": "Add status change and close actions to each row in the open issues list",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/42"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "needs_attention",
+    "resumeState": "resolving_conflicts",
+    "attentionCode": "CONFLICT_RESOLUTION_TIMEOUT",
+    "attentionNote": "Automatic conflict resolution timed out before the stage completed.",
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 50,
+      "url": "https://github.com/arolariu/software-factory/pull/50",
+      "headSha": "98f9a40e913b749d13b77abc90a05aa22ece2853",
+      "draft": true
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Add a tested, capability-aware GitHub issue triage command first, including label-based active status, native close reasons, duplicate validation, and recoverable effects. Then expose it through the authenticated API and add an accessible row-level Svelte control with confirmation, pending, rollback, and refresh behavior. Azure DevOps remains capability-unavailable for these GitHub-specific actions.",
+        "pieces": [
+          {
+            "id": "issue-action-contract",
+            "title": "Define the issue action contract and mappings",
+            "scope": "Extend the shared issue wire model with a derived workflow status and action capability. Add one typed mapping/validation module for the seven choices, reserved status labels, close reasons, and positive duplicate reference syntax. Update adjacent schema and unit tests; do not yet call GitHub or render controls.",
+            "acceptanceChecks": [
+              "The contract exposes backlog, todo, in-review, completed, not_planned, duplicate, and duplicate-of without leaking provider request shapes into the UI",
+              "Unit tests prove the three status labels are mutually exclusive and each close choice maps to the exact GitHub close reason",
+              "Duplicate input rejects empty, non-numeric, zero, negative, unsafe-integer, and self references",
+              "Issue rows distinguish a current status, an invalid/conflicting reserved-label set, and no selected status"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "github-issue-effects",
+            "title": "Implement recoverable GitHub issue effects",
+            "scope": "In the repositories module, add the durable action-effect seam and GitHub provider operations for effective issue-write capability, label creation/preservation/replacement, close reasons, same-repository duplicate lookup, neutralized duplicate comment creation, and reconciliation. Keep GitHub-specific behavior behind provider capabilities; update the data model only for the repository-owned effect record. Add provider, persistence, and mapping integration tests.",
+            "acceptanceChecks": [
+              "A status action preserves unrelated labels, removes the other two reserved labels, keeps the issue open, and is idempotent by request id",
+              "Close actions send completed, not_planned, and duplicate exactly; a duplicate-of action also creates exactly one `Duplicate of #N` comment",
+              "The server rejects a missing target, pull-request target, cross-repository reference, self-reference, missing write permission, or stale revision",
+              "Rate limit, timeout, and 403/404/422 responses become safe errors; uncertain outcomes are reconciled without blind replay",
+              "The effect owner and migration are documented in docs/architecture/data-model.md"
+            ],
+            "dependsOn": [
+              "issue-action-contract"
+            ]
+          },
+          {
+            "id": "issue-action-api",
+            "title": "Expose authenticated issue action API",
+            "scope": "Connect the repository effect service to a typed, CSRF-protected route and portal module, including owner/session/connection checks, effective capability checks, request-id idempotency, expected revision validation, and safe problem mapping. Patch or invalidate the affected snapshot after confirmation, leaving unrelated sync and task routes unchanged. Add route and portal integration tests.",
+            "acceptanceChecks": [
+              "A signed-in owner can submit each of the seven actions only through the authenticated CSRF-protected endpoint",
+              "The endpoint refuses an unauthorized, unverified, removed, non-GitHub, read-only, or stale connection/action without calling GitHub",
+              "A confirmed status response contains the updated row; a confirmed close response can be used to remove it from the open snapshot",
+              "Route tests cover validation, permission denial, provider errors, rate limits, and idempotent repeated requests"
+            ],
+            "dependsOn": [
+              "github-issue-effects"
+            ]
+          },
+          {
+            "id": "issue-action-ui",
+            "title": "Add accessible row issue triage controls",
+            "scope": "Add an action control to each actionable open row in IssuesPage, with Status and Close groups, current status indication, effective-capability explanation, close confirmation, duplicate-of dialog, client validation, pending disablement, optimistic update/rollback, success/error feedback, and row removal. Keep the control off unsupported providers/capabilities and add focused Vitest browser tests plus only directly related UI styling and behavior documentation.",
+            "acceptanceChecks": [
+              "Every open GitHub row with write capability exposes all seven choices in the required Status and Close groups",
+              "Status success updates the row in place; close success removes it; failure restores the prior row and announces a clear error",
+              "Duplicate-of supports keyboard focus, labels, invalid/self/missing input errors, cancellation, and confirmation without double submission",
+              "Close choices require confirmation and all row actions are disabled while one request for that row is pending",
+              "Rows without effective write access and Azure DevOps rows cannot trigger an action and show an explanation",
+              "Vitest browser tests and the existing issue-page tests pass, with 95% coverage maintained"
+            ],
+            "dependsOn": [
+              "issue-action-api"
+            ]
+          }
+        ]
+      },
+      "headSha": "68b9c847e4d8ef2a565c91b0a081bac92c13b3f1",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T18:45:42.315Z",
+      "createdAt": "2026-12-04T18:41:03.102Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "issue-action-contract",
+      "ordinal": 1,
+      "title": "Define the issue action contract and mappings",
+      "scope": "Extend the shared issue wire model with a derived workflow status and action capability. Add one typed mapping/validation module for the seven choices, reserved status labels, close reasons, and positive duplicate reference syntax. Update adjacent schema and unit tests; do not yet call GitHub or render controls.",
+      "acceptanceChecks": [
+        "The contract exposes backlog, todo, in-review, completed, not_planned, duplicate, and duplicate-of without leaking provider request shapes into the UI",
+        "Unit tests prove the three status labels are mutually exclusive and each close choice maps to the exact GitHub close reason",
+        "Duplicate input rejects empty, non-numeric, zero, negative, unsafe-integer, and self references",
+        "Issue rows distinguish a current status, an invalid/conflicting reserved-label set, and no selected status"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T18:45:48.056Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T19:33:18.679Z"
+    },
+    {
+      "pieceId": "github-issue-effects",
+      "ordinal": 2,
+      "title": "Implement recoverable GitHub issue effects",
+      "scope": "In the repositories module, add the durable action-effect seam and GitHub provider operations for effective issue-write capability, label creation/preservation/replacement, close reasons, same-repository duplicate lookup, neutralized duplicate comment creation, and reconciliation. Keep GitHub-specific behavior behind provider capabilities; update the data model only for the repository-owned effect record. Add provider, persistence, and mapping integration tests.",
+      "acceptanceChecks": [
+        "A status action preserves unrelated labels, removes the other two reserved labels, keeps the issue open, and is idempotent by request id",
+        "Close actions send completed, not_planned, and duplicate exactly; a duplicate-of action also creates exactly one `Duplicate of #N` comment",
+        "The server rejects a missing target, pull-request target, cross-repository reference, self-reference, missing write permission, or stale revision",
+        "Rate limit, timeout, and 403/404/422 responses become safe errors; uncertain outcomes are reconciled without blind replay",
+        "The effect owner and migration are documented in docs/architecture/data-model.md"
+      ],
+      "dependsOn": [
+        "issue-action-contract"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T19:34:01.091Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T20:50:58.124Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "ordinal": 3,
+      "title": "Expose authenticated issue action API",
+      "scope": "Connect the repository effect service to a typed, CSRF-protected route and portal module, including owner/session/connection checks, effective capability checks, request-id idempotency, expected revision validation, and safe problem mapping. Patch or invalidate the affected snapshot after confirmation, leaving unrelated sync and task routes unchanged. Add route and portal integration tests.",
+      "acceptanceChecks": [
+        "A signed-in owner can submit each of the seven actions only through the authenticated CSRF-protected endpoint",
+        "The endpoint refuses an unauthorized, unverified, removed, non-GitHub, read-only, or stale connection/action without calling GitHub",
+        "A confirmed status response contains the updated row; a confirmed close response can be used to remove it from the open snapshot",
+        "Route tests cover validation, permission denial, provider errors, rate limits, and idempotent repeated requests"
+      ],
+      "dependsOn": [
+        "github-issue-effects"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": null,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T20:51:31.432Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-05T22:38:44.463Z"
+    },
+    {
+      "pieceId": "issue-action-ui",
+      "ordinal": 4,
+      "title": "Add accessible row issue triage controls",
+      "scope": "Add an action control to each actionable open row in IssuesPage, with Status and Close groups, current status indication, effective-capability explanation, close confirmation, duplicate-of dialog, client validation, pending disablement, optimistic update/rollback, success/error feedback, and row removal. Keep the control off unsupported providers/capabilities and add focused Vitest browser tests plus only directly related UI styling and behavior documentation.",
+      "acceptanceChecks": [
+        "Every open GitHub row with write capability exposes all seven choices in the required Status and Close groups",
+        "Status success updates the row in place; close success removes it; failure restores the prior row and announces a clear error",
+        "Duplicate-of supports keyboard focus, labels, invalid/self/missing input errors, cancellation, and confirmation without double submission",
+        "Close choices require confirmation and all row actions are disabled while one request for that row is pending",
+        "Rows without effective write access and Azure DevOps rows cannot trigger an action and show an explanation",
+        "Vitest browser tests and the existing issue-page tests pass, with 95% coverage maintained"
+      ],
+      "dependsOn": [
+        "issue-action-api"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-05T22:39:15.089Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T00:14:14.632Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "0b3a942b-e8c1-438d-b345-11d24a14a2b9",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:41:02.310Z",
+      "readMarker": 1796409304774,
+      "turnEndedAt": "2026-12-04T18:41:02.310Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 38.039232,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:34:41.115Z",
+      "updatedAt": "2026-12-04T18:41:03.102Z"
+    },
+    {
+      "id": "86f530f1-c1eb-47f8-afd8-15580d7078e1",
+      "pieceId": "issue-action-contract",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "68b9c847e4d8ef2a565c91b0a081bac92c13b3f1",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:59:42.215Z",
+      "readMarker": 1796409971813,
+      "turnEndedAt": "2026-12-04T18:59:42.215Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 92.479655,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:45:47.172Z",
+      "updatedAt": "2026-12-04T18:59:42.690Z"
+    },
+    {
+      "id": "7f9f6dbc-8371-4baa-ae93-908bfe6cc26e",
+      "pieceId": "issue-action-contract",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "2182a4c5d966fbd4b6d545ce272421fe531b5b8c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:04:49.389Z",
+      "readMarker": 1796410835059,
+      "turnEndedAt": "2026-12-04T19:04:49.389Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 124.663535,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:00:13.358Z",
+      "updatedAt": "2026-12-04T19:04:50.117Z"
+    },
+    {
+      "id": "8d384c5e-01b4-4c99-974e-b78d70e90292",
+      "pieceId": "issue-action-contract",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "09416ffc930bed41f287440a0509f958ef2c4150",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:10:51.658Z",
+      "readMarker": 1796411148220,
+      "turnEndedAt": "2026-12-04T19:10:51.658Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 141.624475,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:05:27.107Z",
+      "updatedAt": "2026-12-04T19:10:52.135Z"
+    },
+    {
+      "id": "2401c2bd-194d-4d39-8811-632ebb79a661",
+      "pieceId": "issue-action-contract",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "7df643ca30e13297894785908a40f691c9b11434",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:16:00.421Z",
+      "readMarker": 1796411507556,
+      "turnEndedAt": "2026-12-04T19:16:00.421Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 163.111805,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:11:21.399Z",
+      "updatedAt": "2026-12-04T19:16:01.165Z"
+    },
+    {
+      "id": "96745a82-e9ab-4190-aa96-d45b2b4f3d44",
+      "pieceId": "issue-action-contract",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "eb69d1ad6d149e20b3ebb6052f38b25c976388f5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:28:09.834Z",
+      "readMarker": 1796412048747,
+      "turnEndedAt": "2026-12-04T19:28:09.834Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 199.701945,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:16:37.588Z",
+      "updatedAt": "2026-12-04T19:28:10.328Z"
+    },
+    {
+      "id": "f62b709d-5f5d-4774-9912-29de1892737f",
+      "pieceId": "issue-action-contract",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "94b5f90c45489dae74f14c8eccb54cc262eb0f48",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:32:39.396Z",
+      "readMarker": 1796412553438,
+      "turnEndedAt": "2026-12-04T19:32:39.396Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 220.710565,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:28:50.639Z",
+      "updatedAt": "2026-12-04T19:32:40.142Z"
+    },
+    {
+      "id": "19c98850-0ca8-4fdf-a1bf-c76acb3576b5",
+      "pieceId": "github-issue-effects",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "cf4d193a594d77abd601a6ec11585b4fa15bfb49",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:10:45.516Z",
+      "readMarker": 1796412862992,
+      "turnEndedAt": "2026-12-04T20:10:45.516Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 345.831775,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:34:00.224Z",
+      "updatedAt": "2026-12-04T20:10:45.990Z"
+    },
+    {
+      "id": "e8eb47ab-4cdf-43de-9fb9-b3c1e4e03024",
+      "pieceId": "github-issue-effects",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "88c906768dc37271f31f75d58c550b5819b2b3a7",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:26:06.804Z",
+      "readMarker": 1796415611814,
+      "turnEndedAt": "2026-12-04T20:26:06.804Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 376.071195,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:11:29.489Z",
+      "updatedAt": "2026-12-04T20:26:07.558Z"
+    },
+    {
+      "id": "a55fb07d-2d31-4e06-9cbe-1d76930e4409",
+      "pieceId": "github-issue-effects",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "2edd1bce833561ba30a30bbf63558906c1094e70",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:44:54.714Z",
+      "readMarker": 1796416032582,
+      "turnEndedAt": "2026-12-04T20:44:54.714Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 530.704385,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:26:38.212Z",
+      "updatedAt": "2026-12-04T20:44:55.190Z"
+    },
+    {
+      "id": "b48265db-a09b-42f3-ae2d-213990e30bd0",
+      "pieceId": "github-issue-effects",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "219785660e41e12765d39e55407535e4cce7574b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:50:30.553Z",
+      "readMarker": 1796417171113,
+      "turnEndedAt": "2026-12-04T20:50:30.553Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 559.079605,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:45:25.239Z",
+      "updatedAt": "2026-12-04T20:50:31.391Z"
+    },
+    {
+      "id": "160e3b3c-d4cd-4907-8a48-846980248ef7",
+      "pieceId": "issue-action-api",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "55692e633f6cfa74fa0bd341ebe5d273f5069d1f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:17:54.881Z",
+      "readMarker": 1796417529434,
+      "turnEndedAt": "2026-12-04T21:17:54.881Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 751.190555,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:51:30.406Z",
+      "updatedAt": "2026-12-04T21:17:55.385Z"
+    },
+    {
+      "id": "a1b39e07-881b-47b4-b4ce-2cb1e61b733f",
+      "pieceId": "issue-action-api",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "c06b4dddf2c888f93c01c73e312dda6d4c6b55af",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:23:00.779Z",
+      "readMarker": 1796419144618,
+      "turnEndedAt": "2026-12-04T21:23:00.779Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 789.177325,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:18:26.034Z",
+      "updatedAt": "2026-12-04T21:23:01.494Z"
+    },
+    {
+      "id": "66301e44-8185-4685-8ab1-9adbb3ccb51b",
+      "pieceId": "issue-action-api",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "ddf13bc385819970a9a5d87fe36e36ca1dbee455",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:39:46.938Z",
+      "readMarker": 1796419457023,
+      "turnEndedAt": "2026-12-04T21:39:46.938Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 861.817475,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:23:30.473Z",
+      "updatedAt": "2026-12-04T21:39:47.435Z"
+    },
+    {
+      "id": "032b4d9e-fdc7-4f09-aa35-5243d5d03efd",
+      "pieceId": "issue-action-api",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "fc69e2d933da750edbaf9ab4c2cefbfca51e197f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:04:07.607Z",
+      "readMarker": 1796420552410,
+      "turnEndedAt": "2026-12-04T22:04:07.607Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 946.752775,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:40:16.711Z",
+      "updatedAt": "2026-12-04T22:04:08.110Z"
+    },
+    {
+      "id": "2c9c9f7a-705b-4a54-8eb8-69acbae5c570",
+      "pieceId": "issue-action-api",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "2d9e238477167ebaad43095f3f173670203e90a9",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:25:28.290Z",
+      "readMarker": 1796508636762,
+      "turnEndedAt": "2026-12-05T22:25:28.290Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1081.237375,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:10:13.563Z",
+      "updatedAt": "2026-12-05T22:25:28.800Z"
+    },
+    {
+      "id": "c7dac09b-58de-4fef-87d9-05a9f30507db",
+      "pieceId": "issue-action-api",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "4e6c8203856e41c52fb626aba4e6f29ecf245453",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:38:43.991Z",
+      "readMarker": 1796509582039,
+      "turnEndedAt": "2026-12-05T22:38:43.991Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1136.782835,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:25:59.417Z",
+      "updatedAt": "2026-12-05T22:38:44.463Z"
+    },
+    {
+      "id": "db059689-5448-41f9-978c-1b73a44c62bf",
+      "pieceId": "issue-action-ui",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "1653f34cf16934e2e666882b9d0ead37324dd702",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:32:03.331Z",
+      "readMarker": 1796510376537,
+      "turnEndedAt": "2026-12-05T23:32:03.331Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1357.629595,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:39:14.296Z",
+      "updatedAt": "2026-12-05T23:32:03.759Z"
+    },
+    {
+      "id": "01696c9e-4685-42e7-8b07-6e0d77f53853",
+      "pieceId": "issue-action-ui",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "7402342f082ee91f7cfdf3cb9fcfd8680f9e6d0e",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:40:10.405Z",
+      "readMarker": 1796513579185,
+      "turnEndedAt": "2026-12-05T23:40:10.405Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1384.750035,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:32:34.067Z",
+      "updatedAt": "2026-12-05T23:40:11.111Z"
+    },
+    {
+      "id": "06dd61f2-b31a-448e-bbb7-60a563b9de7f",
+      "pieceId": "issue-action-ui",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "ed4c305d76a592f8509ba91454b4a51ee36d9890",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:49:47.496Z",
+      "readMarker": 1796514067237,
+      "turnEndedAt": "2026-12-05T23:49:47.495Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1411.882805,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:40:41.610Z",
+      "updatedAt": "2026-12-05T23:49:47.864Z"
+    },
+    {
+      "id": "b912e019-3b27-4c0c-ae97-3f2a8a51043b",
+      "pieceId": "issue-action-ui",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "3e9a5f911d3ba8f1f1205f87641d4ffb961476f5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:04:35.534Z",
+      "readMarker": 1796514644004,
+      "turnEndedAt": "2026-12-06T00:04:35.534Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1519.464735,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:50:18.385Z",
+      "updatedAt": "2026-12-06T00:04:36.033Z"
+    },
+    {
+      "id": "120eb095-6087-4829-bb4a-c6cee8f7e42b",
+      "pieceId": "issue-action-ui",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "59093deb5e5be1e66ea5897a305231d4867ec7c8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:13:45.872Z",
+      "readMarker": 1796515734123,
+      "turnEndedAt": "2026-12-06T00:13:45.872Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1545.769005,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:05:05.128Z",
+      "updatedAt": "2026-12-06T00:13:46.468Z"
+    },
+    {
+      "id": "e35c8305-ef86-4ab6-91cd-a7f67eb2e684",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "20b0b4c020c855cb67bd33b328849ae914d27011",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:27:08.217Z",
+      "readMarker": 1796516114437,
+      "turnEndedAt": "2026-12-06T00:26:35.234Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1627.083585,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:14:50.812Z",
+      "updatedAt": "2026-12-06T00:27:15.891Z"
+    },
+    {
+      "id": "2e3b9b5d-c3c4-4e1b-b54a-090673a1a484",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "98f9a40e913b749d13b77abc90a05aa22ece2853",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T08:48:54.276Z",
+      "readMarker": 1796546355270,
+      "turnEndedAt": "2026-12-06T08:48:05.289Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1734.033405,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:38:51.880Z",
+      "updatedAt": "2026-12-06T08:49:02.607Z"
+    },
+    {
+      "id": "4159e629-d979-4c97-8abd-d3de29d098bd",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "a04bc1884400d7463024f6af66c377188bcba764",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T08:58:36.735Z",
+      "readMarker": 1796547049715,
+      "turnEndedAt": "2026-12-06T08:57:59.266Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1744.355605,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:50:19.918Z",
+      "updatedAt": "2026-12-06T08:58:45.445Z"
+    },
+    {
+      "id": "944149fd-3ccf-4a2f-aa9d-953d47209edd",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "sessionUrl": null,
+      "headSha": "b86ea40cca27124d9148127b6fb75ea0496d55bd",
+      "pendingTurnId": "mention:resolve-conflicts:50:3:3b084ba8ed908d475e263ca18df2a8326eac8add:b86ea40cca27124d9148127b6fb75ea0496d55bd",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-06T09:08:24.738Z",
+      "readMarker": 1796547583344,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1766.540895,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:59:16.324Z",
+      "updatedAt": "2026-12-06T09:08:24.738Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "github-issue-effects",
+      "attempt": 1,
+      "headSha": "88c906768dc37271f31f75d58c550b5819b2b3a7",
+      "reviewerSession": "e8eb47ab-4cdf-43de-9fb9-b3c1e4e03024",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/github.ts",
+            "line": 103,
+            "summary": "GitHub issue rows always hard-code the triage capability as unavailable, even when the matching installation has issues: write permission.",
+            "suggestion": "Resolve issueActionCapability during an authoritative GitHub issue read and attach that capability to each returned row, while retaining the pre-write capability check."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/github.ts",
+            "line": 291,
+            "summary": "A confirmed duplicate marker with an open issue reconciles as unknown forever, so a lost or failed close can never be completed after partial success.",
+            "suggestion": "Persist and reconcile the comment-confirmed stage, then apply only the missing close after verifying the effect marker; never replay the whole duplicate action."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/issue-effects.ts",
+            "line": 94,
+            "summary": "A concurrent submission with the same request ID can return the existing in-flight effect without a completed receipt or a defined pending result.",
+            "suggestion": "Coalesce concurrent callers onto the active operation, or return a typed pending receipt and prevent the endpoint from treating in_flight as a confirmed result."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:11:30.278Z",
+      "updatedAt": "2026-12-04T20:26:39.069Z"
+    },
+    {
+      "pieceId": "github-issue-effects",
+      "attempt": 2,
+      "headSha": "219785660e41e12765d39e55407535e4cce7574b",
+      "reviewerSession": "b48265db-a09b-42f3-ae2d-213990e30bd0",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:45:26.108Z",
+      "updatedAt": "2026-12-04T20:50:58.124Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "attempt": 1,
+      "headSha": "c06b4dddf2c888f93c01c73e312dda6d4c6b55af",
+      "reviewerSession": "a1b39e07-881b-47b4-b4ce-2cb1e61b733f",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/sync.ts",
+            "line": 274,
+            "summary": "An in-progress sync can commit a pre-action issue list after the endpoint patches the confirmed result, overwriting the action in a snapshot marked current.",
+            "suggestion": "Serialize issue actions and syncs per connection, or make sync commit reapply confirmed effects newer than its fetch baseline instead of replacing the affected row with stale data."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/github.ts",
+            "line": 266,
+            "summary": "Status changes replace the complete GitHub label array from an earlier read, so an unrelated label added before the PATCH can be silently deleted.",
+            "suggestion": "Use scoped operations to remove the other reserved workflow labels and add the selected one without replacing unrelated labels."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T21:18:26.850Z",
+      "updatedAt": "2026-12-04T21:23:31.592Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "attempt": 2,
+      "headSha": "fc69e2d933da750edbaf9ab4c2cefbfca51e197f",
+      "reviewerSession": "032b4d9e-fdc7-4f09-aa35-5243d5d03efd",
+      "state": "failed",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T21:40:17.551Z",
+      "updatedAt": "2026-12-04T22:04:08.110Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "attempt": 3,
+      "headSha": "2d9e238477167ebaad43095f3f173670203e90a9",
+      "reviewerSession": "2c9c9f7a-705b-4a54-8eb8-69acbae5c570",
+      "state": "discarded",
+      "counted": true,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T22:10:14.303Z",
+      "updatedAt": "2026-12-05T22:25:28.800Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "attempt": 4,
+      "headSha": "4e6c8203856e41c52fb626aba4e6f29ecf245453",
+      "reviewerSession": "c7dac09b-58de-4fef-87d9-05a9f30507db",
+      "state": "discarded",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T22:26:00.109Z",
+      "updatedAt": "2026-12-05T22:38:44.463Z"
+    },
+    {
+      "pieceId": "issue-action-contract",
+      "attempt": 1,
+      "headSha": "2182a4c5d966fbd4b6d545ce272421fe531b5b8c",
+      "reviewerSession": "7f9f6dbc-8371-4baa-ae93-908bfe6cc26e",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/shared/api/schemas.ts",
+            "line": 56,
+            "summary": "Required workflowStatus and triage fields invalidate issue rows already persisted by older builds, so the issues response can fail validation until a new sync replaces the cache.",
+            "suggestion": "Invalidate legacy work-item snapshots during upgrade or hydrate parsed repository_rows payloads with workflowStatus null and an unavailable triage capability before response validation."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:00:14.193Z",
+      "updatedAt": "2026-12-04T19:05:28.142Z"
+    },
+    {
+      "pieceId": "issue-action-contract",
+      "attempt": 2,
+      "headSha": "7df643ca30e13297894785908a40f691c9b11434",
+      "reviewerSession": "2401c2bd-194d-4d39-8811-632ebb79a661",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/identity/portal.ts",
+            "line": 256,
+            "summary": "A newly created issue always reports workflowStatus null even when its submitted labels select or conflict on a reserved workflow status, so the optimistic row disagrees with subsequent synchronized rows.",
+            "suggestion": "Derive workflowStatus from the labels returned by GitHub, using workflowStatusFromLabels, instead of hard-coding null in createIssue."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:11:22.223Z",
+      "updatedAt": "2026-12-04T19:16:38.607Z"
+    },
+    {
+      "pieceId": "issue-action-contract",
+      "attempt": 3,
+      "headSha": "94b5f90c45489dae74f14c8eccb54cc262eb0f48",
+      "reviewerSession": "f62b709d-5f5d-4774-9912-29de1892737f",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:28:51.564Z",
+      "updatedAt": "2026-12-04T19:33:18.679Z"
+    },
+    {
+      "pieceId": "issue-action-ui",
+      "attempt": 1,
+      "headSha": "7402342f082ee91f7cfdf3cb9fcfd8680f9e6d0e",
+      "reviewerSession": "01696c9e-4685-42e7-8b07-6e0d77f53853",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 131,
+            "summary": "An action overlay can replace a fresh same-revision row whose triage capability was revoked with the overlay's stale available capability, re-enabling controls.",
+            "suggestion": "Preserve the latest snapshot row's triage capability when applying an overlay, or discard the overlay when capability metadata changed; add same-revision revocation coverage."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 240,
+            "summary": "The provider's ISSUES_NOT_PERMITTED reason is not mapped, so read-only GitHub rows show an unrecognized reason instead of a write-access explanation.",
+            "suggestion": "Handle ISSUES_NOT_PERMITTED like WRITE_ACCESS_REQUIRED and add browser coverage for the provider-emitted reason."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T23:32:34.687Z",
+      "updatedAt": "2026-12-05T23:40:42.298Z"
+    },
+    {
+      "pieceId": "issue-action-ui",
+      "attempt": 2,
+      "headSha": "3e9a5f911d3ba8f1f1205f87641d4ffb961476f5",
+      "reviewerSession": "b912e019-3b27-4c0c-ae97-3f2a8a51043b",
+      "state": "discarded",
+      "counted": true,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T23:50:19.168Z",
+      "updatedAt": "2026-12-06T00:04:36.033Z"
+    },
+    {
+      "pieceId": "issue-action-ui",
+      "attempt": 3,
+      "headSha": "59093deb5e5be1e66ea5897a305231d4867ec7c8",
+      "reviewerSession": "120eb095-6087-4829-bb4a-c6cee8f7e42b",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 329,
+            "summary": "Tab and Shift+Tab do not dismiss the open action menu, and its role=menuitem buttons remain sequential tab stops.",
+            "suggestion": "Close the menu on Tab while preserving normal focus movement, and give menu items roving tabindex focus managed by the existing arrow-key handler."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T00:05:05.873Z",
+      "updatedAt": "2026-12-06T00:14:14.632Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "0b3a942b-e8c1-438d-b345-11d24a14a2b9",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 38.039232,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 38.039232,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796409662310,
+      "createdAt": "2026-12-06T15:27:44.585Z",
+      "updatedAt": "2026-12-06T15:27:44.585Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "86f530f1-c1eb-47f8-afd8-15580d7078e1",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 54.440422999999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 92.479655,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796410782215,
+      "createdAt": "2026-12-06T15:27:44.585Z",
+      "updatedAt": "2026-12-06T15:27:44.585Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "7f9f6dbc-8371-4baa-ae93-908bfe6cc26e",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 32.18388,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 124.663535,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411089389,
+      "createdAt": "2026-12-06T15:27:44.585Z",
+      "updatedAt": "2026-12-06T15:27:44.585Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "8d384c5e-01b4-4c99-974e-b78d70e90292",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 16.960939999999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 141.624475,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411451658,
+      "createdAt": "2026-12-06T15:27:44.586Z",
+      "updatedAt": "2026-12-06T15:27:44.586Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "2401c2bd-194d-4d39-8811-632ebb79a661",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 21.487330000000014,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 163.111805,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411760421,
+      "createdAt": "2026-12-06T15:27:44.586Z",
+      "updatedAt": "2026-12-06T15:27:44.586Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "96745a82-e9ab-4190-aa96-d45b2b4f3d44",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 36.59013999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 199.701945,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412489834,
+      "createdAt": "2026-12-06T15:27:44.586Z",
+      "updatedAt": "2026-12-06T15:27:44.586Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "f62b709d-5f5d-4774-9912-29de1892737f",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 21.008620000000008,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 220.710565,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412759396,
+      "createdAt": "2026-12-06T15:27:44.587Z",
+      "updatedAt": "2026-12-06T15:27:44.587Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "19c98850-0ca8-4fdf-a1bf-c76acb3576b5",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 125.12120999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 345.831775,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796415045516,
+      "createdAt": "2026-12-06T15:27:44.587Z",
+      "updatedAt": "2026-12-06T15:27:44.587Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "e8eb47ab-4cdf-43de-9fb9-b3c1e4e03024",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 30.239419999999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 376.071195,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796415966804,
+      "createdAt": "2026-12-06T15:27:44.588Z",
+      "updatedAt": "2026-12-06T15:27:44.588Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "a55fb07d-2d31-4e06-9cbe-1d76930e4409",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 154.63319,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 530.704385,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796417094714,
+      "createdAt": "2026-12-06T15:27:44.588Z",
+      "updatedAt": "2026-12-06T15:27:44.588Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b48265db-a09b-42f3-ae2d-213990e30bd0",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 28.375220000000013,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 559.079605,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796417430553,
+      "createdAt": "2026-12-06T15:27:44.588Z",
+      "updatedAt": "2026-12-06T15:27:44.588Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "160e3b3c-d4cd-4907-8a48-846980248ef7",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 192.11095,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 751.190555,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796419074881,
+      "createdAt": "2026-12-06T15:27:44.589Z",
+      "updatedAt": "2026-12-06T15:27:44.589Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a1b39e07-881b-47b4-b4ce-2cb1e61b733f",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 37.98676999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 789.177325,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796419380779,
+      "createdAt": "2026-12-06T15:27:44.589Z",
+      "updatedAt": "2026-12-06T15:27:44.589Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "66301e44-8185-4685-8ab1-9adbb3ccb51b",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 72.64014999999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 861.817475,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796420386938,
+      "createdAt": "2026-12-06T15:27:44.589Z",
+      "updatedAt": "2026-12-06T15:27:44.589Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "032b4d9e-fdc7-4f09-aa35-5243d5d03efd",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 84.9353000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 946.752775,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796421847607,
+      "createdAt": "2026-12-06T15:27:44.590Z",
+      "updatedAt": "2026-12-06T15:27:44.590Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "2c9c9f7a-705b-4a54-8eb8-69acbae5c570",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 134.4845999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1081.237375,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796509528290,
+      "createdAt": "2026-12-06T15:27:44.590Z",
+      "updatedAt": "2026-12-06T15:27:44.590Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "c7dac09b-58de-4fef-87d9-05a9f30507db",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 55.54546000000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1136.782835,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796510323991,
+      "createdAt": "2026-12-06T15:27:44.591Z",
+      "updatedAt": "2026-12-06T15:27:44.591Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "db059689-5448-41f9-978c-1b73a44c62bf",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 220.84676000000013,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1357.629595,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796513523331,
+      "createdAt": "2026-12-06T15:27:44.591Z",
+      "updatedAt": "2026-12-06T15:27:44.591Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "01696c9e-4685-42e7-8b07-6e0d77f53853",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 27.120439999999917,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1384.750035,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796514010405,
+      "createdAt": "2026-12-06T15:27:44.592Z",
+      "updatedAt": "2026-12-06T15:27:44.592Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "06dd61f2-b31a-448e-bbb7-60a563b9de7f",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 27.132769999999937,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1411.882805,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796514587496,
+      "createdAt": "2026-12-06T15:27:44.592Z",
+      "updatedAt": "2026-12-06T15:27:44.592Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b912e019-3b27-4c0c-ae97-3f2a8a51043b",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 107.58193000000006,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1519.464735,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796515475534,
+      "createdAt": "2026-12-06T15:27:44.593Z",
+      "updatedAt": "2026-12-06T15:27:44.593Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "120eb095-6087-4829-bb4a-c6cee8f7e42b",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 26.304270000000088,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1545.769005,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796516025872,
+      "createdAt": "2026-12-06T15:27:44.593Z",
+      "updatedAt": "2026-12-06T15:27:44.593Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "e35c8305-ef86-4ab6-91cd-a7f67eb2e684",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 81.31457999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1627.083585,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796516828217,
+      "createdAt": "2026-12-06T15:27:44.594Z",
+      "updatedAt": "2026-12-06T15:27:44.594Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "2e3b9b5d-c3c4-4e1b-b54a-090673a1a484",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 106.94981999999982,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1734.033405,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796546934276,
+      "createdAt": "2026-12-06T15:27:44.594Z",
+      "updatedAt": "2026-12-06T15:27:44.594Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "4159e629-d979-4c97-8abd-d3de29d098bd",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 10.322200000000066,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1744.355605,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796547516735,
+      "createdAt": "2026-12-06T15:27:44.595Z",
+      "updatedAt": "2026-12-06T15:27:44.595Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "944149fd-3ccf-4a2f-aa9d-953d47209edd",
+      "source": "tasks_api",
+      "sourceId": "6f035b54-8591-47a9-96db-9e5b809fe367",
+      "usage": {
+        "aiCredits": 45.682850000000144,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1790.038455,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080903737,
+      "createdAt": "2026-12-06T15:27:44.595Z",
+      "updatedAt": "2026-12-12T13:08:25.309Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "failed",
+    "attempts": 3,
+    "maxAttempts": 3,
+    "expectedBaseSha": "3b084ba8ed908d475e263ca18df2a8326eac8add",
+    "expectedHeadSha": "b86ea40cca27124d9148127b6fb75ea0496d55bd",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-06T08:38:43.020Z",
+    "deadlineAt": "2026-12-06T09:08:43.020Z",
+    "problemCode": "CONFLICT_RESOLUTION_TIMEOUT",
+    "manualRecheck": false,
+    "updatedAt": "2026-12-06T09:08:45.848Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "22ab58bc-39d5-4a59-a16b-21e9178762ff",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:34:41.447Z",
+      "updatedAt": "2026-12-04T18:34:43.204Z"
+    },
+    {
+      "id": "0224a123-bf04-4a35-bb2e-fb88d75c1302",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7420881809",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:45:43.131Z",
+      "updatedAt": "2026-12-04T18:45:44.003Z"
+    },
+    {
+      "id": "87ac6b66-c8f1-4c4c-ac4c-c1eb3c26af34",
+      "pieceId": "issue-action-contract",
+      "kind": "post_comment",
+      "subject": "mention:implement:issue-action-contract:1",
+      "state": "confirmed",
+      "providerRef": "7420883369",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:45:47.172Z",
+      "updatedAt": "2026-12-04T18:45:48.056Z"
+    },
+    {
+      "id": "0257f62f-a522-4ed5-a590-1464cec0dac7",
+      "pieceId": "issue-action-contract",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-contract:1",
+      "state": "confirmed",
+      "providerRef": "7421243316",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:00:13.358Z",
+      "updatedAt": "2026-12-04T19:00:14.193Z"
+    },
+    {
+      "id": "9a93c88a-cd28-4989-ae2e-b895823c22e3",
+      "pieceId": "issue-action-contract",
+      "kind": "post_comment",
+      "subject": "mention:fix:issue-action-contract:1",
+      "state": "confirmed",
+      "providerRef": "7421370623",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:05:27.108Z",
+      "updatedAt": "2026-12-04T19:05:28.142Z"
+    },
+    {
+      "id": "40189479-8a63-4c80-8f34-cf922f7655cb",
+      "pieceId": "issue-action-contract",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-contract:2",
+      "state": "confirmed",
+      "providerRef": "7421511451",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:11:21.399Z",
+      "updatedAt": "2026-12-04T19:11:22.222Z"
+    },
+    {
+      "id": "9d7831ee-51b2-4b7f-9e0d-69d4156f6d27",
+      "pieceId": "issue-action-contract",
+      "kind": "post_comment",
+      "subject": "mention:fix:issue-action-contract:2",
+      "state": "confirmed",
+      "providerRef": "7421637739",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:16:37.588Z",
+      "updatedAt": "2026-12-04T19:16:38.606Z"
+    },
+    {
+      "id": "a7dcc782-08cd-4c0a-b3ef-d42ea1519414",
+      "pieceId": "issue-action-contract",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-contract:3",
+      "state": "confirmed",
+      "providerRef": "7421938510",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:28:50.639Z",
+      "updatedAt": "2026-12-04T19:28:51.563Z"
+    },
+    {
+      "id": "a92e3753-855d-4f4b-ba51-492810442561",
+      "pieceId": "github-issue-effects",
+      "kind": "post_comment",
+      "subject": "mention:implement:github-issue-effects:1",
+      "state": "confirmed",
+      "providerRef": "7422069008",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:34:00.224Z",
+      "updatedAt": "2026-12-04T19:34:01.090Z"
+    },
+    {
+      "id": "5c19f961-5af9-435a-a25b-fd5aef580f3f",
+      "pieceId": "github-issue-effects",
+      "kind": "post_comment",
+      "subject": "mention:review:github-issue-effects:1",
+      "state": "confirmed",
+      "providerRef": "7422951335",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:11:29.490Z",
+      "updatedAt": "2026-12-04T20:11:30.277Z"
+    },
+    {
+      "id": "34b971cb-4276-42d5-ab51-9fe173c18b60",
+      "pieceId": "github-issue-effects",
+      "kind": "post_comment",
+      "subject": "mention:fix:github-issue-effects:1",
+      "state": "confirmed",
+      "providerRef": "7423306966",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:26:38.212Z",
+      "updatedAt": "2026-12-04T20:26:39.068Z"
+    },
+    {
+      "id": "bec259ff-2978-4473-8836-43b358c8ed3c",
+      "pieceId": "github-issue-effects",
+      "kind": "post_comment",
+      "subject": "mention:review:github-issue-effects:2",
+      "state": "confirmed",
+      "providerRef": "7423764055",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:45:25.239Z",
+      "updatedAt": "2026-12-04T20:45:26.108Z"
+    },
+    {
+      "id": "c3ed1d0d-97f6-457c-a69b-66a4f9b872b6",
+      "pieceId": "issue-action-api",
+      "kind": "post_comment",
+      "subject": "mention:implement:issue-action-api:1",
+      "state": "confirmed",
+      "providerRef": "7423904013",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:51:30.406Z",
+      "updatedAt": "2026-12-04T20:51:31.432Z"
+    },
+    {
+      "id": "ffacdd42-f73d-477c-af44-d9f37ed09f07",
+      "pieceId": "issue-action-api",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-api:1",
+      "state": "confirmed",
+      "providerRef": "7424511408",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:18:26.034Z",
+      "updatedAt": "2026-12-04T21:18:26.850Z"
+    },
+    {
+      "id": "0dd951d5-cf74-44ed-8386-4f6e018c381d",
+      "pieceId": "issue-action-api",
+      "kind": "post_comment",
+      "subject": "mention:fix:issue-action-api:1",
+      "state": "confirmed",
+      "providerRef": "7424620150",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:23:30.473Z",
+      "updatedAt": "2026-12-04T21:23:31.592Z"
+    },
+    {
+      "id": "fb814db0-3c50-46bd-a981-1bb41616f1a6",
+      "pieceId": "issue-action-api",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-api:2",
+      "state": "confirmed",
+      "providerRef": "7424988305",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:40:16.711Z",
+      "updatedAt": "2026-12-04T21:40:17.551Z"
+    },
+    {
+      "id": "a6c8774d-bfaf-4e50-82bf-327e47c7e12f",
+      "pieceId": "issue-action-api",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-api:3",
+      "state": "confirmed",
+      "providerRef": "7446409755",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:10:13.563Z",
+      "updatedAt": "2026-12-05T22:10:14.303Z"
+    },
+    {
+      "id": "d56b5603-d6e5-4e3c-b4a7-95eaa7c1391e",
+      "pieceId": "issue-action-api",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-api:4",
+      "state": "confirmed",
+      "providerRef": "7446694384",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:25:59.418Z",
+      "updatedAt": "2026-12-05T22:26:00.108Z"
+    },
+    {
+      "id": "9f671f1b-4aaa-4efe-adcf-6bc125347e63",
+      "pieceId": "issue-action-ui",
+      "kind": "post_comment",
+      "subject": "mention:implement:issue-action-ui:1",
+      "state": "confirmed",
+      "providerRef": "7446952817",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:39:14.296Z",
+      "updatedAt": "2026-12-05T22:39:15.089Z"
+    },
+    {
+      "id": "a6d8ec06-b0dc-4038-a712-33637c207626",
+      "pieceId": "issue-action-ui",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-ui:1",
+      "state": "confirmed",
+      "providerRef": "7447652847",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:32:34.068Z",
+      "updatedAt": "2026-12-05T23:32:34.687Z"
+    },
+    {
+      "id": "c5c82899-d0d9-4323-a347-498d36d2bde7",
+      "pieceId": "issue-action-ui",
+      "kind": "post_comment",
+      "subject": "mention:fix:issue-action-ui:1",
+      "state": "confirmed",
+      "providerRef": "7447756634",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:40:41.611Z",
+      "updatedAt": "2026-12-05T23:40:42.297Z"
+    },
+    {
+      "id": "693153c2-8386-45e4-a7bb-5de173f2309d",
+      "pieceId": "issue-action-ui",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-ui:2",
+      "state": "confirmed",
+      "providerRef": "7447877420",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:50:18.385Z",
+      "updatedAt": "2026-12-05T23:50:19.167Z"
+    },
+    {
+      "id": "26d16a23-855c-492f-a507-e2b53271c937",
+      "pieceId": "issue-action-ui",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-action-ui:3",
+      "state": "confirmed",
+      "providerRef": "7448069995",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:05:05.128Z",
+      "updatedAt": "2026-12-06T00:05:05.873Z"
+    },
+    {
+      "id": "48c9f1b7-931f-4842-a278-0b15fc88ccba",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:50:1:f25e0160ee0449c8a58b7549066e629a589ad372:20b0b4c020c855cb67bd33b328849ae914d27011",
+      "state": "confirmed",
+      "providerRef": "7448207646",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:14:50.813Z",
+      "updatedAt": "2026-12-06T00:14:51.515Z"
+    },
+    {
+      "id": "3381fa3e-5eec-49dc-92a5-484cfe8f36d2",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:50:1:784e9840c4ece50969215bdb526d3bb9fabda586:98f9a40e913b749d13b77abc90a05aa22ece2853",
+      "state": "confirmed",
+      "providerRef": "7454529814",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:38:51.880Z",
+      "updatedAt": "2026-12-06T08:38:52.672Z"
+    },
+    {
+      "id": "82601082-9a80-46f1-8cd5-998788570c29",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:50:2:ec8bd484d61159f0268a8e1a9779e23df783a66f:a04bc1884400d7463024f6af66c377188bcba764",
+      "state": "confirmed",
+      "providerRef": "7454671232",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:50:19.918Z",
+      "updatedAt": "2026-12-06T08:50:20.647Z"
+    },
+    {
+      "id": "31f5617e-577b-4d7d-a8ed-b71059c3d2f5",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:50:3:3b084ba8ed908d475e263ca18df2a8326eac8add:b86ea40cca27124d9148127b6fb75ea0496d55bd",
+      "state": "confirmed",
+      "providerRef": "7454776958",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:59:16.324Z",
+      "updatedAt": "2026-12-06T08:59:16.994Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T18:34:43.204Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T18:41:03.102Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T18:45:42.316Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:45:44.003Z"
+    },
+    {
+      "pieceId": "issue-action-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:45:48.056Z"
+    },
+    {
+      "pieceId": "issue-action-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:00:14.193Z"
+    },
+    {
+      "pieceId": "issue-action-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:05:28.142Z"
+    },
+    {
+      "pieceId": "issue-action-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:11:22.222Z"
+    },
+    {
+      "pieceId": "issue-action-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:16:38.606Z"
+    },
+    {
+      "pieceId": "issue-action-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:28:51.564Z"
+    },
+    {
+      "pieceId": "github-issue-effects",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:34:01.091Z"
+    },
+    {
+      "pieceId": "github-issue-effects",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:11:30.278Z"
+    },
+    {
+      "pieceId": "github-issue-effects",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:26:39.069Z"
+    },
+    {
+      "pieceId": "github-issue-effects",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:45:26.108Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:51:31.432Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:18:26.850Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:23:31.592Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:40:17.551Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "kind": "note",
+      "label": "Copilot's review didn't write docs/plans/issue-42/reviews/piece-issue-action-api-round-2.md.",
+      "occurredAt": "2026-12-04T22:04:08.111Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T22:04:08.111Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-05T22:10:02.807Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:10:14.303Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:26:00.108Z"
+    },
+    {
+      "pieceId": "issue-action-api",
+      "kind": "note",
+      "label": "The last review also changed code.",
+      "occurredAt": "2026-12-05T22:38:44.463Z"
+    },
+    {
+      "pieceId": "issue-action-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:39:15.089Z"
+    },
+    {
+      "pieceId": "issue-action-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:32:34.687Z"
+    },
+    {
+      "pieceId": "issue-action-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:40:42.297Z"
+    },
+    {
+      "pieceId": "issue-action-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:50:19.168Z"
+    },
+    {
+      "pieceId": "issue-action-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:05:05.873Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-06T00:14:44.777Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-06T00:14:44.777Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:14:51.515Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T00:27:15.890Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-06T00:27:15.890Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-06T08:38:43.020Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-06T08:38:43.020Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:38:52.673Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution retry 2 of 3",
+      "occurredAt": "2026-12-06T08:50:14.407Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:50:20.647Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution retry 3 of 3",
+      "occurredAt": "2026-12-06T08:59:09.862Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:59:16.994Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T09:08:45.849Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Automatic conflict resolution timed out before the stage completed.",
+      "occurredAt": "2026-12-06T09:08:45.849Z"
+    }
+  ]
+}

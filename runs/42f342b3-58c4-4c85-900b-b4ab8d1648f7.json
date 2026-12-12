@@ -1,0 +1,1146 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "42f342b3-58c4-4c85-900b-b4ab8d1648f7",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T19:17:46.880Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.075Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-05T19:46:57.967Z",
+  "createdAt": "2026-12-04T19:17:46.880Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "46",
+    "parentIssueNumber": 46,
+    "title": "Show Copilot AI credits usage progress bar in left navigation rail footer",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/46"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 63,
+      "url": "https://github.com/arolariu/software-factory/pull/63",
+      "headSha": "a2a231243e0421e230cf34690d9f4fa32d857a77",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Reuse the existing selected-account catalog operation to add a validated AI-credit balance DTO, then add a compact accessible rail indicator driven by a pure state helper. Preserve request quota as a separate concept, treat an unreported balance as unavailable, and load only on mount or selected-account changes with stale-response protection.",
+        "pieces": [
+          {
+            "id": "copilot-balance-contract",
+            "title": "Expose a validated Copilot AI credits balance",
+            "scope": "Extend the shared copilotCatalog response and the existing Copilot SDK catalog inspection with a nullable AI-credit balance sourced only from an explicit SDK account balance/quota field. Preserve the existing model and request-quota fields, account-scoped token checks, in-flight coalescing and concurrency limits. Verify the pinned SDK declaration and map zero, missing, unlimited and over-limit values without inventing credits from request quota or token prices. Add server/schema tests for valid and malformed responses. Leave browser state and rail rendering to later pieces.",
+            "acceptanceChecks": [
+              "The existing account catalog operation returns an explicitly typed credits balance without exposing raw SDK or token data",
+              "Existing request quota is not relabeled or converted into AI credits",
+              "Tests cover finite, zero, unlimited, missing, malformed, and over-limit balance values",
+              "The existing catalog model and request-quota behavior remains compatible"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "rail-credits-display",
+            "title": "Build the accessible rail credits display",
+            "scope": "Add a small pure TypeScript helper for the rail's credits display state and a compact Svelte section that belongs immediately below the existing rail footer summary. Render a stable loading placeholder, muted unavailable/no-account fallback, unlimited text, or a true-value label beside a native or ARIA progressbar. Clamp only the visual percentage to 0-100, use existing rail theme tokens, and add colocated unit/component tests. Do not fetch data or select an account in this piece.",
+            "acceptanceChecks": [
+              "The helper is pure and unit tested for percentage calculation, clamping, zero/missing limit, unlimited, and unavailable states",
+              "Finite usage exposes role progressbar with a label and correct min, current, and max semantics",
+              "Over-limit usage shows the true text values while the visual bar stops at 100 percent",
+              "Loading and fallback states reserve space, fit the 208px rail, and use existing theme styles"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "rail-credits-integration",
+            "title": "Load credits for the selected Copilot account",
+            "scope": "Wire the rail credits component into AppShell using the existing account list and account catalog operation. Select the default account with the existing first-account fallback, fetch on mount and selected-account changes, cancel or version stale requests, and keep loading/error/no-account states local to the rail. Notify shell state after Settings changes the default account without changing the selection UI itself. Add AppShell browser tests for initial load, switching accounts, failures, stale responses, narrow layout and unchanged footer wording, then run the repository check, test and build commands.",
+            "acceptanceChecks": [
+              "The credits section appears directly below the unchanged repository and Copilot-account summary",
+              "Changing the default account causes the rail to show that account's latest balance",
+              "Late responses for a previous account never replace the current account's display",
+              "No account, SDK error, and unreported balance show a muted fallback without console errors or rail breakage",
+              "Existing tests plus TypeScript, Svelte, Vitest and production build checks pass"
+            ],
+            "dependsOn": [
+              "copilot-balance-contract",
+              "rail-credits-display"
+            ]
+          }
+        ]
+      },
+      "headSha": "6bdccb064f9fbc08cd922378eef60bd5e01fb1ea",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T19:25:34.556Z",
+      "createdAt": "2026-12-04T19:24:20.663Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "copilot-balance-contract",
+      "ordinal": 1,
+      "title": "Expose a validated Copilot AI credits balance",
+      "scope": "Extend the shared copilotCatalog response and the existing Copilot SDK catalog inspection with a nullable AI-credit balance sourced only from an explicit SDK account balance/quota field. Preserve the existing model and request-quota fields, account-scoped token checks, in-flight coalescing and concurrency limits. Verify the pinned SDK declaration and map zero, missing, unlimited and over-limit values without inventing credits from request quota or token prices. Add server/schema tests for valid and malformed responses. Leave browser state and rail rendering to later pieces.",
+      "acceptanceChecks": [
+        "The existing account catalog operation returns an explicitly typed credits balance without exposing raw SDK or token data",
+        "Existing request quota is not relabeled or converted into AI credits",
+        "Tests cover finite, zero, unlimited, missing, malformed, and over-limit balance values",
+        "The existing catalog model and request-quota behavior remains compatible"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T20:09:07.916Z",
+      "attempts": 3,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T20:27:49.334Z"
+    },
+    {
+      "pieceId": "rail-credits-display",
+      "ordinal": 2,
+      "title": "Build the accessible rail credits display",
+      "scope": "Add a small pure TypeScript helper for the rail's credits display state and a compact Svelte section that belongs immediately below the existing rail footer summary. Render a stable loading placeholder, muted unavailable/no-account fallback, unlimited text, or a true-value label beside a native or ARIA progressbar. Clamp only the visual percentage to 0-100, use existing rail theme tokens, and add colocated unit/component tests. Do not fetch data or select an account in this piece.",
+      "acceptanceChecks": [
+        "The helper is pure and unit tested for percentage calculation, clamping, zero/missing limit, unlimited, and unavailable states",
+        "Finite usage exposes role progressbar with a label and correct min, current, and max semantics",
+        "Over-limit usage shows the true text values while the visual bar stops at 100 percent",
+        "Loading and fallback states reserve space, fit the 208px rail, and use existing theme styles"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T20:28:22.605Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T20:46:06.880Z"
+    },
+    {
+      "pieceId": "rail-credits-integration",
+      "ordinal": 3,
+      "title": "Load credits for the selected Copilot account",
+      "scope": "Wire the rail credits component into AppShell using the existing account list and account catalog operation. Select the default account with the existing first-account fallback, fetch on mount and selected-account changes, cancel or version stale requests, and keep loading/error/no-account states local to the rail. Notify shell state after Settings changes the default account without changing the selection UI itself. Add AppShell browser tests for initial load, switching accounts, failures, stale responses, narrow layout and unchanged footer wording, then run the repository check, test and build commands.",
+      "acceptanceChecks": [
+        "The credits section appears directly below the unchanged repository and Copilot-account summary",
+        "Changing the default account causes the rail to show that account's latest balance",
+        "Late responses for a previous account never replace the current account's display",
+        "No account, SDK error, and unreported balance show a muted fallback without console errors or rail breakage",
+        "Existing tests plus TypeScript, Svelte, Vitest and production build checks pass"
+      ],
+      "dependsOn": [
+        "copilot-balance-contract",
+        "rail-credits-display"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T20:46:40.960Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T21:13:01.852Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "0107fb82-8104-4b2d-8872-561caace88aa",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:24:19.995Z",
+      "readMarker": 1796411906486,
+      "turnEndedAt": "2026-12-04T19:24:19.995Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 37.099151,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:18:01.011Z",
+      "updatedAt": "2026-12-04T19:24:20.663Z"
+    },
+    {
+      "id": "f1a3bb53-4cea-4e8c-ad01-5d8f0f64d3b9",
+      "pieceId": "copilot-balance-contract",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "sessionUrl": null,
+      "headSha": "6bdccb064f9fbc08cd922378eef60bd5e01fb1ea",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:35:37.969Z",
+      "readMarker": 1796412370208,
+      "turnEndedAt": "2026-12-04T19:35:37.969Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 86.303806,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:25:49.094Z",
+      "updatedAt": "2026-12-04T19:35:38.483Z"
+    },
+    {
+      "id": "4a233527-cad8-4e7d-a8b5-22f16e00cc0c",
+      "pieceId": "copilot-balance-contract",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "sessionUrl": null,
+      "headSha": "29fbe5d4a99f6e152228f26985fcbcf9ad13db55",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:41:23.578Z",
+      "readMarker": 1796412996538,
+      "turnEndedAt": "2026-12-04T19:41:23.578Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 113.840026,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:36:16.803Z",
+      "updatedAt": "2026-12-04T19:41:24.481Z"
+    },
+    {
+      "id": "03286f91-9d71-43c1-965a-42c68dc9f582",
+      "pieceId": "copilot-balance-contract",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "c0363728d8f50a2f465989b5307d209c3dde2e90",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T19:42:01.429Z",
+      "updatedAt": "2026-12-04T19:52:27.120Z"
+    },
+    {
+      "id": "3626e88b-6191-473e-b2a1-e478b2f0b8e6",
+      "pieceId": "copilot-balance-contract",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "c0363728d8f50a2f465989b5307d209c3dde2e90",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T19:54:49.636Z",
+      "updatedAt": "2026-12-04T20:04:58.780Z"
+    },
+    {
+      "id": "be47bcd5-8163-40aa-a41c-c264fa01f39f",
+      "pieceId": "copilot-balance-contract",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "sessionUrl": null,
+      "headSha": "c0363728d8f50a2f465989b5307d209c3dde2e90",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:23:48.590Z",
+      "readMarker": 1796415532287,
+      "turnEndedAt": "2026-12-04T20:23:48.590Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 125.070206,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:09:07.020Z",
+      "updatedAt": "2026-12-04T20:23:49.084Z"
+    },
+    {
+      "id": "5fb1d6a1-c621-48a5-9e8c-4da53b926936",
+      "pieceId": "copilot-balance-contract",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "sessionUrl": null,
+      "headSha": "9d856d2d90afcc3310c6ee0b6adc46b6ea57d0f2",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:27:20.872Z",
+      "readMarker": 1796415899362,
+      "turnEndedAt": "2026-12-04T20:27:20.872Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 132.510136,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:24:18.088Z",
+      "updatedAt": "2026-12-04T20:27:21.647Z"
+    },
+    {
+      "id": "c2102530-4600-49aa-bf3a-78f6f53690fb",
+      "pieceId": "rail-credits-display",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "sessionUrl": null,
+      "headSha": "d1b1590a2170ee1f4f7a82b6e60310df4bd0755d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:39:30.552Z",
+      "readMarker": 1796416143928,
+      "turnEndedAt": "2026-12-04T20:39:30.552Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 158.089145,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:28:21.556Z",
+      "updatedAt": "2026-12-04T20:39:31.003Z"
+    },
+    {
+      "id": "6544cc54-9d3d-49e3-ab18-a53224348106",
+      "pieceId": "rail-credits-display",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "sessionUrl": null,
+      "headSha": "3339e9fa279e87046698a3b12520aaac3653d2c5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:45:38.936Z",
+      "readMarker": 1796416847426,
+      "turnEndedAt": "2026-12-04T20:45:38.936Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 179.237115,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:40:02.693Z",
+      "updatedAt": "2026-12-04T20:45:39.664Z"
+    },
+    {
+      "id": "6aeb8dc6-48ac-472c-8fd8-c00f26e3e7d5",
+      "pieceId": "rail-credits-integration",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "sessionUrl": null,
+      "headSha": "bf78ce1819873bd1cd19be5e6822e621a464d9b6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:05:26.775Z",
+      "readMarker": 1796417241429,
+      "turnEndedAt": "2026-12-04T21:05:26.775Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 289.905983,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:46:40.153Z",
+      "updatedAt": "2026-12-04T21:05:27.314Z"
+    },
+    {
+      "id": "852b4623-5441-4300-9540-68ac50358c63",
+      "pieceId": "rail-credits-integration",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "sessionUrl": null,
+      "headSha": "f86f04b4c5cb2da26522c28e130fc50c959eab5f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:12:33.312Z",
+      "readMarker": 1796418399467,
+      "turnEndedAt": "2026-12-04T21:12:33.312Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 315.020993,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:05:57.309Z",
+      "updatedAt": "2026-12-04T21:12:34.058Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "copilot-balance-contract",
+      "attempt": 1,
+      "headSha": "29fbe5d4a99f6e152228f26985fcbcf9ad13db55",
+      "reviewerSession": "4a233527-cad8-4e7d-a8b5-22f16e00cc0c",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/shared/api/schemas.ts",
+            "line": 207,
+            "summary": "The credits schema accepts a balance with unlimited true and a finite limit, which is a contradictory state for a strict catalog contract.",
+            "suggestion": "Represent credits as a discriminated union so unlimited balances require limit null, while finite balances require unlimited false and can retain a nullable limit. Add an invalid unlimited-with-finite-limit case to the schema tests."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:36:17.705Z",
+      "updatedAt": "2026-12-04T19:42:02.325Z"
+    },
+    {
+      "pieceId": "copilot-balance-contract",
+      "attempt": 2,
+      "headSha": "9d856d2d90afcc3310c6ee0b6adc46b6ea57d0f2",
+      "reviewerSession": "5fb1d6a1-c621-48a5-9e8c-4da53b926936",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:24:19.009Z",
+      "updatedAt": "2026-12-04T20:27:49.334Z"
+    },
+    {
+      "pieceId": "rail-credits-display",
+      "attempt": 1,
+      "headSha": "3339e9fa279e87046698a3b12520aaac3653d2c5",
+      "reviewerSession": "6544cc54-9d3d-49e3-ab18-a53224348106",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:40:03.608Z",
+      "updatedAt": "2026-12-04T20:46:06.880Z"
+    },
+    {
+      "pieceId": "rail-credits-integration",
+      "attempt": 1,
+      "headSha": "f86f04b4c5cb2da26522c28e130fc50c959eab5f",
+      "reviewerSession": "852b4623-5441-4300-9540-68ac50358c63",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T21:05:58.167Z",
+      "updatedAt": "2026-12-04T21:13:01.852Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "0107fb82-8104-4b2d-8872-561caace88aa",
+      "source": "tasks_api",
+      "sourceId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "usage": {
+        "aiCredits": 37.099151,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 37.099151,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412259995,
+      "createdAt": "2026-12-06T09:46:07.081Z",
+      "updatedAt": "2026-12-06T09:46:07.081Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "f1a3bb53-4cea-4e8c-ad01-5d8f0f64d3b9",
+      "source": "tasks_api",
+      "sourceId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "usage": {
+        "aiCredits": 49.204654999999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 86.303806,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412937969,
+      "createdAt": "2026-12-06T09:46:07.081Z",
+      "updatedAt": "2026-12-06T09:46:07.081Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "4a233527-cad8-4e7d-a8b5-22f16e00cc0c",
+      "source": "tasks_api",
+      "sourceId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "usage": {
+        "aiCredits": 27.53622,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 113.840026,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796413283578,
+      "createdAt": "2026-12-06T09:46:07.081Z",
+      "updatedAt": "2026-12-06T09:46:07.081Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "be47bcd5-8163-40aa-a41c-c264fa01f39f",
+      "source": "tasks_api",
+      "sourceId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "usage": {
+        "aiCredits": 11.230180000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 125.070206,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796415828590,
+      "createdAt": "2026-12-06T09:46:07.082Z",
+      "updatedAt": "2026-12-06T09:46:07.082Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "5fb1d6a1-c621-48a5-9e8c-4da53b926936",
+      "source": "tasks_api",
+      "sourceId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "usage": {
+        "aiCredits": 7.43992999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 132.510136,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796416040872,
+      "createdAt": "2026-12-06T09:46:07.082Z",
+      "updatedAt": "2026-12-06T09:46:07.082Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c2102530-4600-49aa-bf3a-78f6f53690fb",
+      "source": "tasks_api",
+      "sourceId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "usage": {
+        "aiCredits": 25.579009000000013,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 158.089145,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796416770552,
+      "createdAt": "2026-12-06T09:46:07.082Z",
+      "updatedAt": "2026-12-06T09:46:07.082Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "6544cc54-9d3d-49e3-ab18-a53224348106",
+      "source": "tasks_api",
+      "sourceId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "usage": {
+        "aiCredits": 21.147969999999987,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 179.237115,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796417138936,
+      "createdAt": "2026-12-06T09:46:07.083Z",
+      "updatedAt": "2026-12-06T09:46:07.083Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "6aeb8dc6-48ac-472c-8fd8-c00f26e3e7d5",
+      "source": "tasks_api",
+      "sourceId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "usage": {
+        "aiCredits": 110.668868,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 289.905983,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796418326775,
+      "createdAt": "2026-12-06T09:46:07.083Z",
+      "updatedAt": "2026-12-06T09:46:07.083Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "852b4623-5441-4300-9540-68ac50358c63",
+      "source": "tasks_api",
+      "sourceId": "61a5d4f6-8826-42fe-ac67-f0caec740b42",
+      "usage": {
+        "aiCredits": 25.88778000000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 315.793763,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796828173628,
+      "createdAt": "2026-12-06T09:46:07.083Z",
+      "updatedAt": "2026-12-09T14:56:15.085Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "skipped",
+    "attempts": 0,
+    "maxAttempts": 3,
+    "expectedBaseSha": "547ec4decc016c0c0c0a38604badf28f3e5eec95",
+    "expectedHeadSha": "a2a231243e0421e230cf34690d9f4fa32d857a77",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-05T19:46:17.295Z",
+    "deadlineAt": "2026-12-05T20:16:17.295Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-05T19:46:27.680Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "33a9cdd7-3748-4aad-976a-0b9c7114e596",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:18:01.339Z",
+      "updatedAt": "2026-12-04T19:18:02.992Z"
+    },
+    {
+      "id": "edd13a48-aa2c-41af-9d9b-4d17807a3294",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7421860030",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:25:45.474Z",
+      "updatedAt": "2026-12-04T19:25:46.443Z"
+    },
+    {
+      "id": "0dde2661-caac-421a-ba45-ed747d016559",
+      "pieceId": "copilot-balance-contract",
+      "kind": "post_comment",
+      "subject": "mention:implement:copilot-balance-contract:1",
+      "state": "confirmed",
+      "providerRef": "7421861482",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:25:49.094Z",
+      "updatedAt": "2026-12-04T19:25:49.921Z"
+    },
+    {
+      "id": "c4fc91ae-a43d-4ea4-ba52-252affa5210c",
+      "pieceId": "copilot-balance-contract",
+      "kind": "post_comment",
+      "subject": "mention:review:copilot-balance-contract:1",
+      "state": "confirmed",
+      "providerRef": "7422127295",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:36:16.803Z",
+      "updatedAt": "2026-12-04T19:36:17.704Z"
+    },
+    {
+      "id": "d10b99c3-b5ad-43d6-add6-37164d15c795",
+      "pieceId": "copilot-balance-contract",
+      "kind": "post_comment",
+      "subject": "mention:fix:copilot-balance-contract:1",
+      "state": "confirmed",
+      "providerRef": "7422261772",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:42:01.436Z",
+      "updatedAt": "2026-12-04T19:42:02.325Z"
+    },
+    {
+      "id": "84587909-be76-4f58-b34a-7131ba163d59",
+      "pieceId": "copilot-balance-contract",
+      "kind": "post_comment",
+      "subject": "mention:implement:copilot-balance-contract:2",
+      "state": "confirmed",
+      "providerRef": "7422559117",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:54:49.636Z",
+      "updatedAt": "2026-12-04T19:54:50.703Z"
+    },
+    {
+      "id": "6c41b383-7446-44d1-a2ad-8daf7d4d8f2b",
+      "pieceId": "copilot-balance-contract",
+      "kind": "post_comment",
+      "subject": "mention:implement:copilot-balance-contract:3",
+      "state": "confirmed",
+      "providerRef": "7422896846",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:09:07.021Z",
+      "updatedAt": "2026-12-04T20:09:07.916Z"
+    },
+    {
+      "id": "7fb889bd-00ee-4109-a4eb-9d828e7dfb4a",
+      "pieceId": "copilot-balance-contract",
+      "kind": "post_comment",
+      "subject": "mention:review:copilot-balance-contract:2",
+      "state": "confirmed",
+      "providerRef": "7423250163",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:24:18.088Z",
+      "updatedAt": "2026-12-04T20:24:19.008Z"
+    },
+    {
+      "id": "30b214f3-a7d6-4c70-bf4b-fc443c22c7f3",
+      "pieceId": "rail-credits-display",
+      "kind": "post_comment",
+      "subject": "mention:implement:rail-credits-display:1",
+      "state": "confirmed",
+      "providerRef": "7423348269",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:28:21.557Z",
+      "updatedAt": "2026-12-04T20:28:22.604Z"
+    },
+    {
+      "id": "ca1e78a8-e115-4686-b3d4-d299d2c40e98",
+      "pieceId": "rail-credits-display",
+      "kind": "post_comment",
+      "subject": "mention:review:rail-credits-display:1",
+      "state": "confirmed",
+      "providerRef": "7423642946",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:40:02.693Z",
+      "updatedAt": "2026-12-04T20:40:03.608Z"
+    },
+    {
+      "id": "d465d6da-4063-425d-a9a6-e8d6d007ea10",
+      "pieceId": "rail-credits-integration",
+      "kind": "post_comment",
+      "subject": "mention:implement:rail-credits-integration:1",
+      "state": "confirmed",
+      "providerRef": "7423792064",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:46:40.153Z",
+      "updatedAt": "2026-12-04T20:46:40.959Z"
+    },
+    {
+      "id": "38dd0883-5b0f-4370-8428-eaca8910d3dd",
+      "pieceId": "rail-credits-integration",
+      "kind": "post_comment",
+      "subject": "mention:review:rail-credits-integration:1",
+      "state": "confirmed",
+      "providerRef": "7424226341",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:05:57.309Z",
+      "updatedAt": "2026-12-04T21:05:58.167Z"
+    },
+    {
+      "id": "26bb6f90-3ce0-4990-b1de-de898228d92a",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:63",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:13:31.334Z",
+      "updatedAt": "2026-12-04T21:13:32.680Z"
+    },
+    {
+      "id": "fbc9615c-382c-43f3-a56c-269eb168afac",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:63:a2a231243e0421e230cf34690d9f4fa32d857a77",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T19:46:55.292Z",
+      "updatedAt": "2026-12-05T19:46:57.967Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T19:18:02.992Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T19:24:20.663Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T19:25:34.556Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:25:46.443Z"
+    },
+    {
+      "pieceId": "copilot-balance-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:25:49.921Z"
+    },
+    {
+      "pieceId": "copilot-balance-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:36:17.704Z"
+    },
+    {
+      "pieceId": "copilot-balance-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:42:02.325Z"
+    },
+    {
+      "pieceId": "copilot-balance-contract",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T19:52:27.120Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T19:52:27.121Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T19:54:30.677Z"
+    },
+    {
+      "pieceId": "copilot-balance-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:54:50.703Z"
+    },
+    {
+      "pieceId": "copilot-balance-contract",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T20:04:58.780Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:04:58.781Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T20:08:55.355Z"
+    },
+    {
+      "pieceId": "copilot-balance-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:09:07.916Z"
+    },
+    {
+      "pieceId": "copilot-balance-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:24:19.009Z"
+    },
+    {
+      "pieceId": "rail-credits-display",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:28:22.605Z"
+    },
+    {
+      "pieceId": "rail-credits-display",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:40:03.608Z"
+    },
+    {
+      "pieceId": "rail-credits-integration",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:46:40.960Z"
+    },
+    {
+      "pieceId": "rail-credits-integration",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:05:58.167Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-04T21:13:32.680Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-04T21:13:32.680Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T18:34:56.000Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T18:35:23.843Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution skipped: no merge conflicts",
+      "occurredAt": "2026-12-05T18:35:23.843Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T18:46:01.269Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T18:46:01.269Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T18:48:30.460Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-05T18:48:30.460Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T19:46:17.295Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T19:46:17.295Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T19:46:27.680Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-05T19:46:27.680Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-05T19:46:57.967Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-05T19:46:57.967Z"
+    }
+  ]
+}

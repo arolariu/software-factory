@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "kind": "software-factory-artifacts",
   "ownerAlias": "arolariu",
   "provider": "github",
@@ -8,6 +8,14 @@
     "attachments": {
       "path": "attachments",
       "immutability": "append-only"
+    },
+    "workItems": {
+      "path": "work-items",
+      "immutability": "versioned-metadata"
+    },
+    "runs": {
+      "path": "runs",
+      "immutability": "versioned-metadata"
     },
     "jobs": {
       "path": "jobs",

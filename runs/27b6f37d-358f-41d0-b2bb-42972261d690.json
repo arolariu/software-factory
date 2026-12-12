@@ -1,0 +1,2112 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "27b6f37d-358f-41d0-b2bb-42972261d690",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T18:17:33.137Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:01.945Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-06T08:49:07.792Z",
+  "createdAt": "2026-12-04T18:17:33.137Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "39",
+    "parentIssueNumber": 39,
+    "title": "Auto-trigger background sync when a repository is reported unavailable",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/39"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 40,
+      "url": "https://github.com/arolariu/software-factory/pull/40",
+      "headSha": "fbcdb6232c37ce5d694318f5d6a78cbe2d71affe",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Connect unavailable repository reports to the existing durable Sync worker. Add a narrowly scoped, enabled-by-default automatic policy with a configurable cooldown and safe background logging, expose queued/running recovery as syncing, and prove trigger, deduplication, failure, disabled and successful-recovery behavior with focused server and portal tests.",
+        "pieces": [
+          {
+            "id": "auto-sync-policy",
+            "title": "Configure the automatic repository recovery policy",
+            "scope": "Add validated automatic-Sync policy options at the server startup boundary and pass them to the repository service. Default recovery to enabled with a positive millisecond cooldown, support disabling it without affecting manual Sync, and add focused configuration tests. Do not add persistent retry state, a new queue, dependencies or a settings UI.",
+            "acceptanceChecks": [
+              "Automatic recovery is enabled by default and a positive cooldown is supplied to the repository service",
+              "An operator can disable automatic recovery through documented environment configuration",
+              "Invalid configuration is rejected at startup instead of producing a tight retry loop",
+              "Existing manual POST /api/connections/{id}/sync behavior is unchanged"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "recover-unavailable",
+            "title": "Queue Sync in the background for unavailable repositories",
+            "scope": "Hook the unavailable snapshot path to the existing Sync queue without awaiting provider work. Track the last automatic trigger per connection for cooldown, rely on the existing transactional in-flight index for concurrent deduplication, catch trigger errors, and log triggers and failures with connection identifiers and stable reason codes. Extend src/server/repositories/sync.test.ts for trigger, non-blocking return, in-flight deduplication, cooldown, failure handling, disabled policy and recovery to current data.",
+            "acceptanceChecks": [
+              "The unavailable report returns before a released provider mock finishes and queues exactly one existing Sync operation",
+              "Repeated unavailable reports while queued, running or within cooldown create no additional operation",
+              "A failed automatic Sync is logged and does not reject the report or terminate the worker",
+              "A later successful Sync clears failed freshness and the next snapshot is current",
+              "No parallel Sync implementation or automatic retry of not_synced/access-denied states is added"
+            ],
+            "dependsOn": [
+              "auto-sync-policy"
+            ]
+          },
+          {
+            "id": "show-syncing-status",
+            "title": "Expose automatic Sync progress through snapshots",
+            "scope": "Add syncing as a null-items snapshot freshness value when the connection has an existing queued or running Sync. Update the shared TypeBox schema, repository status tests, scope loading and portal copy so the triggering read remains unavailable while subsequent reads show Sync progress. Preserve stale/current data and the existing manual Sync operation receipt.",
+            "acceptanceChecks": [
+              "A subsequent read during a queued or running operation reports syncing rather than a terminal unavailable state",
+              "The first triggering read remains unavailable and does not wait for the operation",
+              "The portal treats syncing as recoverable progress and re-reads it",
+              "Shared schema and browser tests accept syncing and retain existing freshness cases"
+            ],
+            "dependsOn": [
+              "recover-unavailable"
+            ]
+          },
+          {
+            "id": "document-auto-recovery",
+            "title": "Document unavailable repository recovery",
+            "scope": "Update the README repository Sync section and the relevant architecture overview/sequence diagram to describe enabled-by-default background recovery, the cooldown, disable option, single-flight behavior and status transition. Reference this issue ADR where architecture behavior is decided. Do not change unrelated glossary or design records.",
+            "acceptanceChecks": [
+              "README documents both environment settings, their defaults and the fact that manual Sync is unaffected",
+              "The architecture diagram shows unavailable report, cooldown and the existing Sync worker",
+              "Documentation states that the original unavailable response is immediate and failures do not crash the process",
+              "Documentation changes stay scoped to Sync and automatic recovery"
+            ],
+            "dependsOn": [
+              "show-syncing-status"
+            ]
+          }
+        ]
+      },
+      "headSha": "786047785d5f896eb93d3bf1e6df57fc5936e012",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T18:46:30.322Z",
+      "createdAt": "2026-12-04T18:22:12.345Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "auto-sync-policy",
+      "ordinal": 1,
+      "title": "Configure the automatic repository recovery policy",
+      "scope": "Add validated automatic-Sync policy options at the server startup boundary and pass them to the repository service. Default recovery to enabled with a positive millisecond cooldown, support disabling it without affecting manual Sync, and add focused configuration tests. Do not add persistent retry state, a new queue, dependencies or a settings UI.",
+      "acceptanceChecks": [
+        "Automatic recovery is enabled by default and a positive cooldown is supplied to the repository service",
+        "An operator can disable automatic recovery through documented environment configuration",
+        "Invalid configuration is rejected at startup instead of producing a tight retry loop",
+        "Existing manual POST /api/connections/{id}/sync behavior is unchanged"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T18:46:37.931Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T19:24:36.779Z"
+    },
+    {
+      "pieceId": "recover-unavailable",
+      "ordinal": 2,
+      "title": "Queue Sync in the background for unavailable repositories",
+      "scope": "Hook the unavailable snapshot path to the existing Sync queue without awaiting provider work. Track the last automatic trigger per connection for cooldown, rely on the existing transactional in-flight index for concurrent deduplication, catch trigger errors, and log triggers and failures with connection identifiers and stable reason codes. Extend src/server/repositories/sync.test.ts for trigger, non-blocking return, in-flight deduplication, cooldown, failure handling, disabled policy and recovery to current data.",
+      "acceptanceChecks": [
+        "The unavailable report returns before a released provider mock finishes and queues exactly one existing Sync operation",
+        "Repeated unavailable reports while queued, running or within cooldown create no additional operation",
+        "A failed automatic Sync is logged and does not reject the report or terminate the worker",
+        "A later successful Sync clears failed freshness and the next snapshot is current",
+        "No parallel Sync implementation or automatic retry of not_synced/access-denied states is added"
+      ],
+      "dependsOn": [
+        "auto-sync-policy"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T19:25:14.638Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T19:38:57.681Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "ordinal": 3,
+      "title": "Expose automatic Sync progress through snapshots",
+      "scope": "Add syncing as a null-items snapshot freshness value when the connection has an existing queued or running Sync. Update the shared TypeBox schema, repository status tests, scope loading and portal copy so the triggering read remains unavailable while subsequent reads show Sync progress. Preserve stale/current data and the existing manual Sync operation receipt.",
+      "acceptanceChecks": [
+        "A subsequent read during a queued or running operation reports syncing rather than a terminal unavailable state",
+        "The first triggering read remains unavailable and does not wait for the operation",
+        "The portal treats syncing as recoverable progress and re-reads it",
+        "Shared schema and browser tests accept syncing and retain existing freshness cases"
+      ],
+      "dependsOn": [
+        "recover-unavailable"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 2,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T19:39:36.264Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-05T20:20:21.698Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "ordinal": 4,
+      "title": "Document unavailable repository recovery",
+      "scope": "Update the README repository Sync section and the relevant architecture overview/sequence diagram to describe enabled-by-default background recovery, the cooldown, disable option, single-flight behavior and status transition. Reference this issue ADR where architecture behavior is decided. Do not change unrelated glossary or design records.",
+      "acceptanceChecks": [
+        "README documents both environment settings, their defaults and the fact that manual Sync is unaffected",
+        "The architecture diagram shows unavailable report, cooldown and the existing Sync worker",
+        "Documentation states that the original unavailable response is immediate and failures do not crash the process",
+        "Documentation changes stay scoped to Sync and automatic recovery"
+      ],
+      "dependsOn": [
+        "show-syncing-status"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-05T20:20:54.591Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-05T21:05:13.185Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "d32b4fcb-8f12-44c6-af7d-eb949030e980",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:22:10.844Z",
+      "readMarker": 1796408282108,
+      "turnEndedAt": "2026-12-04T18:22:10.844Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 34.886484,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:17:33.488Z",
+      "updatedAt": "2026-12-04T18:22:12.346Z"
+    },
+    {
+      "id": "40ddb072-54c7-453f-b27a-82f06ee6f455",
+      "pieceId": "auto-sync-policy",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "786047785d5f896eb93d3bf1e6df57fc5936e012",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:54:23.131Z",
+      "readMarker": 1796410018875,
+      "turnEndedAt": "2026-12-04T18:54:23.131Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 73.475684,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:46:37.142Z",
+      "updatedAt": "2026-12-04T18:54:23.660Z"
+    },
+    {
+      "id": "a5daa884-3359-432c-a22f-829ea4fe3a43",
+      "pieceId": "auto-sync-policy",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "94b57531309bb2b7148055071c0539c08f682ac0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:02:11.575Z",
+      "readMarker": 1796410674891,
+      "turnEndedAt": "2026-12-04T19:02:11.575Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 106.747064,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:54:52.022Z",
+      "updatedAt": "2026-12-04T19:02:12.336Z"
+    },
+    {
+      "id": "82da9e40-f48e-4ef3-ab41-32e1ae143730",
+      "pieceId": "auto-sync-policy",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "ff400963aaf0fc1b45dfda5e7b50d1b0083d48d1",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:08:39.861Z",
+      "readMarker": 1796410988557,
+      "turnEndedAt": "2026-12-04T19:08:39.861Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 119.928724,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:02:47.350Z",
+      "updatedAt": "2026-12-04T19:08:40.340Z"
+    },
+    {
+      "id": "59fec3a6-70f3-475e-a092-fb7657c24ac4",
+      "pieceId": "auto-sync-policy",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "2d17ff6c1a5d2e98c6dc201b314e082929108a20",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:13:18.488Z",
+      "readMarker": 1796411371547,
+      "turnEndedAt": "2026-12-04T19:13:18.488Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 139.276364,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:09:11.133Z",
+      "updatedAt": "2026-12-04T19:13:19.387Z"
+    },
+    {
+      "id": "ccab3753-918d-4e50-a8b8-a8dcb43543c2",
+      "pieceId": "auto-sync-policy",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "da5ed0e274feabe2a6b7863b0469d3b3d27d41bb",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:19:49.703Z",
+      "readMarker": 1796411655261,
+      "turnEndedAt": "2026-12-04T19:19:49.703Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 155.517624,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:13:54.475Z",
+      "updatedAt": "2026-12-04T19:19:50.209Z"
+    },
+    {
+      "id": "437252ca-f4c1-4d25-a03a-e729f0084b28",
+      "pieceId": "auto-sync-policy",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "ed968736960ee9a23f609cfc49910106b1663176",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:23:56.812Z",
+      "readMarker": 1796412062279,
+      "turnEndedAt": "2026-12-04T19:23:56.812Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 175.908154,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:20:34.626Z",
+      "updatedAt": "2026-12-04T19:23:57.523Z"
+    },
+    {
+      "id": "647e1b0b-15a9-400d-ac69-4696d7de02a5",
+      "pieceId": "recover-unavailable",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "3309d969c6f7d6d5a2608352ec07769d20a8bb69",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:34:24.803Z",
+      "readMarker": 1796412336985,
+      "turnEndedAt": "2026-12-04T19:34:24.803Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 203.938544,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:25:13.523Z",
+      "updatedAt": "2026-12-04T19:34:25.370Z"
+    },
+    {
+      "id": "7ae9cfd8-78ff-4463-bcc6-6a6e7ed8d178",
+      "pieceId": "recover-unavailable",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "3ffc037b6d2579be2ec32c8e7028a72b744010f4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:38:20.772Z",
+      "readMarker": 1796412926570,
+      "turnEndedAt": "2026-12-04T19:38:20.772Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 220.610024,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:35:04.157Z",
+      "updatedAt": "2026-12-04T19:38:21.477Z"
+    },
+    {
+      "id": "78735314-c798-4be4-8c2f-35aef0ec6695",
+      "pieceId": "show-syncing-status",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "8862d18a8272821c6aa10785cb3c463625fbe9da",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:48:39.685Z",
+      "readMarker": 1796413196607,
+      "turnEndedAt": "2026-12-04T19:48:39.685Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 252.497944,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:39:34.986Z",
+      "updatedAt": "2026-12-04T19:48:40.213Z"
+    },
+    {
+      "id": "f1d0e208-b0c3-401b-b550-c2ed045a53b1",
+      "pieceId": "show-syncing-status",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "93453162ffad73c8e5fb906d105430ea314ef36e",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T19:49:29.000Z",
+      "updatedAt": "2026-12-04T19:59:34.159Z"
+    },
+    {
+      "id": "81f61e59-6bbd-4b07-ab81-43a2fc1c096f",
+      "pieceId": "show-syncing-status",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "93453162ffad73c8e5fb906d105430ea314ef36e",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T20:02:34.876Z",
+      "updatedAt": "2026-12-04T20:13:07.630Z"
+    },
+    {
+      "id": "d795d020-3388-4a6d-ad84-16e7a6ef62da",
+      "pieceId": "show-syncing-status",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "93453162ffad73c8e5fb906d105430ea314ef36e",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:05:03.110Z",
+      "readMarker": 1796500881443,
+      "turnEndedAt": "2026-12-05T20:05:03.110Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 289.182784,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:01:00.225Z",
+      "updatedAt": "2026-12-05T20:05:03.848Z"
+    },
+    {
+      "id": "9b6af6c8-950e-4727-b06b-ed71a4694739",
+      "pieceId": "show-syncing-status",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "e4407ba38cc6f3926ac6495bd2e3b79fd313d341",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:08:10.136Z",
+      "readMarker": 1796501160328,
+      "turnEndedAt": "2026-12-05T20:08:10.136Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 313.683254,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:05:35.099Z",
+      "updatedAt": "2026-12-05T20:08:10.833Z"
+    },
+    {
+      "id": "52c93eaa-75a0-45f8-b084-6c537d8bc052",
+      "pieceId": "show-syncing-status",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "66401da1feecaae7b1414025c6996cc0df4d64c5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:15:16.059Z",
+      "readMarker": 1796501350772,
+      "turnEndedAt": "2026-12-05T20:15:16.059Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 364.689214,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:08:40.917Z",
+      "updatedAt": "2026-12-05T20:15:16.467Z"
+    },
+    {
+      "id": "64e51aff-9038-4b75-83d9-fd848ca4e8ab",
+      "pieceId": "show-syncing-status",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "cb2e1a5b207a021c15eec4f36394600cdcc2d2b1",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:19:52.881Z",
+      "readMarker": 1796501774922,
+      "turnEndedAt": "2026-12-05T20:19:52.881Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 387.621934,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:15:51.951Z",
+      "updatedAt": "2026-12-05T20:19:53.521Z"
+    },
+    {
+      "id": "690b5b20-de90-445e-a510-74584cae8dd9",
+      "pieceId": "document-auto-recovery",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "95353bf5650ee4fad4bb49bc798379f33ae5327c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:23:34.901Z",
+      "readMarker": 1796502081112,
+      "turnEndedAt": "2026-12-05T20:23:34.901Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 417.067084,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:20:53.902Z",
+      "updatedAt": "2026-12-05T20:23:35.359Z"
+    },
+    {
+      "id": "d155de0d-166b-4d0a-a2d9-96d5521efe8a",
+      "pieceId": "document-auto-recovery",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "7efd663187646841e4285b2be8b1d2ef8618c568",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:28:09.453Z",
+      "readMarker": 1796502269400,
+      "turnEndedAt": "2026-12-05T20:28:09.453Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 433.738614,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:24:05.159Z",
+      "updatedAt": "2026-12-05T20:28:10.141Z"
+    },
+    {
+      "id": "34bb3037-1e72-40fb-851f-0009f7b849e3",
+      "pieceId": "document-auto-recovery",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "63d4c4d6be9c2b0cd63a9c49aacb212ba63c3a1d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:30:41.537Z",
+      "readMarker": 1796502544023,
+      "turnEndedAt": "2026-12-05T20:30:41.537Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 446.798914,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:28:39.893Z",
+      "updatedAt": "2026-12-05T20:30:42.000Z"
+    },
+    {
+      "id": "251208af-8835-402c-8176-7a87e0a8670d",
+      "pieceId": "document-auto-recovery",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "sessionUrl": null,
+      "headSha": "c7e6c95d1f852ef264452240b094d5a1f12fad1b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T20:34:14.246Z",
+      "readMarker": 1796502694513,
+      "turnEndedAt": "2026-12-05T20:34:14.246Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 461.867754,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T20:31:11.819Z",
+      "updatedAt": "2026-12-05T20:34:14.878Z"
+    },
+    {
+      "id": "9b9afb9d-4faf-4c52-ad1f-08339150b060",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "468df28d-ad48-4df9-a7a5-180f809588b4",
+      "sessionUrl": null,
+      "headSha": "e5fe44db44e80ea457b2619e76a92f42fc7f11a0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T21:11:52.064Z",
+      "readMarker": 1796504774480,
+      "turnEndedAt": "2026-12-05T21:11:21.283Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 17.8379505,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T21:05:49.437Z",
+      "updatedAt": "2026-12-05T21:11:57.981Z"
+    },
+    {
+      "id": "89da9125-bfbd-4f5b-b500-7eec9eaced20",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "468df28d-ad48-4df9-a7a5-180f809588b4",
+      "sessionUrl": null,
+      "headSha": "1de4b46ef10ad738f58df2bb84f072eb8a5d8b7f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:13:48.617Z",
+      "readMarker": 1796508534371,
+      "turnEndedAt": "2026-12-05T22:13:09.772Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 46.6274705,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:08:30.211Z",
+      "updatedAt": "2026-12-05T22:13:54.605Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "auto-sync-policy",
+      "attempt": 1,
+      "headSha": "94b57531309bb2b7148055071c0539c08f682ac0",
+      "reviewerSession": "a5daa884-3359-432c-a22f-829ea4fe3a43",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/main.ts",
+            "line": 194,
+            "summary": "Environment policy parsing happens only in runCli(), so the desktop sidecar starts through startServer() without the configured auto-sync policy or validation.",
+            "suggestion": "Parse and validate FACTORY_REPOSITORY_AUTO_SYNC and FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS at a startup boundary shared by runCli and the desktop sidecar, or explicitly pass the parsed policy from the sidecar."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T18:54:52.970Z",
+      "updatedAt": "2026-12-04T19:02:48.260Z"
+    },
+    {
+      "pieceId": "auto-sync-policy",
+      "attempt": 2,
+      "headSha": "2d17ff6c1a5d2e98c6dc201b314e082929108a20",
+      "reviewerSession": "59fec3a6-70f3-475e-a092-fb7657c24ac4",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/sync.ts",
+            "line": 52,
+            "summary": "The ordinary-object lookup accepts inherited keys such as constructor, toString and __proto__ as enabled policy values, so invalid configuration is not rejected.",
+            "suggestion": "Parse the enabled value with an explicit switch, a Map or a null-prototype table, and require the selected value to be boolean."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/tasks/copilot-portal-trial.ts",
+            "line": 42,
+            "summary": "The portal-trial entry point starts the server without parsing or passing the documented automatic-Sync environment policy.",
+            "suggestion": "Parse FACTORY_REPOSITORY_AUTO_SYNC and FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS at the portal-trial startup boundary and pass the result through management.repositoryAutoSync before startServer()."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:09:11.986Z",
+      "updatedAt": "2026-12-04T19:13:55.636Z"
+    },
+    {
+      "pieceId": "auto-sync-policy",
+      "attempt": 3,
+      "headSha": "ed968736960ee9a23f609cfc49910106b1663176",
+      "reviewerSession": "437252ca-f4c1-4d25-a03a-e729f0084b28",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:20:35.529Z",
+      "updatedAt": "2026-12-04T19:24:36.779Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "attempt": 1,
+      "headSha": "7efd663187646841e4285b2be8b1d2ef8618c568",
+      "reviewerSession": "d155de0d-166b-4d0a-a2d9-96d5521efe8a",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "docs/architecture/diagrams/s2-connect-a-repository-and-sync.md",
+            "line": 64,
+            "summary": "The recovery worker is drawn as reading only GitHub, although the existing provider selection also recovers Azure DevOps connections.",
+            "suggestion": "Use a generic repository-platform participant or separate GitHub and Azure DevOps recovery branches."
+          },
+          {
+            "severity": "medium",
+            "path": "docs/architecture/diagrams/s2-connect-a-repository-and-sync.md",
+            "line": 63,
+            "summary": "Syncing and current transitions use the diagram's event arrow, but the implementation reports them only as responses to later portal snapshot reads.",
+            "suggestion": "Draw explicit portal read requests and normal dashed responses for syncing and current instead of server-sent event arrows."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T20:24:07.090Z",
+      "updatedAt": "2026-12-05T20:28:40.564Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "attempt": 2,
+      "headSha": "c7e6c95d1f852ef264452240b094d5a1f12fad1b",
+      "reviewerSession": "251208af-8835-402c-8176-7a87e0a8670d",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "e5fe44db44e80ea457b2619e76a92f42fc7f11a0",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875E2T3",
+      "apiReviewRequestedAt": "2026-12-05T20:34:41.923Z",
+      "apiReviewCompletedAt": "2026-12-05T21:05:12.186Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T20:31:12.528Z",
+      "updatedAt": "2026-12-05T21:05:13.185Z"
+    },
+    {
+      "pieceId": "recover-unavailable",
+      "attempt": 1,
+      "headSha": "3ffc037b6d2579be2ec32c8e7028a72b744010f4",
+      "reviewerSession": "7ae9cfd8-78ff-4463-bcc6-6a6e7ed8d178",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:35:05.388Z",
+      "updatedAt": "2026-12-04T19:38:57.681Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "attempt": 1,
+      "headSha": "93453162ffad73c8e5fb906d105430ea314ef36e",
+      "reviewerSession": "f1d0e208-b0c3-401b-b550-c2ed045a53b1",
+      "state": "failed",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:49:30.014Z",
+      "updatedAt": "2026-12-04T19:59:34.159Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "attempt": 2,
+      "headSha": "93453162ffad73c8e5fb906d105430ea314ef36e",
+      "reviewerSession": "81f61e59-6bbd-4b07-ab81-43a2fc1c096f",
+      "state": "failed",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:02:35.818Z",
+      "updatedAt": "2026-12-04T20:13:07.630Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "attempt": 3,
+      "headSha": "93453162ffad73c8e5fb906d105430ea314ef36e",
+      "reviewerSession": "d795d020-3388-4a6d-ad84-16e7a6ef62da",
+      "state": "discarded",
+      "counted": true,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T20:01:01.048Z",
+      "updatedAt": "2026-12-05T20:05:03.848Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "attempt": 4,
+      "headSha": "e4407ba38cc6f3926ac6495bd2e3b79fd313d341",
+      "reviewerSession": "9b6af6c8-950e-4727-b06b-ed71a4694739",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/Workbench.svelte",
+            "line": 107,
+            "summary": "Workbench shows syncing but does not poll the snapshot, so completed automatic recovery remains visually in progress until an owner manually refreshes.",
+            "suggestion": "Re-read list() while freshness is syncing, preserve the existing list-version cancellation, and stop on current, stale or unavailable."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/work/scope-sync.ts",
+            "line": 104,
+            "summary": "Aggregate freshness reports synced or stale whenever another repository has fetchedAt, even while one scoped repository is actively syncing.",
+            "suggestion": "Give syncing precedence in aggregate freshness while retaining available current or stale rows from other repositories."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T20:05:35.873Z",
+      "updatedAt": "2026-12-05T20:08:41.668Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "attempt": 5,
+      "headSha": "cb2e1a5b207a021c15eec4f36394600cdcc2d2b1",
+      "reviewerSession": "64e51aff-9038-4b75-83d9-fd848ca4e8ab",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/Workbench.svelte",
+            "line": 127,
+            "summary": "A failed background list request rejects from the detached call and schedules no next poll, leaving the Workbench stuck on syncing after a transient error.",
+            "suggestion": "Catch polling failures and reschedule while the selected snapshot remains syncing and the request ticket is still current."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/work/scope-sync.ts",
+            "line": 104,
+            "summary": "When no repository has cached rows, an unavailable repository still masks another repository that is actively syncing because failure precedence is checked first.",
+            "suggestion": "Give syncing precedence before failed and synced/stale aggregate branches while retaining all available rows."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T20:15:52.731Z",
+      "updatedAt": "2026-12-05T20:20:21.698Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "d32b4fcb-8f12-44c6-af7d-eb949030e980",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 34.886484,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 34.886484,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796408530844,
+      "createdAt": "2026-12-06T09:46:20.040Z",
+      "updatedAt": "2026-12-06T09:46:20.040Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "40ddb072-54c7-453f-b27a-82f06ee6f455",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 38.5892,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 73.475684,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796410463131,
+      "createdAt": "2026-12-06T09:46:20.040Z",
+      "updatedAt": "2026-12-06T09:46:20.040Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a5daa884-3359-432c-a22f-829ea4fe3a43",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 33.27137999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 106.747064,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796410931575,
+      "createdAt": "2026-12-06T09:46:20.041Z",
+      "updatedAt": "2026-12-06T09:46:20.041Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "82da9e40-f48e-4ef3-ab41-32e1ae143730",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 13.181660000000008,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 119.928724,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411319861,
+      "createdAt": "2026-12-06T09:46:20.041Z",
+      "updatedAt": "2026-12-06T09:46:20.041Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "59fec3a6-70f3-475e-a092-fb7657c24ac4",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 19.34764,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 139.276364,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411598488,
+      "createdAt": "2026-12-06T09:46:20.042Z",
+      "updatedAt": "2026-12-06T09:46:20.042Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "ccab3753-918d-4e50-a8b8-a8dcb43543c2",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 16.24126000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 155.517624,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411989703,
+      "createdAt": "2026-12-06T09:46:20.042Z",
+      "updatedAt": "2026-12-06T09:46:20.042Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "437252ca-f4c1-4d25-a03a-e729f0084b28",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 20.390529999999984,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 175.908154,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412236812,
+      "createdAt": "2026-12-06T09:46:20.042Z",
+      "updatedAt": "2026-12-06T09:46:20.042Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "647e1b0b-15a9-400d-ac69-4696d7de02a5",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 28.03039000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 203.938544,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412864803,
+      "createdAt": "2026-12-06T09:46:20.043Z",
+      "updatedAt": "2026-12-06T09:46:20.043Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "7ae9cfd8-78ff-4463-bcc6-6a6e7ed8d178",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 16.671480000000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 220.610024,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796413100772,
+      "createdAt": "2026-12-06T09:46:20.043Z",
+      "updatedAt": "2026-12-06T09:46:20.043Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "78735314-c798-4be4-8c2f-35aef0ec6695",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 31.88791999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 252.497944,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796413719685,
+      "createdAt": "2026-12-06T09:46:20.044Z",
+      "updatedAt": "2026-12-06T09:46:20.044Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "d795d020-3388-4a6d-ad84-16e7a6ef62da",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 36.68484000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 289.182784,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796501103110,
+      "createdAt": "2026-12-06T09:46:20.044Z",
+      "updatedAt": "2026-12-06T09:46:20.044Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "9b6af6c8-950e-4727-b06b-ed71a4694739",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 24.50046999999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 313.683254,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796501290136,
+      "createdAt": "2026-12-06T09:46:20.045Z",
+      "updatedAt": "2026-12-06T09:46:20.045Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "52c93eaa-75a0-45f8-b084-6c537d8bc052",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 51.005960000000016,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 364.689214,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796501716059,
+      "createdAt": "2026-12-06T09:46:20.045Z",
+      "updatedAt": "2026-12-06T09:46:20.045Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "64e51aff-9038-4b75-83d9-fd848ca4e8ab",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 22.932720000000018,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 387.621934,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796501992881,
+      "createdAt": "2026-12-06T09:46:20.046Z",
+      "updatedAt": "2026-12-06T09:46:20.046Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "690b5b20-de90-445e-a510-74584cae8dd9",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 29.445150000000012,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 417.067084,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796502214901,
+      "createdAt": "2026-12-06T09:46:20.047Z",
+      "updatedAt": "2026-12-06T09:46:20.047Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "d155de0d-166b-4d0a-a2d9-96d5521efe8a",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 16.67152999999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 433.738614,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796502489453,
+      "createdAt": "2026-12-06T09:46:20.047Z",
+      "updatedAt": "2026-12-06T09:46:20.047Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "34bb3037-1e72-40fb-851f-0009f7b849e3",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 13.06030000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 446.798914,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796502641537,
+      "createdAt": "2026-12-06T09:46:20.047Z",
+      "updatedAt": "2026-12-06T09:46:20.047Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "9b9afb9d-4faf-4c52-ad1f-08339150b060",
+      "source": "tasks_api",
+      "sourceId": "468df28d-ad48-4df9-a7a5-180f809588b4",
+      "usage": {
+        "aiCredits": 17.8379505,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 17.8379505,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796505112064,
+      "createdAt": "2026-12-06T09:46:23.954Z",
+      "updatedAt": "2026-12-06T09:46:23.954Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "251208af-8835-402c-8176-7a87e0a8670d",
+      "source": "tasks_api",
+      "sourceId": "a98df611-22e3-471a-8413-f37ed981cda1",
+      "usage": {
+        "aiCredits": 15.068839999999966,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 461.867754,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796828187331,
+      "createdAt": "2026-12-06T09:46:20.048Z",
+      "updatedAt": "2026-12-09T14:56:28.977Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "89da9125-bfbd-4f5b-b500-7eec9eaced20",
+      "source": "tasks_api",
+      "sourceId": "468df28d-ad48-4df9-a7a5-180f809588b4",
+      "usage": {
+        "aiCredits": 28.78952,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 46.6274705,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796897518239,
+      "createdAt": "2026-12-06T09:46:23.955Z",
+      "updatedAt": "2026-12-10T10:12:00.131Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "resolved",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "d68a9715794b4a88974c0915fab719d0207e8037",
+    "expectedHeadSha": "fbcdb6232c37ce5d694318f5d6a78cbe2d71affe",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-06T08:41:48.942Z",
+    "deadlineAt": "2026-12-06T09:11:48.942Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-06T08:41:53.547Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "a5fd9d68-b1a9-473f-908a-9f1148adcdc0",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:17:33.803Z",
+      "updatedAt": "2026-12-04T18:17:35.752Z"
+    },
+    {
+      "id": "ac0fa1f2-b4b2-46d6-a24d-c45a224b0f20",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7420901116",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:46:32.886Z",
+      "updatedAt": "2026-12-04T18:46:33.671Z"
+    },
+    {
+      "id": "54752972-fe62-4c69-b9fd-af2d12136c72",
+      "pieceId": "auto-sync-policy",
+      "kind": "post_comment",
+      "subject": "mention:implement:auto-sync-policy:1",
+      "state": "confirmed",
+      "providerRef": "7420902813",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:46:37.143Z",
+      "updatedAt": "2026-12-04T18:46:37.931Z"
+    },
+    {
+      "id": "04c44345-1d4e-4478-b0f6-1a86c884b1fe",
+      "pieceId": "auto-sync-policy",
+      "kind": "post_comment",
+      "subject": "mention:review:auto-sync-policy:1",
+      "state": "confirmed",
+      "providerRef": "7421100969",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:54:52.022Z",
+      "updatedAt": "2026-12-04T18:54:52.970Z"
+    },
+    {
+      "id": "6c0dc282-7f67-455c-adb6-67eeebf4d452",
+      "pieceId": "auto-sync-policy",
+      "kind": "post_comment",
+      "subject": "mention:fix:auto-sync-policy:1",
+      "state": "confirmed",
+      "providerRef": "7421307143",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:02:47.350Z",
+      "updatedAt": "2026-12-04T19:02:48.260Z"
+    },
+    {
+      "id": "670bcaee-c11c-4200-a50f-9c00e7b13d59",
+      "pieceId": "auto-sync-policy",
+      "kind": "post_comment",
+      "subject": "mention:review:auto-sync-policy:2",
+      "state": "confirmed",
+      "providerRef": "7421458639",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:09:11.134Z",
+      "updatedAt": "2026-12-04T19:09:11.985Z"
+    },
+    {
+      "id": "1470827c-200d-471b-800c-e0d88424f2bc",
+      "pieceId": "auto-sync-policy",
+      "kind": "post_comment",
+      "subject": "mention:fix:auto-sync-policy:2",
+      "state": "confirmed",
+      "providerRef": "7421571237",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:13:54.475Z",
+      "updatedAt": "2026-12-04T19:13:55.636Z"
+    },
+    {
+      "id": "924f1327-268f-4bd7-ba6b-a26e6f8fe2af",
+      "pieceId": "auto-sync-policy",
+      "kind": "post_comment",
+      "subject": "mention:review:auto-sync-policy:3",
+      "state": "confirmed",
+      "providerRef": "7421733048",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:20:34.626Z",
+      "updatedAt": "2026-12-04T19:20:35.529Z"
+    },
+    {
+      "id": "62d36da6-97ef-4abc-b24d-454c041eb237",
+      "pieceId": "recover-unavailable",
+      "kind": "post_comment",
+      "subject": "mention:implement:recover-unavailable:1",
+      "state": "confirmed",
+      "providerRef": "7421846538",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:25:13.524Z",
+      "updatedAt": "2026-12-04T19:25:14.638Z"
+    },
+    {
+      "id": "e5344826-bf57-46f5-9ef2-b0ebaf84de1d",
+      "pieceId": "recover-unavailable",
+      "kind": "post_comment",
+      "subject": "mention:review:recover-unavailable:1",
+      "state": "confirmed",
+      "providerRef": "7422096173",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:35:04.158Z",
+      "updatedAt": "2026-12-04T19:35:05.388Z"
+    },
+    {
+      "id": "d57df485-6196-4cb7-82ed-2fa2cd4e5784",
+      "pieceId": "show-syncing-status",
+      "kind": "post_comment",
+      "subject": "mention:implement:show-syncing-status:1",
+      "state": "confirmed",
+      "providerRef": "7422206726",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:39:34.986Z",
+      "updatedAt": "2026-12-04T19:39:36.263Z"
+    },
+    {
+      "id": "f2a3773a-f983-4ef2-a007-100d8da78201",
+      "pieceId": "show-syncing-status",
+      "kind": "post_comment",
+      "subject": "mention:review:show-syncing-status:1",
+      "state": "confirmed",
+      "providerRef": "7422436265",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:49:29.000Z",
+      "updatedAt": "2026-12-04T19:49:30.013Z"
+    },
+    {
+      "id": "37acade8-e22b-43b2-9039-201e5a0f1227",
+      "pieceId": "show-syncing-status",
+      "kind": "post_comment",
+      "subject": "mention:review:show-syncing-status:2",
+      "state": "confirmed",
+      "providerRef": "7422742908",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:02:34.876Z",
+      "updatedAt": "2026-12-04T20:02:35.817Z"
+    },
+    {
+      "id": "d2cf5afd-fb25-4fda-a273-18719f0ec299",
+      "pieceId": "show-syncing-status",
+      "kind": "post_comment",
+      "subject": "mention:review:show-syncing-status:3",
+      "state": "confirmed",
+      "providerRef": "7444457997",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:01:00.225Z",
+      "updatedAt": "2026-12-05T20:01:01.047Z"
+    },
+    {
+      "id": "e07738de-b641-4053-bdb9-6e3127fdeec1",
+      "pieceId": "show-syncing-status",
+      "kind": "post_comment",
+      "subject": "mention:review:show-syncing-status:4",
+      "state": "confirmed",
+      "providerRef": "7444523103",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:05:35.100Z",
+      "updatedAt": "2026-12-05T20:05:35.873Z"
+    },
+    {
+      "id": "462b93fb-3152-48e2-8bff-7c5e7097cce7",
+      "pieceId": "show-syncing-status",
+      "kind": "post_comment",
+      "subject": "mention:fix:show-syncing-status:4",
+      "state": "confirmed",
+      "providerRef": "7444566855",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:08:40.918Z",
+      "updatedAt": "2026-12-05T20:08:41.668Z"
+    },
+    {
+      "id": "ecd83f1e-7fe9-4a6f-a16f-3f9ecc4c381e",
+      "pieceId": "show-syncing-status",
+      "kind": "post_comment",
+      "subject": "mention:review:show-syncing-status:5",
+      "state": "confirmed",
+      "providerRef": "7444670176",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:15:51.952Z",
+      "updatedAt": "2026-12-05T20:15:52.730Z"
+    },
+    {
+      "id": "3581d71d-16d8-47b6-a9ef-06063ab42453",
+      "pieceId": "document-auto-recovery",
+      "kind": "post_comment",
+      "subject": "mention:implement:document-auto-recovery:1",
+      "state": "confirmed",
+      "providerRef": "7444740678",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:20:53.903Z",
+      "updatedAt": "2026-12-05T20:20:54.590Z"
+    },
+    {
+      "id": "47cc298d-1ec9-4ee4-9bfd-8acb38a8c8fb",
+      "pieceId": "document-auto-recovery",
+      "kind": "post_comment",
+      "subject": "mention:review:document-auto-recovery:1",
+      "state": "confirmed",
+      "providerRef": "7444784823",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:24:05.160Z",
+      "updatedAt": "2026-12-05T20:24:07.090Z"
+    },
+    {
+      "id": "41dd69d3-09e3-4df9-a848-6b304e0a0c82",
+      "pieceId": "document-auto-recovery",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-auto-recovery:1",
+      "state": "confirmed",
+      "providerRef": "7444852812",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:28:39.893Z",
+      "updatedAt": "2026-12-05T20:28:40.563Z"
+    },
+    {
+      "id": "3af3fdf9-9be5-4704-92e4-b754261acf5a",
+      "pieceId": "document-auto-recovery",
+      "kind": "post_comment",
+      "subject": "mention:review:document-auto-recovery:2",
+      "state": "confirmed",
+      "providerRef": "7444887321",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:31:11.820Z",
+      "updatedAt": "2026-12-05T20:31:12.528Z"
+    },
+    {
+      "id": "8aec6f97-e366-4405-9bd3-1362d846fdb3",
+      "pieceId": "document-auto-recovery",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:40:e5fe44db44e80ea457b2619e76a92f42fc7f11a0",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875E2T3",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T20:34:41.924Z",
+      "updatedAt": "2026-12-05T20:34:42.691Z"
+    },
+    {
+      "id": "edacddca-8586-4d31-b47a-defff24ae145",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:40:1:9ba619398a22d66f8f80131599f8e4404331aa11:e5fe44db44e80ea457b2619e76a92f42fc7f11a0",
+      "state": "confirmed",
+      "providerRef": "7445358628",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T21:05:49.438Z",
+      "updatedAt": "2026-12-05T21:05:50.232Z"
+    },
+    {
+      "id": "ee7bb524-41a4-4e92-8e05-b123f753cd80",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:40:1:d68a9715794b4a88974c0915fab719d0207e8037:1de4b46ef10ad738f58df2bb84f072eb8a5d8b7f",
+      "state": "confirmed",
+      "providerRef": "7446378285",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:08:30.211Z",
+      "updatedAt": "2026-12-05T22:08:30.940Z"
+    },
+    {
+      "id": "91b5f488-987c-43e6-adc3-58054966c823",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:40:c3897932-4e38-4a99-b87d-e15ebf0326a9",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:49:02.965Z",
+      "updatedAt": "2026-12-06T08:49:04.071Z"
+    },
+    {
+      "id": "ba3ab7d1-b1ab-4dc7-a7e8-2ae8839a578e",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:40:fbcdb6232c37ce5d694318f5d6a78cbe2d71affe",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:49:04.433Z",
+      "updatedAt": "2026-12-06T08:49:07.791Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T18:17:35.753Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T18:22:12.346Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T18:46:30.322Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:46:33.671Z"
+    },
+    {
+      "pieceId": "auto-sync-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:46:37.931Z"
+    },
+    {
+      "pieceId": "auto-sync-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:54:52.970Z"
+    },
+    {
+      "pieceId": "auto-sync-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:02:48.260Z"
+    },
+    {
+      "pieceId": "auto-sync-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:09:11.986Z"
+    },
+    {
+      "pieceId": "auto-sync-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:13:55.636Z"
+    },
+    {
+      "pieceId": "auto-sync-policy",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:20:35.529Z"
+    },
+    {
+      "pieceId": "recover-unavailable",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:25:14.638Z"
+    },
+    {
+      "pieceId": "recover-unavailable",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:35:05.388Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:39:36.264Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:49:30.014Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T19:59:34.159Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T19:59:34.160Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T20:02:23.599Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:02:35.818Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T20:13:07.630Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:13:07.630Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-05T20:00:56.166Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:01:01.048Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:05:35.873Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:08:41.668Z"
+    },
+    {
+      "pieceId": "show-syncing-status",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:15:52.730Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:20:54.591Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:24:07.090Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:28:40.563Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T20:31:12.528Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-05T20:34:42.691Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-05T20:34:42.691Z"
+    },
+    {
+      "pieceId": "document-auto-recovery",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-05T21:05:12.186Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-05T21:05:43.303Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T21:05:43.304Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T21:05:50.233Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T21:11:57.981Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-05T21:11:57.981Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T22:08:11.820Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T22:08:11.820Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:08:30.941Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T22:13:54.604Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-05T22:13:54.604Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-06T08:38:10.144Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-06T08:38:10.144Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T08:38:15.647Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-06T08:38:15.647Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-06T08:41:48.942Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-06T08:41:48.942Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T08:41:53.547Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-06T08:41:53.547Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-06T08:49:04.071Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-06T08:49:07.791Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-06T08:49:07.792Z"
+    }
+  ]
+}

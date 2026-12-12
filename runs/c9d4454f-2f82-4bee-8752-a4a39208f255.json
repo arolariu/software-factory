@@ -1,0 +1,1151 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "c9d4454f-2f82-4bee-8752-a4a39208f255",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T18:34:22.142Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.285Z"
+  },
+  "snapshotVersion": 2,
+  "updatedAt": "2026-12-08T09:43:26.991Z",
+  "createdAt": "2026-12-04T18:34:22.142Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "45",
+    "parentIssueNumber": 45,
+    "title": "Fix missing description for newly created work item in issues list",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/45"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 47,
+      "url": "https://github.com/arolariu/software-factory/pull/47",
+      "headSha": "158093152edaddb2dfd28616a99ca7530b3719c0",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Carry the canonical description in the issue-created API response, then associate that response with the newly created Issues row so the existing description panel renders immediately without changing synced issue rows.",
+        "pieces": [
+          {
+            "id": "return-created-description",
+            "title": "Return the created description from the issue service",
+            "scope": "Change the issueCreated wire response to include a bodyText description, populate it in the GitHub create service from the provider response with a neutralized submitted-body fallback, and add focused server/schema tests. Leave issueRow and repository snapshot/list shapes unchanged.",
+            "acceptanceChecks": [
+              "The create route returns the created issue row and a markdown description containing the provider's created body",
+              "Creating without a body returns an empty description rather than an invalid or missing response",
+              "Provider text still passes through the existing server neutralizer before the GitHub write",
+              "Existing issue list and normal issue-detail response shapes are unchanged"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "render-created-description",
+            "title": "Render a created issue description immediately",
+            "scope": "Update the Issues page to store each created row with the description detail returned by the create service, seed the expanded panel from that keyed state, and add focused browser tests. Preserve the existing detail request and render path for items loaded through repository/sync data.",
+            "acceptanceChecks": [
+              "A newly created item shows multiline Markdown from its own description as soon as its row appears",
+              "A newly created item with no non-whitespace body shows No description provided.",
+              "Successive creations retain and display their own descriptions when selected",
+              "After a refresh or sync, normal issue-detail loading still shows the same platform description",
+              "Existing provider-loaded text, Markdown and HTML detail behavior remains unchanged"
+            ],
+            "dependsOn": [
+              "return-created-description"
+            ]
+          }
+        ]
+      },
+      "headSha": "3547acb81447945797adef8836d89991f0103bd6",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T19:13:17.880Z",
+      "createdAt": "2026-12-04T18:38:05.417Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "return-created-description",
+      "ordinal": 1,
+      "title": "Return the created description from the issue service",
+      "scope": "Change the issueCreated wire response to include a bodyText description, populate it in the GitHub create service from the provider response with a neutralized submitted-body fallback, and add focused server/schema tests. Leave issueRow and repository snapshot/list shapes unchanged.",
+      "acceptanceChecks": [
+        "The create route returns the created issue row and a markdown description containing the provider's created body",
+        "Creating without a body returns an empty description rather than an invalid or missing response",
+        "Provider text still passes through the existing server neutralizer before the GitHub write",
+        "Existing issue list and normal issue-detail response shapes are unchanged"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T19:13:30.324Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T19:23:22.037Z"
+    },
+    {
+      "pieceId": "render-created-description",
+      "ordinal": 2,
+      "title": "Render a created issue description immediately",
+      "scope": "Update the Issues page to store each created row with the description detail returned by the create service, seed the expanded panel from that keyed state, and add focused browser tests. Preserve the existing detail request and render path for items loaded through repository/sync data.",
+      "acceptanceChecks": [
+        "A newly created item shows multiline Markdown from its own description as soon as its row appears",
+        "A newly created item with no non-whitespace body shows No description provided.",
+        "Successive creations retain and display their own descriptions when selected",
+        "After a refresh or sync, normal issue-detail loading still shows the same platform description",
+        "Existing provider-loaded text, Markdown and HTML detail behavior remains unchanged"
+      ],
+      "dependsOn": [
+        "return-created-description"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T19:24:02.171Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T19:40:15.855Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "c9533c02-4a22-4c2c-8133-d9f8fed15995",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:38:04.710Z",
+      "readMarker": 1796409288964,
+      "turnEndedAt": "2026-12-04T18:38:04.710Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 20.63467,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:34:22.876Z",
+      "updatedAt": "2026-12-04T18:38:05.417Z"
+    },
+    {
+      "id": "e6070385-1b31-4fd3-860c-173b734d3f48",
+      "pieceId": "return-created-description",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": "3547acb81447945797adef8836d89991f0103bd6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:19:11.959Z",
+      "readMarker": 1796411629027,
+      "turnEndedAt": "2026-12-04T19:19:11.959Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 45.71193,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:13:29.404Z",
+      "updatedAt": "2026-12-04T19:19:12.419Z"
+    },
+    {
+      "id": "298686d1-225a-41c9-99ef-1cabdb1c96d7",
+      "pieceId": "return-created-description",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": "090bd3e731f25739458492dcd06b5c5855dfc433",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:22:46.210Z",
+      "readMarker": 1796412017653,
+      "turnEndedAt": "2026-12-04T19:22:46.210Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 57.16876,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:19:55.470Z",
+      "updatedAt": "2026-12-04T19:22:46.868Z"
+    },
+    {
+      "id": "a87ce93a-e571-4397-8510-28ce969309ab",
+      "pieceId": "render-created-description",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": "5e90c39e15e17f2d0ac7e13663f37934e5a84eba",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:33:51.231Z",
+      "readMarker": 1796412263710,
+      "turnEndedAt": "2026-12-04T19:33:51.231Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 76.72747,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:24:01.088Z",
+      "updatedAt": "2026-12-04T19:33:51.777Z"
+    },
+    {
+      "id": "c0745b8a-7341-4c35-829a-99bef04b278d",
+      "pieceId": "render-created-description",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": "6ceededfcbf698c96ffa1b455aa730d90b1f4f1a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:39:40.229Z",
+      "readMarker": 1796412892620,
+      "turnEndedAt": "2026-12-04T19:39:40.229Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 93.76339,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:34:30.483Z",
+      "updatedAt": "2026-12-04T19:39:40.943Z"
+    },
+    {
+      "id": "f964f488-d95b-4e0e-af58-3e6b052fb5d0",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": "2d538b18a5f61862d441dda7fb9902cfc8ac246d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T18:41:43.235Z",
+      "readMarker": 1796495735413,
+      "turnEndedAt": "2026-12-05T18:41:43.235Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 119.46534,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T18:35:11.086Z",
+      "updatedAt": "2026-12-05T18:41:49.930Z"
+    },
+    {
+      "id": "8e73b95c-cb79-4f5e-8542-a858e4324782",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": "b7d89651f7ab1c60a0bdb44756d50ce223ced881",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:13:36.839Z",
+      "readMarker": 1796508523972,
+      "turnEndedAt": "2026-12-05T22:13:36.839Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 164.90258,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:08:20.475Z",
+      "updatedAt": "2026-12-05T22:13:38.394Z"
+    },
+    {
+      "id": "4b99d033-b140-4b5c-b91e-ecd2f9369903",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": "b7d89651f7ab1c60a0bdb44756d50ce223ced881",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:18:53.249Z",
+      "readMarker": 1796508879009,
+      "turnEndedAt": "2026-12-05T22:18:53.249Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 184.35226,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:14:17.151Z",
+      "updatedAt": "2026-12-05T22:18:54.630Z"
+    },
+    {
+      "id": "bbbcd830-3a8e-4f5c-bfd3-16cba0721266",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": "b7d89651f7ab1c60a0bdb44756d50ce223ced881",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:21:34.056Z",
+      "readMarker": 1796509187914,
+      "turnEndedAt": "2026-12-05T22:21:34.056Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 195.31082,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:19:27.608Z",
+      "updatedAt": "2026-12-05T22:21:35.345Z"
+    },
+    {
+      "id": "02b5a836-59a9-42e5-b71f-d558e44c3aeb",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "modelSource": "provider",
+      "reasoningEffort": null,
+      "sessionId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "sessionUrl": null,
+      "headSha": "b7d89651f7ab1c60a0bdb44756d50ce223ced881",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T09:35:19.520Z",
+      "readMarker": 1796721942682,
+      "turnEndedAt": "2026-12-08T09:35:19.520Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 252.79181,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T09:25:19.204Z",
+      "updatedAt": "2026-12-08T09:35:27.524Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "render-created-description",
+      "attempt": 1,
+      "headSha": "6ceededfcbf698c96ffa1b455aa730d90b1f4f1a",
+      "reviewerSession": "c0745b8a-7341-4c35-829a-99bef04b278d",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:34:31.527Z",
+      "updatedAt": "2026-12-04T19:40:15.855Z"
+    },
+    {
+      "pieceId": "return-created-description",
+      "attempt": 1,
+      "headSha": "090bd3e731f25739458492dcd06b5c5855dfc433",
+      "reviewerSession": "298686d1-225a-41c9-99ef-1cabdb1c96d7",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:19:56.511Z",
+      "updatedAt": "2026-12-04T19:23:22.037Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "c9533c02-4a22-4c2c-8133-d9f8fed15995",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 20.63467,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 20.63467,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796409484710,
+      "createdAt": "2026-12-06T09:46:25.249Z",
+      "updatedAt": "2026-12-06T09:46:25.249Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "e6070385-1b31-4fd3-860c-173b734d3f48",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 25.077260000000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 45.71193,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411951959,
+      "createdAt": "2026-12-06T09:46:25.249Z",
+      "updatedAt": "2026-12-06T09:46:25.249Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "298686d1-225a-41c9-99ef-1cabdb1c96d7",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 11.456829999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 57.16876,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412166210,
+      "createdAt": "2026-12-06T09:46:25.249Z",
+      "updatedAt": "2026-12-06T09:46:25.249Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "a87ce93a-e571-4397-8510-28ce969309ab",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 19.558709999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 76.72747,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412831231,
+      "createdAt": "2026-12-06T09:46:25.249Z",
+      "updatedAt": "2026-12-06T09:46:25.249Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "c0745b8a-7341-4c35-829a-99bef04b278d",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 17.035920000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 93.76339,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796413180229,
+      "createdAt": "2026-12-06T09:46:25.249Z",
+      "updatedAt": "2026-12-06T09:46:25.249Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "f964f488-d95b-4e0e-af58-3e6b052fb5d0",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 25.701949999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 119.46534,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796496103235,
+      "createdAt": "2026-12-06T09:46:25.250Z",
+      "updatedAt": "2026-12-06T09:46:25.250Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "8e73b95c-cb79-4f5e-8542-a858e4324782",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 45.43724,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 164.90258,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796508816839,
+      "createdAt": "2026-12-06T09:46:25.250Z",
+      "updatedAt": "2026-12-06T09:46:25.250Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "4b99d033-b140-4b5c-b91e-ecd2f9369903",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 19.44968,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 184.35226,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796509133249,
+      "createdAt": "2026-12-06T09:46:25.250Z",
+      "updatedAt": "2026-12-06T09:46:25.250Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "bbbcd830-3a8e-4f5c-bfd3-16cba0721266",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 10.958560000000006,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 195.31082,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796634571404,
+      "createdAt": "2026-12-06T09:46:25.250Z",
+      "updatedAt": "2026-12-07T09:09:33.072Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "02b5a836-59a9-42e5-b71f-d558e44c3aeb",
+      "source": "tasks_api",
+      "sourceId": "d9aedc99-8a76-4a0f-aeb4-2db147d3ea88",
+      "usage": {
+        "aiCredits": 57.48098999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 252.79181,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080926152,
+      "createdAt": "2026-12-08T09:25:45.744Z",
+      "updatedAt": "2026-12-12T13:08:47.522Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "resolved",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a",
+    "expectedHeadSha": "158093152edaddb2dfd28616a99ca7530b3719c0",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-08T09:25:10.082Z",
+    "deadlineAt": "2026-12-08T09:55:10.082Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-08T09:35:27.523Z"
+  },
+  "conflictAttempts": [
+    {
+      "attempt": 1,
+      "trigger": "owner",
+      "guidance": null,
+      "mergerModel": "auto",
+      "observedModel": "mai-code-2",
+      "expectedBaseSha": "d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a",
+      "expectedHeadSha": "b7d89651f7ab1c60a0bdb44756d50ce223ced881",
+      "state": "completed",
+      "outcome": "resolved",
+      "problemCode": null,
+      "problemNote": null,
+      "createdAt": "2026-12-08T09:25:10.081Z",
+      "updatedAt": "2026-12-08T09:35:27.523Z"
+    }
+  ],
+  "effects": [
+    {
+      "id": "2c0bb20e-9860-4254-b485-61da24bdd1b9",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:34:23.252Z",
+      "updatedAt": "2026-12-04T18:34:25.727Z"
+    },
+    {
+      "id": "c2f5579c-4508-48da-bdf7-01574ab90d1b",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7421559387",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:13:25.152Z",
+      "updatedAt": "2026-12-04T19:13:26.035Z"
+    },
+    {
+      "id": "3fb420b4-f89f-46b1-a05b-820672749898",
+      "pieceId": "return-created-description",
+      "kind": "post_comment",
+      "subject": "mention:implement:return-created-description:1",
+      "state": "confirmed",
+      "providerRef": "7421561083",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:13:29.404Z",
+      "updatedAt": "2026-12-04T19:13:30.324Z"
+    },
+    {
+      "id": "832877ae-7b32-4954-898e-29749b2ff456",
+      "pieceId": "return-created-description",
+      "kind": "post_comment",
+      "subject": "mention:review:return-created-description:1",
+      "state": "confirmed",
+      "providerRef": "7421717098",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:19:55.470Z",
+      "updatedAt": "2026-12-04T19:19:56.511Z"
+    },
+    {
+      "id": "31617ecd-5175-45aa-9356-fe1331d6af39",
+      "pieceId": "render-created-description",
+      "kind": "post_comment",
+      "subject": "mention:implement:render-created-description:1",
+      "state": "confirmed",
+      "providerRef": "7421816124",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:24:01.088Z",
+      "updatedAt": "2026-12-04T19:24:02.170Z"
+    },
+    {
+      "id": "350f6468-627b-4126-992c-99cde2646212",
+      "pieceId": "render-created-description",
+      "kind": "post_comment",
+      "subject": "mention:review:render-created-description:1",
+      "state": "confirmed",
+      "providerRef": "7422081714",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:34:30.483Z",
+      "updatedAt": "2026-12-04T19:34:31.526Z"
+    },
+    {
+      "id": "fedb964a-c415-478e-9cea-1f1fbb2758d7",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:47",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:40:50.932Z",
+      "updatedAt": "2026-12-04T19:40:53.056Z"
+    },
+    {
+      "id": "6efbc4e2-a5b9-4796-b5d8-0826a728c953",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:47:1:f4129ba80ba0e9896d50dbf7d487e8a4879e06e8:2d538b18a5f61862d441dda7fb9902cfc8ac246d",
+      "state": "confirmed",
+      "providerRef": "7443255016",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T18:35:11.086Z",
+      "updatedAt": "2026-12-05T18:35:12.184Z"
+    },
+    {
+      "id": "24a81138-4fe4-4a1d-bcf4-1f228411cbe1",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:47:1:d68a9715794b4a88974c0915fab719d0207e8037:b7d89651f7ab1c60a0bdb44756d50ce223ced881",
+      "state": "confirmed",
+      "providerRef": "7446375422",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:08:20.475Z",
+      "updatedAt": "2026-12-05T22:08:21.175Z"
+    },
+    {
+      "id": "e49c4a4e-df05-4b1f-8974-aff34b4bbb3b",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:47:2:f25e0160ee0449c8a58b7549066e629a589ad372:b7d89651f7ab1c60a0bdb44756d50ce223ced881",
+      "state": "confirmed",
+      "providerRef": "7446491116",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:14:17.151Z",
+      "updatedAt": "2026-12-05T22:14:18.094Z"
+    },
+    {
+      "id": "9d69e6d4-a2ae-43a6-a21c-eab95f60f3b3",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:47:3:f25e0160ee0449c8a58b7549066e629a589ad372:b7d89651f7ab1c60a0bdb44756d50ce223ced881",
+      "state": "confirmed",
+      "providerRef": "7446580463",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:19:27.608Z",
+      "updatedAt": "2026-12-05T22:19:28.323Z"
+    },
+    {
+      "id": "2b3185ed-dd6a-4046-ba57-fdbb13491c83",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:47:1:relaunch-1:d1dfc323c19f31f9f27232a413ab4c8a6eb01b1a:b7d89651f7ab1c60a0bdb44756d50ce223ced881",
+      "state": "confirmed",
+      "providerRef": "7512352843",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T09:25:19.204Z",
+      "updatedAt": "2026-12-08T09:25:20.111Z"
+    },
+    {
+      "id": "00c9d971-4ffe-4299-9221-2c6df6073104",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:47:158093152edaddb2dfd28616a99ca7530b3719c0",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T09:43:23.902Z",
+      "updatedAt": "2026-12-08T09:43:26.990Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T18:34:25.728Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T18:38:05.418Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T19:13:17.881Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:13:26.035Z"
+    },
+    {
+      "pieceId": "return-created-description",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:13:30.324Z"
+    },
+    {
+      "pieceId": "return-created-description",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:19:56.511Z"
+    },
+    {
+      "pieceId": "render-created-description",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:24:02.171Z"
+    },
+    {
+      "pieceId": "render-created-description",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:34:31.526Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-04T19:40:53.056Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-04T19:40:53.056Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T18:34:56.000Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-05T18:35:04.574Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T18:35:12.185Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T18:41:49.930Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-05T18:41:49.930Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T18:47:52.424Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T18:47:52.424Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T18:48:13.298Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-05T18:48:13.298Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T19:45:52.403Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T19:45:52.403Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T19:45:57.297Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-05T19:45:57.297Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T19:47:35.209Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T19:47:35.209Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T19:47:40.423Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-05T19:47:40.423Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T20:15:18.307Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T20:15:18.307Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T20:15:59.671Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-05T20:15:59.671Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T22:08:10.759Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T22:08:10.759Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:08:21.175Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution retry 2 of 3",
+      "occurredAt": "2026-12-05T22:14:10.848Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:14:18.094Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution retry 3 of 3",
+      "occurredAt": "2026-12-05T22:19:21.695Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:19:28.324Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-05T22:21:35.345Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "The resolved pull request does not contain the expected default-branch commit.",
+      "occurredAt": "2026-12-05T22:21:35.345Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T22:35:29.963Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution recheck",
+      "occurredAt": "2026-12-05T22:35:29.963Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-05T22:35:36.868Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Automatic conflict resolution attempts are exhausted. Resolve the pull request on GitHub.",
+      "occurredAt": "2026-12-05T22:35:36.868Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-08T09:25:10.082Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution retry 1 requested with owner guidance",
+      "occurredAt": "2026-12-08T09:25:10.082Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-08T09:25:11.684Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T09:25:20.112Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-08T09:35:27.523Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-08T09:35:27.523Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-08T09:43:26.990Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-08T09:43:26.991Z"
+    }
+  ]
+}

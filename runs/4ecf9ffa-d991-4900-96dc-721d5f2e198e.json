@@ -1,0 +1,2170 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "4ecf9ffa-d991-4900-96dc-721d5f2e198e",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-05T22:16:38.741Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.104Z"
+  },
+  "snapshotVersion": 2,
+  "updatedAt": "2026-12-06T08:51:54.722Z",
+  "createdAt": "2026-12-05T22:16:38.741Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "69",
+    "parentIssueNumber": 69,
+    "title": "Persist and rehydrate run cost data across Software Factory restarts",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/69"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 70,
+      "url": "https://github.com/arolariu/software-factory/pull/70",
+      "headSha": "66f535bdc9953d9fc44f624c0b3b6c1d2c3ea833",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Make per-stage cost an owned, durable run fact instead of a value re-derived from mutable cumulative session samples. Add monotonic source-aware checkpoints, populate them from live observations and a non-blocking startup hydrator, and make run projections use those checkpoints so planning, implementation, review and resolver costs remain identical across repeated restarts while unavailable data stays unmeasured.",
+        "pieces": [
+          {
+            "id": "durable-cost-store",
+            "title": "Add durable per-stage cost checkpoints",
+            "scope": "Add a forward-only timestamped runs-owned migration and run-store types/operations for source-aware per-run, per-stage cost checkpoints. Preserve normalized AI credits and premium requests, pass identity, source identity, observation ordering and unknown values; enforce deterministic idempotent upsert keys and stale-write protection. Register the migration and migration/schema tests. Leave provider capture, startup hydration and portal reads to later pieces.",
+            "acceptanceChecks": [
+              "A runs-owned migration stores immutable or monotonic checkpoints keyed by run, stage, pass and source without editing a merged migration.",
+              "Store tests round-trip AI credits, premium requests and null measurements, and prove repeated upserts do not duplicate costs.",
+              "A stale observation cannot replace a newer checkpoint from the same pass/source.",
+              "A store reconstructed over the same SQLite database reads the same checkpoints."
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "capture-and-hydrate-costs",
+            "title": "Capture live costs and backfill them after startup",
+            "scope": "Feed normalized Tasks API and Copilot SDK observations into the durable checkpoint store at planner, implementer, reviewer and resolver observation boundaries, preserving cumulative-task baselines when a provider task is reused. Add a bounded asynchronous startup hydrator that selects old or in-progress runs with missing checkpoints, re-reads available original sources through existing access/provider ports, uses the same idempotent upsert, and continues after per-run failures. Log only progress counts and stable safe codes; do not block startup. Keep unit conversion, source precedence and lifecycle transitions unchanged.",
+            "acceptanceChecks": [
+              "Every produced measured sample is checkpointed with planning, implementation, review or resolver attribution.",
+              "One reused cumulative task does not erase the previous stage or count the same cumulative usage twice.",
+              "Hydration is safe to rerun, tolerates unavailable access or source data, and does not block app readiness.",
+              "Tests cover partial live samples, unavailable sources, multiple restarts and a stale hydration response racing with a newer live update.",
+              "Hydration logs contain no prompts, transcripts, tokens, raw provider payloads or credential material."
+            ],
+            "dependsOn": [
+              "durable-cost-store"
+            ]
+          },
+          {
+            "id": "serve-durable-costs",
+            "title": "Read and display durable run costs",
+            "scope": "Update run detail, list and overview projection helpers to aggregate durable checkpoints rather than reconstructing stage totals solely by deduplicating run-session task IDs. Preserve the existing API shape where possible and keep the current run data UI, while adding enough stage attribution for planning, implementation, review, resolver and no-data merge to remain explicit. Update server and UI model tests to simulate a restart by rebuilding modules and reads from SQLite only, and prove aggregate/per-stage costs are unchanged.",
+            "acceptanceChecks": [
+              "After a simulated restart following implementation, run detail shows planning and implementation costs beside later review costs.",
+              "Aggregate totals and every measured stage remain identical across the restart and multiple hydration runs.",
+              "A stage with no source data is unmeasured rather than zero, and merge adds no fabricated Copilot cost.",
+              "Overview/list totals and the current cost table/cards consume the durable projection without a visual redesign.",
+              "Existing run read, control-room and portal model tests pass."
+            ],
+            "dependsOn": [
+              "capture-and-hydrate-costs"
+            ]
+          },
+          {
+            "id": "document-cost-durability",
+            "title": "Document cost durability and restart recovery",
+            "scope": "Update the directly affected data model, GitHub/factory-managed runtime notes and run restart specification/diagram to explain the new runs-owned checkpoint table, cumulative-source attribution, non-blocking hydration, idempotency and missing-source behavior. Record that measured run usage remains with its run and that merge has no measured Copilot session cost. Do not change unrelated run or UI behavior.",
+            "acceptanceChecks": [
+              "Architecture docs identify who produces, owns, hydrates and reads run cost checkpoints.",
+              "The documented restart sequence matches the implementation and states that hydration failures do not block startup.",
+              "Documentation preserves the Tasks API-over-SDK rule and null-as-unmeasured semantics.",
+              "The data model lists the table owner, key, retention and source, and affected diagrams use glossary terms.",
+              "npm run check, npm test, coverage thresholds and npm run build are clean."
+            ],
+            "dependsOn": [
+              "serve-durable-costs"
+            ]
+          }
+        ]
+      },
+      "headSha": "530677e5a363bd98e83df86cd97cf17cda40c98f",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-05T23:00:13.446Z",
+      "createdAt": "2026-12-05T22:21:30.100Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "durable-cost-store",
+      "ordinal": 1,
+      "title": "Add durable per-stage cost checkpoints",
+      "scope": "Add a forward-only timestamped runs-owned migration and run-store types/operations for source-aware per-run, per-stage cost checkpoints. Preserve normalized AI credits and premium requests, pass identity, source identity, observation ordering and unknown values; enforce deterministic idempotent upsert keys and stale-write protection. Register the migration and migration/schema tests. Leave provider capture, startup hydration and portal reads to later pieces.",
+      "acceptanceChecks": [
+        "A runs-owned migration stores immutable or monotonic checkpoints keyed by run, stage, pass and source without editing a merged migration.",
+        "Store tests round-trip AI credits, premium requests and null measurements, and prove repeated upserts do not duplicate costs.",
+        "A stale observation cannot replace a newer checkpoint from the same pass/source.",
+        "A store reconstructed over the same SQLite database reads the same checkpoints."
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-05T23:00:20.669Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-05T23:48:59.413Z"
+    },
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "ordinal": 2,
+      "title": "Capture live costs and backfill them after startup",
+      "scope": "Feed normalized Tasks API and Copilot SDK observations into the durable checkpoint store at planner, implementer, reviewer and resolver observation boundaries, preserving cumulative-task baselines when a provider task is reused. Add a bounded asynchronous startup hydrator that selects old or in-progress runs with missing checkpoints, re-reads available original sources through existing access/provider ports, uses the same idempotent upsert, and continues after per-run failures. Log only progress counts and stable safe codes; do not block startup. Keep unit conversion, source precedence and lifecycle transitions unchanged.",
+      "acceptanceChecks": [
+        "Every produced measured sample is checkpointed with planning, implementation, review or resolver attribution.",
+        "One reused cumulative task does not erase the previous stage or count the same cumulative usage twice.",
+        "Hydration is safe to rerun, tolerates unavailable access or source data, and does not block app readiness.",
+        "Tests cover partial live samples, unavailable sources, multiple restarts and a stale hydration response racing with a newer live update.",
+        "Hydration logs contain no prompts, transcripts, tokens, raw provider payloads or credential material."
+      ],
+      "dependsOn": [
+        "durable-cost-store"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-05T23:49:32.456Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T00:47:11.757Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "ordinal": 3,
+      "title": "Read and display durable run costs",
+      "scope": "Update run detail, list and overview projection helpers to aggregate durable checkpoints rather than reconstructing stage totals solely by deduplicating run-session task IDs. Preserve the existing API shape where possible and keep the current run data UI, while adding enough stage attribution for planning, implementation, review, resolver and no-data merge to remain explicit. Update server and UI model tests to simulate a restart by rebuilding modules and reads from SQLite only, and prove aggregate/per-stage costs are unchanged.",
+      "acceptanceChecks": [
+        "After a simulated restart following implementation, run detail shows planning and implementation costs beside later review costs.",
+        "Aggregate totals and every measured stage remain identical across the restart and multiple hydration runs.",
+        "A stage with no source data is unmeasured rather than zero, and merge adds no fabricated Copilot cost.",
+        "Overview/list totals and the current cost table/cards consume the durable projection without a visual redesign.",
+        "Existing run read, control-room and portal model tests pass."
+      ],
+      "dependsOn": [
+        "capture-and-hydrate-costs"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 2,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T00:47:46.426Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T01:37:34.162Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "ordinal": 4,
+      "title": "Document cost durability and restart recovery",
+      "scope": "Update the directly affected data model, GitHub/factory-managed runtime notes and run restart specification/diagram to explain the new runs-owned checkpoint table, cumulative-source attribution, non-blocking hydration, idempotency and missing-source behavior. Record that measured run usage remains with its run and that merge has no measured Copilot session cost. Do not change unrelated run or UI behavior.",
+      "acceptanceChecks": [
+        "Architecture docs identify who produces, owns, hydrates and reads run cost checkpoints.",
+        "The documented restart sequence matches the implementation and states that hydration failures do not block startup.",
+        "Documentation preserves the Tasks API-over-SDK rule and null-as-unmeasured semantics.",
+        "The data model lists the table owner, key, retention and source, and affected diagrams use glossary terms.",
+        "npm run check, npm test, coverage thresholds and npm run build are clean."
+      ],
+      "dependsOn": [
+        "serve-durable-costs"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T08:32:49.294Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T08:42:13.955Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "b7d2f372-b4e3-4da8-83c2-57b81ba9a924",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "79be49c6-7890-43cc-9158-de32beb2091f",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:21:29.431Z",
+      "readMarker": 1796509030707,
+      "turnEndedAt": "2026-12-05T22:21:29.431Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 31.78165,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:16:42.067Z",
+      "updatedAt": "2026-12-05T22:21:30.100Z"
+    },
+    {
+      "id": "de935c5a-8b4f-4d7e-9635-0d86fafdeef0",
+      "pieceId": "durable-cost-store",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "79be49c6-7890-43cc-9158-de32beb2091f",
+      "sessionUrl": null,
+      "headSha": "530677e5a363bd98e83df86cd97cf17cda40c98f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:12:31.033Z",
+      "readMarker": 1796511691565,
+      "turnEndedAt": "2026-12-05T23:12:31.033Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 87.319,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:00:19.683Z",
+      "updatedAt": "2026-12-05T23:12:31.473Z"
+    },
+    {
+      "id": "b95172c8-6af0-4ef3-8d8f-ac48860e6b2e",
+      "pieceId": "durable-cost-store",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "79be49c6-7890-43cc-9158-de32beb2091f",
+      "sessionUrl": null,
+      "headSha": "a56772ffc8401984b620e5199628ec2a5a10db02",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:18:07.486Z",
+      "readMarker": 1796512455472,
+      "turnEndedAt": "2026-12-05T23:18:07.486Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 116.25652,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:13:02.478Z",
+      "updatedAt": "2026-12-05T23:18:08.134Z"
+    },
+    {
+      "id": "59659955-8e59-4f31-bdc9-0b6d83a086a8",
+      "pieceId": "capture-and-hydrate-costs",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "4b7175a9761c1607b54604c8f33a20e2ce84730b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:15:38.288Z",
+      "readMarker": 1796514592363,
+      "turnEndedAt": "2026-12-06T00:15:38.288Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 187.3817355,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:49:31.744Z",
+      "updatedAt": "2026-12-06T00:15:38.658Z"
+    },
+    {
+      "id": "a4550afc-a150-468b-8d2e-4bbca255b4e8",
+      "pieceId": "capture-and-hydrate-costs",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "2eb29af5406132961cdff19e6ec7954b879ae000",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:23:49.660Z",
+      "readMarker": 1796516199098,
+      "turnEndedAt": "2026-12-06T00:23:49.660Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 325.2560005,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:16:10.061Z",
+      "updatedAt": "2026-12-06T00:23:50.288Z"
+    },
+    {
+      "id": "47272966-ab68-49f1-ac87-0a6f9091e8f7",
+      "pieceId": "capture-and-hydrate-costs",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "a4c1df69de152a81230310a5f4682bbcf6095783",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:31:01.578Z",
+      "readMarker": 1796516680419,
+      "turnEndedAt": "2026-12-06T00:31:01.578Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 413.0643455,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:24:20.214Z",
+      "updatedAt": "2026-12-06T00:31:01.957Z"
+    },
+    {
+      "id": "47bf4f0a-fc10-4545-b103-c792f99e7963",
+      "pieceId": "capture-and-hydrate-costs",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "c529a228675f15b9ee5dab3053acd72785829a59",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:37:37.604Z",
+      "readMarker": 1796517113978,
+      "turnEndedAt": "2026-12-06T00:37:37.604Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 499.0587355,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:31:31.961Z",
+      "updatedAt": "2026-12-06T00:37:38.267Z"
+    },
+    {
+      "id": "2953bc44-d806-41cd-a631-28c78e27a610",
+      "pieceId": "capture-and-hydrate-costs",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "f48c3fbde40d2f0f0de74343b01e5af43932e4af",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:43:11.715Z",
+      "readMarker": 1796517508504,
+      "turnEndedAt": "2026-12-06T00:43:11.715Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 545.3989005,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:38:08.696Z",
+      "updatedAt": "2026-12-06T00:43:12.180Z"
+    },
+    {
+      "id": "cf5a007c-a722-401b-bae2-7e162294dab9",
+      "pieceId": "capture-and-hydrate-costs",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "68ffa134b341befc3fa5a3fac418ea772d06424c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:46:44.394Z",
+      "readMarker": 1796517844204,
+      "turnEndedAt": "2026-12-06T00:46:44.394Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 602.0867255,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:43:41.644Z",
+      "updatedAt": "2026-12-06T00:46:45.223Z"
+    },
+    {
+      "id": "30ac9c5b-01ce-458f-a48d-89f0e9b0ba6b",
+      "pieceId": "serve-durable-costs",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "938b10da6367511dc98bb8c9017623820044f9b6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:01:02.469Z",
+      "readMarker": 1796518225442,
+      "turnEndedAt": "2026-12-06T01:01:02.469Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 789.5230005,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:47:45.273Z",
+      "updatedAt": "2026-12-06T01:01:02.938Z"
+    },
+    {
+      "id": "da3a8498-6e13-4208-9f72-65943e9cd871",
+      "pieceId": "serve-durable-costs",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "fb165325b81fa09d19442710b549f24a1f11ea41",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:06:06.506Z",
+      "readMarker": 1796518933308,
+      "turnEndedAt": "2026-12-06T01:06:06.506Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 861.8610405,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:01:32.780Z",
+      "updatedAt": "2026-12-06T01:06:07.177Z"
+    },
+    {
+      "id": "4052a375-bba5-4ce8-b415-5053aa6cc2f0",
+      "pieceId": "serve-durable-costs",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "0174a33212302b4bc214f37a0339fb0407a4a91f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:16:18.016Z",
+      "readMarker": 1796519217095,
+      "turnEndedAt": "2026-12-06T01:16:18.016Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 964.1129855,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:06:38.041Z",
+      "updatedAt": "2026-12-06T01:16:18.647Z"
+    },
+    {
+      "id": "0af5cc26-2498-4ec7-ac52-120535092428",
+      "pieceId": "serve-durable-costs",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "24339a15a5a814729dbe142e3086dde3581449d0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:22:23.138Z",
+      "readMarker": 1796519832656,
+      "turnEndedAt": "2026-12-06T01:22:23.138Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1084.9316205,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:16:48.724Z",
+      "updatedAt": "2026-12-06T01:22:23.789Z"
+    },
+    {
+      "id": "dc1ca8fb-541a-4c4d-b078-1da099220b49",
+      "pieceId": "serve-durable-costs",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "ac855e822dd1f7c0d6516173efba215c35a1528a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:33:03.043Z",
+      "readMarker": 1796520198114,
+      "turnEndedAt": "2026-12-06T01:33:03.043Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1151.3254855,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:22:54.219Z",
+      "updatedAt": "2026-12-06T01:33:03.452Z"
+    },
+    {
+      "id": "efbf968b-09d8-4dab-90bf-7241341fb62a",
+      "pieceId": "serve-durable-costs",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "4f81b53ae50407ca6d6e04a70c40f5e8a3ef2c52",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:37:06.187Z",
+      "readMarker": 1796520836180,
+      "turnEndedAt": "2026-12-06T01:37:06.187Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1208.8199105,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:33:33.786Z",
+      "updatedAt": "2026-12-06T01:37:06.936Z"
+    },
+    {
+      "id": "634dd2d4-db4a-4552-8553-3c3c46a944a9",
+      "pieceId": "document-cost-durability",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "f12ebc5d954af86edde0a5e3a2c3fc1d054ea652",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:44:42.249Z",
+      "readMarker": 1796521115542,
+      "turnEndedAt": "2026-12-06T01:44:42.249Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1300.9490905,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:38:07.359Z",
+      "updatedAt": "2026-12-06T01:44:42.654Z"
+    },
+    {
+      "id": "dc788d01-572b-49de-ae51-0cf065478fdf",
+      "pieceId": "document-cost-durability",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "1c51b9c3dd2389bcef6caca3d0fa513c0f08d4af",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:51:17.765Z",
+      "readMarker": 1796521539148,
+      "turnEndedAt": "2026-12-06T01:51:17.765Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1373.9097705,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:45:13.019Z",
+      "updatedAt": "2026-12-06T01:51:18.415Z"
+    },
+    {
+      "id": "c3f8ea29-ed8a-465f-8898-5524da5539bb",
+      "pieceId": "document-cost-durability",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "2079df08e9306b668cff59d179123a4fac44111c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:57:54.933Z",
+      "readMarker": 1796521940294,
+      "turnEndedAt": "2026-12-06T01:57:54.933Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1424.7826305,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:51:49.187Z",
+      "updatedAt": "2026-12-06T01:57:55.343Z"
+    },
+    {
+      "id": "98521e01-7dc0-4832-aed4-94cedd9e5209",
+      "pieceId": "document-cost-durability",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "2cba2e15e65dad77b3a79aaeaa39810789f30ed8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T02:00:26.286Z",
+      "readMarker": 1796522329311,
+      "turnEndedAt": "2026-12-06T02:00:26.286Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1457.2437355,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:58:24.093Z",
+      "updatedAt": "2026-12-06T02:00:26.900Z"
+    },
+    {
+      "id": "069e9e5f-36f7-4894-83b1-1b23cc3e1444",
+      "pieceId": "document-cost-durability",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "41341b5598003e766024b413214d2c3f6bf6cf06",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T02:02:27.543Z",
+      "readMarker": 1796522480130,
+      "turnEndedAt": "2026-12-06T02:02:27.543Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1466.9663005,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T02:00:57.799Z",
+      "updatedAt": "2026-12-06T02:02:27.915Z"
+    },
+    {
+      "id": "bfe123c9-75ba-4e23-923f-1f336e897b19",
+      "pieceId": "document-cost-durability",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "41341b5598003e766024b413214d2c3f6bf6cf06",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T08:39:15.114Z",
+      "readMarker": 1796545991015,
+      "turnEndedAt": "2026-12-06T08:39:15.114Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1558.3837905,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:32:48.660Z",
+      "updatedAt": "2026-12-06T08:39:15.514Z"
+    },
+    {
+      "id": "b444c82f-d8aa-4694-90ef-f1e46a6f157a",
+      "pieceId": "document-cost-durability",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "b485cb06416c832750ddcb7e3377ee27d6680374",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T08:41:47.105Z",
+      "readMarker": 1796546407313,
+      "turnEndedAt": "2026-12-06T08:41:47.105Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1610.4267255,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:39:44.968Z",
+      "updatedAt": "2026-12-06T08:41:47.718Z"
+    },
+    {
+      "id": "460d9a55-8ee0-4379-87f0-d0f6b1b9a20c",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "sessionUrl": null,
+      "headSha": "0decc0c48409ca505977c25f7631e4677b3a706a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T08:50:08.481Z",
+      "readMarker": 1796546597162,
+      "turnEndedAt": "2026-12-06T08:48:36.751Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1637.6239755,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:42:53.078Z",
+      "updatedAt": "2026-12-06T08:50:12.991Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "attempt": 1,
+      "headSha": "2eb29af5406132961cdff19e6ec7954b879ae000",
+      "reviewerSession": "a4550afc-a150-468b-8d2e-4bbca255b4e8",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/github-managed/copilot-sessions.ts",
+            "line": 100,
+            "summary": "A tentative prior task is checkpointed as the new pass even when GitHub later starts a different task.",
+            "suggestion": "Do not retain a stage cost for a tentative prior task before take-up is established, or reconcile it when the row switches tasks. Cover the existing completed-old-task-then-new-task scenario with increasing cumulative usage: otherwise an old task's late usage is attributed to the new stage and remains alongside the actual new-task checkpoint."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/hydrate-costs.ts",
+            "line": 74,
+            "summary": "Pre-checkpoint reused tasks cannot be backfilled even when persisted session samples establish the earlier boundary.",
+            "suggestion": "Recover trustworthy historical boundaries from the persisted run-session source, usage and observation timing before hydrating the latest pass. For example, a planner sample of 1 credit observed before an implementation pass and a later cumulative sample of 2 credits can preserve both stages; currently the missing prior checkpoint makes hydration skip the task entirely. Keep genuinely unprovable splits unmeasured."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T00:16:10.750Z",
+      "updatedAt": "2026-12-06T00:24:20.989Z"
+    },
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "attempt": 2,
+      "headSha": "c529a228675f15b9ee5dab3053acd72785829a59",
+      "reviewerSession": "47bf4f0a-fc10-4545-b103-c792f99e7963",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/engine.ts",
+            "line": 239,
+            "summary": "Stopping a run can checkpoint a tentative reused task as the new pass.",
+            "suggestion": "Apply the same take-up protection used by progressOf before capturing stop-time usage. If an implementer has tentatively selected the planner's completed task but has not seen it working, stopping the run reads its newer cumulative usage here and attributes the delta to implementation even though the task may never have taken up that request. Add a stop regression for this scenario."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/costs.ts",
+            "line": 37,
+            "summary": "Historical recovery cannot fill a later checkpoint whose delta was unknown when it was first captured.",
+            "suggestion": "After recovering a trustworthy earlier boundary, derive missing per-unit deltas from an existing later checkpoint's stored source coverage without overwriting newer measured values or accepting stale observations. For example, a planner sample of 1 credit and an already-persisted implementation coverage of 3 credits currently leave implementation usage null forever when provider access is unavailable, even though its 2-credit delta is provable. Extend the existing unavailable-access recovery test to assert the recovered later cost."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T00:31:32.687Z",
+      "updatedAt": "2026-12-06T00:38:09.445Z"
+    },
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "attempt": 3,
+      "headSha": "68ffa134b341befc3fa5a3fac418ea772d06424c",
+      "reviewerSession": "cf5a007c-a722-401b-bae2-7e162294dab9",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/costs.ts",
+            "line": 66,
+            "summary": "Missing-delta recovery skips an intervening checkpoint when its session has switched tasks.",
+            "suggestion": "Find the preceding pass using both its current session ID and its checkpoints for the source, as live capture does. For example, if planning has 1 credit on task A, implementation has an A checkpoint with unknown credits and then switches to B, and review has cumulative A coverage of 4 credits, this loop skips implementation and fills review with 3 credits. The implementation boundary is unknown, so review must remain unmeasured rather than counting implementation usage again. Add a task-switch regression with partial source coverage."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T00:43:42.399Z",
+      "updatedAt": "2026-12-06T00:47:11.757Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "attempt": 1,
+      "headSha": "1c51b9c3dd2389bcef6caca3d0fa513c0f08d4af",
+      "reviewerSession": "dc788d01-572b-49de-ae51-0cf065478fdf",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "docs/superpowers/specs/2026-11-29-run-engine-design.md",
+            "line": 131,
+            "summary": "The restart description incorrectly limits hydration candidates to sessions with incomplete checkpoints.",
+            "suggestion": "Describe the actual selection order: missing measurements first, followed by active and then inactive sessions with measurements, up to the shared limit. Correct the same restriction in the restart diagram; run-store.ts selects all three groups."
+          },
+          {
+            "severity": "medium",
+            "path": "package.json",
+            "line": 15,
+            "summary": "The required coverage acceptance check is not clean.",
+            "suggestion": "Restore and demonstrate the required coverage checks before approval. The implementation report records server branch coverage at 94.42%, below the configured 95% threshold; a separate UI coverage run also reported seven failing tests."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T01:45:13.740Z",
+      "updatedAt": "2026-12-06T01:51:49.908Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "attempt": 2,
+      "headSha": "2cba2e15e65dad77b3a79aaeaa39810789f30ed8",
+      "reviewerSession": "98521e01-7dc0-4832-aed4-94cedd9e5209",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "package.json",
+            "line": 15,
+            "summary": "The required coverage acceptance check still fails.",
+            "suggestion": "Restore and demonstrate the required coverage checks before approval. The latest implementation report records 94.42% server branch coverage against the 95% threshold and six failing tests in the separate UI coverage run."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T01:58:24.756Z",
+      "updatedAt": "2026-12-06T02:00:58.557Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "attempt": 3,
+      "headSha": "b485cb06416c832750ddcb7e3377ee27d6680374",
+      "reviewerSession": "b444c82f-d8aa-4694-90ef-f1e46a6f157a",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "package.json",
+            "line": 15,
+            "summary": "The required coverage acceptance check still fails.",
+            "suggestion": "Restore and demonstrate the required coverage checks before approval. The latest implementation report records 94.44% server branch coverage against the 95% threshold and six failing tests in the separate UI coverage run."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T08:39:45.625Z",
+      "updatedAt": "2026-12-06T08:42:13.955Z"
+    },
+    {
+      "pieceId": "durable-cost-store",
+      "attempt": 1,
+      "headSha": "a56772ffc8401984b620e5199628ec2a5a10db02",
+      "reviewerSession": "b95172c8-6af0-4ef3-8d8f-ac48860e6b2e",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "4b7175a9761c1607b54604c8f33a20e2ce84730b",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875F298",
+      "apiReviewRequestedAt": "2026-12-05T23:18:35.489Z",
+      "apiReviewCompletedAt": "2026-12-05T23:48:58.430Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T23:13:03.267Z",
+      "updatedAt": "2026-12-05T23:48:59.413Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "attempt": 1,
+      "headSha": "fb165325b81fa09d19442710b549f24a1f11ea41",
+      "reviewerSession": "da3a8498-6e13-4208-9f72-65943e9cd871",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/usage.ts",
+            "line": 48,
+            "summary": "Previously persisted usage disappears when a historical run has no checkpoint and its source is unavailable.",
+            "suggestion": "Preserve or locally backfill provably attributable run-session measurements. For example, a pre-migration run with one measured session and no checkpoint now returns null in detail, list and overview when hydration cannot open the provider, even though its SQLite session row still contains the measured usage. Add a restart test with unavailable access and an unambiguous persisted sample."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/usage.ts",
+            "line": 49,
+            "summary": "Known cumulative source usage is discarded when a reused task has no provable stage baseline.",
+            "suggestion": "Retain the known cumulative amount in the aggregate without inventing a stage split or double-counting prior checkpoints. When an earlier pass lacks a checkpoint and a later Tasks API observation reports 4 credits, capture records sourceCoverage of 4 but a null stage delta; this projection reports no measured credits. Test aggregate and stage behavior after reconstruction and repeated hydration with an unknown boundary."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/usage.ts",
+            "line": 47,
+            "summary": "A checkpoint from an old task masks an unmeasured current task after a session switches sources.",
+            "suggestion": "Include an unmeasured entry when the current sessionId has no matching checkpoint, while retaining checkpoints for earlier sources. If task A was measured and the same pass switches to task B before B reports usage, the current logic projects only A and reports zero unmeasured sessions, making a partial total appear complete. Cover this task-switch case in detail, list and overview tests."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T01:01:33.716Z",
+      "updatedAt": "2026-12-06T01:06:38.759Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "attempt": 2,
+      "headSha": "24339a15a5a814729dbe142e3086dde3581449d0",
+      "reviewerSession": "0af5cc26-2498-4ec7-ac52-120535092428",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/usage.ts",
+            "line": 69,
+            "summary": "A checkpoint for one pass suppresses later persisted cumulative usage for the same task.",
+            "suggestion": "Retain a later provable cumulative session sample in the aggregate even when an earlier pass has a checkpoint, without assigning its unknown remainder to a stage. For example, a planning checkpoint of 2 credits and a later historical review sample of 4 credits currently project only 2 when the provider is unavailable. Cover partial checkpoint recovery and reconstruction."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/run-detail-model.ts",
+            "line": 238,
+            "summary": "The detail card drops known premium requests when their stage split is unknown.",
+            "suggestion": "Expose and display the durable aggregate premium total separately from stage costs. For example, a stage with 1 request followed by a checkpoint with cumulative coverage of 3 and an unknown delta shows 1 in the detail card while overview reports 3. Test the detail model after reconstruction and repeated hydration without inventing a stage split."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T01:16:49.470Z",
+      "updatedAt": "2026-12-06T01:22:54.871Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "attempt": 3,
+      "headSha": "4f81b53ae50407ca6d6e04a70c40f5e8a3ef2c52",
+      "reviewerSession": "efbf968b-09d8-4dab-90bf-7241341fb62a",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/usage.ts",
+            "line": 57,
+            "summary": "An SDK checkpoint can hide a persisted Tasks API measurement after hydration.",
+            "suggestion": "Preserve Tasks API precedence when reconciling persisted session usage with checkpoints. A historical factory-managed session with 4 Tasks API credits and no checkpoint initially projects 4; if the Tasks API is unavailable and hydration captures 1 SDK credit for that same source, the checkpoint suppresses the persisted sample and the total falls to 1. Add a restart and repeated hydration test for this fallback."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/control-room.ts",
+            "line": 512,
+            "summary": "A switched task's earlier checkpoint is assigned to the current session's latest time bucket.",
+            "suggestion": "Use the relevant source checkpoint's observation time for period and daily bucket attribution rather than the mutable session observation time. For example, when task A measured 2 credits outside the selected period and the same pass switches to task B with 3 credits inside it, both rows use B's timestamp and the overview reports 5 instead of 3. Cover switched sources across a period boundary and reconstruction."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T01:33:34.515Z",
+      "updatedAt": "2026-12-06T01:37:34.162Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "b7d2f372-b4e3-4da8-83c2-57b81ba9a924",
+      "source": "tasks_api",
+      "sourceId": "79be49c6-7890-43cc-9158-de32beb2091f",
+      "usage": {
+        "aiCredits": 31.78165,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 31.78165,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796509289431,
+      "createdAt": "2026-12-06T09:46:26.478Z",
+      "updatedAt": "2026-12-06T09:46:26.478Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "de935c5a-8b4f-4d7e-9635-0d86fafdeef0",
+      "source": "tasks_api",
+      "sourceId": "79be49c6-7890-43cc-9158-de32beb2091f",
+      "usage": {
+        "aiCredits": 55.53735,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 87.319,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796512351033,
+      "createdAt": "2026-12-06T09:46:26.479Z",
+      "updatedAt": "2026-12-06T09:46:26.479Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "59659955-8e59-4f31-bdc9-0b6d83a086a8",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 187.3817355,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 187.3817355,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796516138288,
+      "createdAt": "2026-12-06T15:27:43.116Z",
+      "updatedAt": "2026-12-06T15:27:43.116Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a4550afc-a150-468b-8d2e-4bbca255b4e8",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 137.87426500000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 325.2560005,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796516629660,
+      "createdAt": "2026-12-06T15:27:43.116Z",
+      "updatedAt": "2026-12-06T15:27:43.116Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "47272966-ab68-49f1-ac87-0a6f9091e8f7",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 87.80834499999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 413.0643455,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796517061578,
+      "createdAt": "2026-12-06T15:27:43.116Z",
+      "updatedAt": "2026-12-06T15:27:43.116Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "47bf4f0a-fc10-4545-b103-c792f99e7963",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 85.99439000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 499.0587355,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796517457604,
+      "createdAt": "2026-12-06T15:27:43.117Z",
+      "updatedAt": "2026-12-06T15:27:43.117Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "2953bc44-d806-41cd-a631-28c78e27a610",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 46.340164999999956,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 545.3989005,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796517791715,
+      "createdAt": "2026-12-06T15:27:43.117Z",
+      "updatedAt": "2026-12-06T15:27:43.117Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "cf5a007c-a722-401b-bae2-7e162294dab9",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 56.687824999999975,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 602.0867255,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796518004394,
+      "createdAt": "2026-12-06T15:27:43.117Z",
+      "updatedAt": "2026-12-06T15:27:43.117Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "30ac9c5b-01ce-458f-a48d-89f0e9b0ba6b",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 187.43627500000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 789.5230005,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796518862469,
+      "createdAt": "2026-12-06T15:27:43.117Z",
+      "updatedAt": "2026-12-06T15:27:43.117Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "da3a8498-6e13-4208-9f72-65943e9cd871",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 72.33803999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 861.8610405,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796519166506,
+      "createdAt": "2026-12-06T15:27:43.118Z",
+      "updatedAt": "2026-12-06T15:27:43.118Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "4052a375-bba5-4ce8-b415-5053aa6cc2f0",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 102.25194500000009,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 964.1129855,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796519778016,
+      "createdAt": "2026-12-06T15:27:43.118Z",
+      "updatedAt": "2026-12-06T15:27:43.118Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "0af5cc26-2498-4ec7-ac52-120535092428",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 120.81863499999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1084.9316205,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796520143138,
+      "createdAt": "2026-12-06T15:27:43.118Z",
+      "updatedAt": "2026-12-06T15:27:43.118Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "dc1ca8fb-541a-4c4d-b078-1da099220b49",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 66.393865,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1151.3254855,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796520783043,
+      "createdAt": "2026-12-06T15:27:43.119Z",
+      "updatedAt": "2026-12-06T15:27:43.119Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "efbf968b-09d8-4dab-90bf-7241341fb62a",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 57.49442500000009,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1208.8199105,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796521026187,
+      "createdAt": "2026-12-06T15:27:43.119Z",
+      "updatedAt": "2026-12-06T15:27:43.119Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "634dd2d4-db4a-4552-8553-3c3c46a944a9",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 92.1291799999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1300.9490905,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796521482249,
+      "createdAt": "2026-12-06T15:27:43.119Z",
+      "updatedAt": "2026-12-06T15:27:43.119Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "dc788d01-572b-49de-ae51-0cf065478fdf",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 72.96067999999991,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1373.9097705,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796521877765,
+      "createdAt": "2026-12-06T15:27:43.119Z",
+      "updatedAt": "2026-12-06T15:27:43.119Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c3f8ea29-ed8a-465f-8898-5524da5539bb",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 50.87286000000017,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1424.7826305,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796522274933,
+      "createdAt": "2026-12-06T15:27:43.120Z",
+      "updatedAt": "2026-12-06T15:27:43.120Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "98521e01-7dc0-4832-aed4-94cedd9e5209",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 32.46110499999986,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1457.2437355,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796522426286,
+      "createdAt": "2026-12-06T15:27:43.120Z",
+      "updatedAt": "2026-12-06T15:27:43.120Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "069e9e5f-36f7-4894-83b1-1b23cc3e1444",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 9.722565000000031,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1466.9663005,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796522547543,
+      "createdAt": "2026-12-06T15:27:43.120Z",
+      "updatedAt": "2026-12-06T15:27:43.120Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "bfe123c9-75ba-4e23-923f-1f336e897b19",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 91.41749000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1558.3837905,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796546355114,
+      "createdAt": "2026-12-06T15:27:43.120Z",
+      "updatedAt": "2026-12-06T15:27:43.120Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b444c82f-d8aa-4694-90ef-f1e46a6f157a",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 52.04293499999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1610.4267255,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796546507105,
+      "createdAt": "2026-12-06T15:27:43.121Z",
+      "updatedAt": "2026-12-06T15:27:43.121Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b95172c8-6af0-4ef3-8d8f-ac48860e6b2e",
+      "source": "tasks_api",
+      "sourceId": "79be49c6-7890-43cc-9158-de32beb2091f",
+      "usage": {
+        "aiCredits": 28.937519999999992,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 116.25652,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796897520135,
+      "createdAt": "2026-12-06T09:46:26.479Z",
+      "updatedAt": "2026-12-10T10:12:02.034Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "460d9a55-8ee0-4379-87f0-d0f6b1b9a20c",
+      "source": "tasks_api",
+      "sourceId": "1e2ed22c-58a4-4a4b-9d69-b923859b7f62",
+      "usage": {
+        "aiCredits": 27.19724999999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1637.6239755,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797068183601,
+      "createdAt": "2026-12-06T15:27:43.121Z",
+      "updatedAt": "2026-12-12T09:36:24.737Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "resolved",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "5616f78c05c332d1eb0d6b8d12b8e15f928dfed3",
+    "expectedHeadSha": "66f535bdc9953d9fc44f624c0b3b6c1d2c3ea833",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-06T08:42:43.154Z",
+    "deadlineAt": "2026-12-06T09:12:43.154Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-06T08:50:12.991Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "ff95126d-662e-44db-a30a-56df45b08a87",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:16:42.369Z",
+      "updatedAt": "2026-12-05T22:16:43.754Z"
+    },
+    {
+      "id": "53c38d8c-ce4f-42f1-b1f8-5df4d7fa063b",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7447225258",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:00:16.461Z",
+      "updatedAt": "2026-12-05T23:00:17.206Z"
+    },
+    {
+      "id": "21fc607d-9f97-47b2-99db-d58cd936b481",
+      "pieceId": "durable-cost-store",
+      "kind": "post_comment",
+      "subject": "mention:implement:durable-cost-store:1",
+      "state": "confirmed",
+      "providerRef": "7447225949",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:00:19.683Z",
+      "updatedAt": "2026-12-05T23:00:20.669Z"
+    },
+    {
+      "id": "9f85c6a0-fd27-4998-89a5-18b59839b868",
+      "pieceId": "durable-cost-store",
+      "kind": "post_comment",
+      "subject": "mention:review:durable-cost-store:1",
+      "state": "confirmed",
+      "providerRef": "7447401186",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:13:02.479Z",
+      "updatedAt": "2026-12-05T23:13:03.266Z"
+    },
+    {
+      "id": "b1f6e7a1-93e9-4460-b812-645ced752149",
+      "pieceId": "durable-cost-store",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:70:4b7175a9761c1607b54604c8f33a20e2ce84730b",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875F298",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:18:35.489Z",
+      "updatedAt": "2026-12-05T23:18:36.207Z"
+    },
+    {
+      "id": "c17c67be-6e37-45a7-b702-96e44dbf72f4",
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "post_comment",
+      "subject": "mention:implement:capture-and-hydrate-costs:1",
+      "state": "confirmed",
+      "providerRef": "7447867515",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:49:31.745Z",
+      "updatedAt": "2026-12-05T23:49:32.456Z"
+    },
+    {
+      "id": "05e19c31-05b3-4e17-915d-30843da6341c",
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "post_comment",
+      "subject": "mention:review:capture-and-hydrate-costs:1",
+      "state": "confirmed",
+      "providerRef": "7448225503",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:16:10.061Z",
+      "updatedAt": "2026-12-06T00:16:10.750Z"
+    },
+    {
+      "id": "c3386a5d-5abb-423c-852d-2b88e4ec771e",
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "post_comment",
+      "subject": "mention:fix:capture-and-hydrate-costs:1",
+      "state": "confirmed",
+      "providerRef": "7448336105",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:24:20.214Z",
+      "updatedAt": "2026-12-06T00:24:20.988Z"
+    },
+    {
+      "id": "407f38b0-4541-40a7-81fd-63d7ea2b4c56",
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "post_comment",
+      "subject": "mention:review:capture-and-hydrate-costs:2",
+      "state": "confirmed",
+      "providerRef": "7448436797",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:31:31.961Z",
+      "updatedAt": "2026-12-06T00:31:32.686Z"
+    },
+    {
+      "id": "54fd6fe1-505b-47d9-bcd3-3cf145868c02",
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "post_comment",
+      "subject": "mention:fix:capture-and-hydrate-costs:2",
+      "state": "confirmed",
+      "providerRef": "7448525875",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:38:08.696Z",
+      "updatedAt": "2026-12-06T00:38:09.444Z"
+    },
+    {
+      "id": "bcd4ea8c-50f0-4afa-b82d-31a045488eaa",
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "post_comment",
+      "subject": "mention:review:capture-and-hydrate-costs:3",
+      "state": "confirmed",
+      "providerRef": "7448598902",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:43:41.644Z",
+      "updatedAt": "2026-12-06T00:43:42.398Z"
+    },
+    {
+      "id": "505b370f-ead2-410c-8b1c-b9a3b48f733a",
+      "pieceId": "serve-durable-costs",
+      "kind": "post_comment",
+      "subject": "mention:implement:serve-durable-costs:1",
+      "state": "confirmed",
+      "providerRef": "7448654106",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:47:45.274Z",
+      "updatedAt": "2026-12-06T00:47:46.425Z"
+    },
+    {
+      "id": "bd7c47d2-ba7b-4d0f-91e4-16035c482e8e",
+      "pieceId": "serve-durable-costs",
+      "kind": "post_comment",
+      "subject": "mention:review:serve-durable-costs:1",
+      "state": "confirmed",
+      "providerRef": "7448840787",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:01:32.780Z",
+      "updatedAt": "2026-12-06T01:01:33.715Z"
+    },
+    {
+      "id": "ed044d6a-6bd9-4155-a96e-45f10bda8d9b",
+      "pieceId": "serve-durable-costs",
+      "kind": "post_comment",
+      "subject": "mention:fix:serve-durable-costs:1",
+      "state": "confirmed",
+      "providerRef": "7448913065",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:06:38.042Z",
+      "updatedAt": "2026-12-06T01:06:38.758Z"
+    },
+    {
+      "id": "5f722fdd-f3a0-4860-9a6b-fee958aab3ea",
+      "pieceId": "serve-durable-costs",
+      "kind": "post_comment",
+      "subject": "mention:review:serve-durable-costs:2",
+      "state": "confirmed",
+      "providerRef": "7449041003",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:16:48.724Z",
+      "updatedAt": "2026-12-06T01:16:49.470Z"
+    },
+    {
+      "id": "bacefb54-7d07-4989-9be5-0755c78d069a",
+      "pieceId": "serve-durable-costs",
+      "kind": "post_comment",
+      "subject": "mention:fix:serve-durable-costs:2",
+      "state": "confirmed",
+      "providerRef": "7449135198",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:22:54.219Z",
+      "updatedAt": "2026-12-06T01:22:54.871Z"
+    },
+    {
+      "id": "1c174757-ac68-4dcf-818c-553220a0735f",
+      "pieceId": "serve-durable-costs",
+      "kind": "post_comment",
+      "subject": "mention:review:serve-durable-costs:3",
+      "state": "confirmed",
+      "providerRef": "7449271458",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:33:33.786Z",
+      "updatedAt": "2026-12-06T01:33:34.514Z"
+    },
+    {
+      "id": "1d805b20-7ce2-4f0a-982a-d45494dc0c7b",
+      "pieceId": "document-cost-durability",
+      "kind": "post_comment",
+      "subject": "mention:implement:document-cost-durability:1",
+      "state": "confirmed",
+      "providerRef": "7449330011",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:38:07.359Z",
+      "updatedAt": "2026-12-06T01:38:08.223Z"
+    },
+    {
+      "id": "9dfffbaa-9fda-4de1-a1bf-224e28ac9d7a",
+      "pieceId": "document-cost-durability",
+      "kind": "post_comment",
+      "subject": "mention:review:document-cost-durability:1",
+      "state": "confirmed",
+      "providerRef": "7449421081",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:45:13.019Z",
+      "updatedAt": "2026-12-06T01:45:13.740Z"
+    },
+    {
+      "id": "a0ea6a0e-fe4e-47d9-8f06-b88509f227b7",
+      "pieceId": "document-cost-durability",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-cost-durability:1",
+      "state": "confirmed",
+      "providerRef": "7449504429",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:51:49.187Z",
+      "updatedAt": "2026-12-06T01:51:49.907Z"
+    },
+    {
+      "id": "5fea1b77-7675-4644-b258-8abc96734ed7",
+      "pieceId": "document-cost-durability",
+      "kind": "post_comment",
+      "subject": "mention:review:document-cost-durability:2",
+      "state": "confirmed",
+      "providerRef": "7449588826",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:58:24.093Z",
+      "updatedAt": "2026-12-06T01:58:24.755Z"
+    },
+    {
+      "id": "b12415a0-7a14-4185-b8b9-8058346612ef",
+      "pieceId": "document-cost-durability",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-cost-durability:2",
+      "state": "confirmed",
+      "providerRef": "7449619486",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T02:00:57.800Z",
+      "updatedAt": "2026-12-06T02:00:58.557Z"
+    },
+    {
+      "id": "82613608-7dd0-4c0d-b169-d7cc39873cd9",
+      "pieceId": "document-cost-durability",
+      "kind": "post_comment",
+      "subject": "mention:implement:document-cost-durability:2",
+      "state": "confirmed",
+      "providerRef": "7454456332",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:32:48.661Z",
+      "updatedAt": "2026-12-06T08:32:49.294Z"
+    },
+    {
+      "id": "2e1fb919-3d53-441e-8d35-b191a3881f96",
+      "pieceId": "document-cost-durability",
+      "kind": "post_comment",
+      "subject": "mention:review:document-cost-durability:3",
+      "state": "confirmed",
+      "providerRef": "7454540778",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:39:44.968Z",
+      "updatedAt": "2026-12-06T08:39:45.625Z"
+    },
+    {
+      "id": "06ab574d-3da2-4059-997d-ca091efa9ce5",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:70:1:5616f78c05c332d1eb0d6b8d12b8e15f928dfed3:0decc0c48409ca505977c25f7631e4677b3a706a",
+      "state": "confirmed",
+      "providerRef": "7454579971",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:42:53.079Z",
+      "updatedAt": "2026-12-06T08:42:53.834Z"
+    },
+    {
+      "id": "91a74b81-6d4d-4a6e-b7ac-3c3fd0a3cf0f",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:70:27c78c9c-403a-40af-acee-224332ec418d",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:51:50.621Z",
+      "updatedAt": "2026-12-06T08:51:51.733Z"
+    },
+    {
+      "id": "64b910a5-b457-461b-b70c-3f64ebef06d0",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:70:66f535bdc9953d9fc44f624c0b3b6c1d2c3ea833",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:51:52.054Z",
+      "updatedAt": "2026-12-06T08:51:54.722Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-05T22:16:43.754Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-05T22:21:30.101Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-05T23:00:13.447Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:00:17.206Z"
+    },
+    {
+      "pieceId": "durable-cost-store",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:00:20.669Z"
+    },
+    {
+      "pieceId": "durable-cost-store",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:13:03.267Z"
+    },
+    {
+      "pieceId": "durable-cost-store",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-05T23:18:36.207Z"
+    },
+    {
+      "pieceId": "durable-cost-store",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-05T23:18:36.207Z"
+    },
+    {
+      "pieceId": "durable-cost-store",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-05T23:48:58.430Z"
+    },
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:49:32.456Z"
+    },
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:16:10.750Z"
+    },
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:24:20.989Z"
+    },
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:31:32.687Z"
+    },
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:38:09.445Z"
+    },
+    {
+      "pieceId": "capture-and-hydrate-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:43:42.399Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:47:46.426Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:01:33.715Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:06:38.759Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:16:49.470Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:22:54.871Z"
+    },
+    {
+      "pieceId": "serve-durable-costs",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:33:34.514Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:38:08.223Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:45:13.740Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:51:49.908Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:58:24.755Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T02:00:58.557Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-06T02:02:27.915Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T02:02:27.916Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-06T08:32:42.497Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T08:32:42.498Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:32:49.294Z"
+    },
+    {
+      "pieceId": "document-cost-durability",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:39:45.625Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-06T08:42:43.710Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-06T08:42:43.711Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:42:53.834Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T08:50:12.991Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-06T08:50:12.991Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-06T08:51:51.733Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-06T08:51:54.722Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-06T08:51:54.723Z"
+    }
+  ]
+}

@@ -1,0 +1,1044 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "2e5783fb-33c4-4ad5-8e89-e4166e97fb4a",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-05T22:19:11.866Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:01.972Z"
+  },
+  "snapshotVersion": 2,
+  "updatedAt": "2026-12-06T08:38:05.434Z",
+  "createdAt": "2026-12-05T22:19:11.866Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "71",
+    "parentIssueNumber": 71,
+    "title": "Add 'merger' model setting and apply it in the merge conflicts phase of agentic runs",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/71"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 72,
+      "url": "https://github.com/arolariu/software-factory/pull/72",
+      "headSha": "371461fa335ca98476e2816c90d0509dab284c46",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Extend the existing role-model settings pipeline with a merger default, persist and pin it with a backwards-compatible fallback to the implementer, expose a per-run override, and make the resolver phase use that pin without changing conflict or merge behavior.",
+        "pieces": [
+          {
+            "id": "model-merger-defaults",
+            "title": "Persist and resolve the merger model default",
+            "scope": "Extend the shared API, run types, forward-only persistence migration and run store with mergerModel/merger. Resolve an enabled saved merger in run capabilities, fall back to the resolved implementer when it is null or unavailable, validate and pin a merger per-run override ahead of other role choices, and preserve reads of historical rows with no merger value. Update schema, migration, store, capabilities and route tests; do not render new UI or change conflict orchestration in this piece.",
+            "acceptanceChecks": [
+              "Old run defaults and historical runs without merger data load without repair and resolve to the pinned implementer",
+              "A saved and available merger survives persistence and is returned in run options",
+              "An absent, disabled or retired merger falls back to the implementer without changing planner or reviewer resolution",
+              "A valid startRun merger override wins over the saved default, while an invalid or unavailable override is refused",
+              "Schema, HTTP, migration, store and capability tests cover null, configured, invalid and unavailable values"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "show-merger-controls",
+            "title": "Add merger controls to Settings and Configure run",
+            "scope": "Add a Merger model select to Management.svelte using the existing model options and help-state behavior, include mergerModel in load/save, and extend RunLaunch/run-api so Configure run and default starts carry an independent merger choice. Preserve the existing three role controls and their behavior. Add or update only the existing Settings, run launch and client helper browser/unit tests; leave conflict-session use to the next piece.",
+            "acceptanceChecks": [
+              "Settings shows Merger beside Planner, Implementer and Reviewer with the same model options and loading/error description",
+              "Saving and reloading persists the merger selection independently of the other roles",
+              "An unavailable saved merger remains visible with the existing not-available treatment and does not hide the page",
+              "Default and configured GitHub-managed launches include the resolved merger, and changing merger does not change the other controls"
+            ],
+            "dependsOn": [
+              "model-merger-defaults"
+            ]
+          },
+          {
+            "id": "apply-merger-to-resolution",
+            "title": "Use the merger model for conflict resolution",
+            "scope": "Map the internal resolver session role to run.merger instead of the implementer/Auto role attribution, while retaining the existing mention/effect-ledger request, capability gate, head binding, attempts, timeout and validation. Permit provider-reported task model attribution to continue as today, update run-detail/usage typing if required, and add configured, unset/fallback, invalid and provider-reported model tests around capabilities and GitHub conflict sessions. Update the directly related runtime capability matrix, run engine/runtime docs and model-setting documentation to state the implementer fallback and owner-merge boundary.",
+            "acceptanceChecks": [
+              "The resolver session created for a conflicted PR records the run's configured merger model",
+              "A historical or unset merger starts with the implementer fallback, and an invalid stored model is resolved before conflict entry",
+              "A provider-reported actual model still updates usage/session attribution through the existing observation path",
+              "Planner, implementer and reviewer session selection remains unchanged and their existing tests pass",
+              "Conflict effect subjects, retries, timeout, evidence checks and owner merge behavior remain unchanged",
+              "Documentation names merger as the conflict-stage default and implementer as its fallback"
+            ],
+            "dependsOn": [
+              "model-merger-defaults"
+            ]
+          }
+        ]
+      },
+      "headSha": "12e56d948492a0e85a7303488c9b8c102bc21c58",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-05T22:58:40.890Z",
+      "createdAt": "2026-12-05T22:24:32.294Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "model-merger-defaults",
+      "ordinal": 1,
+      "title": "Persist and resolve the merger model default",
+      "scope": "Extend the shared API, run types, forward-only persistence migration and run store with mergerModel/merger. Resolve an enabled saved merger in run capabilities, fall back to the resolved implementer when it is null or unavailable, validate and pin a merger per-run override ahead of other role choices, and preserve reads of historical rows with no merger value. Update schema, migration, store, capabilities and route tests; do not render new UI or change conflict orchestration in this piece.",
+      "acceptanceChecks": [
+        "Old run defaults and historical runs without merger data load without repair and resolve to the pinned implementer",
+        "A saved and available merger survives persistence and is returned in run options",
+        "An absent, disabled or retired merger falls back to the implementer without changing planner or reviewer resolution",
+        "A valid startRun merger override wins over the saved default, while an invalid or unavailable override is refused",
+        "Schema, HTTP, migration, store and capability tests cover null, configured, invalid and unavailable values"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-05T22:58:45.999Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-05T23:52:08.375Z"
+    },
+    {
+      "pieceId": "show-merger-controls",
+      "ordinal": 2,
+      "title": "Add merger controls to Settings and Configure run",
+      "scope": "Add a Merger model select to Management.svelte using the existing model options and help-state behavior, include mergerModel in load/save, and extend RunLaunch/run-api so Configure run and default starts carry an independent merger choice. Preserve the existing three role controls and their behavior. Add or update only the existing Settings, run launch and client helper browser/unit tests; leave conflict-session use to the next piece.",
+      "acceptanceChecks": [
+        "Settings shows Merger beside Planner, Implementer and Reviewer with the same model options and loading/error description",
+        "Saving and reloading persists the merger selection independently of the other roles",
+        "An unavailable saved merger remains visible with the existing not-available treatment and does not hide the page",
+        "Default and configured GitHub-managed launches include the resolved merger, and changing merger does not change the other controls"
+      ],
+      "dependsOn": [
+        "model-merger-defaults"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-05T23:52:40.651Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T00:37:42.346Z"
+    },
+    {
+      "pieceId": "apply-merger-to-resolution",
+      "ordinal": 3,
+      "title": "Use the merger model for conflict resolution",
+      "scope": "Map the internal resolver session role to run.merger instead of the implementer/Auto role attribution, while retaining the existing mention/effect-ledger request, capability gate, head binding, attempts, timeout and validation. Permit provider-reported task model attribution to continue as today, update run-detail/usage typing if required, and add configured, unset/fallback, invalid and provider-reported model tests around capabilities and GitHub conflict sessions. Update the directly related runtime capability matrix, run engine/runtime docs and model-setting documentation to state the implementer fallback and owner-merge boundary.",
+      "acceptanceChecks": [
+        "The resolver session created for a conflicted PR records the run's configured merger model",
+        "A historical or unset merger starts with the implementer fallback, and an invalid stored model is resolved before conflict entry",
+        "A provider-reported actual model still updates usage/session attribution through the existing observation path",
+        "Planner, implementer and reviewer session selection remains unchanged and their existing tests pass",
+        "Conflict effect subjects, retries, timeout, evidence checks and owner merge behavior remain unchanged",
+        "Documentation names merger as the conflict-stage default and implementer as its fallback"
+      ],
+      "dependsOn": [
+        "model-merger-defaults"
+      ],
+      "state": "skipped",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": null,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T08:32:20.963Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T08:37:22.411Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "aeb67075-bc11-48f7-b3cc-3832a3083b38",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "00ed12fa-d5c6-4884-828a-f59b2c83085c",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:24:31.649Z",
+      "readMarker": 1796509182947,
+      "turnEndedAt": "2026-12-05T22:24:31.649Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 21.30608,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:19:15.278Z",
+      "updatedAt": "2026-12-05T22:24:32.294Z"
+    },
+    {
+      "id": "78da06e1-d36b-4dbb-be7e-387f022ded6c",
+      "pieceId": "model-merger-defaults",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "00ed12fa-d5c6-4884-828a-f59b2c83085c",
+      "sessionUrl": null,
+      "headSha": "12e56d948492a0e85a7303488c9b8c102bc21c58",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:17:42.471Z",
+      "readMarker": 1796511546190,
+      "turnEndedAt": "2026-12-05T23:17:42.471Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 87.06909,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:58:45.336Z",
+      "updatedAt": "2026-12-05T23:17:42.925Z"
+    },
+    {
+      "id": "9a3899d9-2c16-4e09-8ce2-c774f6b034bc",
+      "pieceId": "model-merger-defaults",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "00ed12fa-d5c6-4884-828a-f59b2c83085c",
+      "sessionUrl": null,
+      "headSha": "52c66bc65c6ab4ae6eda7f2ab0ff508e7e47ebd0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:21:15.534Z",
+      "readMarker": 1796512711533,
+      "turnEndedAt": "2026-12-05T23:21:15.534Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 122.68464,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:18:12.593Z",
+      "updatedAt": "2026-12-05T23:21:16.213Z"
+    },
+    {
+      "id": "a15aaafc-a996-400c-9770-74b19d9dc96b",
+      "pieceId": "show-merger-controls",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "0fabcc8d-b596-4fd4-8f84-76b00e044bc5",
+      "sessionUrl": null,
+      "headSha": "4a23b5c6abffff380c9d60e63771db8c62ae9c79",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:04:26.694Z",
+      "readMarker": 1796514779999,
+      "turnEndedAt": "2026-12-06T00:04:26.694Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 7.0779321,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:52:39.980Z",
+      "updatedAt": "2026-12-06T00:04:27.182Z"
+    },
+    {
+      "id": "2736a781-7b45-4e03-a7d9-a557c13c34b1",
+      "pieceId": "show-merger-controls",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "0fabcc8d-b596-4fd4-8f84-76b00e044bc5",
+      "sessionUrl": null,
+      "headSha": "74d7cd7d3afd3779831505db80b96f7e56ace5da",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:07:03.281Z",
+      "readMarker": 1796515520680,
+      "turnEndedAt": "2026-12-06T00:07:03.281Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 11.5580416,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:04:57.719Z",
+      "updatedAt": "2026-12-06T00:07:03.936Z"
+    },
+    {
+      "id": "a2aa6b6d-52b8-439d-b509-88c7c7daa35e",
+      "pieceId": "apply-merger-to-resolution",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "64371522-f20f-4efd-86a8-f63a95eef3eb",
+      "sessionUrl": null,
+      "headSha": "0c2e428e8a391afed7f36f730f569bf2bd327dcb",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:44:52.978Z",
+      "readMarker": 1796517598613,
+      "turnEndedAt": "2026-12-06T00:44:52.978Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 20.0462895,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:38:16.458Z",
+      "updatedAt": "2026-12-06T00:44:53.499Z"
+    },
+    {
+      "id": "1ae4907a-88fc-4980-80ab-343c74b7a3bf",
+      "pieceId": "apply-merger-to-resolution",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "64371522-f20f-4efd-86a8-f63a95eef3eb",
+      "sessionUrl": null,
+      "headSha": "ee9fbd3c97f7be0a1471fc18372fabfa294837c8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:47:55.706Z",
+      "readMarker": 1796517944936,
+      "turnEndedAt": "2026-12-06T00:47:55.706Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 64.8570495,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:45:23.832Z",
+      "updatedAt": "2026-12-06T00:47:56.350Z"
+    },
+    {
+      "id": "e7360ab3-4ebd-4a18-aa50-5f12bfc6a390",
+      "pieceId": "apply-merger-to-resolution",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "371461fa335ca98476e2816c90d0509dab284c46",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-06T00:48:26.233Z",
+      "updatedAt": "2026-12-06T00:58:38.380Z"
+    },
+    {
+      "id": "d0fa4d8c-2ea5-4b3c-b9a2-17ff1b8c6309",
+      "pieceId": "apply-merger-to-resolution",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "64371522-f20f-4efd-86a8-f63a95eef3eb",
+      "sessionUrl": null,
+      "headSha": "5dddf1b2728d6ee17b7fd70c05edde805f5ae673",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T08:33:57.924Z",
+      "readMarker": 1796545968787,
+      "turnEndedAt": "2026-12-06T08:33:57.924Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 223.5364995,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T08:32:19.971Z",
+      "updatedAt": "2026-12-06T08:33:58.263Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "apply-merger-to-resolution",
+      "attempt": 1,
+      "headSha": "ee9fbd3c97f7be0a1471fc18372fabfa294837c8",
+      "reviewerSession": "1ae4907a-88fc-4980-80ab-343c74b7a3bf",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/capabilities.ts",
+            "line": 197,
+            "summary": "An unset or unavailable merger does not fall back to the admitted run's implementer.",
+            "suggestion": "Resolve the fallback against the implementer actually pinned on the run. GitHub-managed admission pins implementer to auto but currently pins the catalog default as merger; cover unset and unavailable settings through admission and conflict entry."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/control-room.ts",
+            "line": 521,
+            "summary": "The overview labels the configured merger as picked by GitHub even when the provider reports no model.",
+            "suggestion": "Preserve attribution provenance for resolver sessions and distinguish the initial merger pin from a provider-reported model in model usage. Add coverage for a resolver task with usage but no reported model and for a later provider report."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T00:45:24.557Z",
+      "updatedAt": "2026-12-06T00:48:27.085Z"
+    },
+    {
+      "pieceId": "model-merger-defaults",
+      "attempt": 1,
+      "headSha": "52c66bc65c6ab4ae6eda7f2ab0ff508e7e47ebd0",
+      "reviewerSession": "9a3899d9-2c16-4e09-8ce2-c774f6b034bc",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "4a23b5c6abffff380c9d60e63771db8c62ae9c79",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875F3zC",
+      "apiReviewRequestedAt": "2026-12-05T23:21:43.246Z",
+      "apiReviewCompletedAt": "2026-12-05T23:52:07.333Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T23:18:13.312Z",
+      "updatedAt": "2026-12-05T23:52:08.375Z"
+    },
+    {
+      "pieceId": "show-merger-controls",
+      "attempt": 1,
+      "headSha": "74d7cd7d3afd3779831505db80b96f7e56ace5da",
+      "reviewerSession": "2736a781-7b45-4e03-a7d9-a557c13c34b1",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "0c2e428e8a391afed7f36f730f569bf2bd327dcb",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875GF41",
+      "apiReviewRequestedAt": "2026-12-06T00:07:29.937Z",
+      "apiReviewCompletedAt": "2026-12-06T00:37:41.414Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T00:04:58.635Z",
+      "updatedAt": "2026-12-06T00:37:42.346Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "aeb67075-bc11-48f7-b3cc-3832a3083b38",
+      "source": "tasks_api",
+      "sourceId": "00ed12fa-d5c6-4884-828a-f59b2c83085c",
+      "usage": {
+        "aiCredits": 21.30608,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 21.30608,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796509471649,
+      "createdAt": "2026-12-06T09:46:27.858Z",
+      "updatedAt": "2026-12-06T09:46:27.858Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "78da06e1-d36b-4dbb-be7e-387f022ded6c",
+      "source": "tasks_api",
+      "sourceId": "00ed12fa-d5c6-4884-828a-f59b2c83085c",
+      "usage": {
+        "aiCredits": 65.76301000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 87.06909,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796512662471,
+      "createdAt": "2026-12-06T09:46:27.858Z",
+      "updatedAt": "2026-12-06T09:46:27.858Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "a15aaafc-a996-400c-9770-74b19d9dc96b",
+      "source": "tasks_api",
+      "sourceId": "0fabcc8d-b596-4fd4-8f84-76b00e044bc5",
+      "usage": {
+        "aiCredits": 7.0779321,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 7.0779321,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796515466694,
+      "createdAt": "2026-12-06T15:27:34.690Z",
+      "updatedAt": "2026-12-06T15:27:34.690Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "a2aa6b6d-52b8-439d-b509-88c7c7daa35e",
+      "source": "tasks_api",
+      "sourceId": "64371522-f20f-4efd-86a8-f63a95eef3eb",
+      "usage": {
+        "aiCredits": 20.0462895,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 20.0462895,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796517892978,
+      "createdAt": "2026-12-06T15:27:41.835Z",
+      "updatedAt": "2026-12-06T15:27:41.835Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "1ae4907a-88fc-4980-80ab-343c74b7a3bf",
+      "source": "tasks_api",
+      "sourceId": "64371522-f20f-4efd-86a8-f63a95eef3eb",
+      "usage": {
+        "aiCredits": 44.81076,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 64.8570495,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796518075706,
+      "createdAt": "2026-12-06T15:27:41.835Z",
+      "updatedAt": "2026-12-06T15:27:41.835Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "2736a781-7b45-4e03-a7d9-a557c13c34b1",
+      "source": "tasks_api",
+      "sourceId": "0fabcc8d-b596-4fd4-8f84-76b00e044bc5",
+      "usage": {
+        "aiCredits": 4.480109499999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 11.5580416,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796810000368,
+      "createdAt": "2026-12-06T15:27:34.693Z",
+      "updatedAt": "2026-12-09T09:53:21.963Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "9a3899d9-2c16-4e09-8ce2-c774f6b034bc",
+      "source": "tasks_api",
+      "sourceId": "00ed12fa-d5c6-4884-828a-f59b2c83085c",
+      "usage": {
+        "aiCredits": 35.61555,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 122.68464,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796897522037,
+      "createdAt": "2026-12-06T09:46:27.859Z",
+      "updatedAt": "2026-12-10T10:12:03.637Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d0fa4d8c-2ea5-4b3c-b9a2-17ff1b8c6309",
+      "source": "tasks_api",
+      "sourceId": "64371522-f20f-4efd-86a8-f63a95eef3eb",
+      "usage": {
+        "aiCredits": 158.67944999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 223.5364995,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797068182258,
+      "createdAt": "2026-12-06T15:27:41.835Z",
+      "updatedAt": "2026-12-12T09:36:23.587Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "skipped",
+    "attempts": 0,
+    "maxAttempts": 3,
+    "expectedBaseSha": null,
+    "expectedHeadSha": "5dddf1b2728d6ee17b7fd70c05edde805f5ae673",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-06T08:37:28.550Z",
+    "deadlineAt": "2026-12-06T09:07:28.550Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-06T08:37:28.550Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "9da984fc-8e0f-473f-a935-42d63ae9f338",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:19:15.589Z",
+      "updatedAt": "2026-12-05T22:19:16.882Z"
+    },
+    {
+      "id": "3c24469b-0b7b-4a7e-96ae-11278236983e",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7447205036",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:58:41.944Z",
+      "updatedAt": "2026-12-05T22:58:42.611Z"
+    },
+    {
+      "id": "d4331f7b-b705-40b5-80fa-0823dcefb2f4",
+      "pieceId": "model-merger-defaults",
+      "kind": "post_comment",
+      "subject": "mention:implement:model-merger-defaults:1",
+      "state": "confirmed",
+      "providerRef": "7447205707",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:58:45.337Z",
+      "updatedAt": "2026-12-05T22:58:45.999Z"
+    },
+    {
+      "id": "38e27ea5-c9a7-4d48-b6ab-32317314602d",
+      "pieceId": "model-merger-defaults",
+      "kind": "post_comment",
+      "subject": "mention:review:model-merger-defaults:1",
+      "state": "confirmed",
+      "providerRef": "7447469093",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:18:12.593Z",
+      "updatedAt": "2026-12-05T23:18:13.312Z"
+    },
+    {
+      "id": "0e3a6872-df4b-4deb-aff2-f3ef5af3c026",
+      "pieceId": "model-merger-defaults",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:72:4a23b5c6abffff380c9d60e63771db8c62ae9c79",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875F3zC",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:21:43.246Z",
+      "updatedAt": "2026-12-05T23:21:43.981Z"
+    },
+    {
+      "id": "430f47bc-5a4c-47b4-b9cf-47c443a0b57f",
+      "pieceId": "show-merger-controls",
+      "kind": "post_comment",
+      "subject": "mention:implement:show-merger-controls:1",
+      "state": "confirmed",
+      "providerRef": "7447907652",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:52:39.980Z",
+      "updatedAt": "2026-12-05T23:52:40.651Z"
+    },
+    {
+      "id": "fbec46df-f434-4527-a4ad-1ce71675a7bd",
+      "pieceId": "show-merger-controls",
+      "kind": "post_comment",
+      "subject": "mention:review:show-merger-controls:1",
+      "state": "confirmed",
+      "providerRef": "7448068050",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:04:57.720Z",
+      "updatedAt": "2026-12-06T00:04:58.635Z"
+    },
+    {
+      "id": "6ba14f74-584a-4512-af02-601cdd883eb6",
+      "pieceId": "show-merger-controls",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:72:0c2e428e8a391afed7f36f730f569bf2bd327dcb",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875GF41",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:07:29.938Z",
+      "updatedAt": "2026-12-06T00:07:30.810Z"
+    },
+    {
+      "id": "c4efd445-b807-400b-b9bc-7b6560987c84",
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "post_comment",
+      "subject": "mention:implement:apply-merger-to-resolution:1",
+      "state": "confirmed",
+      "providerRef": "7448527476",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:38:16.458Z",
+      "updatedAt": "2026-12-06T00:38:17.131Z"
+    },
+    {
+      "id": "08ea9aad-cc0f-4ab7-bb00-f415c7d8cec0",
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "post_comment",
+      "subject": "mention:review:apply-merger-to-resolution:1",
+      "state": "confirmed",
+      "providerRef": "7448622109",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:45:23.832Z",
+      "updatedAt": "2026-12-06T00:45:24.556Z"
+    },
+    {
+      "id": "bf6aeec9-e0b7-4b26-9825-000304ba1b2d",
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "post_comment",
+      "subject": "mention:fix:apply-merger-to-resolution:1",
+      "state": "confirmed",
+      "providerRef": "7448663514",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:48:26.233Z",
+      "updatedAt": "2026-12-06T00:48:27.084Z"
+    },
+    {
+      "id": "6c2edfdc-c47b-48d9-942c-1d9255d67324",
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "post_comment",
+      "subject": "mention:implement:apply-merger-to-resolution:2",
+      "state": "confirmed",
+      "providerRef": "7454450399",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:32:19.971Z",
+      "updatedAt": "2026-12-06T08:32:20.963Z"
+    },
+    {
+      "id": "c9f2df8c-d5f1-434d-8158-4c00d7bdd177",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:72:0bf00dd8-2045-4778-8481-dc3c20d84590",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:38:00.946Z",
+      "updatedAt": "2026-12-06T08:38:01.967Z"
+    },
+    {
+      "id": "ef5225ed-6d73-43ad-956e-e272a5a56bb6",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:72:5dddf1b2728d6ee17b7fd70c05edde805f5ae673",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:38:02.409Z",
+      "updatedAt": "2026-12-06T08:38:05.433Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-05T22:19:16.882Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-05T22:24:32.295Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-05T22:58:40.891Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:58:42.611Z"
+    },
+    {
+      "pieceId": "model-merger-defaults",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:58:45.999Z"
+    },
+    {
+      "pieceId": "model-merger-defaults",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:18:13.312Z"
+    },
+    {
+      "pieceId": "model-merger-defaults",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-05T23:21:43.982Z"
+    },
+    {
+      "pieceId": "model-merger-defaults",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-05T23:21:43.982Z"
+    },
+    {
+      "pieceId": "model-merger-defaults",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-05T23:52:07.333Z"
+    },
+    {
+      "pieceId": "show-merger-controls",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:52:40.651Z"
+    },
+    {
+      "pieceId": "show-merger-controls",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:04:58.635Z"
+    },
+    {
+      "pieceId": "show-merger-controls",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T00:07:30.810Z"
+    },
+    {
+      "pieceId": "show-merger-controls",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T00:07:30.810Z"
+    },
+    {
+      "pieceId": "show-merger-controls",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T00:37:41.415Z"
+    },
+    {
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:38:17.131Z"
+    },
+    {
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:45:24.557Z"
+    },
+    {
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:48:27.084Z"
+    },
+    {
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-06T00:58:38.380Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T00:58:38.381Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T08:32:13.086Z"
+    },
+    {
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T08:32:20.963Z"
+    },
+    {
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-06T08:33:58.263Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T08:33:58.264Z"
+    },
+    {
+      "pieceId": "apply-merger-to-resolution",
+      "kind": "state",
+      "label": "Piece 3 skipped",
+      "occurredAt": "2026-12-06T08:37:22.411Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T08:37:22.411Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T08:37:28.550Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution skipped: no merge conflicts",
+      "occurredAt": "2026-12-06T08:37:28.550Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-06T08:38:01.967Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-06T08:38:05.433Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-06T08:38:05.434Z"
+    }
+  ]
+}

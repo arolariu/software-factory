@@ -1,0 +1,2726 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "3ce6f197-84b1-43c3-bae4-4be701a56eff",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-06T22:19:17.895Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.051Z"
+  },
+  "snapshotVersion": 2,
+  "updatedAt": "2026-12-09T11:24:48.596Z",
+  "createdAt": "2026-12-06T22:19:17.895Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "98",
+    "parentIssueNumber": 98,
+    "title": "Expand Insights pane with time windows, per-model/stage drilldowns, and cost buckets",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/98"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 99,
+      "url": "https://github.com/arolariu/software-factory/pull/99",
+      "headSha": "1e302c06b2703cb6a2607a38acf8ea945a0078ad",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Add a dedicated runs-owned Insights projection built from durable cost checkpoints, using the exact Overview windows and one shared fixed-bucket classifier. Expose one validated aggregate endpoint plus a signed, paginated run-drill endpoint, then replace the current mixed statistics/model cards with accessible model, stage, matrix and cost-bucket views. Reuse the existing cost capture path, keep missing usage nullable, and prove that bucket credits reconcile with measured credits.",
+        "pieces": [
+          {
+            "id": "define-insights-contract",
+            "title": "Share analytics windows and define typed Insights contracts",
+            "scope": "Extract the existing Overview time-window ids, labels and durations into shared code without changing Overview output; make the server, client and both Insights wire contracts consume that definition. Add TypeBox query/response schemas for aggregate and paginated drill data, plus fixed cost-bucket definitions and a pure classifier for 0<=x<100, 100<=x<300, 300<=x<1000 and x>=1000. Cover schema rejection and exact boundaries with unit tests; leave store aggregation, routes and UI to later pieces.",
+            "acceptanceChecks": [
+              "Overview still exposes and requests the same 13 windows with 7d as its default.",
+              "Insights schemas reject unknown ranges, buckets, stages and malformed limits or cursors.",
+              "Boundary tests cover 0, 99.999, 100, 299.999, 300, 999.999 and 1000 with no overlap or gap.",
+              "The shared bucket labels and boundaries are used by both TypeScript and the typed wire contract."
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "aggregate-insights",
+            "title": "Build the server-side Insights aggregation projection",
+            "scope": "Add a runs-owned read model over runs, run_sessions and durable cost checkpoints. From the same in-window session allocations, compute per-run totals, model and stage aggregates, the model-by-stage matrix, fixed credit buckets and explicit unmeasured counts; normalize missing model/stage attribution as Unknown and use nullable averages. Use the existing durableUsage precedence and source-reuse rules, bound work to the requester/scope/window, inspect EXPLAIN QUERY PLAN on a large fixture, and add only needed forward-only runs-owned indexes and migration tests. Do not expose routes or change the portal yet.",
+            "acceptanceChecks": [
+              "Model, stage and matrix values come from the existing durableUsage projection rather than raw duplicate provider samples.",
+              "Measured bucket run counts and credit totals reconcile to the same run population and measured-credit total.",
+              "Average credits use measured runs only and return null when no measured run exists.",
+              "Missing cost remains nullable and visibly counted, while Unknown model/stage rows are stable and finite.",
+              "A large representative fixture has a bounded query plan with no per-run query loop; any supporting migration is registered and tested."
+            ],
+            "dependsOn": [
+              "define-insights-contract"
+            ]
+          },
+          {
+            "id": "serve-insights",
+            "title": "Expose validated Insights summary and run drill endpoints",
+            "scope": "Register GET /api/insights and GET /api/insights/runs in the existing Fastify route and PortalModules conventions. Validate range, repoId, model, stage, bucket, limit and cursor; return typed clear problems for invalid input and no capability changes. The run read supports model-only, stage-only, combined model/stage and bucket filters, uses a signed cursor bound to the complete filter identity, caps pages at 100, and returns stable run detail fields and links. Add route/read tests for authorization, invalid parameters, empty windows and pagination; leave presentation to the UI piece.",
+            "acceptanceChecks": [
+              "GET /api/insights returns the typed summary for the same range and repository scope used by Overview.",
+              "GET /api/insights/runs intersects model, stage and bucket filters and never exceeds the requested page cap.",
+              "A cursor cannot be reused after changing range or filters and tampered cursors return INVALID_REQUEST.",
+              "Route tests cover empty, invalid, unauthorized and successive-page responses without exposing private owner data."
+            ],
+            "dependsOn": [
+              "aggregate-insights"
+            ]
+          },
+          {
+            "id": "build-insights-ui",
+            "title": "Build accessible model, stage, matrix and cost drilldowns",
+            "scope": "Update InsightsPage and focused presentational helpers/components to use the typed summary and paginated drill reads instead of the unwindowed legacy statistics dependency. Show the shared window selector, model and stage tables, model-by-stage matrix or grouped breakdown, and all four fixed cost buckets. Native keyboard-operable controls drill from model to stage and stage to model, then load individual runs; show loading, retry, empty, Unknown and unmeasured states and keep a text table alternative for visual encodings. Preserve Overview behavior, existing shell/access states and no new dependencies. Capture before and after with the same seeded data, time window and viewport; the after evidence includes an open drilldown, and attach both images to replace the PR #99 Before and after placeholders.",
+            "acceptanceChecks": [
+              "Changing the shared selector reloads every Insights widget; the Overview selector and behavior remain unchanged.",
+              "Model, stage, matrix and each cost bucket can reach matching paginated runs, including combined model/stage drills.",
+              "Keyboard tests cover opening a drill and loading more, with focus and accessible names retained.",
+              "Component tests cover initial loading, retryable error, empty window, Unknown attribution and unmeasured-cost notes without NaN.",
+              "Chart or color encodings have named text/table alternatives and never communicate a state by color alone.",
+              "PR #99 has real uploaded, captioned Before and After images from the same seeded fixture and viewport, with a drilldown visible in After.",
+              "npm run check, the complete test and coverage suites, and npm run build pass on the pinned Node version."
+            ],
+            "dependsOn": [
+              "serve-insights"
+            ]
+          }
+        ]
+      },
+      "headSha": "fdf776ca9031f5038669e2f1e1a9956145ab1221",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-07T09:50:18.736Z",
+      "createdAt": "2026-12-06T22:32:12.665Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "define-insights-contract",
+      "ordinal": 1,
+      "title": "Share analytics windows and define typed Insights contracts",
+      "scope": "Extract the existing Overview time-window ids, labels and durations into shared code without changing Overview output; make the server, client and both Insights wire contracts consume that definition. Add TypeBox query/response schemas for aggregate and paginated drill data, plus fixed cost-bucket definitions and a pure classifier for 0<=x<100, 100<=x<300, 300<=x<1000 and x>=1000. Cover schema rejection and exact boundaries with unit tests; leave store aggregation, routes and UI to later pieces.",
+      "acceptanceChecks": [
+        "Overview still exposes and requests the same 13 windows with 7d as its default.",
+        "Insights schemas reject unknown ranges, buckets, stages and malformed limits or cursors.",
+        "Boundary tests cover 0, 99.999, 100, 299.999, 300, 999.999 and 1000 with no overlap or gap.",
+        "The shared bucket labels and boundaries are used by both TypeScript and the typed wire contract."
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T09:55:06.859Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T10:59:52.955Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "ordinal": 2,
+      "title": "Build the server-side Insights aggregation projection",
+      "scope": "Add a runs-owned read model over runs, run_sessions and durable cost checkpoints. From the same in-window session allocations, compute per-run totals, model and stage aggregates, the model-by-stage matrix, fixed credit buckets and explicit unmeasured counts; normalize missing model/stage attribution as Unknown and use nullable averages. Use the existing durableUsage precedence and source-reuse rules, bound work to the requester/scope/window, inspect EXPLAIN QUERY PLAN on a large fixture, and add only needed forward-only runs-owned indexes and migration tests. Do not expose routes or change the portal yet.",
+      "acceptanceChecks": [
+        "Model, stage and matrix values come from the existing durableUsage projection rather than raw duplicate provider samples.",
+        "Measured bucket run counts and credit totals reconcile to the same run population and measured-credit total.",
+        "Average credits use measured runs only and return null when no measured run exists.",
+        "Missing cost remains nullable and visibly counted, while Unknown model/stage rows are stable and finite.",
+        "A large representative fixture has a bounded query plan with no per-run query loop; any supporting migration is registered and tested."
+      ],
+      "dependsOn": [
+        "define-insights-contract"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 2,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-08T14:20:28.201Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-09T09:02:44.804Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "ordinal": 3,
+      "title": "Expose validated Insights summary and run drill endpoints",
+      "scope": "Register GET /api/insights and GET /api/insights/runs in the existing Fastify route and PortalModules conventions. Validate range, repoId, model, stage, bucket, limit and cursor; return typed clear problems for invalid input and no capability changes. The run read supports model-only, stage-only, combined model/stage and bucket filters, uses a signed cursor bound to the complete filter identity, caps pages at 100, and returns stable run detail fields and links. Add route/read tests for authorization, invalid parameters, empty windows and pagination; leave presentation to the UI piece.",
+      "acceptanceChecks": [
+        "GET /api/insights returns the typed summary for the same range and repository scope used by Overview.",
+        "GET /api/insights/runs intersects model, stage and bucket filters and never exceeds the requested page cap.",
+        "A cursor cannot be reused after changing range or filters and tampered cursors return INVALID_REQUEST.",
+        "Route tests cover empty, invalid, unauthorized and successive-page responses without exposing private owner data."
+      ],
+      "dependsOn": [
+        "aggregate-insights"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-09T09:03:19.505Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-09T09:49:55.354Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "ordinal": 4,
+      "title": "Build accessible model, stage, matrix and cost drilldowns",
+      "scope": "Update InsightsPage and focused presentational helpers/components to use the typed summary and paginated drill reads instead of the unwindowed legacy statistics dependency. Show the shared window selector, model and stage tables, model-by-stage matrix or grouped breakdown, and all four fixed cost buckets. Native keyboard-operable controls drill from model to stage and stage to model, then load individual runs; show loading, retry, empty, Unknown and unmeasured states and keep a text table alternative for visual encodings. Preserve Overview behavior, existing shell/access states and no new dependencies. Capture before and after with the same seeded data, time window and viewport; the after evidence includes an open drilldown, and attach both images to replace the PR #99 Before and after placeholders.",
+      "acceptanceChecks": [
+        "Changing the shared selector reloads every Insights widget; the Overview selector and behavior remain unchanged.",
+        "Model, stage, matrix and each cost bucket can reach matching paginated runs, including combined model/stage drills.",
+        "Keyboard tests cover opening a drill and loading more, with focus and accessible names retained.",
+        "Component tests cover initial loading, retryable error, empty window, Unknown attribution and unmeasured-cost notes without NaN.",
+        "Chart or color encodings have named text/table alternatives and never communicate a state by color alone.",
+        "PR #99 has real uploaded, captioned Before and After images from the same seeded fixture and viewport, with a drilldown visible in After.",
+        "npm run check, the complete test and coverage suites, and npm run build pass on the pinned Node version."
+      ],
+      "dependsOn": [
+        "serve-insights"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-09T09:50:30.267Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-09T11:13:30.081Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "e25e1d33-b593-428e-96ed-d62ff8716192",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:32:12.063Z",
+      "readMarker": 1796595588778,
+      "turnEndedAt": "2026-12-06T22:32:12.063Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 41.94937,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:19:18.657Z",
+      "updatedAt": "2026-12-06T22:32:12.665Z"
+    },
+    {
+      "id": "aec12423-922b-466d-8d11-7c3e50fd1e10",
+      "pieceId": "define-insights-contract",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "sessionUrl": null,
+      "headSha": "fdf776ca9031f5038669e2f1e1a9956145ab1221",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:06:11.363Z",
+      "readMarker": 1796637325821,
+      "turnEndedAt": "2026-12-07T10:06:11.363Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 84.5601,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:55:05.942Z",
+      "updatedAt": "2026-12-07T10:06:11.945Z"
+    },
+    {
+      "id": "c3959528-bc22-45a1-a5c6-636ad52b8328",
+      "pieceId": "define-insights-contract",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "sessionUrl": null,
+      "headSha": "1d667d0bd411883eb0fc79add301c41b078ce9a2",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:13:19.663Z",
+      "readMarker": 1796638046348,
+      "turnEndedAt": "2026-12-07T10:13:19.663Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 112.208,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:06:49.134Z",
+      "updatedAt": "2026-12-07T10:13:20.342Z"
+    },
+    {
+      "id": "88a6c83d-b467-4ea7-bb44-3ac00e5b7ae7",
+      "pieceId": "define-insights-contract",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "sessionUrl": null,
+      "headSha": "cfff04be82f03aae308506c5beec3e840ac87177",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:21:27.609Z",
+      "readMarker": 1796638453326,
+      "turnEndedAt": "2026-12-07T10:21:27.609Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 134.38322,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:13:50.676Z",
+      "updatedAt": "2026-12-07T10:21:28.067Z"
+    },
+    {
+      "id": "4908a6f4-cb0e-4c42-8c42-f4a95fd4b77e",
+      "pieceId": "define-insights-contract",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "sessionUrl": null,
+      "headSha": "8c6db04499b93c3b305bacc5a165b4d56802d410",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:28:55.143Z",
+      "readMarker": 1796638945199,
+      "turnEndedAt": "2026-12-07T10:28:55.143Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 173.40947,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:22:02.565Z",
+      "updatedAt": "2026-12-07T10:28:55.893Z"
+    },
+    {
+      "id": "9722d1e7-86c8-4db5-a1b0-bd558e0f8ab3",
+      "pieceId": "aggregate-insights",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "881406798be68b7b4c8d4428187fb1a998aa3630",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T11:04:00.967Z",
+      "readMarker": 1796641250468,
+      "turnEndedAt": "2026-12-07T11:04:00.967Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 39.174149,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:00:25.281Z",
+      "updatedAt": "2026-12-07T11:04:01.350Z"
+    },
+    {
+      "id": "ef9e141e-eac9-4594-b6d7-87a158a7f059",
+      "pieceId": "aggregate-insights",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "881406798be68b7b4c8d4428187fb1a998aa3630",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:26:46.306Z",
+      "readMarker": 1796739650236,
+      "turnEndedAt": "2026-12-09T08:26:46.306Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 179.291404,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T14:20:27.279Z",
+      "updatedAt": "2026-12-09T08:26:46.988Z"
+    },
+    {
+      "id": "e6958a6d-2e3e-4162-8186-da4b32d2e801",
+      "pieceId": "aggregate-insights",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "74382de741a6290b605960c8c734c8a27c65d30b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:31:20.641Z",
+      "readMarker": 1796804869447,
+      "turnEndedAt": "2026-12-09T08:31:20.641Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 271.805324,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:27:16.815Z",
+      "updatedAt": "2026-12-09T08:31:21.417Z"
+    },
+    {
+      "id": "78d05820-2726-4522-9e01-329edf479564",
+      "pieceId": "aggregate-insights",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "545d81298c0397f85066ee875ea264b9b09c62a3",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:42:59.588Z",
+      "readMarker": 1796805135380,
+      "turnEndedAt": "2026-12-09T08:42:59.588Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 323.883829,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:31:51.759Z",
+      "updatedAt": "2026-12-09T08:43:00.118Z"
+    },
+    {
+      "id": "7acb9218-9ac8-485f-9f3d-5f6a09918c27",
+      "pieceId": "aggregate-insights",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "a8293f9a4d3750b05ee7f6bf15b632a0f44eb8aa",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:52:07.067Z",
+      "readMarker": 1796805831814,
+      "turnEndedAt": "2026-12-09T08:52:07.067Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 449.198064,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:43:30.023Z",
+      "updatedAt": "2026-12-09T08:52:07.750Z"
+    },
+    {
+      "id": "3a7aee8d-b937-4af4-9374-db90e441d455",
+      "pieceId": "aggregate-insights",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "17c2358b629a0816316caad226e10c3e0fdc87ee",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:58:45.112Z",
+      "readMarker": 1796806386575,
+      "turnEndedAt": "2026-12-09T08:58:45.112Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 513.273739,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:52:38.359Z",
+      "updatedAt": "2026-12-09T08:58:45.539Z"
+    },
+    {
+      "id": "507ee6d2-4b03-4224-9a58-c96c18d48c6d",
+      "pieceId": "aggregate-insights",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "0b7224ff5857c937964b2ec9e0ad2cf7b88f515b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:02:18.165Z",
+      "readMarker": 1796806803090,
+      "turnEndedAt": "2026-12-09T09:02:18.165Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 577.051034,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:59:15.659Z",
+      "updatedAt": "2026-12-09T09:02:18.957Z"
+    },
+    {
+      "id": "1837bdf3-e30c-4918-a9a8-2742dce1000a",
+      "pieceId": "serve-insights",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "da895b75a1d7843ca25940b1461dc9e06c8caa94",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:13:27.334Z",
+      "readMarker": 1796807022027,
+      "turnEndedAt": "2026-12-09T09:13:27.334Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 652.129359,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:03:18.620Z",
+      "updatedAt": "2026-12-09T09:13:27.829Z"
+    },
+    {
+      "id": "1b48415b-42d5-4ad0-a69f-f4b69d21e8e6",
+      "pieceId": "serve-insights",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "a64076d52c5f2256fbba0c667c40b6fb1c2d2b4b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:18:30.662Z",
+      "readMarker": 1796807660836,
+      "turnEndedAt": "2026-12-09T09:18:30.662Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 711.195609,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:13:57.993Z",
+      "updatedAt": "2026-12-09T09:18:31.473Z"
+    },
+    {
+      "id": "4e222be6-323f-4673-ac22-57b351f2f27d",
+      "pieceId": "serve-insights",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "e4361c2f67d0199a0e0db67c15a3b05c92fe2e2d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:27:39.483Z",
+      "readMarker": 1796807974726,
+      "turnEndedAt": "2026-12-09T09:27:39.483Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 835.175344,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:19:02.607Z",
+      "updatedAt": "2026-12-09T09:27:40.090Z"
+    },
+    {
+      "id": "ac1a00e0-dc67-42ba-b146-153aec5ec1e5",
+      "pieceId": "serve-insights",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "ae3160c012ea7067f5c9c21ae8f02929ee99d514",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:33:14.947Z",
+      "readMarker": 1796808518430,
+      "turnEndedAt": "2026-12-09T09:33:14.947Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 875.591404,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:28:10.046Z",
+      "updatedAt": "2026-12-09T09:33:15.735Z"
+    },
+    {
+      "id": "49ceabf8-7fce-4930-b597-4ca53bb55b7a",
+      "pieceId": "serve-insights",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "1b122edd538b9bbbacef348eaa03f0c288104236",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:45:21.898Z",
+      "readMarker": 1796808855708,
+      "turnEndedAt": "2026-12-09T09:45:21.898Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 958.261179,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:33:45.145Z",
+      "updatedAt": "2026-12-09T09:45:22.375Z"
+    },
+    {
+      "id": "8b4a3bfc-4de8-4495-bad2-e750a8f93d71",
+      "pieceId": "serve-insights",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "5c214872113da5d91e6f100940e0601e4d623b29",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:49:27.881Z",
+      "readMarker": 1796809576845,
+      "turnEndedAt": "2026-12-09T09:49:27.881Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1019.122079,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:45:51.951Z",
+      "updatedAt": "2026-12-09T09:49:28.614Z"
+    },
+    {
+      "id": "7da9d9f4-dbc9-4940-a609-bae933be05f9",
+      "pieceId": "build-insights-ui",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "0cd6878aa9dd0f59e04b797316537d5251f1f784",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T10:23:07.841Z",
+      "readMarker": 1796809853128,
+      "turnEndedAt": "2026-12-09T10:23:07.841Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1185.936574,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:50:29.326Z",
+      "updatedAt": "2026-12-09T10:23:08.468Z"
+    },
+    {
+      "id": "b4c331ff-66f7-437c-b6e3-f89d10ca625e",
+      "pieceId": "build-insights-ui",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "70b8c58ef4c4e2acde6dd789baeb1dc465ac381f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T10:28:44.820Z",
+      "readMarker": 1796811849912,
+      "turnEndedAt": "2026-12-09T10:28:44.820Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1243.305514,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T10:23:41.431Z",
+      "updatedAt": "2026-12-09T10:28:45.677Z"
+    },
+    {
+      "id": "61aa9f2a-93c0-4676-9b53-61ee4c4d197c",
+      "pieceId": "build-insights-ui",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "98019fd8970b2233908b2728f1966ca444fc843d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T10:54:46.917Z",
+      "readMarker": 1796812179127,
+      "turnEndedAt": "2026-12-09T10:54:46.917Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1422.790124,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T10:29:15.693Z",
+      "updatedAt": "2026-12-09T10:54:47.358Z"
+    },
+    {
+      "id": "56eb9d13-9619-4f11-a60c-ca7de3d490e2",
+      "pieceId": "build-insights-ui",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "52ef8a9b55a7c870c4a4676cfe4a7e22080a64b4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T10:59:21.093Z",
+      "readMarker": 1796813739754,
+      "turnEndedAt": "2026-12-09T10:59:21.093Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1459.506319,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T10:55:17.345Z",
+      "updatedAt": "2026-12-09T10:59:21.884Z"
+    },
+    {
+      "id": "6201f67f-653d-48ab-8f70-13724cf45692",
+      "pieceId": "build-insights-ui",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "72f757b48a5a3bc8b2dcc77e1038c468a98c6033",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T11:08:59.777Z",
+      "readMarker": 1796814015987,
+      "turnEndedAt": "2026-12-09T11:08:59.777Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1497.377139,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T10:59:52.373Z",
+      "updatedAt": "2026-12-09T11:09:00.215Z"
+    },
+    {
+      "id": "f8e9a54b-39ed-427d-858e-9356a008d4ff",
+      "pieceId": "build-insights-ui",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "1f1d49e79a2a251e8f4b8f7f1ddbafa87fa3c778",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T11:13:04.285Z",
+      "readMarker": 1796814598591,
+      "turnEndedAt": "2026-12-09T11:13:04.285Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1550.050134,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T11:09:30.035Z",
+      "updatedAt": "2026-12-09T11:13:05.255Z"
+    },
+    {
+      "id": "14e3f061-4ad5-46d1-86c0-d0562e60305d",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "modelSource": "provider",
+      "reasoningEffort": null,
+      "sessionId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "sessionUrl": null,
+      "headSha": "2a81ddeba0790c996438cce2450010324380e790",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T11:20:17.992Z",
+      "readMarker": 1796814909604,
+      "turnEndedAt": "2026-12-09T11:19:52.803Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1604.967424,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T11:14:13.732Z",
+      "updatedAt": "2026-12-09T11:20:26.358Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "aggregate-insights",
+      "attempt": 1,
+      "headSha": "74382de741a6290b605960c8c734c8a27c65d30b",
+      "reviewerSession": "e6958a6d-2e3e-4162-8186-da4b32d2e801",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "aggregate-insights",
+        "round": 1,
+        "headSha": "74382de741a6290b605960c8c734c8a27c65d30b",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "Model attribution uses a mutable session model for every source; a pre-window creation time can also suppress cumulative coverage from in-window observations."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Each measured run contributes its projected total to exactly one shared-classifier bucket; bucket counts and credits use the same per-run totals as the summary."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "merge counts runs with non-null credits and returns null for a zero measured-run denominator; tests cover measured, zero-credit and empty populations."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "Blank and unsupported attribution are normalized, but unresolved automatic model selection is reported as the model auto instead of Unknown."
+          },
+          {
+            "index": 5,
+            "status": "fail",
+            "evidence": "The forced time-index candidate scan is not bounded by requester or repository; the final sort also materializes the complete selected histories before yielding."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/runs/insights.ts",
+            "line": 53,
+            "summary": "Checkpoints for earlier tasks are attributed to the session's current model after a task switch.",
+            "suggestion": "Preserve or recover source-specific model provenance, and attribute checkpoints whose original model cannot be established to Unknown. Add a test where one session observes two tasks with different models and both retain measured checkpoints."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/runs/insights.ts",
+            "line": 58,
+            "summary": "Reused-source coverage is dropped when a contributing session was created before the window, even if all its observations are in the window.",
+            "suggestion": "Apply the specified observation-time window to coverage safely without dropping in-window cumulative usage. Test an earlier-created session observed in-window with 2 credits followed by a reused session observed in-window with cumulative coverage of 5 and an unknown delta; the projection currently reports 2 instead of 5."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "src/server/runs/insights.ts",
+            "line": 53,
+            "summary": "Unresolved automatic model selection is reported as auto rather than Unknown.",
+            "suggestion": "Normalize an unresolved auto model to Unknown, including when a GitHub-managed task has usage but the provider did not supply its actual model. Add a regression test for that case."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "src/server/persistence/run-store.ts",
+            "line": 104,
+            "summary": "Candidate selection scans every session in the time window before applying requester, connection and repository scope.",
+            "suggestion": "Use a scope-aware indexed selection strategy and test a narrow authorized repository against a large population of unrelated in-window sessions. The existing empty-connection shortcut does not bound non-empty narrow scopes."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "src/server/persistence/run-store.ts",
+            "line": 122,
+            "summary": "The global ORDER BY materializes all selected session and checkpoint histories before the generator yields its first run.",
+            "suggestion": "Retrieve selected histories in bounded run-grouped batches or an index-supported order without a full-result temporary sort. Exercise the query plan with many matching runs and long histories, not just ten matching sessions."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T08:27:17.936Z",
+      "updatedAt": "2026-12-09T08:31:52.819Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "attempt": 2,
+      "headSha": "a8293f9a4d3750b05ee7f6bf15b632a0f44eb8aa",
+      "reviewerSession": "7acb9218-9ac8-485f-9f3d-5f6a09918c27",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "aggregate-insights",
+        "round": 2,
+        "headSha": "a8293f9a4d3750b05ee7f6bf15b632a0f44eb8aa",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "A provider-selected task without model provenance can still inherit a configured or previous task's model, so its durable credits enter the wrong model and matrix rows."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Each measured run uses its single projected total for one shared-classifier bucket; bucket counts and credits reconcile with the summary."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The aggregate divides credits by measured runs and returns null for an empty denominator; the tests cover zero-credit and unmeasured runs."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "Blank and auto models normalize to Unknown, but an unresolved provider-selected model can remain a non-auto configured or stale model and be reported as observed."
+          },
+          {
+            "index": 5,
+            "status": "fail",
+            "evidence": "Indexes and migration tests are present and avoid the global sort, but the correlated window probe still visits every scoped historical run, even for an empty narrow window."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/runs/insights.ts",
+            "line": 71,
+            "summary": "Provider-selected task credits can still be attributed to an unverified configured or stale model.",
+            "suggestion": "Use reliable provider-model provenance rather than the number of checkpoint sources alone. For example, a GitHub-managed resolver starts with the configured merger model and modelSource=configured; when its task reports usage but no model, the current code attributes those credits to that configured model although GitHub selects the model. Likewise, a task switch after an unmeasured old task may leave its model on the row with only one checkpoint. Preserve Unknown for unresolved attribution and test both cases."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "src/server/persistence/run-store.ts",
+            "line": 118,
+            "summary": "The window probe runs once for every scoped historical run, including runs with no in-window sessions.",
+            "suggestion": "Bound candidate discovery by both scope and window rather than probing the entire scoped run history. The runs index has no window key and the correlated EXISTS performs a session index lookup for every matching run; in a zero-result fixture, increasing old scoped runs from 100 to 10,000 increased SQLite VM instruction blocks from 24 to 2,400. Add a large fixture dominated by out-of-window runs and verify bounded candidate work while retaining scoped access and streaming."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T08:43:30.780Z",
+      "updatedAt": "2026-12-09T08:52:39.206Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "attempt": 3,
+      "headSha": "0b7224ff5857c937964b2ec9e0ad2cf7b88f515b",
+      "reviewerSession": "507ee6d2-4b03-4224-9a58-c96c18d48c6d",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "aggregate-insights",
+        "round": 3,
+        "headSha": "0b7224ff5857c937964b2ec9e0ad2cf7b88f515b",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "The model projection can attribute an automatic planner's new task credits to a stale model from its prior task."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Measured run totals feed exactly one shared-classifier bucket and the summary, so bucket counts and credit totals reconcile."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Averages divide credits by measured runs and return null when no run is measured."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "Resolver and reviewer attribution now checks provider provenance, but automatic planners with unresolved new tasks are not treated as Unknown."
+          },
+          {
+            "index": 5,
+            "status": "fail",
+            "evidence": "The unchanged correlated window probe still examines every scoped historical run, including those outside the selected window."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/runs/insights.ts",
+            "line": 25,
+            "summary": "Automatic planners can attribute a new task's credits to the previous task's model.",
+            "suggestion": "Handle provider-selected planners as well as other provider-selected roles. If an auto planner observes model A on an unmeasured task, then switches to a measured task that reports no model, progressOf leaves model A on the row but marks modelSource configured. sessionModel ignores that provenance for all planners, so the new checkpoint is attributed to A rather than Unknown. Add a task-switch regression while preserving explicitly configured planner models."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "src/server/persistence/run-store.ts",
+            "line": 118,
+            "summary": "The window probe still runs for every scoped historical run, even when no session is in the selected window.",
+            "suggestion": "Resolve the scope-and-window indexing tradeoff and bound candidate discovery without a per-run historical probe. The previous review's zero-result fixture showed SQLite work growing from 24 to 2,400 instruction blocks as old scoped runs increased from 100 to 10,000; this query is unchanged. Add a large out-of-window fixture and verify candidate work as well as authorization and streaming."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T08:59:16.561Z",
+      "updatedAt": "2026-12-09T09:02:44.805Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "attempt": 1,
+      "headSha": "70b8c58ef4c4e2acde6dd789baeb1dc465ac381f",
+      "reviewerSession": "b4c331ff-66f7-437c-b6e3-f89d10ca625e",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "build-insights-ui",
+        "round": 1,
+        "headSha": "70b8c58ef4c4e2acde6dd789baeb1dc465ac381f",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Range changes reload the single summary, reset the drill and discard late responses; Overview retains the shared 13 options and 7d default."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Model, stage, matrix and bucket controls initiate matching drills; filter selectors support intersections and pagination appends current results."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The browser test opens model and matrix drills and loads another page with Enter, checking accessible names and retained focus."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Component tests cover loading, retry, empty results, Unknown attribution and unmeasured costs, and assert that NaN is absent."
+          },
+          {
+            "index": 5,
+            "status": "fail",
+            "evidence": "Tables provide named text rather than color-only graphics, but their horizontal overflow regions are not keyboard focusable in browsers that do not focus scroll containers automatically."
+          },
+          {
+            "index": 6,
+            "status": "fail",
+            "evidence": "PR #99's current body has no Before and after section or images; the implementation reply confirms that neither image was captured or attached."
+          },
+          {
+            "index": 7,
+            "status": "pass",
+            "evidence": "The implementation session reported passing check, full tests, coverage and build on Node 24.22.3; those commands were not rerun in this review."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/insights/InsightsPage.svelte",
+            "line": 71,
+            "summary": "Insights no longer refreshes automatically, so an open page can show indefinitely stale totals beside newly fetched drill results.",
+            "suggestion": "Restore a coordinated refresh or otherwise detect and clearly identify stale summaries before drilling. The previous loader polled every 30 seconds; retain safe cursor and focus handling when updating the summary."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/insights/InsightsPage.svelte",
+            "line": 27,
+            "summary": "Rounding credits to two decimals can misrepresent values and even overstate a claimed lower bound.",
+            "suggestion": "Format costs without implying a higher lower bound than measured, and distinguish small nonzero amounts from zero. For example, 5.499 currently renders as ≥ 5.5 and 99.999 can appear as 100 in the <100 bucket; cover these cases."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "src/web/insights/InsightsPage.svelte",
+            "line": 198,
+            "summary": "Horizontally overflowing tables lack a keyboard-focusable scroll region.",
+            "suggestion": "Make each overflowing table wrapper a focusable, named region, following the existing portal table pattern, and test keyboard access at a narrow viewport."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/insights/InsightsPage.svelte",
+            "line": 83,
+            "summary": "Retrying a failed drill removes the focused Retry runs button without moving focus.",
+            "suggestion": "Keep the retry control mounted while loading or move focus predictably to a stable control, and add a keyboard regression test for the retry path."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 6,
+            "path": "docs/plans/issue-98/plan.md",
+            "line": 94,
+            "summary": "The required before-and-after visual evidence is missing from PR #99.",
+            "suggestion": "Capture and upload captioned Before and After screenshots using the same seeded fixture, range and viewport, with an open drilldown in After, and add them to the PR's Before and after section."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T10:23:42.832Z",
+      "updatedAt": "2026-12-09T10:29:16.700Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "attempt": 2,
+      "headSha": "52ef8a9b55a7c870c4a4676cfe4a7e22080a64b4",
+      "reviewerSession": "56eb9d13-9619-4f11-a60c-ca7de3d490e2",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "build-insights-ui",
+        "round": 2,
+        "headSha": "52ef8a9b55a7c870c4a4676cfe4a7e22080a64b4",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Range changes reload the shared summary and reset the drill; Overview retains the same 13 options and 7d default."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Model, stage, matrix and bucket controls initiate matching drills; filter selectors support intersections and pagination appends current results."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Browser tests open drills and load another page with Enter, checking accessible names and retained focus."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Component tests cover loading, retry, empty results, Unknown attribution and unmeasured costs, and assert that NaN is absent."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Semantic tables provide named text rather than color-only graphics, and tests verify named keyboard-scrollable regions at a narrow width."
+          },
+          {
+            "index": 6,
+            "status": "fail",
+            "evidence": "PR #99's body has no Before and After images; the implementation reply confirms that the images were not captured or attached."
+          },
+          {
+            "index": 7,
+            "status": "pass",
+            "evidence": "The implementation session reported passing check, full tests, coverage and build on Node 24.22.3; those commands were not rerun in this review."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/insights/InsightsPage.svelte",
+            "line": 107,
+            "summary": "A hung summary request prevents subsequent polling and leaves stale totals unmarked, even when the owner opens a drill.",
+            "suggestion": "Bound or supersede stalled summary requests and mark the existing summary stale while refresh is overdue. Add a regression where a poll never resolves and the owner starts a drill without manually refreshing."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 6,
+            "path": "docs/plans/issue-98/plan.md",
+            "line": 94,
+            "summary": "The required before-and-after visual evidence is still missing from PR #99.",
+            "suggestion": "Capture and upload captioned Before and After screenshots using the same seeded fixture, range and viewport, with an open drilldown in After, and add them to the PR."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T10:55:18.228Z",
+      "updatedAt": "2026-12-09T10:59:53.262Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "attempt": 3,
+      "headSha": "1f1d49e79a2a251e8f4b8f7f1ddbafa87fa3c778",
+      "reviewerSession": "f8e9a54b-39ed-427d-858e-9356a008d4ff",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "build-insights-ui",
+        "round": 3,
+        "headSha": "1f1d49e79a2a251e8f4b8f7f1ddbafa87fa3c778",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Range changes reload the shared summary and reset the drill; Overview retains the same 13 options and 7d default."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Model, stage, matrix and bucket controls initiate matching drills; filter selectors support intersections and pagination appends current results."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Browser tests open drills and load another page with Enter, checking accessible names and retained focus."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Component tests cover loading, retry, empty results, Unknown attribution and unmeasured costs, and assert that NaN is absent."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Semantic tables provide named text rather than color-only graphics, and tests verify named keyboard-scrollable regions at a narrow width."
+          },
+          {
+            "index": 6,
+            "status": "fail",
+            "evidence": "PR #99's body has no Before and After images; the implementation reply confirms that the images were not captured or attached."
+          },
+          {
+            "index": 7,
+            "status": "pass",
+            "evidence": "The implementation session reported passing check, full tests, coverage and build on Node 24.22.3; those commands were not rerun in this review."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 6,
+            "path": "docs/plans/issue-98/plan.md",
+            "line": 94,
+            "summary": "The required before-and-after visual evidence is still missing from PR #99.",
+            "suggestion": "Capture and upload captioned Before and After screenshots using the same seeded fixture, range and viewport, with an open drilldown in After, and add them to the PR."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T11:09:30.901Z",
+      "updatedAt": "2026-12-09T11:13:30.081Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "attempt": 1,
+      "headSha": "1d667d0bd411883eb0fc79add301c41b078ce9a2",
+      "reviewerSession": "c3959528-bc22-45a1-a5c6-636ad52b8328",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/shared/api/schemas.ts",
+            "line": 191,
+            "summary": "The Insights bucket tuple loses the static object types for its four bucket entries.",
+            "suggestion": "Build the four TypeBox bucket schemas without widening their elements to TSchema, preserving each tuple member's object shape so ApiDto<'insights'> exposes id, label, minimumCredits, and maximumCreditsExclusive with concrete types."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:06:49.842Z",
+      "updatedAt": "2026-12-07T10:13:51.755Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "attempt": 2,
+      "headSha": "8c6db04499b93c3b305bacc5a165b4d56802d410",
+      "reviewerSession": "4908a6f4-cb0e-4c42-8c42-f4a95fd4b77e",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "881406798be68b7b4c8d4428187fb1a998aa3630",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875bGqT",
+      "apiReviewRequestedAt": "2026-12-07T10:29:24.942Z",
+      "apiReviewCompletedAt": "2026-12-07T10:59:51.847Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:22:03.294Z",
+      "updatedAt": "2026-12-07T10:59:52.955Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "attempt": 1,
+      "headSha": "a64076d52c5f2256fbba0c667c40b6fb1c2d2b4b",
+      "reviewerSession": "1b48415b-42d5-4ad0-a69f-f4b69d21e8e6",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "serve-insights",
+        "round": 1,
+        "headSha": "a64076d52c5f2256fbba0c667c40b6fb1c2d2b4b",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "Insights uses a rolling duration while Overview starts at its first calendar-aligned bucket; the container also excludes the new read module."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The visitor requires one allocation matching both requested dimensions, checks the run's fixed bucket, and retains at most limit plus one rows."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "HMAC validation binds the requester, range, repository, model, stage and bucket; invalid signatures or mismatched identities raise INVALID_REQUEST."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "Route tests stub both reads and fabricate empty pages; they do not exercise actual signed pagination or private-owner isolation through HTTP. Mutable observations can also make later pages omit runs."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "high",
+            "criterionIndex": 1,
+            "path": "src/server/runs/module.ts",
+            "line": 15,
+            "summary": "The new read module is absent from the container build context.",
+            "suggestion": "Add src/server/runs/insights-reads.ts to the .containerignore allowlist. That file excludes src/server/runs/** and only re-includes named files; Containerfile copies that context and runs npm run check, which cannot resolve this import when building the supported container."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/runs/insights-reads.ts",
+            "line": 58,
+            "summary": "The summary uses a different effective time window from Overview.",
+            "suggestion": "Resolve the plan's rolling-interval rule against the requirement to match Overview, then share the effective boundary without changing Overview. For 7d at December 7 10:30 UTC, the projection starts November 30 10:30 but Overview starts December 1 00:00, so the same selected range can report different credits. Cover a boundary case through the summary read."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "src/server/runs/insights-reads.ts",
+            "line": 65,
+            "summary": "A later page can silently omit runs observed after the first page.",
+            "suggestion": "Keep a stable projection for the cursor or reject it when its underlying snapshot changes. The cursor freezes position.at, but each page queries current session rows; polling overwrites observedAt with the current time, so a not-yet-returned run whose session is observed again after page one is excluded by the frozen upper bound. Add a regression that updates a session between page requests."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/insights-reads.ts",
+            "line": 69,
+            "summary": "Each drill page aggregates every matching run before applying the cursor and limit.",
+            "suggestion": "Use a bounded paginated projection that advances past the cursor and stops once enough matching runs are found, while preserving durable-usage and filter semantics. Currently even limit=1 invokes summarizeInsights over the entire scoped window, then discards earlier or excess rows; traversing many pages repeatedly processes the full history on the synchronous server."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "src/server/http/routes.test.ts",
+            "line": 29,
+            "summary": "The route tests do not verify real pagination or owner isolation.",
+            "suggestion": "Wire actual Insights reads and a populated store into route tests. The current mocks return empty pages and manufacture a cursor and invalid-cursor error, so they cannot catch broken module wiring, real successive-page behavior, or private rows leaking through either endpoint. Assert returned run IDs across pages and exclusion of another requester's data."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T09:13:58.916Z",
+      "updatedAt": "2026-12-09T09:19:03.535Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "attempt": 2,
+      "headSha": "ae3160c012ea7067f5c9c21ae8f02929ee99d514",
+      "reviewerSession": "ac1a00e0-dc67-42ba-b146-153aec5ec1e5",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "serve-insights",
+        "round": 2,
+        "headSha": "ae3160c012ea7067f5c9c21ae8f02929ee99d514",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "Insights still uses a rolling duration while Overview starts at its first calendar-aligned bucket; the approved plan specifies both behaviors."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The drill intersects model and stage on the same allocation, applies the bucket to the run total, and returns at most the requested limit."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "HMAC validation binds requester, range, repository, model, stage and bucket; tampering or changing the identity returns INVALID_REQUEST."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Real HTTP tests cover empty, unauthorized, invalid and successive pages, exclude another requester, and reject a changed snapshot."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/runs/insights.ts",
+            "line": 109,
+            "summary": "The summary still uses a different effective time window from Overview.",
+            "suggestion": "Resolve the conflict between the approved rolling-interval rule and the requirement to match Overview, then test the agreed boundary through the summary read without changing Overview behavior. For 7d at December 7 10:30 UTC, Insights starts November 30 10:30 while Overview starts December 1 00:00."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/persistence/run-store.ts",
+            "line": 118,
+            "summary": "Later drill pages still scan earlier scoped runs instead of seeking to the cursor.",
+            "suggestion": "Make the keyset query seek on the full ordering key and test the actual amount of work for a late cursor. With the same index and IN predicate, SQLite's plan constrains requester_id and connection_id only; an in-memory fixture of 10,000 runs required approximately 140,100 VM steps to return the row after 09998, even with LIMIT 2. Thus traversing many pages repeatedly scans earlier entries despite stopping the projection after enough matches."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T09:28:11.347Z",
+      "updatedAt": "2026-12-09T09:33:46.772Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "attempt": 3,
+      "headSha": "5c214872113da5d91e6f100940e0601e4d623b29",
+      "reviewerSession": "8b4a3bfc-4de8-4495-bad2-e750a8f93d71",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "serve-insights",
+        "round": 3,
+        "headSha": "5c214872113da5d91e6f100940e0601e4d623b29",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "Insights still uses a rolling duration while Overview starts at its first calendar-aligned bucket; the approved plan specifies both behaviors."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The drill intersects model and stage on the same allocation, applies the bucket to the run total, and returns at most the requested limit."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "HMAC validation binds requester, range, repository, model, stage and bucket; tampering or changing the identity returns INVALID_REQUEST."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Real HTTP tests cover empty, unauthorized, invalid and successive pages, exclude another requester, and reject a changed snapshot."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/runs/insights.ts",
+            "line": 109,
+            "summary": "The summary still uses a different effective time window from Overview.",
+            "suggestion": "Resolve the conflict between the approved rolling-interval rule and the requirement to match Overview, then test the agreed boundary through the summary read without changing Overview behavior. For 7d at December 7 10:30 UTC, Insights starts November 30 10:30 while Overview starts December 1 00:00."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T09:45:52.860Z",
+      "updatedAt": "2026-12-09T09:49:55.354Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "e25e1d33-b593-428e-96ed-d62ff8716192",
+      "source": "tasks_api",
+      "sourceId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "usage": {
+        "aiCredits": 41.94937,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 41.94937,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796596329039,
+      "createdAt": "2026-12-06T22:20:22.854Z",
+      "updatedAt": "2026-12-06T22:32:12.064Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "aec12423-922b-466d-8d11-7c3e50fd1e10",
+      "source": "tasks_api",
+      "sourceId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "usage": {
+        "aiCredits": 42.610730000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 84.5601,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796637968548,
+      "createdAt": "2026-12-07T09:55:42.615Z",
+      "updatedAt": "2026-12-07T10:06:11.363Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "c3959528-bc22-45a1-a5c6-636ad52b8328",
+      "source": "tasks_api",
+      "sourceId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "usage": {
+        "aiCredits": 27.647899999999993,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 112.208,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796638396539,
+      "createdAt": "2026-12-07T10:07:25.177Z",
+      "updatedAt": "2026-12-07T10:13:19.664Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "88a6c83d-b467-4ea7-bb44-3ac00e5b7ae7",
+      "source": "tasks_api",
+      "sourceId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "usage": {
+        "aiCredits": 22.175219999999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 134.38322,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796638884765,
+      "createdAt": "2026-12-07T10:14:26.821Z",
+      "updatedAt": "2026-12-07T10:21:27.610Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "9722d1e7-86c8-4db5-a1b0-bd558e0f8ab3",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 39.174149,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 39.174149,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796732209812,
+      "createdAt": "2026-12-07T11:01:29.108Z",
+      "updatedAt": "2026-12-08T12:16:51.325Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "ef9e141e-eac9-4594-b6d7-87a158a7f059",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 140.117255,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 179.291404,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796804802430,
+      "createdAt": "2026-12-08T14:20:58.063Z",
+      "updatedAt": "2026-12-09T08:26:43.874Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "e6958a6d-2e3e-4162-8186-da4b32d2e801",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 92.51391999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 271.805324,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796805075184,
+      "createdAt": "2026-12-09T08:27:48.945Z",
+      "updatedAt": "2026-12-09T08:31:20.641Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "78d05820-2726-4522-9e01-329edf479564",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 52.07850500000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 323.883829,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796805775285,
+      "createdAt": "2026-12-09T08:32:22.059Z",
+      "updatedAt": "2026-12-09T08:42:59.589Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "7acb9218-9ac8-485f-9f3d-5f6a09918c27",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 125.314235,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 449.198064,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796806322843,
+      "createdAt": "2026-12-09T08:44:00.663Z",
+      "updatedAt": "2026-12-09T08:52:07.068Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "3a7aee8d-b937-4af4-9374-db90e441d455",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 64.07567499999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 513.273739,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796806720437,
+      "createdAt": "2026-12-09T08:53:09.567Z",
+      "updatedAt": "2026-12-09T08:58:45.113Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "507ee6d2-4b03-4224-9a58-c96c18d48c6d",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 63.77729499999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 577.051034,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796806933319,
+      "createdAt": "2026-12-09T09:00:17.287Z",
+      "updatedAt": "2026-12-09T09:02:18.166Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "1837bdf3-e30c-4918-a9a8-2742dce1000a",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 75.07832500000006,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 652.129359,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796807602702,
+      "createdAt": "2026-12-09T09:03:49.022Z",
+      "updatedAt": "2026-12-09T09:13:27.335Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "1b48415b-42d5-4ad0-a69f-f4b69d21e8e6",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 59.06624999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 711.195609,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796807906222,
+      "createdAt": "2026-12-09T09:14:28.397Z",
+      "updatedAt": "2026-12-09T09:18:30.663Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "4e222be6-323f-4673-ac22-57b351f2f27d",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 123.979735,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 835.175344,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796808454894,
+      "createdAt": "2026-12-09T09:19:31.412Z",
+      "updatedAt": "2026-12-09T09:27:39.484Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "ac1a00e0-dc67-42ba-b146-153aec5ec1e5",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 40.416060000000016,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 875.591404,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796808789207,
+      "createdAt": "2026-12-09T09:28:45.594Z",
+      "updatedAt": "2026-12-09T09:33:14.948Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "49ceabf8-7fce-4930-b597-4ca53bb55b7a",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 82.66977499999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 958.261179,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796809516972,
+      "createdAt": "2026-12-09T09:34:16.728Z",
+      "updatedAt": "2026-12-09T09:45:21.899Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "8b4a3bfc-4de8-4495-bad2-e750a8f93d71",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 60.860900000000015,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1019.122079,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796809763859,
+      "createdAt": "2026-12-09T09:46:22.386Z",
+      "updatedAt": "2026-12-09T09:49:27.882Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "7da9d9f4-dbc9-4940-a609-bae933be05f9",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 166.81449500000008,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1185.936574,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796811782753,
+      "createdAt": "2026-12-09T09:50:59.774Z",
+      "updatedAt": "2026-12-09T10:23:07.842Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b4c331ff-66f7-437c-b6e3-f89d10ca625e",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 57.36893999999984,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1243.305514,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796812119841,
+      "createdAt": "2026-12-09T10:24:10.116Z",
+      "updatedAt": "2026-12-09T10:28:44.821Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "61aa9f2a-93c0-4676-9b53-61ee4c4d197c",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 179.4846100000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1422.790124,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796813682305,
+      "createdAt": "2026-12-09T10:29:44.941Z",
+      "updatedAt": "2026-12-09T10:54:46.917Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "56eb9d13-9619-4f11-a60c-ca7de3d490e2",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 36.71619499999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1459.506319,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796813956365,
+      "createdAt": "2026-12-09T10:55:49.107Z",
+      "updatedAt": "2026-12-09T10:59:21.093Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "6201f67f-653d-48ab-8f70-13724cf45692",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 37.87081999999987,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1497.377139,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796814535033,
+      "createdAt": "2026-12-09T11:00:21.947Z",
+      "updatedAt": "2026-12-09T11:08:59.778Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "f8e9a54b-39ed-427d-858e-9356a008d4ff",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 52.67299500000013,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1550.050134,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796814778753,
+      "createdAt": "2026-12-09T11:10:02.061Z",
+      "updatedAt": "2026-12-09T11:13:04.286Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "14e3f061-4ad5-46d1-86c0-d0562e60305d",
+      "source": "tasks_api",
+      "sourceId": "7f8352d2-e2d4-4c96-8f58-31ee22c33028",
+      "usage": {
+        "aiCredits": 54.917289999999866,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1604.967424,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796815212901,
+      "createdAt": "2026-12-09T11:15:17.241Z",
+      "updatedAt": "2026-12-09T11:20:17.993Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "4908a6f4-cb0e-4c42-8c42-f4a95fd4b77e",
+      "source": "tasks_api",
+      "sourceId": "92f4b36d-ce81-4c5d-97c7-668d5fa52424",
+      "usage": {
+        "aiCredits": 43.70935,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 178.09257,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080917571,
+      "createdAt": "2026-12-07T10:22:38.939Z",
+      "updatedAt": "2026-12-12T13:08:38.634Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "resolved",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "644dccfb844267d4c3b84a9a1fe8779d5c9d9bce",
+    "expectedHeadSha": "1e302c06b2703cb6a2607a38acf8ea945a0078ad",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-09T11:13:59.476Z",
+    "deadlineAt": "2026-12-09T11:43:59.476Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-09T11:20:26.357Z"
+  },
+  "conflictAttempts": [
+    {
+      "attempt": 1,
+      "trigger": "automatic",
+      "guidance": null,
+      "mergerModel": "auto",
+      "observedModel": "gpt-6.1-terra",
+      "expectedBaseSha": "644dccfb844267d4c3b84a9a1fe8779d5c9d9bce",
+      "expectedHeadSha": "2a81ddeba0790c996438cce2450010324380e790",
+      "state": "completed",
+      "outcome": "resolved",
+      "problemCode": null,
+      "problemNote": null,
+      "createdAt": "2026-12-09T11:14:00.181Z",
+      "updatedAt": "2026-12-09T11:20:26.357Z"
+    }
+  ],
+  "effects": [
+    {
+      "id": "e872f8f5-03a0-4d68-911e-ecaf8df8a726",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:19:18.964Z",
+      "updatedAt": "2026-12-06T22:19:20.322Z"
+    },
+    {
+      "id": "9f32ba5b-cc6e-48dd-8f7c-e5a951738b8f",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7478307267",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:55:01.637Z",
+      "updatedAt": "2026-12-07T09:55:02.566Z"
+    },
+    {
+      "id": "9b7dc9e6-4888-4e4e-bd61-ec2a5d872494",
+      "pieceId": "define-insights-contract",
+      "kind": "post_comment",
+      "subject": "mention:implement:define-insights-contract:1",
+      "state": "confirmed",
+      "providerRef": "7478308954",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:55:05.942Z",
+      "updatedAt": "2026-12-07T09:55:06.859Z"
+    },
+    {
+      "id": "d5129d00-97d5-4aca-8be3-82622d676596",
+      "pieceId": "define-insights-contract",
+      "kind": "post_comment",
+      "subject": "mention:review:define-insights-contract:1",
+      "state": "confirmed",
+      "providerRef": "7478594331",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:06:49.134Z",
+      "updatedAt": "2026-12-07T10:06:49.842Z"
+    },
+    {
+      "id": "b4b21409-8492-4340-a54e-95716fb06762",
+      "pieceId": "define-insights-contract",
+      "kind": "post_comment",
+      "subject": "mention:fix:define-insights-contract:1",
+      "state": "confirmed",
+      "providerRef": "7478770567",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:13:50.676Z",
+      "updatedAt": "2026-12-07T10:13:51.755Z"
+    },
+    {
+      "id": "7506305a-ca1e-43d7-8438-2368b0b766f2",
+      "pieceId": "define-insights-contract",
+      "kind": "post_comment",
+      "subject": "mention:review:define-insights-contract:2",
+      "state": "confirmed",
+      "providerRef": "7478970686",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:22:02.565Z",
+      "updatedAt": "2026-12-07T10:22:03.294Z"
+    },
+    {
+      "id": "57825493-0706-4281-bf04-74a42aa4cad6",
+      "pieceId": "define-insights-contract",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:99:881406798be68b7b4c8d4428187fb1a998aa3630",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875bGqT",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:29:24.942Z",
+      "updatedAt": "2026-12-07T10:29:25.729Z"
+    },
+    {
+      "id": "614df829-b93d-4157-838e-6f91aab0bd50",
+      "pieceId": "aggregate-insights",
+      "kind": "post_comment",
+      "subject": "mention:implement:aggregate-insights:1",
+      "state": "confirmed",
+      "providerRef": "7479897206",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:00:25.281Z",
+      "updatedAt": "2026-12-07T11:00:26.053Z"
+    },
+    {
+      "id": "ce1906a5-6f5f-44f1-b331-0018b3d3d555",
+      "pieceId": "aggregate-insights",
+      "kind": "post_comment",
+      "subject": "mention:implement:aggregate-insights:2",
+      "state": "confirmed",
+      "providerRef": "7519868790",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T14:20:27.280Z",
+      "updatedAt": "2026-12-08T14:20:28.200Z"
+    },
+    {
+      "id": "1af32a94-57d1-4f8c-92b8-971735315b77",
+      "pieceId": "aggregate-insights",
+      "kind": "post_comment",
+      "subject": "mention:review:aggregate-insights:1",
+      "state": "confirmed",
+      "providerRef": "7545069704",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:27:16.816Z",
+      "updatedAt": "2026-12-09T08:27:17.935Z"
+    },
+    {
+      "id": "94485893-fa7e-4eb3-a3f9-7f9e1d2a4a05",
+      "pieceId": "aggregate-insights",
+      "kind": "post_comment",
+      "subject": "mention:fix:aggregate-insights:1",
+      "state": "confirmed",
+      "providerRef": "7545172769",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:31:51.759Z",
+      "updatedAt": "2026-12-09T08:31:52.818Z"
+    },
+    {
+      "id": "87b7d8c5-0e59-47d7-bfac-67eaf3cbdb57",
+      "pieceId": "aggregate-insights",
+      "kind": "post_comment",
+      "subject": "mention:review:aggregate-insights:2",
+      "state": "confirmed",
+      "providerRef": "7545436242",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:43:30.024Z",
+      "updatedAt": "2026-12-09T08:43:30.779Z"
+    },
+    {
+      "id": "ec9f0e85-a5d9-4257-aa6c-78cab9091172",
+      "pieceId": "aggregate-insights",
+      "kind": "post_comment",
+      "subject": "mention:fix:aggregate-insights:2",
+      "state": "confirmed",
+      "providerRef": "7545648922",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:52:38.359Z",
+      "updatedAt": "2026-12-09T08:52:39.206Z"
+    },
+    {
+      "id": "7d5ae170-994d-4f10-93eb-06ac0fdb2f10",
+      "pieceId": "aggregate-insights",
+      "kind": "post_comment",
+      "subject": "mention:review:aggregate-insights:3",
+      "state": "confirmed",
+      "providerRef": "7545813320",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:59:15.659Z",
+      "updatedAt": "2026-12-09T08:59:16.561Z"
+    },
+    {
+      "id": "1dc230e5-84cd-4e0b-985d-2c254ac3db0f",
+      "pieceId": "serve-insights",
+      "kind": "post_comment",
+      "subject": "mention:implement:serve-insights:1",
+      "state": "confirmed",
+      "providerRef": "7545908719",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:03:18.621Z",
+      "updatedAt": "2026-12-09T09:03:19.505Z"
+    },
+    {
+      "id": "d19e3a18-3cdd-4ad3-8f50-7a8c294ad4ee",
+      "pieceId": "serve-insights",
+      "kind": "post_comment",
+      "subject": "mention:review:serve-insights:1",
+      "state": "confirmed",
+      "providerRef": "7546171303",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:13:57.994Z",
+      "updatedAt": "2026-12-09T09:13:58.916Z"
+    },
+    {
+      "id": "cc85fb69-246d-4f77-b093-1550a03ff0d0",
+      "pieceId": "serve-insights",
+      "kind": "post_comment",
+      "subject": "mention:fix:serve-insights:1",
+      "state": "confirmed",
+      "providerRef": "7546296732",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:19:02.607Z",
+      "updatedAt": "2026-12-09T09:19:03.535Z"
+    },
+    {
+      "id": "33a58e69-e9cd-44a7-b3c9-d26e6f4969c7",
+      "pieceId": "serve-insights",
+      "kind": "post_comment",
+      "subject": "mention:review:serve-insights:2",
+      "state": "confirmed",
+      "providerRef": "7546518997",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:28:10.047Z",
+      "updatedAt": "2026-12-09T09:28:11.346Z"
+    },
+    {
+      "id": "aeec0964-ca4a-497a-9270-93d9401f7558",
+      "pieceId": "serve-insights",
+      "kind": "post_comment",
+      "subject": "mention:fix:serve-insights:2",
+      "state": "confirmed",
+      "providerRef": "7546657215",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:33:45.145Z",
+      "updatedAt": "2026-12-09T09:33:46.771Z"
+    },
+    {
+      "id": "d47c98e9-82d7-4712-b8bf-fc2e05b67d07",
+      "pieceId": "serve-insights",
+      "kind": "post_comment",
+      "subject": "mention:review:serve-insights:3",
+      "state": "confirmed",
+      "providerRef": "7546955881",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:45:51.951Z",
+      "updatedAt": "2026-12-09T09:45:52.860Z"
+    },
+    {
+      "id": "f09506f1-f7b8-459a-a7dd-e41b6651a4ef",
+      "pieceId": "build-insights-ui",
+      "kind": "post_comment",
+      "subject": "mention:implement:build-insights-ui:1",
+      "state": "confirmed",
+      "providerRef": "7547070475",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:50:29.327Z",
+      "updatedAt": "2026-12-09T09:50:30.266Z"
+    },
+    {
+      "id": "ac376de0-a6e8-4632-a41f-d2da690473dc",
+      "pieceId": "build-insights-ui",
+      "kind": "post_comment",
+      "subject": "mention:review:build-insights-ui:1",
+      "state": "confirmed",
+      "providerRef": "7547904885",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T10:23:41.431Z",
+      "updatedAt": "2026-12-09T10:23:42.831Z"
+    },
+    {
+      "id": "4cad9bd9-54b1-47d5-b42d-d4e2ed41e281",
+      "pieceId": "build-insights-ui",
+      "kind": "post_comment",
+      "subject": "mention:fix:build-insights-ui:1",
+      "state": "confirmed",
+      "providerRef": "7548041066",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T10:29:15.693Z",
+      "updatedAt": "2026-12-09T10:29:16.700Z"
+    },
+    {
+      "id": "be6379ad-d7d0-47cb-9103-68f96c647d24",
+      "pieceId": "build-insights-ui",
+      "kind": "post_comment",
+      "subject": "mention:review:build-insights-ui:2",
+      "state": "confirmed",
+      "providerRef": "7548691304",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T10:55:17.345Z",
+      "updatedAt": "2026-12-09T10:55:18.228Z"
+    },
+    {
+      "id": "b7b33b0d-6d15-4834-8645-99c0b499461b",
+      "pieceId": "build-insights-ui",
+      "kind": "post_comment",
+      "subject": "mention:fix:build-insights-ui:2",
+      "state": "confirmed",
+      "providerRef": "7548803865",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T10:59:52.374Z",
+      "updatedAt": "2026-12-09T10:59:53.262Z"
+    },
+    {
+      "id": "90e20355-4712-4bf2-a42b-ab8e7e7fcfd9",
+      "pieceId": "build-insights-ui",
+      "kind": "post_comment",
+      "subject": "mention:review:build-insights-ui:3",
+      "state": "confirmed",
+      "providerRef": "7549043410",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T11:09:30.044Z",
+      "updatedAt": "2026-12-09T11:09:30.901Z"
+    },
+    {
+      "id": "f7b0dd59-6291-457b-b5e9-f64942821c3f",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:99:1:644dccfb844267d4c3b84a9a1fe8779d5c9d9bce:2a81ddeba0790c996438cce2450010324380e790",
+      "state": "confirmed",
+      "providerRef": "7549174267",
+      "problemCode": null,
+      "attempts": 2,
+      "reservedAt": "2026-12-09T11:14:13.732Z",
+      "updatedAt": "2026-12-09T11:14:46.867Z"
+    },
+    {
+      "id": "5dda5631-5283-427e-a89b-235d1b3e2219",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:99:03a991f2-55d8-45ca-bd80-3511ce9cdf72",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T11:24:43.482Z",
+      "updatedAt": "2026-12-09T11:24:45.092Z"
+    },
+    {
+      "id": "483ea5b9-7ee6-4cc0-ab21-327877fcebe3",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:99:1e302c06b2703cb6a2607a38acf8ea945a0078ad",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T11:24:45.452Z",
+      "updatedAt": "2026-12-09T11:24:48.595Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-06T22:19:20.323Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "GitHub status check failed (PROVIDER_ERROR); retrying automatically",
+      "occurredAt": "2026-12-06T22:27:39.767Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T22:32:12.666Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:50:18.736Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:55:02.567Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:55:06.859Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:06:49.842Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:13:51.755Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:22:03.294Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-07T10:29:25.729Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-07T10:29:25.729Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-07T10:59:51.847Z"
+    },
+    {
+      "pieceId": "define-insights-contract",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-07T10:59:51.847Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:00:26.053Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-07T11:04:01.351Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T11:04:01.351Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-08T14:20:20.851Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-08T14:20:20.851Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T14:20:28.201Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:27:17.935Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:31:52.819Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:43:30.780Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:52:39.206Z"
+    },
+    {
+      "pieceId": "aggregate-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:59:16.561Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:03:19.505Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:13:58.916Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:19:03.535Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:28:11.347Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:33:46.772Z"
+    },
+    {
+      "pieceId": "serve-insights",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:45:52.860Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:50:30.267Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T10:23:42.832Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T10:29:16.700Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T10:55:18.228Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T10:59:53.262Z"
+    },
+    {
+      "pieceId": "build-insights-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T11:09:30.901Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-09T11:14:00.181Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-09T11:14:00.182Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T11:14:46.867Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-09T11:20:26.358Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-09T11:20:26.358Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-09T11:24:45.092Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-09T11:24:48.595Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-09T11:24:48.596Z"
+    }
+  ]
+}

@@ -1,0 +1,944 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "5b15656b-9624-4086-9fd7-35c7dd55ce12",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-06T20:36:16.280Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.156Z"
+  },
+  "snapshotVersion": 3,
+  "updatedAt": "2026-12-07T09:58:16.673Z",
+  "createdAt": "2026-12-06T20:36:16.280Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "86",
+    "parentIssueNumber": 86,
+    "title": "Fix Mermaid diagram previewer failing with generic error in frontend",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/86"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "needs_attention",
+    "resumeState": "working",
+    "attentionCode": "PIECES_BLOCKED",
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 94,
+      "url": "https://github.com/arolariu/software-factory/pull/94",
+      "headSha": "1ba19dd44093a457a98b9c2e116b2624de267777",
+      "draft": true
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Serialize all Mermaid render calls, retain unique/stale-result guards, and surface safe detailed diagnostics. Then lock the behavior with browser regressions using the three issue examples plus concurrency and recovery cases.",
+        "pieces": [
+          {
+            "id": "serialize-rendering",
+            "title": "Make Mermaid rendering ordered and diagnosable",
+            "scope": "Change only the Mermaid diagram frontend integration: queue render calls through the Mermaid singleton, continue the queue after rejection, keep unique ids and stale invocation guards, normalize and display actionable render errors as escaped text, log the underlying rejection, and recover on later source updates. Leave Markdown splitting, controls and Mermaid version unchanged.",
+            "acceptanceChecks": [
+              "Two or more Mermaid previews never call mermaid.render concurrently",
+              "A rejected render does not stop a later queued render",
+              "A Mermaid parse rejection shows its specific message and line when available and is logged to the console",
+              "A stale success or failure cannot replace the state for a newer source"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "cover-mermaid-regressions",
+            "title": "Cover attached diagrams and render recovery",
+            "scope": "Extend the existing Mermaid browser tests with fixtures for all three issue #86 sequence diagrams and focused cases for repeated/concurrent renders, rapid edits, actionable invalid syntax, and invalid-then-valid recovery. Do not add production UI behavior or new test tooling.",
+            "acceptanceChecks": [
+              "Each of the three attached examples renders successfully",
+              "Rapid repeated source edits finish with the latest valid SVG",
+              "A syntax error shows actionable detail rather than only generic fallback text",
+              "Correcting an invalid source renders successfully without remounting",
+              "Existing frontend browser tests, type checks and build pass"
+            ],
+            "dependsOn": [
+              "serialize-rendering"
+            ]
+          }
+        ]
+      },
+      "headSha": "36c9b63c36abfb39e5135251d332fed538eeba2a",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-06T20:44:09.235Z",
+      "createdAt": "2026-12-06T20:39:59.046Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "serialize-rendering",
+      "ordinal": 1,
+      "title": "Make Mermaid rendering ordered and diagnosable",
+      "scope": "Change only the Mermaid diagram frontend integration: queue render calls through the Mermaid singleton, continue the queue after rejection, keep unique ids and stale invocation guards, normalize and display actionable render errors as escaped text, log the underlying rejection, and recover on later source updates. Leave Markdown splitting, controls and Mermaid version unchanged.",
+      "acceptanceChecks": [
+        "Two or more Mermaid previews never call mermaid.render concurrently",
+        "A rejected render does not stop a later queued render",
+        "A Mermaid parse rejection shows its specific message and line when available and is logged to the console",
+        "A stale success or failure cannot replace the state for a newer source"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T20:44:14.807Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T21:43:24.039Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "ordinal": 2,
+      "title": "Cover attached diagrams and render recovery",
+      "scope": "Extend the existing Mermaid browser tests with fixtures for all three issue #86 sequence diagrams and focused cases for repeated/concurrent renders, rapid edits, actionable invalid syntax, and invalid-then-valid recovery. Do not add production UI behavior or new test tooling.",
+      "acceptanceChecks": [
+        "Each of the three attached examples renders successfully",
+        "Rapid repeated source edits finish with the latest valid SVG",
+        "A syntax error shows actionable detail rather than only generic fallback text",
+        "Correcting an invalid source renders successfully without remounting",
+        "Existing frontend browser tests, type checks and build pass"
+      ],
+      "dependsOn": [
+        "serialize-rendering"
+      ],
+      "state": "implementing",
+      "blocker": "implementer_failed",
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T09:56:56.828Z",
+      "attempts": 4,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T09:58:16.672Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "2e4cf7bd-606c-4d6b-badd-76221e93435e",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T20:39:58.383Z",
+      "readMarker": 1796589404633,
+      "turnEndedAt": "2026-12-06T20:39:58.383Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 24.652029,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:36:17.043Z",
+      "updatedAt": "2026-12-06T20:39:59.046Z"
+    },
+    {
+      "id": "bf8e86eb-1c1d-473f-861b-325f03fc2e0e",
+      "pieceId": "serialize-rendering",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "sessionUrl": null,
+      "headSha": "36c9b63c36abfb39e5135251d332fed538eeba2a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T20:58:04.170Z",
+      "readMarker": 1796589984763,
+      "turnEndedAt": "2026-12-06T20:58:04.170Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 48.119599,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:44:13.523Z",
+      "updatedAt": "2026-12-06T20:58:04.600Z"
+    },
+    {
+      "id": "d96d0b05-a7bb-471a-a8c0-7698aaaa6d6f",
+      "pieceId": "serialize-rendering",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "sessionUrl": null,
+      "headSha": "dfe957018939a5c4605f5445caab5106f4a62674",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:03:10.816Z",
+      "readMarker": 1796590738935,
+      "turnEndedAt": "2026-12-06T21:03:10.816Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 60.341769,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:58:35.599Z",
+      "updatedAt": "2026-12-06T21:03:11.478Z"
+    },
+    {
+      "id": "2a572e0f-24db-4818-b18c-a7c0623b915c",
+      "pieceId": "serialize-rendering",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "sessionUrl": null,
+      "headSha": "24d4e68a97bc645fa6e0d6e9c0fa8ba6fb41c080",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:09:22.985Z",
+      "readMarker": 1796591041707,
+      "turnEndedAt": "2026-12-06T21:09:22.985Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 79.371069,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:03:43.057Z",
+      "updatedAt": "2026-12-06T21:09:23.401Z"
+    },
+    {
+      "id": "deea0590-7872-440c-8213-df18f8029425",
+      "pieceId": "serialize-rendering",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "sessionUrl": null,
+      "headSha": "b1f317471038aab263933ae738732917a3de0401",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:12:32.479Z",
+      "readMarker": 1796591413887,
+      "turnEndedAt": "2026-12-06T21:12:32.479Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 88.359309,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:09:53.430Z",
+      "updatedAt": "2026-12-06T21:12:33.179Z"
+    },
+    {
+      "id": "6f288957-fdf1-4ad7-ac2e-0420275fa213",
+      "pieceId": "cover-mermaid-regressions",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
+      "sessionUrl": null,
+      "headSha": "1ba19dd44093a457a98b9c2e116b2624de267777",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:45:59.674Z",
+      "readMarker": 1796593458970,
+      "turnEndedAt": "2026-12-06T21:45:59.674Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 14.3620155,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:43:55.875Z",
+      "updatedAt": "2026-12-06T21:46:00.000Z"
+    },
+    {
+      "id": "549566e1-5346-4df5-a702-cc6c3b8efc3b",
+      "pieceId": "cover-mermaid-regressions",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
+      "sessionUrl": null,
+      "headSha": "1ba19dd44093a457a98b9c2e116b2624de267777",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T09:31:48.063Z",
+      "readMarker": 1796635773706,
+      "turnEndedAt": "2026-12-07T09:31:48.063Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 33.9751505,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:29:13.009Z",
+      "updatedAt": "2026-12-07T09:31:48.453Z"
+    },
+    {
+      "id": "9f5b478b-d553-4e33-994a-5f51f23b33c7",
+      "pieceId": "cover-mermaid-regressions",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
+      "sessionUrl": null,
+      "headSha": "1ba19dd44093a457a98b9c2e116b2624de267777",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T09:54:39.741Z",
+      "readMarker": 1796636966948,
+      "turnEndedAt": "2026-12-07T09:54:39.741Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 53.2193705,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:48:51.491Z",
+      "updatedAt": "2026-12-07T09:54:40.208Z"
+    },
+    {
+      "id": "747a674b-46ce-43ae-950e-0ca9cff892bc",
+      "pieceId": "cover-mermaid-regressions",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
+      "sessionUrl": null,
+      "headSha": "1ba19dd44093a457a98b9c2e116b2624de267777",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T09:58:16.290Z",
+      "readMarker": 1796637437183,
+      "turnEndedAt": "2026-12-07T09:58:16.290Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 77.4285105,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:56:56.090Z",
+      "updatedAt": "2026-12-07T09:58:16.672Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "serialize-rendering",
+      "attempt": 1,
+      "headSha": "dfe957018939a5c4605f5445caab5106f4a62674",
+      "reviewerSession": "d96d0b05-a7bb-471a-a8c0-7698aaaa6d6f",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/format/MermaidDiagram.svelte",
+            "line": 72,
+            "summary": "The diagnostic formatter prefers Mermaid's zero-based hash.line over the one-based loc.first_line, producing incorrect or contradictory line numbers.",
+            "suggestion": "Prefer hash.loc.first_line/loc.first_line, or convert hash.line from zero-based to one-based, and add a test using Mermaid's real error shape. Do not prepend a location when the message already identifies the correct line."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T20:58:36.258Z",
+      "updatedAt": "2026-12-06T21:03:43.810Z"
+    },
+    {
+      "pieceId": "serialize-rendering",
+      "attempt": 2,
+      "headSha": "b1f317471038aab263933ae738732917a3de0401",
+      "reviewerSession": "deea0590-7872-440c-8213-df18f8029425",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "1ba19dd44093a457a98b9c2e116b2624de267777",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875OY7y",
+      "apiReviewRequestedAt": "2026-12-06T21:13:00.610Z",
+      "apiReviewCompletedAt": "2026-12-06T21:43:23.000Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:09:54.282Z",
+      "updatedAt": "2026-12-06T21:43:24.039Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "2e4cf7bd-606c-4d6b-badd-76221e93435e",
+      "source": "tasks_api",
+      "sourceId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "usage": {
+        "aiCredits": 24.652029,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 24.652029,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796589594949,
+      "createdAt": "2026-12-06T20:37:25.304Z",
+      "updatedAt": "2026-12-06T20:39:58.383Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "bf8e86eb-1c1d-473f-861b-325f03fc2e0e",
+      "source": "tasks_api",
+      "sourceId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "usage": {
+        "aiCredits": 23.467570000000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 48.119599,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796590681344,
+      "createdAt": "2026-12-06T20:44:43.424Z",
+      "updatedAt": "2026-12-06T20:58:04.170Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "d96d0b05-a7bb-471a-a8c0-7698aaaa6d6f",
+      "source": "tasks_api",
+      "sourceId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "usage": {
+        "aiCredits": 12.222169999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 60.341769,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796590988023,
+      "createdAt": "2026-12-06T20:59:05.918Z",
+      "updatedAt": "2026-12-06T21:03:10.816Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "2a572e0f-24db-4818-b18c-a7c0623b915c",
+      "source": "tasks_api",
+      "sourceId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "usage": {
+        "aiCredits": 19.029300000000006,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 79.371069,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796591360419,
+      "createdAt": "2026-12-06T21:04:12.778Z",
+      "updatedAt": "2026-12-06T21:09:22.986Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "6f288957-fdf1-4ad7-ac2e-0420275fa213",
+      "source": "tasks_api",
+      "sourceId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
+      "usage": {
+        "aiCredits": 14.3620155,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 14.3620155,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595423747,
+      "createdAt": "2026-12-06T21:44:58.094Z",
+      "updatedAt": "2026-12-06T22:17:05.272Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "549566e1-5346-4df5-a702-cc6c3b8efc3b",
+      "source": "tasks_api",
+      "sourceId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
+      "usage": {
+        "aiCredits": 19.613135,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 33.9751505,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796635903724,
+      "createdAt": "2026-12-07T09:29:45.191Z",
+      "updatedAt": "2026-12-07T09:31:48.064Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "9f5b478b-d553-4e33-994a-5f51f23b33c7",
+      "source": "tasks_api",
+      "sourceId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
+      "usage": {
+        "aiCredits": 19.24422,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 53.2193705,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796637275387,
+      "createdAt": "2026-12-07T09:49:22.647Z",
+      "updatedAt": "2026-12-07T09:54:39.742Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "deea0590-7872-440c-8213-df18f8029425",
+      "source": "tasks_api",
+      "sourceId": "dad75e0a-4949-4264-a408-bab907203cae",
+      "usage": {
+        "aiCredits": 8.98823999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 88.359309,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080905315,
+      "createdAt": "2026-12-06T21:10:25.020Z",
+      "updatedAt": "2026-12-12T13:08:26.322Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "747a674b-46ce-43ae-950e-0ca9cff892bc",
+      "source": "tasks_api",
+      "sourceId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
+      "usage": {
+        "aiCredits": 25.32180000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 78.5411705,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080916514,
+      "createdAt": "2026-12-07T09:57:36.681Z",
+      "updatedAt": "2026-12-12T13:08:37.567Z"
+    }
+  ],
+  "conflictStage": null,
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "889327be-3ca8-4c84-af43-d301bcd47c55",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:36:17.374Z",
+      "updatedAt": "2026-12-06T20:36:18.796Z"
+    },
+    {
+      "id": "ee181612-6a05-4b9c-9596-f1d4e3dddfe7",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7464612584",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:44:10.160Z",
+      "updatedAt": "2026-12-06T20:44:10.863Z"
+    },
+    {
+      "id": "6abb4c34-d63d-41ca-9197-ea2157b14a48",
+      "pieceId": "serialize-rendering",
+      "kind": "post_comment",
+      "subject": "mention:implement:serialize-rendering:1",
+      "state": "confirmed",
+      "providerRef": "7464613455",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:44:13.523Z",
+      "updatedAt": "2026-12-06T20:44:14.807Z"
+    },
+    {
+      "id": "87709500-e8c7-4152-9d5b-2ec9ecc92341",
+      "pieceId": "serialize-rendering",
+      "kind": "post_comment",
+      "subject": "mention:review:serialize-rendering:1",
+      "state": "confirmed",
+      "providerRef": "7464819709",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:58:35.599Z",
+      "updatedAt": "2026-12-06T20:58:36.257Z"
+    },
+    {
+      "id": "1e8594d3-192c-439e-b18f-e5918a641f5c",
+      "pieceId": "serialize-rendering",
+      "kind": "post_comment",
+      "subject": "mention:fix:serialize-rendering:1",
+      "state": "confirmed",
+      "providerRef": "7464895879",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:03:43.057Z",
+      "updatedAt": "2026-12-06T21:03:43.809Z"
+    },
+    {
+      "id": "476b8676-5a9b-4946-89b4-e2da4a8a54c3",
+      "pieceId": "serialize-rendering",
+      "kind": "post_comment",
+      "subject": "mention:review:serialize-rendering:2",
+      "state": "confirmed",
+      "providerRef": "7464999530",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:09:53.431Z",
+      "updatedAt": "2026-12-06T21:09:54.282Z"
+    },
+    {
+      "id": "2426f105-20a6-418c-ace0-45da1e1d9858",
+      "pieceId": "serialize-rendering",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:94:1ba19dd44093a457a98b9c2e116b2624de267777",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875OY7y",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:13:00.611Z",
+      "updatedAt": "2026-12-06T21:13:01.365Z"
+    },
+    {
+      "id": "26ca5e9b-f221-4f9d-86bd-75ede6bdedf4",
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "post_comment",
+      "subject": "mention:implement:cover-mermaid-regressions:1",
+      "state": "confirmed",
+      "providerRef": "7465506732",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:43:55.875Z",
+      "updatedAt": "2026-12-06T21:43:56.658Z"
+    },
+    {
+      "id": "2791dd64-fcc2-4793-97ea-45522be7514f",
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "post_comment",
+      "subject": "mention:implement:cover-mermaid-regressions:2",
+      "state": "confirmed",
+      "providerRef": "7477676065",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:29:13.009Z",
+      "updatedAt": "2026-12-07T09:29:13.950Z"
+    },
+    {
+      "id": "d0318fc5-f06f-4199-bdbb-ebc1a123e1e8",
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "post_comment",
+      "subject": "mention:implement:cover-mermaid-regressions:3",
+      "state": "confirmed",
+      "providerRef": "7478158164",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:48:51.492Z",
+      "updatedAt": "2026-12-07T09:48:52.309Z"
+    },
+    {
+      "id": "cb2e7937-6557-486c-9275-87375810a7ce",
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "post_comment",
+      "subject": "mention:implement:cover-mermaid-regressions:4",
+      "state": "confirmed",
+      "providerRef": "7478353460",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:56:56.090Z",
+      "updatedAt": "2026-12-07T09:56:56.828Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-06T20:36:18.797Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T20:39:59.046Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T20:44:09.235Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:44:10.863Z"
+    },
+    {
+      "pieceId": "serialize-rendering",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:44:14.807Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs auth",
+      "occurredAt": "2026-12-06T20:54:51.218Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T20:55:52.550Z"
+    },
+    {
+      "pieceId": "serialize-rendering",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:58:36.257Z"
+    },
+    {
+      "pieceId": "serialize-rendering",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:03:43.810Z"
+    },
+    {
+      "pieceId": "serialize-rendering",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:09:54.282Z"
+    },
+    {
+      "pieceId": "serialize-rendering",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T21:13:01.365Z"
+    },
+    {
+      "pieceId": "serialize-rendering",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T21:13:01.366Z"
+    },
+    {
+      "pieceId": "serialize-rendering",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-06T21:43:23.000Z"
+    },
+    {
+      "pieceId": "serialize-rendering",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T21:43:23.000Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:43:56.658Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-06T21:46:00.000Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T21:46:00.001Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-07T09:29:07.134Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:29:07.134Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:29:13.951Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-07T09:31:48.453Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T09:31:48.454Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-07T09:48:44.785Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:48:44.786Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:48:52.309Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-07T09:54:40.208Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T09:54:40.209Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-07T09:56:41.648Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:56:41.649Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:56:56.828Z"
+    },
+    {
+      "pieceId": "cover-mermaid-regressions",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-07T09:58:16.672Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T09:58:16.673Z"
+    }
+  ]
+}

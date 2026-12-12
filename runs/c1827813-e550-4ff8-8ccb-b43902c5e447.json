@@ -1,0 +1,2147 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "c1827813-e550-4ff8-8ccb-b43902c5e447",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-06T20:36:04.433Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.245Z"
+  },
+  "snapshotVersion": 3,
+  "updatedAt": "2026-12-09T08:44:19.541Z",
+  "createdAt": "2026-12-06T20:36:04.433Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "88",
+    "parentIssueNumber": 88,
+    "title": "Add hidden \"fix dangling reviews\" pass for findings skipped by the 2-pass review limit",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/88"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "needs_attention",
+    "resumeState": "working",
+    "attentionCode": "PIECES_BLOCKED",
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 93,
+      "url": "https://github.com/arolariu/software-factory/pull/93",
+      "headSha": "843ea715123fa3e39a2830affa52f28a5ffba033",
+      "draft": true
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Extend the existing GitHub-managed review verdict without breaking legacy artifacts, add a bounded and idempotent hidden recovery step for final-pass unaddressed findings, expose its safe status in run detail, and document the lifecycle while preserving the two-round limit and owner merge gate.",
+        "pieces": [
+          {
+            "id": "extend-review-schema",
+            "title": "Extend compatible review artifacts and round status",
+            "scope": "Extend the existing fenced verdict/finding types and TypeBox parser with optional pieceId, pass, passLimitReached, finding id, canonical description/location, and addressed/unaddressed/unknown status. Update the GitHub-managed review prompt so new artifacts populate the fields while old artifacts normalize missing fields to unknown and continue to parse. Add a run-store-owned, forward-only review-round extension for bounded dangling-fix state/outcome and project it through internal types. Add focused parser, prompt, migration, store and compatibility tests. Leave the ordinary two-round policy and portal unchanged.",
+            "acceptanceChecks": [
+              "New artifacts validate piece id, pass, stable finding id, severity, description, optional location, status and pass-limit state",
+              "Legacy verdicts with no new fields still parse and every missing new finding status reads as unknown",
+              "Malformed or oversized review blocks produce the existing typed problem and review zero-findings cases remain valid",
+              "Review-round persistence/restoration retains dangling-fix state without raw prompt or transcript text",
+              "runLimits.maxReviewRounds remains exactly 2 and nextReviewStep behavior is unchanged"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "run-dangling-fix",
+            "title": "Run one hidden idempotent dangling-review fix",
+            "scope": "Add a GitHub-managed hidden step after ordinary pieces are ready and before existing conflict/merge-readiness work. Scan every concluded generated review, classify addressed, unaddressed and unknown findings with bounded later evidence, and create one ledger-backed @copilot mention per eligible review containing only that review's unaddressed findings. Observe one resulting session attempt, record submitted/completed/no-op/failure in the round, never add another ordinary review round, and continue the run on mention or task failure. Use stable effect subjects and run-store state for restart idempotency; reuse the existing mention, neutralizer, task observer and effect ledger. Do not add a user action or visible station.",
+            "acceptanceChecks": [
+              "A pass-2 review with unaddressed findings yields exactly one mention listing only that review's eligible findings",
+              "Fully addressed reviews and reviews with zero eligible findings produce no mention and record a no-op outcome",
+              "Repeated advances or restarts do not duplicate a submitted, confirmed or failed dangling mention",
+              "Legacy unknown findings remain visible as unknown unless bounded evidence proves another status",
+              "Mention refusal, malformed/missing artifact data and implementer failure are surfaced safely without failing the run",
+              "The hidden step does not consume a review round, expose an action, loop, or alter runLimits.maxReviewRounds"
+            ],
+            "dependsOn": [
+              "extend-review-schema"
+            ]
+          },
+          {
+            "id": "show-dangling-findings",
+            "title": "Show dangling findings and hidden recovery status",
+            "scope": "Extend the shared runDetail schema and read projection with optional per-review metadata and hidden dangling-fix state/outcome. Update the run detail model and Pieces evidence to show each pass, addressed/unaddressed/unknown finding status, dangling aggregate and safe no-op/submitted/completed/failure outcome. Keep all new response fields optional for old payloads and keep the hidden pass absent from buildStations and owner-triggered controls. Add schema, model, compact-view and Svelte browser tests plus before/after screenshots in the pull request. Leave the backend dangling-fix orchestration and ordinary review controls unchanged.",
+            "acceptanceChecks": [
+              "A mixed or legacy run-detail payload parses and renders without throwing or losing existing verdict data",
+              "Each piece shows its review pass and the correct addressed, unaddressed or unknown finding status",
+              "The UI visibly distinguishes dangling findings from findings already addressed",
+              "Hidden-pass submitted, completed, no-op and failed outcomes appear in existing run evidence without a normal station or action",
+              "Existing retry-review and two-round controls continue to render and behave unchanged",
+              "Browser screenshots in the PR show the before and after dangling-review state"
+            ],
+            "dependsOn": [
+              "extend-review-schema",
+              "run-dangling-fix"
+            ]
+          },
+          {
+            "id": "document-dangling-fix",
+            "title": "Document and verify the dangling-review lifecycle",
+            "scope": "Update only documentation directly affected by the implemented lifecycle: ADR 0012 and the GitHub-managed run spec, architecture overview, runtime capability/contract wording, data-model entry and S5/L1/M1 diagrams, plus the glossary's review/fix definitions. Record that the hidden pass is internal, single-attempt, effect-ledger-backed, failure-tolerant and not a third review round. Reconcile acceptance tests and run check, focused Vitest, browser and 95% coverage verification on pinned Node 24.22.3; report commands and results in the pull request. Do not change product behavior in this piece.",
+            "acceptanceChecks": [
+              "Docs and diagrams show the hidden pass after ordinary review and before merge-readiness without adding a station or runtime capability",
+              "The documented verdict schema and backward-compatibility/idempotency rules match implementation and tests",
+              "The glossary and existing ADR 0012 terminology use review round, fix pass and hidden pass consistently",
+              "npm run check, focused tests and coverage pass on Node 24.22.3 and the PR records the evidence",
+              "The implementation remains draft and the pull request description includes Closes #88"
+            ],
+            "dependsOn": [
+              "show-dangling-findings"
+            ]
+          }
+        ]
+      },
+      "headSha": "2a179ef02b61e9691beef35209ce109ce2a895b0",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-06T20:57:42.897Z",
+      "createdAt": "2026-12-06T20:41:29.754Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "extend-review-schema",
+      "ordinal": 1,
+      "title": "Extend compatible review artifacts and round status",
+      "scope": "Extend the existing fenced verdict/finding types and TypeBox parser with optional pieceId, pass, passLimitReached, finding id, canonical description/location, and addressed/unaddressed/unknown status. Update the GitHub-managed review prompt so new artifacts populate the fields while old artifacts normalize missing fields to unknown and continue to parse. Add a run-store-owned, forward-only review-round extension for bounded dangling-fix state/outcome and project it through internal types. Add focused parser, prompt, migration, store and compatibility tests. Leave the ordinary two-round policy and portal unchanged.",
+      "acceptanceChecks": [
+        "New artifacts validate piece id, pass, stable finding id, severity, description, optional location, status and pass-limit state",
+        "Legacy verdicts with no new fields still parse and every missing new finding status reads as unknown",
+        "Malformed or oversized review blocks produce the existing typed problem and review zero-findings cases remain valid",
+        "Review-round persistence/restoration retains dangling-fix state without raw prompt or transcript text",
+        "runLimits.maxReviewRounds remains exactly 2 and nextReviewStep behavior is unchanged"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T20:57:47.399Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T21:49:04.924Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "ordinal": 2,
+      "title": "Run one hidden idempotent dangling-review fix",
+      "scope": "Add a GitHub-managed hidden step after ordinary pieces are ready and before existing conflict/merge-readiness work. Scan every concluded generated review, classify addressed, unaddressed and unknown findings with bounded later evidence, and create one ledger-backed @copilot mention per eligible review containing only that review's unaddressed findings. Observe one resulting session attempt, record submitted/completed/no-op/failure in the round, never add another ordinary review round, and continue the run on mention or task failure. Use stable effect subjects and run-store state for restart idempotency; reuse the existing mention, neutralizer, task observer and effect ledger. Do not add a user action or visible station.",
+      "acceptanceChecks": [
+        "A pass-2 review with unaddressed findings yields exactly one mention listing only that review's eligible findings",
+        "Fully addressed reviews and reviews with zero eligible findings produce no mention and record a no-op outcome",
+        "Repeated advances or restarts do not duplicate a submitted, confirmed or failed dangling mention",
+        "Legacy unknown findings remain visible as unknown unless bounded evidence proves another status",
+        "Mention refusal, malformed/missing artifact data and implementer failure are surfaced safely without failing the run",
+        "The hidden step does not consume a review round, expose an action, loop, or alter runLimits.maxReviewRounds"
+      ],
+      "dependsOn": [
+        "extend-review-schema"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 2,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T21:49:37.441Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T22:25:17.697Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "ordinal": 3,
+      "title": "Show dangling findings and hidden recovery status",
+      "scope": "Extend the shared runDetail schema and read projection with optional per-review metadata and hidden dangling-fix state/outcome. Update the run detail model and Pieces evidence to show each pass, addressed/unaddressed/unknown finding status, dangling aggregate and safe no-op/submitted/completed/failure outcome. Keep all new response fields optional for old payloads and keep the hidden pass absent from buildStations and owner-triggered controls. Add schema, model, compact-view and Svelte browser tests plus before/after screenshots in the pull request. Leave the backend dangling-fix orchestration and ordinary review controls unchanged.",
+      "acceptanceChecks": [
+        "A mixed or legacy run-detail payload parses and renders without throwing or losing existing verdict data",
+        "Each piece shows its review pass and the correct addressed, unaddressed or unknown finding status",
+        "The UI visibly distinguishes dangling findings from findings already addressed",
+        "Hidden-pass submitted, completed, no-op and failed outcomes appear in existing run evidence without a normal station or action",
+        "Existing retry-review and two-round controls continue to render and behave unchanged",
+        "Browser screenshots in the PR show the before and after dangling-review state"
+      ],
+      "dependsOn": [
+        "extend-review-schema",
+        "run-dangling-fix"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 3,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T09:54:53.664Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T10:27:04.972Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "ordinal": 4,
+      "title": "Document and verify the dangling-review lifecycle",
+      "scope": "Update only documentation directly affected by the implemented lifecycle: ADR 0012 and the GitHub-managed run spec, architecture overview, runtime capability/contract wording, data-model entry and S5/L1/M1 diagrams, plus the glossary's review/fix definitions. Record that the hidden pass is internal, single-attempt, effect-ledger-backed, failure-tolerant and not a third review round. Reconcile acceptance tests and run check, focused Vitest, browser and 95% coverage verification on pinned Node 24.22.3; report commands and results in the pull request. Do not change product behavior in this piece.",
+      "acceptanceChecks": [
+        "Docs and diagrams show the hidden pass after ordinary review and before merge-readiness without adding a station or runtime capability",
+        "The documented verdict schema and backward-compatibility/idempotency rules match implementation and tests",
+        "The glossary and existing ADR 0012 terminology use review round, fix pass and hidden pass consistently",
+        "npm run check, focused tests and coverage pass on Node 24.22.3 and the PR records the evidence",
+        "The implementation remains draft and the pull request description includes Closes #88"
+      ],
+      "dependsOn": [
+        "show-dangling-findings"
+      ],
+      "state": "revising",
+      "blocker": "implementer_failed",
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": null,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-08T14:29:48.932Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-09T08:44:19.540Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "9a542543-2c4f-4509-b115-e9245e99c6bb",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7f921876-a457-45a0-82ce-73dadac6bc2a",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T20:41:29.154Z",
+      "readMarker": 1796589394697,
+      "turnEndedAt": "2026-12-06T20:41:29.154Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 18.050268,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:36:07.378Z",
+      "updatedAt": "2026-12-06T20:41:29.754Z"
+    },
+    {
+      "id": "d5bc53ce-6f7b-4d5f-9f30-f532dfff9603",
+      "pieceId": "extend-review-schema",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7f921876-a457-45a0-82ce-73dadac6bc2a",
+      "sessionUrl": null,
+      "headSha": "2a179ef02b61e9691beef35209ce109ce2a895b0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:14:41.822Z",
+      "readMarker": 1796590686656,
+      "turnEndedAt": "2026-12-06T21:14:41.822Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 64.24535,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:57:46.703Z",
+      "updatedAt": "2026-12-06T21:14:42.668Z"
+    },
+    {
+      "id": "f2233931-8bf4-48e5-ada4-d1c3a15e13d2",
+      "pieceId": "extend-review-schema",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "7f921876-a457-45a0-82ce-73dadac6bc2a",
+      "sessionUrl": null,
+      "headSha": "27958d5aab39e06c964dee7fede343c8b9d4958f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:18:21.516Z",
+      "readMarker": 1796591738535,
+      "turnEndedAt": "2026-12-06T21:18:21.516Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 82.64071,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:15:12.091Z",
+      "updatedAt": "2026-12-06T21:18:22.239Z"
+    },
+    {
+      "id": "503f403e-0125-4b6c-83e3-49fa0c2028ca",
+      "pieceId": "run-dangling-fix",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "1b60ae32a94d90cdf20a638cf19295e510cab897",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:57:45.631Z",
+      "readMarker": 1796593797953,
+      "turnEndedAt": "2026-12-06T21:57:45.631Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 62.190867,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:49:36.766Z",
+      "updatedAt": "2026-12-06T21:57:46.058Z"
+    },
+    {
+      "id": "877dc11c-88df-4ddb-ae11-6f21748d7657",
+      "pieceId": "run-dangling-fix",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "6a8a6c63f415f9f60f9505c9505bc4a909da6c68",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:01:19.960Z",
+      "readMarker": 1796594317263,
+      "turnEndedAt": "2026-12-06T22:01:19.960Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 131.260182,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:58:15.588Z",
+      "updatedAt": "2026-12-06T22:01:20.600Z"
+    },
+    {
+      "id": "c78e6832-f5e2-41d0-adde-dc936b56aac7",
+      "pieceId": "run-dangling-fix",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "e516a3c45286ef5da971e8bbe636241ef936cfe6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:10:58.106Z",
+      "readMarker": 1796594533535,
+      "turnEndedAt": "2026-12-06T22:10:58.106Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 245.646767,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:01:51.314Z",
+      "updatedAt": "2026-12-06T22:10:58.630Z"
+    },
+    {
+      "id": "8c647dcc-05f8-41fc-aea0-974a75f48ab3",
+      "pieceId": "run-dangling-fix",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "e5c53a1f9acc4fc6edfce5c70c71047225171eea",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:17:27.885Z",
+      "readMarker": 1796595110103,
+      "turnEndedAt": "2026-12-06T22:17:27.885Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 303.065192,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:11:28.583Z",
+      "updatedAt": "2026-12-06T22:17:28.530Z"
+    },
+    {
+      "id": "14453f85-edde-4089-9b83-7806fcb48c91",
+      "pieceId": "run-dangling-fix",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "e138ce562480ad6b3cb7f3a675b172563c6b9bd9",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:22:38.748Z",
+      "readMarker": 1796595501598,
+      "turnEndedAt": "2026-12-06T22:22:38.748Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 352.245162,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:17:59.110Z",
+      "updatedAt": "2026-12-06T22:22:39.140Z"
+    },
+    {
+      "id": "a816459c-0a0e-491d-8314-d005210c7ef7",
+      "pieceId": "run-dangling-fix",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "2e9248d923989c2fe835e7f8444822847c6b786c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:24:49.804Z",
+      "readMarker": 1796595811015,
+      "turnEndedAt": "2026-12-06T22:24:49.804Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 400.859812,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:23:12.008Z",
+      "updatedAt": "2026-12-06T22:24:50.465Z"
+    },
+    {
+      "id": "043d6e46-ae27-4c81-a3a5-a35c789ca04f",
+      "pieceId": "show-dangling-findings",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "ced5e7da2adbdaf566c9bee7edbe2e0305fcfbc3",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:28:32.280Z",
+      "readMarker": 1796595974913,
+      "turnEndedAt": "2026-12-06T22:28:32.280Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 463.842807,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:25:54.072Z",
+      "updatedAt": "2026-12-06T22:28:32.633Z"
+    },
+    {
+      "id": "5a89cb3b-81b6-4b67-a871-982d27024c63",
+      "pieceId": "show-dangling-findings",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "ced5e7da2adbdaf566c9bee7edbe2e0305fcfbc3",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:01:48.444Z",
+      "readMarker": 1796637312213,
+      "turnEndedAt": "2026-12-07T10:01:48.444Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 570.219632,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:54:52.941Z",
+      "updatedAt": "2026-12-07T10:01:48.914Z"
+    },
+    {
+      "id": "d1f8c3d6-317b-463d-a4d9-d26dea03ed0d",
+      "pieceId": "show-dangling-findings",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "d7b1219f4defd95e647c73b170cdfba480112e2c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:06:00.064Z",
+      "readMarker": 1796637769899,
+      "turnEndedAt": "2026-12-07T10:06:00.064Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 618.825712,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:02:27.141Z",
+      "updatedAt": "2026-12-07T10:06:01.028Z"
+    },
+    {
+      "id": "b041cd12-3dd9-49db-915b-33513b1641d8",
+      "pieceId": "show-dangling-findings",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "9816134e66462b0c069e83afd76c67ae2eea9ae6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:11:58.850Z",
+      "readMarker": 1796638019060,
+      "turnEndedAt": "2026-12-07T10:11:58.850Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 668.125057,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:06:36.935Z",
+      "updatedAt": "2026-12-07T10:11:59.308Z"
+    },
+    {
+      "id": "0537e33a-56de-4466-b160-cabee4634372",
+      "pieceId": "show-dangling-findings",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "d2b2bd1ec8afc120924e20cbfa9e7b82f4292cc4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:15:29.759Z",
+      "readMarker": 1796638382209,
+      "turnEndedAt": "2026-12-07T10:15:29.759Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 737.057197,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:12:35.799Z",
+      "updatedAt": "2026-12-07T10:15:30.496Z"
+    },
+    {
+      "id": "df0e7289-d16e-44fd-9198-18c4ba4ac719",
+      "pieceId": "show-dangling-findings",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "d733853243475e78d4d90cf5aab48c8156dcce23",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:22:28.376Z",
+      "readMarker": 1796638592642,
+      "turnEndedAt": "2026-12-07T10:22:28.376Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 766.944657,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:16:09.286Z",
+      "updatedAt": "2026-12-07T10:22:28.866Z"
+    },
+    {
+      "id": "30f849ac-8947-441a-b25d-a1aa083b5576",
+      "pieceId": "show-dangling-findings",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "dee2949c54d4b25e3c3b3bd7adc28425c606bca1",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:26:36.076Z",
+      "readMarker": 1796639061067,
+      "turnEndedAt": "2026-12-07T10:26:36.076Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 813.715652,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:23:04.224Z",
+      "updatedAt": "2026-12-07T10:26:36.816Z"
+    },
+    {
+      "id": "eddc948c-0414-4bc0-9864-7cf387c37fb5",
+      "pieceId": "document-dangling-fix",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "dc8865e0d3f3407169df8c74fe9df250a32e7def",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-07T10:27:39.247Z",
+      "updatedAt": "2026-12-07T10:54:34.542Z"
+    },
+    {
+      "id": "b8480aa1-f59d-4e3c-9b9b-0350a40d9679",
+      "pieceId": "document-dangling-fix",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "dc8865e0d3f3407169df8c74fe9df250a32e7def",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:27:00.162Z",
+      "readMarker": 1796740212133,
+      "turnEndedAt": "2026-12-09T08:27:00.162Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 908.916617,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T14:29:48.003Z",
+      "updatedAt": "2026-12-09T08:27:00.880Z"
+    },
+    {
+      "id": "162dcb0d-1a5c-4c78-8ab9-33f90a979111",
+      "pieceId": "document-dangling-fix",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "8af434b27d8285d2903c27a0de5113a14636c13d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:31:11.402Z",
+      "readMarker": 1796804880244,
+      "turnEndedAt": "2026-12-09T08:31:11.402Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1004.573082,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:27:32.033Z",
+      "updatedAt": "2026-12-09T08:31:12.245Z"
+    },
+    {
+      "id": "433b63bd-f7a7-40d8-aaaf-3c24dcd40e54",
+      "pieceId": "document-dangling-fix",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "50f547603d42296a3575ccd9d7b4db506c136ced",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:39:16.404Z",
+      "readMarker": 1796805126051,
+      "turnEndedAt": "2026-12-09T08:39:16.404Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1056.867937,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:31:41.054Z",
+      "updatedAt": "2026-12-09T08:39:17.050Z"
+    },
+    {
+      "id": "d84d8256-95a0-4889-9ace-25d0aa07f5ed",
+      "pieceId": "document-dangling-fix",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "d19382a4341b19cfe0ab15e4884dd67c576a2a0c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:42:18.005Z",
+      "readMarker": 1796805609201,
+      "turnEndedAt": "2026-12-09T08:42:18.005Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1094.021192,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:39:46.198Z",
+      "updatedAt": "2026-12-09T08:42:18.771Z"
+    },
+    {
+      "id": "873f7860-bf35-4398-8763-d1f5c75dadff",
+      "pieceId": "document-dangling-fix",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "sessionUrl": null,
+      "headSha": "843ea715123fa3e39a2830affa52f28a5ffba033",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:44:19.161Z",
+      "readMarker": 1796805791674,
+      "turnEndedAt": "2026-12-09T08:44:19.161Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1117.527392,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:42:48.126Z",
+      "updatedAt": "2026-12-09T08:44:19.540Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "document-dangling-fix",
+      "attempt": 1,
+      "headSha": "8af434b27d8285d2903c27a0de5113a14636c13d",
+      "reviewerSession": "162dcb0d-1a5c-4c78-8ab9-33f90a979111",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-dangling-fix",
+        "round": 1,
+        "headSha": "8af434b27d8285d2903c27a0de5113a14636c13d",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "L1 routes a completed review's checks directly to hidden recovery without waiting for the remaining pieces; githubPieces invokes recovery only when no current piece remains."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The runtime spec describes optional verdict fields, legacy unknown normalization, later explicit classification, and the stable per-review ledger subject used by the parser and recovery."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The glossary distinguishes review round, ordinary fix pass and hidden recovery, while ADR 0012 keeps the ordinary two-fix-round limit."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "The implementation report records eight failing server tests under npm run coverage and one failing focused server test; full 95% coverage was not verified. Local rerun was unavailable because Vitest was not installed."
+          },
+          {
+            "index": 5,
+            "status": "fail",
+            "evidence": "PR #93 is draft, but its description says Fixes #88 rather than the specifically required Closes #88."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "docs/architecture/diagrams/l1-issue-to-pr-github-managed.md",
+            "line": 59,
+            "summary": "The L1 flow starts hidden recovery after a single piece's review, even if other pieces remain.",
+            "suggestion": "Show the remaining-pieces loop or an explicit all-pieces-ready gate before hidden recovery and conflict resolution."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "package.json",
+            "line": 15,
+            "summary": "The required full coverage and focused server verification did not pass.",
+            "suggestion": "Reconcile the affected acceptance tests, rerun the required checks and 95% coverage on Node 24.22.3, and record passing commands and results in the PR."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "docs/plans/issue-88/plan.md",
+            "line": 299,
+            "summary": "The draft PR description does not contain the explicitly required Closes #88 text.",
+            "suggestion": "Add Closes #88 to the PR description while retaining draft status; do not alter the protected plan."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T08:27:33.144Z",
+      "updatedAt": "2026-12-09T08:31:42.367Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "attempt": 2,
+      "headSha": "d19382a4341b19cfe0ab15e4884dd67c576a2a0c",
+      "reviewerSession": "d84d8256-95a0-4889-9ace-25d0aa07f5ed",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-dangling-fix",
+        "round": 2,
+        "headSha": "d19382a4341b19cfe0ab15e4884dd67c576a2a0c",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "L1 now gates hidden recovery on all pieces being ready; the diagrams place it before conflict resolution without a new station or capability."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The runtime spec describes optional verdict fields, legacy unknown normalization, later explicit classification and the stable per-review ledger subject used by the implementation."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The glossary and ADR 0012 distinguish ordinary review rounds and fix passes from hidden recovery and retain the two-fix-round limit."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "The fix report records passing npm run check, 219 focused server tests, 77 browser tests and full coverage on Node 24.22.3: 2,273 server and 893 UI tests, all metrics above 98%."
+          },
+          {
+            "index": 5,
+            "status": "fail",
+            "evidence": "PR #93 remains draft, but its description still says Fixes #88 rather than the specifically required Closes #88."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "docs/plans/issue-88/plan.md",
+            "line": 299,
+            "summary": "The draft PR description still lacks the explicitly required Closes #88 text.",
+            "suggestion": "Add Closes #88 to the PR description while retaining draft status; do not alter the protected plan."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T08:39:47.126Z",
+      "updatedAt": "2026-12-09T08:42:48.957Z"
+    },
+    {
+      "pieceId": "extend-review-schema",
+      "attempt": 1,
+      "headSha": "27958d5aab39e06c964dee7fede343c8b9d4958f",
+      "reviewerSession": "f2233931-8bf4-48e5-ada4-d1c3a15e13d2",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "1b60ae32a94d90cdf20a638cf19295e510cab897",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875Oa-n",
+      "apiReviewRequestedAt": "2026-12-06T21:18:53.858Z",
+      "apiReviewCompletedAt": "2026-12-06T21:49:03.937Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:15:12.849Z",
+      "updatedAt": "2026-12-06T21:49:04.924Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "attempt": 1,
+      "headSha": "6a8a6c63f415f9f60f9505c9505bc4a909da6c68",
+      "reviewerSession": "877dc11c-88df-4ddb-ae11-6f21748d7657",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 623,
+            "summary": "A competing Copilot session can hold the hidden pass indefinitely before a mention is reserved.",
+            "suggestion": "Persist and enforce a deadline for the pre-submission wait. When another session never ends, record a safe failure and continue to the next review or merge readiness."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 576,
+            "summary": "Repeated rate limits during uncertain-comment reconciliation prevent the recovery deadline from running.",
+            "suggestion": "Enforce the deadline in the engine's reconciliation path as well: settle runs before this phase and a rate-limited marker lookup exits the tick before this timeout check."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 583,
+            "summary": "A restart after reserving the session but before attempting the comment incorrectly fails an unattempted recovery.",
+            "suggestion": "Distinguish a never-attempted reservation from an attempted effect reconciled as absent, and resume the former without issuing a duplicate write."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 608,
+            "summary": "A crash between retiring a completed session and recording its outcome changes success into SESSION_MISSING on restart.",
+            "suggestion": "Atomically retire the session and persist the terminal round outcome and activity so restart preserves the observed result."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 637,
+            "summary": "Submitted state is not durably recorded in the round and can be lost when a comment is reconciled or the worker restarts.",
+            "suggestion": "Persist a distinguishable submitted state when the effect is confirmed, including after reconciliation, rather than relying solely on a note written after mention returns."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 594,
+            "summary": "An already successful session is recorded as timed out if the worker next observes it after the 30-minute deadline.",
+            "suggestion": "Observe the task's terminal state before declaring a timeout, while retaining a bounded deadline for tasks that remain unfinished."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:58:16.315Z",
+      "updatedAt": "2026-12-06T22:01:52.001Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "attempt": 2,
+      "headSha": "e5c53a1f9acc4fc6edfce5c70c71047225171eea",
+      "reviewerSession": "8c647dcc-05f8-41fc-aea0-974a75f48ab3",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 611,
+            "summary": "A successful recovery can leave the run's persisted pull head at the pre-fix commit.",
+            "suggestion": "Record the observed pull head when the recovery session ends before proceeding to conflict readiness, and add an integration test in which the hidden fix pushes a commit. On the clean path enterClean records the new head only in the conflict stage, while githubWatch returns early when that stage matches the live head, leaving the run's pull projection stale."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 567,
+            "summary": "The pass-two acceptance case is not reached for an ordinary second review.",
+            "suggestion": "Reconcile the pass-two acceptance check with the existing two-fix-round policy before changing behavior, and add an end-to-end test using real review rounds. After one follow-up, review pass 2 has roundsUsed=1, so its authoritative passLimitReached is false and it takes another ordinary fix instead of producing the requested hidden mention; the current recovery test seeds passLimitReached manually on round 1."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T22:11:29.397Z",
+      "updatedAt": "2026-12-06T22:17:59.790Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "attempt": 3,
+      "headSha": "2e9248d923989c2fe835e7f8444822847c6b786c",
+      "reviewerSession": "a816459c-0a0e-491d-8314-d005210c7ef7",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 568,
+            "summary": "A normal pass-2 review with unaddressed findings does not trigger the requested hidden mention.",
+            "suggestion": "Resolve the conflict between the pass-2 acceptance check and the existing two-fix-round policy with the owner, then align the acceptance check and implementation. The new integration test shows pass 2 has passLimitReached=false and receives an ordinary fix; recovery happens after pass 3 instead."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 614,
+            "summary": "Repeated failures of the post-session pull refresh can hold completed recovery indefinitely.",
+            "suggestion": "Handle failures of this additional pull read within the bounded recovery path and record a safe outcome or retry only until a persisted deadline. If the initial watchPull succeeds but this second read repeatedly fails or is rate-limited, the exception bypasses the session timeout and terminal outcome; the engine retries without ever advancing the round to merge readiness."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T22:23:12.723Z",
+      "updatedAt": "2026-12-06T22:25:17.697Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "attempt": 1,
+      "headSha": "d7b1219f4defd95e647c73b170cdfba480112e2c",
+      "reviewerSession": "d1f8c3d6-317b-463d-a4d9-d26dea03ed0d",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/reads.ts",
+            "line": 79,
+            "summary": "A posted review with a stored verdict is omitted from per-pass evidence.",
+            "suggestion": "Project posted rounds with verdicts as well as concluded and followed-up rounds. While checks or a fix mention are pending, the current verdict is stored as posted, but the latest-review projection strips its statuses, so its pass and addressed/unaddressed/unknown classifications are not shown."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunView.svelte",
+            "line": 229,
+            "summary": "Historical unresolved findings disappear from the compact view when the new server supplies legacy review passes.",
+            "suggestion": "Preserve the existing finding evidence when pass-limit or status metadata is absent, showing its status as unknown rather than assuming it is unaddressed. The server now emits reviewPasses for concluded legacy verdicts, which lack passLimitReached, so the new branch returns an empty list instead of the previously displayed findings."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/run-detail-model.ts",
+            "line": 12,
+            "summary": "The no-op label says there were no findings even when findings existed but were ineligible for recovery.",
+            "suggestion": "Use a label such as 'no eligible findings' or 'no action needed'. The recovery code also records no_op for addressed or unknown findings and for findings on non-final passes, so 'no findings' contradicts the evidence shown alongside it."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:02:27.997Z",
+      "updatedAt": "2026-12-07T10:06:37.858Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "attempt": 2,
+      "headSha": "d2b2bd1ec8afc120924e20cbfa9e7b82f4292cc4",
+      "reviewerSession": "0537e33a-56de-4466-b160-cabee4634372",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunView.svelte",
+            "line": 235,
+            "summary": "A partial pass list can hide the latest verdict's findings in the compact view.",
+            "suggestion": "Preserve the latest piece.review evidence when the pass list cannot be matched to that verdict. A valid mixed payload can contain an older reviewPasses entry and a newer piece.review; this fallback chooses the older pass instead and omits the latest findings."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/reads.ts",
+            "line": 79,
+            "summary": "Verdicts retained on reviewing or failed rounds lose their pass and finding statuses.",
+            "suggestion": "Expose the status-bearing evidence for retained verdicts in these states, distinguishing their state where needed. The factory-managed flow stores a verdict while reviewing and can mark the round failed if posting or follow-up fails; reviewView strips status and reviewPasses currently excludes that round."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/run-detail-model.ts",
+            "line": 8,
+            "summary": "An unconcluded final review is counted as dangling while checks are still pending.",
+            "suggestion": "Distinguish posted from concluded passes and count only concluded eligible findings. The server projects posted verdicts with passLimitReached before checks finish, so both views can announce dangling findings while ordinary review is still in progress and may yet discard the verdict."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:12:36.583Z",
+      "updatedAt": "2026-12-07T10:16:10.271Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "attempt": 3,
+      "headSha": "dee2949c54d4b25e3c3b3bd7adc28425c606bca1",
+      "reviewerSession": "30f849ac-8947-441a-b25d-a1aa083b5576",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/runs/run-detail-model.ts",
+            "line": 8,
+            "summary": "A pass with unknown round state is treated as concluded.",
+            "suggestion": "Do not classify a pass as dangling solely because its optional state is absent. The preceding server version emits posted final-pass verdicts without state, so a mixed-version payload can still show a dangling count and unresolved list while ordinary checks are pending. Preserve the findings as evidence without asserting that the review has concluded."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 683,
+            "summary": "Latest findings in a partial mixed-version pass list have no status label.",
+            "suggestion": "Show Unknown for a latest-review finding without status when it is not represented by the per-pass evidence. If reviewPasses contains an older verdict and piece.review contains a newer legacy verdict, the existing condition suppresses the newer finding's status even though its status is unknown."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 653,
+            "summary": "Native reviews with feedback are displayed as having no findings.",
+            "suggestion": "Distinguish unavailable native-review finding details from an empty review. The native review path records changes_requested with an empty findings array when feedback exists, so the new per-pass evidence says No findings despite recorded feedback. Project safe native-review metadata or use an appropriately qualified label."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:23:05.130Z",
+      "updatedAt": "2026-12-07T10:27:04.972Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "9a542543-2c4f-4509-b115-e9245e99c6bb",
+      "source": "tasks_api",
+      "sourceId": "7f921876-a457-45a0-82ce-73dadac6bc2a",
+      "usage": {
+        "aiCredits": 18.050268,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 18.050268,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796589685234,
+      "createdAt": "2026-12-06T20:37:22.043Z",
+      "updatedAt": "2026-12-06T20:41:29.155Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d5bc53ce-6f7b-4d5f-9f30-f532dfff9603",
+      "source": "tasks_api",
+      "sourceId": "7f921876-a457-45a0-82ce-73dadac6bc2a",
+      "usage": {
+        "aiCredits": 46.195082,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 64.24535,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796591678525,
+      "createdAt": "2026-12-06T20:58:16.678Z",
+      "updatedAt": "2026-12-06T21:14:41.822Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "503f403e-0125-4b6c-83e3-49fa0c2028ca",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 62.190867,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 62.190867,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796594261432,
+      "createdAt": "2026-12-06T21:50:38.901Z",
+      "updatedAt": "2026-12-06T21:57:45.632Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "877dc11c-88df-4ddb-ae11-6f21748d7657",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 69.06931499999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 131.260182,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796594475756,
+      "createdAt": "2026-12-06T21:58:45.981Z",
+      "updatedAt": "2026-12-06T22:01:19.961Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c78e6832-f5e2-41d0-adde-dc936b56aac7",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 114.38658500000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 245.646767,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595053805,
+      "createdAt": "2026-12-06T22:02:20.189Z",
+      "updatedAt": "2026-12-06T22:10:58.106Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "8c647dcc-05f8-41fc-aea0-974a75f48ab3",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 57.41842500000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 303.065192,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595443352,
+      "createdAt": "2026-12-06T22:11:58.891Z",
+      "updatedAt": "2026-12-06T22:17:27.885Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "14453f85-edde-4089-9b83-7806fcb48c91",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 49.17996999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 352.245162,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595754762,
+      "createdAt": "2026-12-06T22:18:28.325Z",
+      "updatedAt": "2026-12-06T22:22:38.748Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a816459c-0a0e-491d-8314-d005210c7ef7",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 48.61464999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 400.859812,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595885442,
+      "createdAt": "2026-12-06T22:23:47.231Z",
+      "updatedAt": "2026-12-06T22:24:49.805Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "043d6e46-ae27-4c81-a3a5-a35c789ca04f",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 62.98299500000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 463.842807,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796596108073,
+      "createdAt": "2026-12-06T22:26:25.354Z",
+      "updatedAt": "2026-12-06T22:28:32.281Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "5a89cb3b-81b6-4b67-a871-982d27024c63",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 106.37682500000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 570.219632,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796637704146,
+      "createdAt": "2026-12-07T09:55:31.233Z",
+      "updatedAt": "2026-12-07T10:01:48.444Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "d1f8c3d6-317b-463d-a4d9-d26dea03ed0d",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 48.606079999999906,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 618.825712,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796637955340,
+      "createdAt": "2026-12-07T10:03:04.761Z",
+      "updatedAt": "2026-12-07T10:06:00.078Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "b041cd12-3dd9-49db-915b-33513b1641d8",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 49.29934500000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 668.125057,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796638314311,
+      "createdAt": "2026-12-07T10:07:13.931Z",
+      "updatedAt": "2026-12-07T10:11:58.851Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "0537e33a-56de-4466-b160-cabee4634372",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 68.93214,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 737.057197,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796638523685,
+      "createdAt": "2026-12-07T10:13:07.393Z",
+      "updatedAt": "2026-12-07T10:15:29.759Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "df0e7289-d16e-44fd-9198-18c4ba4ac719",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 29.887460000000033,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 766.944657,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796638944088,
+      "createdAt": "2026-12-07T10:16:45.233Z",
+      "updatedAt": "2026-12-07T10:22:28.377Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "30f849ac-8947-441a-b25d-a1aa083b5576",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 49.44920000000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 816.393857,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796732208327,
+      "createdAt": "2026-12-07T10:23:38.686Z",
+      "updatedAt": "2026-12-08T12:16:49.810Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "b8480aa1-f59d-4e3c-9b9b-0350a40d9679",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 92.52275999999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 908.916617,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796804815365,
+      "createdAt": "2026-12-08T14:30:17.804Z",
+      "updatedAt": "2026-12-09T08:27:00.162Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "162dcb0d-1a5c-4c78-8ab9-33f90a979111",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 95.65646500000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1004.573082,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796805064465,
+      "createdAt": "2026-12-09T08:28:03.723Z",
+      "updatedAt": "2026-12-09T08:31:11.403Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "433b63bd-f7a7-40d8-aaaf-3c24dcd40e54",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 52.294854999999984,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1056.867937,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796805550648,
+      "createdAt": "2026-12-09T08:32:12.356Z",
+      "updatedAt": "2026-12-09T08:39:16.405Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "d84d8256-95a0-4889-9ace-25d0aa07f5ed",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 37.153254999999945,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1094.021192,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796805732746,
+      "createdAt": "2026-12-09T08:40:16.014Z",
+      "updatedAt": "2026-12-09T08:42:18.005Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "f2233931-8bf4-48e5-ada4-d1c3a15e13d2",
+      "source": "tasks_api",
+      "sourceId": "7f921876-a457-45a0-82ce-73dadac6bc2a",
+      "usage": {
+        "aiCredits": 18.395359999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 82.64071,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080907797,
+      "createdAt": "2026-12-06T21:15:42.698Z",
+      "updatedAt": "2026-12-12T13:08:29.029Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "873f7860-bf35-4398-8763-d1f5c75dadff",
+      "source": "tasks_api",
+      "sourceId": "b62b51fe-c0fd-438b-b06f-d84719003148",
+      "usage": {
+        "aiCredits": 23.506200000000035,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1117.527392,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080932374,
+      "createdAt": "2026-12-09T08:43:18.549Z",
+      "updatedAt": "2026-12-12T13:08:53.556Z"
+    }
+  ],
+  "conflictStage": null,
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "003e73fa-185f-409b-9d8d-18d45b398d0e",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:36:07.707Z",
+      "updatedAt": "2026-12-06T20:36:08.920Z"
+    },
+    {
+      "id": "ab4e1786-4c3e-4c55-8497-8377bed48c07",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7464807574",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:57:43.696Z",
+      "updatedAt": "2026-12-06T20:57:44.357Z"
+    },
+    {
+      "id": "95d6ef74-206e-43c2-9263-599ab7dd6eda",
+      "pieceId": "extend-review-schema",
+      "kind": "post_comment",
+      "subject": "mention:implement:extend-review-schema:1",
+      "state": "confirmed",
+      "providerRef": "7464808263",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:57:46.704Z",
+      "updatedAt": "2026-12-06T20:57:47.398Z"
+    },
+    {
+      "id": "fbeb7201-1ec9-46b4-838a-936e1e3d46fc",
+      "pieceId": "extend-review-schema",
+      "kind": "post_comment",
+      "subject": "mention:review:extend-review-schema:1",
+      "state": "confirmed",
+      "providerRef": "7465077423",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:15:12.091Z",
+      "updatedAt": "2026-12-06T21:15:12.849Z"
+    },
+    {
+      "id": "56818f21-33ce-4b52-b5d2-ac7417493664",
+      "pieceId": "extend-review-schema",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:93:1b60ae32a94d90cdf20a638cf19295e510cab897",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875Oa-n",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:18:53.859Z",
+      "updatedAt": "2026-12-06T21:18:54.667Z"
+    },
+    {
+      "id": "e7413ba9-c85e-4aaf-9bb0-816654b66b22",
+      "pieceId": "run-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:implement:run-dangling-fix:1",
+      "state": "confirmed",
+      "providerRef": "7465591218",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:49:36.766Z",
+      "updatedAt": "2026-12-06T21:49:37.440Z"
+    },
+    {
+      "id": "2397b87f-b3db-4d77-aa8a-1faa34b471fa",
+      "pieceId": "run-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:review:run-dangling-fix:1",
+      "state": "confirmed",
+      "providerRef": "7465714820",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:58:15.588Z",
+      "updatedAt": "2026-12-06T21:58:16.314Z"
+    },
+    {
+      "id": "a5bd7e97-2cc3-4faf-8d64-daa92bbe386b",
+      "pieceId": "run-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:fix:run-dangling-fix:1",
+      "state": "confirmed",
+      "providerRef": "7465766190",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:01:51.315Z",
+      "updatedAt": "2026-12-06T22:01:52.001Z"
+    },
+    {
+      "id": "6af32d61-9856-4c81-a553-85e5904e078a",
+      "pieceId": "run-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:review:run-dangling-fix:2",
+      "state": "confirmed",
+      "providerRef": "7465915174",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:11:28.583Z",
+      "updatedAt": "2026-12-06T22:11:29.397Z"
+    },
+    {
+      "id": "674c584f-efff-436e-9229-d60d7d9f9bfe",
+      "pieceId": "run-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:fix:run-dangling-fix:2",
+      "state": "confirmed",
+      "providerRef": "7466011724",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:17:59.110Z",
+      "updatedAt": "2026-12-06T22:17:59.789Z"
+    },
+    {
+      "id": "469259f3-c284-4936-b424-079fdce5affa",
+      "pieceId": "run-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:review:run-dangling-fix:3",
+      "state": "confirmed",
+      "providerRef": "7466088819",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:23:12.008Z",
+      "updatedAt": "2026-12-06T22:23:12.723Z"
+    },
+    {
+      "id": "9ae42abc-fbba-4d69-ad2b-848c12390290",
+      "pieceId": "show-dangling-findings",
+      "kind": "post_comment",
+      "subject": "mention:implement:show-dangling-findings:1",
+      "state": "confirmed",
+      "providerRef": "7466127073",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:25:54.073Z",
+      "updatedAt": "2026-12-06T22:25:54.817Z"
+    },
+    {
+      "id": "c33d0d1d-6904-41f1-886c-bc4d677facd3",
+      "pieceId": "show-dangling-findings",
+      "kind": "post_comment",
+      "subject": "mention:implement:show-dangling-findings:2",
+      "state": "confirmed",
+      "providerRef": "7478303722",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:54:52.942Z",
+      "updatedAt": "2026-12-07T09:54:53.663Z"
+    },
+    {
+      "id": "09902a71-3c05-4912-8d23-1873549b3646",
+      "pieceId": "show-dangling-findings",
+      "kind": "post_comment",
+      "subject": "mention:review:show-dangling-findings:1",
+      "state": "confirmed",
+      "providerRef": "7478486590",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:02:27.141Z",
+      "updatedAt": "2026-12-07T10:02:27.997Z"
+    },
+    {
+      "id": "d58dfbee-20f0-464f-b34b-ebbd244a1985",
+      "pieceId": "show-dangling-findings",
+      "kind": "post_comment",
+      "subject": "mention:fix:show-dangling-findings:1",
+      "state": "confirmed",
+      "providerRef": "7478589426",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:06:36.935Z",
+      "updatedAt": "2026-12-07T10:06:37.858Z"
+    },
+    {
+      "id": "28332977-55c3-4baf-8668-9b23b007a176",
+      "pieceId": "show-dangling-findings",
+      "kind": "post_comment",
+      "subject": "mention:review:show-dangling-findings:2",
+      "state": "confirmed",
+      "providerRef": "7478739267",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:12:35.799Z",
+      "updatedAt": "2026-12-07T10:12:36.583Z"
+    },
+    {
+      "id": "c20b2397-b545-4241-816e-6486e5162667",
+      "pieceId": "show-dangling-findings",
+      "kind": "post_comment",
+      "subject": "mention:fix:show-dangling-findings:2",
+      "state": "confirmed",
+      "providerRef": "7478827997",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:16:09.296Z",
+      "updatedAt": "2026-12-07T10:16:10.270Z"
+    },
+    {
+      "id": "f8259769-ee4c-47ce-b2b5-e71141d6e4e6",
+      "pieceId": "show-dangling-findings",
+      "kind": "post_comment",
+      "subject": "mention:review:show-dangling-findings:3",
+      "state": "confirmed",
+      "providerRef": "7478995173",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:23:04.225Z",
+      "updatedAt": "2026-12-07T10:23:05.130Z"
+    },
+    {
+      "id": "12b16778-5d23-4af2-a155-c08597f58b8c",
+      "pieceId": "document-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:implement:document-dangling-fix:1",
+      "state": "confirmed",
+      "providerRef": "7479104985",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:27:39.247Z",
+      "updatedAt": "2026-12-07T10:27:40.167Z"
+    },
+    {
+      "id": "d9b3fd71-79f7-4f9c-b711-5330bc9a364b",
+      "pieceId": "document-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:implement:document-dangling-fix:2",
+      "state": "confirmed",
+      "providerRef": "7520133426",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T14:29:48.003Z",
+      "updatedAt": "2026-12-08T14:29:48.932Z"
+    },
+    {
+      "id": "3e27a9d4-1bc5-47fb-a9dd-06a6c6092a17",
+      "pieceId": "document-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:review:document-dangling-fix:1",
+      "state": "confirmed",
+      "providerRef": "7545075469",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:27:32.034Z",
+      "updatedAt": "2026-12-09T08:27:33.143Z"
+    },
+    {
+      "id": "18fabbea-c1b2-4f34-9e5f-dad6e82d1ccd",
+      "pieceId": "document-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-dangling-fix:1",
+      "state": "confirmed",
+      "providerRef": "7545168879",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:31:41.055Z",
+      "updatedAt": "2026-12-09T08:31:42.366Z"
+    },
+    {
+      "id": "c91ba81a-c481-404e-9c9f-d24db9a0a113",
+      "pieceId": "document-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:review:document-dangling-fix:2",
+      "state": "confirmed",
+      "providerRef": "7545351792",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:39:46.198Z",
+      "updatedAt": "2026-12-09T08:39:47.126Z"
+    },
+    {
+      "id": "cf8e69ab-40f2-478e-ae53-9401de272d39",
+      "pieceId": "document-dangling-fix",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-dangling-fix:2",
+      "state": "confirmed",
+      "providerRef": "7545420346",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:42:48.126Z",
+      "updatedAt": "2026-12-09T08:42:48.956Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-06T20:36:08.920Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T20:41:29.754Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T20:57:42.898Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:57:44.357Z"
+    },
+    {
+      "pieceId": "extend-review-schema",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:57:47.398Z"
+    },
+    {
+      "pieceId": "extend-review-schema",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:15:12.849Z"
+    },
+    {
+      "pieceId": "extend-review-schema",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T21:18:54.667Z"
+    },
+    {
+      "pieceId": "extend-review-schema",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T21:18:54.667Z"
+    },
+    {
+      "pieceId": "extend-review-schema",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-06T21:49:03.937Z"
+    },
+    {
+      "pieceId": "extend-review-schema",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T21:49:03.937Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:49:37.441Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:58:16.314Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:01:52.001Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:11:29.397Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:17:59.789Z"
+    },
+    {
+      "pieceId": "run-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:23:12.723Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:25:54.817Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-06T22:28:32.633Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T22:28:32.633Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-07T09:53:23.394Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:53:23.394Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:54:53.663Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:02:27.997Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:06:37.858Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:12:36.583Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:16:10.271Z"
+    },
+    {
+      "pieceId": "show-dangling-findings",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:23:05.130Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:27:40.167Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-07T10:54:34.542Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T10:54:34.542Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-08T14:29:40.209Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T14:29:48.932Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:27:33.143Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:31:42.366Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:39:47.126Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:42:48.956Z"
+    },
+    {
+      "pieceId": "document-dangling-fix",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-09T08:44:19.540Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-09T08:44:19.541Z"
+    }
+  ]
+}

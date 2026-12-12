@@ -1,0 +1,743 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "9c65591f-f4d5-46f5-b780-47d1681024c3",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-06T20:36:24.303Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.207Z"
+  },
+  "snapshotVersion": 3,
+  "updatedAt": "2026-12-08T09:22:40.199Z",
+  "createdAt": "2026-12-06T20:36:24.303Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "82",
+    "parentIssueNumber": 82,
+    "title": "Add \"Open PR\" external link button to the run view",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/82"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 95,
+      "url": "https://github.com/arolariu/software-factory/pull/95",
+      "headSha": "7625b9648d1e11ddbea1223950f462d8a6456a05",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Expose the current run pull request through one conditional external-link action in the existing run detail header, reusing detail.pull.url and the Open issue presentation. Cover present and absent PR data in the colocated Svelte browser tests without changing the API or PR lifecycle.",
+        "pieces": [
+          {
+            "id": "add-open-pr-action",
+            "title": "Add the Open PR action and focused run-view tests",
+            "scope": "In src/web/runs/RunDetailPage.svelte, add a control-link Open PR anchor beside the unchanged Open issue anchor, only when detail.pull is non-null. Use detail.pull.url, target=_blank, rel=noopener noreferrer, and the existing external-link icon and keyboard-accessible anchor semantics. In src/web/runs/RunDetailPage.test.ts, cover the action with a current PR URL and its absence when pull is null, plus an unchanged Open issue regression assertion. Do not modify run persistence, the run API contract, PR lifecycle behavior, or RunView.svelte.",
+            "acceptanceChecks": [
+              "A run detail with a pull URL shows keyboard-focusable Open issue and Open PR anchors together in the header.",
+              "Open PR uses the current detail.pull.url, opens a new tab, declares rel=noopener noreferrer, and uses the same control-link and external-icon styling as Open issue.",
+              "Reloading a detail with a changed pull URL renders that new URL without reconstructing it from repository or PR number data.",
+              "A run detail with pull=null renders no Open PR anchor and no empty or broken PR href.",
+              "The existing Open issue href and behavior remain unchanged, and focused browser tests plus npm run check pass."
+            ],
+            "dependsOn": []
+          }
+        ]
+      },
+      "headSha": "ca854cbb9eb15869b675b027e83b50a5a22dc8a7",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-06T20:55:27.908Z",
+      "createdAt": "2026-12-06T20:40:08.579Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "add-open-pr-action",
+      "ordinal": 1,
+      "title": "Add the Open PR action and focused run-view tests",
+      "scope": "In src/web/runs/RunDetailPage.svelte, add a control-link Open PR anchor beside the unchanged Open issue anchor, only when detail.pull is non-null. Use detail.pull.url, target=_blank, rel=noopener noreferrer, and the existing external-link icon and keyboard-accessible anchor semantics. In src/web/runs/RunDetailPage.test.ts, cover the action with a current PR URL and its absence when pull is null, plus an unchanged Open issue regression assertion. Do not modify run persistence, the run API contract, PR lifecycle behavior, or RunView.svelte.",
+      "acceptanceChecks": [
+        "A run detail with a pull URL shows keyboard-focusable Open issue and Open PR anchors together in the header.",
+        "Open PR uses the current detail.pull.url, opens a new tab, declares rel=noopener noreferrer, and uses the same control-link and external-icon styling as Open issue.",
+        "Reloading a detail with a changed pull URL renders that new URL without reconstructing it from repository or PR number data.",
+        "A run detail with pull=null renders no Open PR anchor and no empty or broken PR href.",
+        "The existing Open issue href and behavior remain unchanged, and focused browser tests plus npm run check pass."
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T20:55:36.419Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T21:44:00.054Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "a812e6e8-3014-4e24-80cd-df1e5a105945",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T20:40:07.935Z",
+      "readMarker": 1796589413858,
+      "turnEndedAt": "2026-12-06T20:40:07.935Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 9.405061,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:36:25.294Z",
+      "updatedAt": "2026-12-06T20:40:08.579Z"
+    },
+    {
+      "id": "9f8110fc-3a5d-4028-9a3f-36dd91cba994",
+      "pieceId": "add-open-pr-action",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "sessionUrl": null,
+      "headSha": "ca854cbb9eb15869b675b027e83b50a5a22dc8a7",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:01:56.142Z",
+      "readMarker": 1796590560591,
+      "turnEndedAt": "2026-12-06T21:01:56.142Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 19.315304,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:55:35.566Z",
+      "updatedAt": "2026-12-06T21:01:56.536Z"
+    },
+    {
+      "id": "917644ee-4ab8-43de-b71e-c263ce229caa",
+      "pieceId": "add-open-pr-action",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "sessionUrl": null,
+      "headSha": "2e53bcb1767d3b9562c4d04389fb1ec32081587d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:05:58.983Z",
+      "readMarker": 1796590968953,
+      "turnEndedAt": "2026-12-06T21:05:58.983Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 33.424604,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:02:25.878Z",
+      "updatedAt": "2026-12-06T21:05:59.636Z"
+    },
+    {
+      "id": "e57acd74-4f51-4815-912a-bf3f91d28468",
+      "pieceId": "add-open-pr-action",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "sessionUrl": null,
+      "headSha": "dac5958f8562e0c2da68bd85a4b04f7849cd8120",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:10:10.560Z",
+      "readMarker": 1796591210490,
+      "turnEndedAt": "2026-12-06T21:10:10.560Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 46.693374,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:06:30.470Z",
+      "updatedAt": "2026-12-06T21:10:10.984Z"
+    },
+    {
+      "id": "92c2cecb-cd8f-44bf-8657-80dc1ff77753",
+      "pieceId": "add-open-pr-action",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "sessionUrl": null,
+      "headSha": "723307309eca14e585cda504175f159b425fe6f0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:13:16.364Z",
+      "readMarker": 1796591463319,
+      "turnEndedAt": "2026-12-06T21:13:16.364Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 60.195144,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:10:41.273Z",
+      "updatedAt": "2026-12-06T21:13:17.129Z"
+    },
+    {
+      "id": "d2b2f2aa-4e75-471d-bf34-ba8a9a439385",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "3fb036e6-545f-465b-9ad3-b0833133d5c2",
+      "sessionUrl": null,
+      "headSha": "7625b9648d1e11ddbea1223950f462d8a6456a05",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T08:48:59.168Z",
+      "readMarker": 1796633258153,
+      "turnEndedAt": "2026-12-07T08:48:59.168Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1.4888583,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T08:47:11.276Z",
+      "updatedAt": "2026-12-07T08:49:00.222Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "add-open-pr-action",
+      "attempt": 1,
+      "headSha": "2e53bcb1767d3b9562c4d04389fb1ec32081587d",
+      "reviewerSession": "917644ee-4ab8-43de-b71e-c263ce229caa",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "low",
+            "path": "src/web/runs/RunDetailPage.test.ts",
+            "line": 122,
+            "summary": "The focused test remounts the page for the null-PR state and never refreshes the same mounted view with a changed pull URL.",
+            "suggestion": "Keep one mounted instance, trigger the existing reload path, return a different detail.pull.url, assert the Open PR href updates in place, then optionally refresh to pull=null and assert the action disappears."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:02:26.612Z",
+      "updatedAt": "2026-12-06T21:06:31.165Z"
+    },
+    {
+      "pieceId": "add-open-pr-action",
+      "attempt": 2,
+      "headSha": "723307309eca14e585cda504175f159b425fe6f0",
+      "reviewerSession": "92c2cecb-cd8f-44bf-8657-80dc1ff77753",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "7625b9648d1e11ddbea1223950f462d8a6456a05",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875OZL-",
+      "apiReviewRequestedAt": "2026-12-06T21:13:43.758Z",
+      "apiReviewCompletedAt": "2026-12-06T21:43:59.061Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:10:42.295Z",
+      "updatedAt": "2026-12-06T21:44:00.054Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "a812e6e8-3014-4e24-80cd-df1e5a105945",
+      "source": "tasks_api",
+      "sourceId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "usage": {
+        "aiCredits": 9.405061,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 9.405061,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796589605284,
+      "createdAt": "2026-12-06T20:37:33.893Z",
+      "updatedAt": "2026-12-06T20:40:07.936Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "9f8110fc-3a5d-4028-9a3f-36dd91cba994",
+      "source": "tasks_api",
+      "sourceId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "usage": {
+        "aiCredits": 9.910243000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 19.315304,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796590912950,
+      "createdAt": "2026-12-06T20:56:06.650Z",
+      "updatedAt": "2026-12-06T21:01:56.143Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "917644ee-4ab8-43de-b71e-c263ce229caa",
+      "source": "tasks_api",
+      "sourceId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "usage": {
+        "aiCredits": 14.109300000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 33.424604,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796591156620,
+      "createdAt": "2026-12-06T21:02:56.941Z",
+      "updatedAt": "2026-12-06T21:05:58.983Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "e57acd74-4f51-4815-912a-bf3f91d28468",
+      "source": "tasks_api",
+      "sourceId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "usage": {
+        "aiCredits": 13.268769999999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 46.693374,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796591408096,
+      "createdAt": "2026-12-06T21:07:00.357Z",
+      "updatedAt": "2026-12-06T21:10:10.561Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "92c2cecb-cd8f-44bf-8657-80dc1ff77753",
+      "source": "tasks_api",
+      "sourceId": "23e2260b-2d5a-402d-b9bb-2540dc34f928",
+      "usage": {
+        "aiCredits": 13.50177,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 60.195144,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080906326,
+      "createdAt": "2026-12-06T21:11:11.923Z",
+      "updatedAt": "2026-12-12T13:08:27.794Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "d2b2f2aa-4e75-471d-bf34-ba8a9a439385",
+      "source": "tasks_api",
+      "sourceId": "3fb036e6-545f-465b-9ad3-b0833133d5c2",
+      "usage": {
+        "aiCredits": 1.4888583,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1.4888583,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080913098,
+      "createdAt": "2026-12-07T08:48:24.002Z",
+      "updatedAt": "2026-12-12T13:08:34.193Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "skipped",
+    "attempts": 0,
+    "maxAttempts": 3,
+    "expectedBaseSha": "336275bdd0e2a0e0e2533f0558d619db47de3399",
+    "expectedHeadSha": "7625b9648d1e11ddbea1223950f462d8a6456a05",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-07T09:09:15.497Z",
+    "deadlineAt": "2026-12-07T09:39:15.497Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-07T09:10:21.748Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "4dcd5a73-85cc-48aa-a2c3-1386f589bd56",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:36:25.610Z",
+      "updatedAt": "2026-12-06T20:36:27.047Z"
+    },
+    {
+      "id": "613e7bf6-489f-4c8b-8ebe-0e1ae70706d9",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7464776378",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:55:32.102Z",
+      "updatedAt": "2026-12-06T20:55:32.847Z"
+    },
+    {
+      "id": "80929a7e-ffbc-4887-a24c-d66f4f31c5ce",
+      "pieceId": "add-open-pr-action",
+      "kind": "post_comment",
+      "subject": "mention:implement:add-open-pr-action:1",
+      "state": "confirmed",
+      "providerRef": "7464777229",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:55:35.566Z",
+      "updatedAt": "2026-12-06T20:55:36.419Z"
+    },
+    {
+      "id": "220d0ca4-dd63-48ee-bb6c-6c0a0149fae7",
+      "pieceId": "add-open-pr-action",
+      "kind": "post_comment",
+      "subject": "mention:review:add-open-pr-action:1",
+      "state": "confirmed",
+      "providerRef": "7464875486",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:02:25.878Z",
+      "updatedAt": "2026-12-06T21:02:26.612Z"
+    },
+    {
+      "id": "ad1ccf6e-7916-4714-a0b7-9db1219b0d2a",
+      "pieceId": "add-open-pr-action",
+      "kind": "post_comment",
+      "subject": "mention:fix:add-open-pr-action:1",
+      "state": "confirmed",
+      "providerRef": "7464948668",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:06:30.471Z",
+      "updatedAt": "2026-12-06T21:06:31.165Z"
+    },
+    {
+      "id": "ce277fd1-4cf7-43a0-9228-d5c61969e911",
+      "pieceId": "add-open-pr-action",
+      "kind": "post_comment",
+      "subject": "mention:review:add-open-pr-action:2",
+      "state": "confirmed",
+      "providerRef": "7465011084",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:10:41.273Z",
+      "updatedAt": "2026-12-06T21:10:42.295Z"
+    },
+    {
+      "id": "7c3e4547-5ddb-4caf-b092-386d510b72c2",
+      "pieceId": "add-open-pr-action",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:95:7625b9648d1e11ddbea1223950f462d8a6456a05",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875OZL-",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:13:43.758Z",
+      "updatedAt": "2026-12-06T21:13:44.743Z"
+    },
+    {
+      "id": "c81103ab-bf48-4ff9-a2b9-a1c7c0e42c11",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:visual-evidence:95:1",
+      "state": "confirmed",
+      "providerRef": "7476687679",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T08:47:11.277Z",
+      "updatedAt": "2026-12-07T08:47:12.156Z"
+    },
+    {
+      "id": "f266eca5-2a63-4a72-9921-500334981505",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:95:61b923da-23a2-409f-b096-4e0b40914a48",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T09:22:35.643Z",
+      "updatedAt": "2026-12-08T09:22:36.915Z"
+    },
+    {
+      "id": "1c675770-51bf-4f3c-9216-c57fcc1e9081",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:95:7625b9648d1e11ddbea1223950f462d8a6456a05",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T09:22:37.275Z",
+      "updatedAt": "2026-12-08T09:22:40.198Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-06T20:36:27.047Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T20:40:08.579Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs auth",
+      "occurredAt": "2026-12-06T20:49:40.269Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T20:50:41.414Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T20:55:27.909Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:55:32.847Z"
+    },
+    {
+      "pieceId": "add-open-pr-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:55:36.419Z"
+    },
+    {
+      "pieceId": "add-open-pr-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:02:26.612Z"
+    },
+    {
+      "pieceId": "add-open-pr-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:06:31.165Z"
+    },
+    {
+      "pieceId": "add-open-pr-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:10:42.295Z"
+    },
+    {
+      "pieceId": "add-open-pr-action",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T21:13:44.743Z"
+    },
+    {
+      "pieceId": "add-open-pr-action",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T21:13:44.744Z"
+    },
+    {
+      "pieceId": "add-open-pr-action",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-06T21:43:59.061Z"
+    },
+    {
+      "pieceId": "add-open-pr-action",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T21:43:59.061Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T21:44:32.024Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Frontend work must include a \"## Before and after\" section. Update the pull request and recheck.",
+      "occurredAt": "2026-12-06T21:44:32.024Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T08:47:12.157Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Requested Copilot to add before/after visual evidence",
+      "occurredAt": "2026-12-07T08:47:12.157Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Frontend work must include a \"## Before and after\" section. Update the pull request and recheck. Copilot finished without valid before/after screenshots. Update the pull request or retry with Copilot.",
+      "occurredAt": "2026-12-07T08:49:00.222Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Frontend work must include a \"## Before and after\" section. Update the pull request and recheck.",
+      "occurredAt": "2026-12-07T08:49:56.500Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:09:15.497Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Visual evidence check disabled",
+      "occurredAt": "2026-12-07T09:09:15.497Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-07T09:10:21.749Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-07T09:10:21.749Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-08T09:22:36.916Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-08T09:22:40.198Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-08T09:22:40.199Z"
+    }
+  ]
+}

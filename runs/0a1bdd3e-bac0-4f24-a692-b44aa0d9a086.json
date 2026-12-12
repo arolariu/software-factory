@@ -1,0 +1,1658 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "0a1bdd3e-bac0-4f24-a692-b44aa0d9a086",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-09T08:40:35.444Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:01.828Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-09T11:35:21.231Z",
+  "createdAt": "2026-12-09T08:40:35.444Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "105",
+    "parentIssueNumber": 105,
+    "title": "Fix stuck conflict-resolution timeout status that blocks merging ready PRs",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/105"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "needs_attention",
+    "resumeState": "working",
+    "attentionCode": "PIECES_BLOCKED",
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 106,
+      "url": "https://github.com/arolariu/software-factory/pull/106",
+      "headSha": "7546aa4dd36391e508172ef1c2212391877ef7d3",
+      "draft": true
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 105,
+        "summary": "Reconcile conflict-resolution timeouts from authoritative GitHub pull-request state during explicit refresh, keep failed and successful attempt/stage records consistent, and make both portal refresh controls report the backend result without weakening live merge guards.",
+        "goal": "Recover a clean mergeable run from a stale CONFLICT_RESOLUTION_TIMEOUT while preserving needs-attention and guided relaunch for genuine conflicts.",
+        "nonGoals": [
+          "Do not change conflict timeout durations, attempt limits, resolver prompts or model selection.",
+          "Do not redesign automatic conflict resolution, add runtime fallback or retry uncertain external writes.",
+          "Do not make merge automatic or replace the owner-guided conflict relaunch action.",
+          "Do not add feature flags, a migration or unrelated repository Sync behavior."
+        ],
+        "constraints": [
+          "Use the run engine as the source of truth and preserve the effect ledger, request idempotency and single-flight guarantees.",
+          "Re-read and fail closed on GitHub head, mergeability, checks, lineage, markers and visual evidence before enabling merge.",
+          "Keep the automatic conflict deadline and attempt limits unchanged; reconciliation is an explicit owner refresh.",
+          "Preserve current state and return a typed error when a required GitHub read fails.",
+          "Keep portal rendering as a thin projection of reconciled server state and server action availability.",
+          "Implement colocated Vitest tests and preserve clean npm run check, build and 95% coverage."
+        ],
+        "risks": [
+          {
+            "risk": "A stale or partial GitHub read could clear a real conflict.",
+            "mitigation": "Use the existing bound-head validation pipeline, re-read the pull after validation and fail closed on incomplete or indeterminate evidence."
+          },
+          {
+            "risk": "Refreshing a timeout could accidentally extend or reset the automatic resolver deadline.",
+            "mitigation": "Keep automatic expiry unchanged and make reconciliation request-scoped; never reserve or post a new resolver effect."
+          },
+          {
+            "risk": "A GitHub failure during refresh could damage a useful needs-attention state.",
+            "mitigation": "Read required provider evidence before committing, preserve prior stage and attempt rows on failure and surface the typed error."
+          },
+          {
+            "risk": "Runs-page refresh fan-out could create excessive provider requests.",
+            "mitigation": "Refresh only visible conflict-held runs, use bounded concurrency and rely on the engine's per-run serialization."
+          },
+          {
+            "risk": "Merge could be offered from stale recovered data.",
+            "mitigation": "Enable the action only from ready_for_review and retain executeMerge's live head, stage, check and mergeability validation."
+          }
+        ],
+        "pieces": [
+          {
+            "id": "reconcile-timeout",
+            "title": "Reconcile timed-out conflict stages on backend refresh",
+            "scope": "In the run engine and GitHub-managed conflict orchestrator, add an explicit refresh-only reconciliation for timeout-held runs. Read the live PR first, reuse clean validation for checks, lineage, markers and visual evidence, atomically align the latest attempt and stage outcome, transition valid runs to ready_for_review, preserve real conflicts and all state on provider failure. Re-run safely and leave automatic deadlines, external effects and merge enforcement unchanged. Add focused engine, command/store and conflict tests.",
+            "targetPaths": [
+              "src/server/runs/engine.ts",
+              "src/server/runs/engine.test.ts",
+              "src/server/runs/github-managed/conflicts.ts",
+              "src/server/runs/github-managed/conflicts.test.ts",
+              "src/server/runs/github-managed/pull.ts",
+              "src/server/runs/github-managed/pull.test.ts",
+              "src/server/runs/commands.ts",
+              "src/server/runs/commands.test.ts",
+              "src/server/runs/states.ts",
+              "src/server/runs/states.test.ts",
+              "src/server/runs/module.ts",
+              "src/server/runs/module.test.ts"
+            ],
+            "acceptanceChecks": [
+              "An expired CONFLICT_RESOLUTION_TIMEOUT with a clean, mergeable, validated PR becomes resolved and ready_for_review after POST refresh",
+              "A still-conflicted or indeterminate PR stays needs-attention or reports unchanged without starting a new resolver attempt",
+              "The latest attempt and conflict stage have consistent outcomes for the bound head after every reconciliation",
+              "Repeated refreshes are idempotent and GitHub API failure leaves persisted conflict state unchanged",
+              "Merge remains unavailable until reconciliation succeeds, while the final merge revalidates live evidence"
+            ],
+            "verification": [
+              "npx vitest run src/server/runs/github-managed/conflicts.test.ts",
+              "npx vitest run src/server/runs/engine.test.ts src/server/runs/commands.test.ts src/server/runs/github-managed/pull.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "refresh-feedback",
+            "title": "Wire both portal refresh controls to reconciliation feedback",
+            "scope": "Keep RunDetailPage's refresh as a thin call to the backend endpoint and add state-diff feedback for recovered, unchanged and failed reconciliation. Update RunsPage Refresh to invoke that endpoint only for displayed conflict-held runs with bounded concurrency, then reload the overview and report recovered, unchanged and failed counts. Preserve the conflict relaunch action and derive merge availability only from reconciled DTO state. Add focused Svelte browser-mode tests for both controls, partial failures and merge activation.",
+            "targetPaths": [
+              "src/web/runs/RunsPage.svelte",
+              "src/web/runs/RunsPage.test.ts",
+              "src/web/runs/RunDetailPage.svelte",
+              "src/web/runs/RunDetailPage.test.ts",
+              "src/web/runs/RunView.svelte",
+              "src/web/runs/RunView.test.ts",
+              "src/web/runs/run-api.ts",
+              "src/web/runs/run-api.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Runs page Refresh recovers displayed timeout-held runs through the run refresh endpoint and reloads the overview",
+              "Check GitHub status recovers the same run and exposes visible updated, unchanged or error feedback",
+              "A genuinely conflicted run retains needs-attention and Re-launch with instructions",
+              "The Merge action appears only after the returned reconciled state is ready_for_review",
+              "A partial Runs page refresh failure preserves existing rows and clearly identifies failures"
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/runs/RunsPage.test.ts src/web/runs/RunDetailPage.test.ts src/web/runs/RunView.test.ts",
+              "npm run check",
+              "npm run build"
+            ],
+            "dependsOn": [
+              "reconcile-timeout"
+            ],
+            "visualEvidenceRequired": true
+          },
+          {
+            "id": "verify-document",
+            "title": "Verify and document conflict-timeout recovery",
+            "scope": "Update only architecture, run-engine and S5/M1 wording directly changed by explicit timeout reconciliation, preserving ADR 0026's owner merge rule and ADR 0018's ledger/state-machine guarantees. Record the root cause, automatic-refresh distinction, actual fixes and command evidence in the pull-request description. Run the complete required checks under the pinned toolchain and add before/after portal screenshots to the PR.",
+            "targetPaths": [
+              "docs/architecture/README.md",
+              "docs/architecture/diagrams/m1-run-states.md",
+              "docs/architecture/diagrams/s5-github-managed-run.md",
+              "docs/adr/README.md",
+              "docs/superpowers/specs/2026-11-29-run-engine-design.md",
+              "docs/superpowers/specs/2026-11-29-github-native-runs-design.md"
+            ],
+            "acceptanceChecks": [
+              "Documentation explains where timeout is recorded, why it became terminal and why each old refresh missed it",
+              "State and sequence documentation show owner refresh reconciling timeout-held live evidence without automatic merge or resolver retry",
+              "Full test, coverage, typecheck, Svelte-check and build evidence passes on Node 24.22.3",
+              "The PR is draft, contains Closes #105 and includes relevant ADR references plus before/after screenshots",
+              "The implementation remains limited to conflict reconciliation, refresh feedback and directly affected documentation"
+            ],
+            "verification": [
+              "npm test",
+              "npm run coverage",
+              "npm run check",
+              "npm run build"
+            ],
+            "dependsOn": [
+              "refresh-feedback"
+            ],
+            "visualEvidenceRequired": true
+          }
+        ]
+      },
+      "headSha": "5ed125598278c45765af53722aaa0e36d5472103",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-09T08:53:47.080Z",
+      "createdAt": "2026-12-09T08:46:50.377Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "reconcile-timeout",
+      "ordinal": 1,
+      "title": "Reconcile timed-out conflict stages on backend refresh",
+      "scope": "In the run engine and GitHub-managed conflict orchestrator, add an explicit refresh-only reconciliation for timeout-held runs. Read the live PR first, reuse clean validation for checks, lineage, markers and visual evidence, atomically align the latest attempt and stage outcome, transition valid runs to ready_for_review, preserve real conflicts and all state on provider failure. Re-run safely and leave automatic deadlines, external effects and merge enforcement unchanged. Add focused engine, command/store and conflict tests.",
+      "acceptanceChecks": [
+        "An expired CONFLICT_RESOLUTION_TIMEOUT with a clean, mergeable, validated PR becomes resolved and ready_for_review after POST refresh",
+        "A still-conflicted or indeterminate PR stays needs-attention or reports unchanged without starting a new resolver attempt",
+        "The latest attempt and conflict stage have consistent outcomes for the bound head after every reconciliation",
+        "Repeated refreshes are idempotent and GitHub API failure leaves persisted conflict state unchanged",
+        "Merge remains unavailable until reconciliation succeeds, while the final merge revalidates live evidence"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-09T08:53:52.531Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-09T10:25:31.888Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "ordinal": 2,
+      "title": "Wire both portal refresh controls to reconciliation feedback",
+      "scope": "Keep RunDetailPage's refresh as a thin call to the backend endpoint and add state-diff feedback for recovered, unchanged and failed reconciliation. Update RunsPage Refresh to invoke that endpoint only for displayed conflict-held runs with bounded concurrency, then reload the overview and report recovered, unchanged and failed counts. Preserve the conflict relaunch action and derive merge availability only from reconciled DTO state. Add focused Svelte browser-mode tests for both controls, partial failures and merge activation.",
+      "acceptanceChecks": [
+        "Runs page Refresh recovers displayed timeout-held runs through the run refresh endpoint and reloads the overview",
+        "Check GitHub status recovers the same run and exposes visible updated, unchanged or error feedback",
+        "A genuinely conflicted run retains needs-attention and Re-launch with instructions",
+        "The Merge action appears only after the returned reconciled state is ready_for_review",
+        "A partial Runs page refresh failure preserves existing rows and clearly identifies failures"
+      ],
+      "dependsOn": [
+        "reconcile-timeout"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 2,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-09T10:26:04.773Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-09T11:15:56.617Z"
+    },
+    {
+      "pieceId": "verify-document",
+      "ordinal": 3,
+      "title": "Verify and document conflict-timeout recovery",
+      "scope": "Update only architecture, run-engine and S5/M1 wording directly changed by explicit timeout reconciliation, preserving ADR 0026's owner merge rule and ADR 0018's ledger/state-machine guarantees. Record the root cause, automatic-refresh distinction, actual fixes and command evidence in the pull-request description. Run the complete required checks under the pinned toolchain and add before/after portal screenshots to the PR.",
+      "acceptanceChecks": [
+        "Documentation explains where timeout is recorded, why it became terminal and why each old refresh missed it",
+        "State and sequence documentation show owner refresh reconciling timeout-held live evidence without automatic merge or resolver retry",
+        "Full test, coverage, typecheck, Svelte-check and build evidence passes on Node 24.22.3",
+        "The PR is draft, contains Closes #105 and includes relevant ADR references plus before/after screenshots",
+        "The implementation remains limited to conflict reconciliation, refresh feedback and directly affected documentation"
+      ],
+      "dependsOn": [
+        "refresh-feedback"
+      ],
+      "state": "revising",
+      "blocker": "implementer_failed",
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": null,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-09T11:16:31.960Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-09T11:35:21.230Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "3b1af585-74e7-48a6-8b91-414b914c4777",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:46:48.734Z",
+      "readMarker": 1796805683154,
+      "turnEndedAt": "2026-12-09T08:46:48.734Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 26.792254,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:40:35.854Z",
+      "updatedAt": "2026-12-09T08:46:50.377Z"
+    },
+    {
+      "id": "d95e6a72-e19c-4d97-998c-0fb0b239f763",
+      "pieceId": "reconcile-timeout",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "sessionUrl": null,
+      "headSha": "5ed125598278c45765af53722aaa0e36d5472103",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:27:59.739Z",
+      "readMarker": 1796806471729,
+      "turnEndedAt": "2026-12-09T09:27:59.739Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 155.241537,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:53:51.716Z",
+      "updatedAt": "2026-12-09T09:28:00.248Z"
+    },
+    {
+      "id": "91d79075-580d-48e9-9c4e-e048bc27749f",
+      "pieceId": "reconcile-timeout",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "sessionUrl": null,
+      "headSha": "069039d82e51fac4631c00b91cc36c7ce5c838c7",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:36:05.721Z",
+      "readMarker": 1796808559549,
+      "turnEndedAt": "2026-12-09T09:36:05.721Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 181.158787,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:28:29.683Z",
+      "updatedAt": "2026-12-09T09:36:06.471Z"
+    },
+    {
+      "id": "60ba9629-39b5-45e8-98eb-647a9b3b281e",
+      "pieceId": "reconcile-timeout",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "sessionUrl": null,
+      "headSha": "f5778495f3f374643b8610c2b7d609e91c863c1e",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:46:12.922Z",
+      "readMarker": 1796809044376,
+      "turnEndedAt": "2026-12-09T09:46:12.922Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 212.541897,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:36:37.386Z",
+      "updatedAt": "2026-12-09T09:46:13.369Z"
+    },
+    {
+      "id": "107d6d18-429d-412e-90b8-72c66912ef8d",
+      "pieceId": "reconcile-timeout",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "sessionUrl": null,
+      "headSha": "c6ec198abf96235ea83bb1cccef42512fb7913f0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T09:54:38.949Z",
+      "readMarker": 1796809736666,
+      "turnEndedAt": "2026-12-09T09:54:38.949Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 245.181227,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T09:46:43.056Z",
+      "updatedAt": "2026-12-09T09:54:39.711Z"
+    },
+    {
+      "id": "eac3a0f2-065f-4a79-baf6-157cf9014843",
+      "pieceId": "refresh-feedback",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "sessionUrl": null,
+      "headSha": "d35a8d0e5dc9c0e85f9d21019fa1247e38dff3b6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T10:36:13.225Z",
+      "readMarker": 1796811985783,
+      "turnEndedAt": "2026-12-09T10:36:13.225Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 38.972093,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T10:26:03.811Z",
+      "updatedAt": "2026-12-09T10:36:13.695Z"
+    },
+    {
+      "id": "cf57b539-be4d-4237-9012-148469d87c1a",
+      "pieceId": "refresh-feedback",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "sessionUrl": null,
+      "headSha": "c6c9da728f4da280a4c9b44828ff90c32989031f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T10:41:16.847Z",
+      "readMarker": 1796812627634,
+      "turnEndedAt": "2026-12-09T10:41:16.847Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 87.074003,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T10:36:44.175Z",
+      "updatedAt": "2026-12-09T10:41:17.584Z"
+    },
+    {
+      "id": "2dc0e468-6715-47e8-817d-f57e4a712350",
+      "pieceId": "refresh-feedback",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "sessionUrl": null,
+      "headSha": "57c2c724756d114a94a0a41fdb1b79188603f083",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T10:52:56.508Z",
+      "readMarker": 1796812940570,
+      "turnEndedAt": "2026-12-09T10:52:56.508Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 135.984598,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T10:41:48.947Z",
+      "updatedAt": "2026-12-09T10:52:57.039Z"
+    },
+    {
+      "id": "9d51c34a-1688-421f-90b3-3347a8cdf9dd",
+      "pieceId": "refresh-feedback",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "sessionUrl": null,
+      "headSha": "79cae5486a8025342517797fa8b9dad61482a7a5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T11:00:07.188Z",
+      "readMarker": 1796813634122,
+      "turnEndedAt": "2026-12-09T11:00:07.188Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 212.418008,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T10:53:27.616Z",
+      "updatedAt": "2026-12-09T11:00:07.988Z"
+    },
+    {
+      "id": "b0da16e6-6774-420d-9a20-26c3fe976687",
+      "pieceId": "refresh-feedback",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "sessionUrl": null,
+      "headSha": "6f3b30d2ade8492408214d2de0ec4bea80ce16a2",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T11:10:14.845Z",
+      "readMarker": 1796814061900,
+      "turnEndedAt": "2026-12-09T11:10:14.845Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 244.600268,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T11:00:37.193Z",
+      "updatedAt": "2026-12-09T11:10:15.409Z"
+    },
+    {
+      "id": "f3f15bee-2e2d-449f-ab09-a0a835adf264",
+      "pieceId": "refresh-feedback",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "sessionUrl": null,
+      "headSha": "a882e20d2614a058c2a842560c577a9a5fc2e0f0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T11:15:30.971Z",
+      "readMarker": 1796814677213,
+      "turnEndedAt": "2026-12-09T11:15:30.971Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 287.938058,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T11:10:44.738Z",
+      "updatedAt": "2026-12-09T11:15:31.767Z"
+    },
+    {
+      "id": "1f31fe41-4cbd-4e26-8c68-84e394bb7ee7",
+      "pieceId": "verify-document",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "sessionUrl": null,
+      "headSha": "45bea703f1f22c67f8e119f9f76c6e8b649fe8f5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T11:22:11.033Z",
+      "readMarker": 1796815014827,
+      "turnEndedAt": "2026-12-09T11:22:11.033Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 335.171673,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T11:16:31.082Z",
+      "updatedAt": "2026-12-09T11:22:11.528Z"
+    },
+    {
+      "id": "a7673e8b-eaa0-432e-8fb2-c6d005d90cba",
+      "pieceId": "verify-document",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "sessionUrl": null,
+      "headSha": "b6b5046a92da9bd05b0cc54ee77779e11e040903",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T11:29:16.423Z",
+      "readMarker": 1796815386546,
+      "turnEndedAt": "2026-12-09T11:29:16.423Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 401.559733,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T11:22:41.323Z",
+      "updatedAt": "2026-12-09T11:29:17.153Z"
+    },
+    {
+      "id": "9ae2fd81-68c0-4f0e-a32d-856ae57b1f14",
+      "pieceId": "verify-document",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "sessionUrl": null,
+      "headSha": "7546aa4dd36391e508172ef1c2212391877ef7d3",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T11:35:20.677Z",
+      "readMarker": 1796815815816,
+      "turnEndedAt": "2026-12-09T11:35:20.677Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 422.101928,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T11:29:47.809Z",
+      "updatedAt": "2026-12-09T11:35:21.230Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "reconcile-timeout",
+      "attempt": 1,
+      "headSha": "069039d82e51fac4631c00b91cc36c7ce5c838c7",
+      "reviewerSession": "91d79075-580d-48e9-9c4e-e048bc27749f",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "reconcile-timeout",
+        "round": 1,
+        "headSha": "069039d82e51fac4631c00b91cc36c7ce5c838c7",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "engine.ts lines 522 and 529 return from advanceOne immediately after explicit refresh causes timeout expiry, so that request does not invoke live reconciliation."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "engine.test.ts covers dirty GitHub state and indeterminate state: conflicts remain actionable and incomplete evidence creates no resolver attempt or state recovery."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "conflicts.ts uses transactions to align the latest attempt and stage for resolved, failed, merged, closed, and consistency-repair outcomes."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "engine.test.ts verifies a second refresh is stable and provider/visual-read failures retain the prior stage and attempt."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Recovery reaches ready_for_review and a test merges successfully; executeMerge still rechecks live head, conflict evidence, mergeability, target, checks, and visual evidence."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/runs/engine.ts",
+            "line": 522,
+            "summary": "A refresh that crosses the conflict deadline records the timeout and returns before reconciling the now-expired stage, leaving a clean PR blocked until another refresh.",
+            "suggestion": "After expireConflict succeeds during an explicit refresh, continue through opening and dispatch so reconcileConflictTimeout runs on the newly timeout-held run. Keep the early return behavior for ordinary automatic ticks, including the post-open expiry check."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T09:28:30.924Z",
+      "updatedAt": "2026-12-09T09:36:38.969Z"
+    },
+    {
+      "pieceId": "reconcile-timeout",
+      "attempt": 2,
+      "headSha": "c6ec198abf96235ea83bb1cccef42512fb7913f0",
+      "reviewerSession": "107d6d18-429d-412e-90b8-72c66912ef8d",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "reconcile-timeout",
+        "round": 2,
+        "headSha": "c6ec198abf96235ea83bb1cccef42512fb7913f0",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "engine.ts continues an explicit refresh after expireConflict at either deadline check, and engine.test.ts proves clean PR recovery in that same request before and during provider open."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Dirty PR evidence becomes an actionable failed conflict outcome; indeterminate mergeability leaves timeout state unchanged and creates no resolver attempt."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "conflicts.ts atomically aligns latest attempt and stage outcome, problem data, and expected head for resolved, failed, merged, and closed results."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Tests verify repeated refresh is stable and provider, visual-file, and settled-pull read failures preserve persisted conflict evidence."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Merge becomes available only after ready_for_review reconciliation; a recovered run merges in tests while executeMerge retains live head, target, evidence, check, and visual guards."
+          }
+        ],
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "d35a8d0e5dc9c0e85f9d21019fa1247e38dff3b6",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y876moum",
+      "apiReviewRequestedAt": "2026-12-09T09:55:06.861Z",
+      "apiReviewCompletedAt": "2026-12-09T10:25:30.290Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T09:46:43.923Z",
+      "updatedAt": "2026-12-09T10:25:31.888Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "attempt": 1,
+      "headSha": "c6c9da728f4da280a4c9b44828ff90c32989031f",
+      "reviewerSession": "cf57b539-be4d-4237-9012-148469d87c1a",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "refresh-feedback",
+        "round": 1,
+        "headSha": "c6c9da728f4da280a4c9b44828ff90c32989031f",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "RunsPage.svelte selects filtered conflict-held rows, calls refreshRun with at most four workers, and reloads the overview; RunsPage.test.ts exercises recovery and the concurrency bound."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "RunDetailPage.svelte discards the returned detail before reloading and maps typed PROVIDER_ERROR to an unrecognized reason; a failed reload leaves the old state displayed despite a successful refresh."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "ConflictRecovery.svelte keeps guided relaunch available for needs_attention conflict problems, and the detail browser test verifies it remains visible after an unchanged refresh."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "The merge control uses the server merge availability and merge-ready pending item, and the browser test verifies it appears after the recovered ready_for_review DTO is loaded."
+          },
+          {
+            "index": 5,
+            "status": "fail",
+            "evidence": "A failed refresh is identified only by work-item number, so failures cannot be distinguished when displayed repositories have the same issue number."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 207,
+            "summary": "A successful reconciliation is used only for the notice, not the displayed detail; if the following GET fails, the page silently shows the old conflict state and no merge action despite saying the run was updated.",
+            "suggestion": "Apply the returned run detail to the displayed state while handling concurrent reads safely, or otherwise ensure the reconciled result is displayed and reload failures are visible. Add a test where POST returns ready_for_review and the subsequent GET fails."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 209,
+            "summary": "Typed GitHub refresh failures such as PROVIDER_ERROR are sent to reasonText, which renders 'Unavailable · reason not recognized' instead of explaining that the check failed.",
+            "suggestion": "Map refresh provider and transient errors to clear check-failure feedback while preserving actionable access errors; test a typed PROVIDER_ERROR response rather than only an empty 503."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunsPage.svelte",
+            "line": 160,
+            "summary": "Every successful response other than ready_for_review is counted as unchanged, including a conflicted PR that replaces the timeout problem with CONFLICT_RESOLUTION_FAILED.",
+            "suggestion": "Compare the returned reconciliation state with the original row and report changed-but-held outcomes accurately rather than labeling them unchanged. Cover a timeout-to-conflict transition in the browser test."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "src/web/runs/RunsPage.svelte",
+            "line": 163,
+            "summary": "The failure list contains only the issue number, which is not unique across repositories and can leave the owner unable to identify which run failed.",
+            "suggestion": "Identify each failed run unambiguously, for example with its repository and issue number or a run link, and test two displayed repositories with the same issue number."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T10:36:45.038Z",
+      "updatedAt": "2026-12-09T10:41:49.805Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "attempt": 2,
+      "headSha": "79cae5486a8025342517797fa8b9dad61482a7a5",
+      "reviewerSession": "9d51c34a-1688-421f-90b3-3347a8cdf9dd",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "refresh-feedback",
+        "round": 2,
+        "headSha": "79cae5486a8025342517797fa8b9dad61482a7a5",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "RunsPage refreshes filtered conflict-held rows with at most four workers and reloads the overview; browser tests cover recovery and bounded concurrency."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "The normal detail fallback works, but overlapping reloads can discard the recovered DTO and an intervening 401 can be undone by the delayed refresh snapshot."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The detail page retains guided conflict relaunch for a held run; the focused browser tests cover the unchanged and failed refresh cases."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Merge remains driven by the server action and pending-item DTO; browser tests exercise its appearance after a ready_for_review response."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Partial failures retain the overview and report repository, issue number and run ID; tests cover failures sharing an issue number across repositories."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 89,
+            "summary": "A later reload can discard a successful reconciliation: the first reload consumes the snapshot before its GET completes, while the still-enabled reload-warning Retry starts a newer GET without it. If both GETs fail, the newer load wins and the old conflict state remains despite the updated notice.",
+            "suggestion": "Retain or apply the reconciled snapshot until a current reload can use it, without allowing stale reads to overwrite newer data. Add a browser test with a prior reload warning, a successful second refresh, an overlapping Retry, and failed GETs."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 96,
+            "summary": "A delayed refresh can restore run details after an intervening 401: an already-running poll signs the loader out, then the successful POST supplies a snapshot and its follow-up GET's transient failure applies that snapshot, resetting signedOut.",
+            "suggestion": "Invalidate pending refresh results when authentication or access is lost, and do not apply a snapshot obtained before that change. Add a browser test with an in-flight poll returning 401 before the refresh response and a subsequent transient GET failure."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T10:53:28.597Z",
+      "updatedAt": "2026-12-09T11:00:38.247Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "attempt": 3,
+      "headSha": "a882e20d2614a058c2a842560c577a9a5fc2e0f0",
+      "reviewerSession": "f3f15bee-2e2d-449f-ab09-a0a835adf264",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "refresh-feedback",
+        "round": 3,
+        "headSha": "a882e20d2614a058c2a842560c577a9a5fc2e0f0",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "RunsPage refreshes filtered conflict-held rows with at most four workers and reloads the overview; focused browser tests cover recovery and bounded concurrency."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "The new refresh snapshot and validity guards can ignore 401 responses in overlapping reads, leaving or restoring run details instead of showing the signed-out state."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The detail page retains guided conflict relaunch for held runs; browser tests cover unchanged and failed refreshes."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "The merge control remains driven by the server action and pending-item DTO, and browser tests cover its appearance after a ready_for_review response."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Partial failures retain the overview and identify each run by repository, issue number and run ID; tests cover failures sharing an issue number."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 96,
+            "summary": "After a successful refresh, its follow-up GET can be superseded by Retry. If that first GET returns 401 and the newer GET returns 503, the current-ticket guard ignores the 401 and the newer GET applies the retained snapshot, leaving run details visible instead of signing out.",
+            "suggestion": "Handle authentication loss from overlapping reads without permitting an older authorized result to undo a newer access decision, and invalidate any affected refresh snapshot. Add a browser test with a superseded reload returning 401 before the newer reload fails transiently."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 139,
+            "summary": "The validity check discards a refresh error before checking for AUTH_REQUIRED. If Retry returns 403 while the refresh POST is pending, it advances accessGeneration; a subsequent 401 from the POST is then ignored, leaving the old run details displayed instead of signing out.",
+            "suggestion": "Process authentication failure safely even when the refresh result has been invalidated, while preventing stale successful responses from restoring access. Add a browser test with an intervening access failure followed by a refresh 401."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T11:10:45.610Z",
+      "updatedAt": "2026-12-09T11:15:56.617Z"
+    },
+    {
+      "pieceId": "verify-document",
+      "attempt": 1,
+      "headSha": "b6b5046a92da9bd05b0cc54ee77779e11e040903",
+      "reviewerSession": "a7673e8b-eaa0-432e-8fb2-c6d005d90cba",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "verify-document",
+        "round": 1,
+        "headSha": "b6b5046a92da9bd05b0cc54ee77779e11e040903",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "The run-engine spec describes timeout persistence on stage and attempt, needs_attention dispatch, and both former refresh paths at lines 68-73."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "M1 lines 29 and 87-88 and S5 lines 138-148 describe explicit validation; the run-engine spec lines 75-83 excludes resolver and merge effects."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "On Node 24.22.3, npm test (2,409 tests), npm run coverage (server and UI above 95%), npm run check (including Svelte), and npm run build passed."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "The live PR is draft, but its body says Fixes #105 rather than Closes #105 and contains neither ADR references nor before/after screenshots."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "The GitHub PR file list is limited to conflict reconciliation, refresh feedback, their tests, plans/reviews, and directly affected documentation."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "docs/plans/issue-105/plan.md",
+            "line": 294,
+            "summary": "The PR description does not contain the required ADR references or before/after portal screenshots, and uses Fixes #105 instead of the specified Closes #105.",
+            "suggestion": "Update the PR description with Closes #105, references to the relevant ADRs, and before/after portal screenshots. Also replace the planning-only summary with the actual fixes and include the required command evidence, as specified by the piece scope."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T11:22:42.609Z",
+      "updatedAt": "2026-12-09T11:29:48.741Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "3b1af585-74e7-48a6-8b91-414b914c4777",
+      "source": "tasks_api",
+      "sourceId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "usage": {
+        "aiCredits": 26.792254,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 26.792254,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796806005603,
+      "createdAt": "2026-12-09T08:42:09.797Z",
+      "updatedAt": "2026-12-09T08:46:48.734Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d95e6a72-e19c-4d97-998c-0fb0b239f763",
+      "source": "tasks_api",
+      "sourceId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "usage": {
+        "aiCredits": 128.44928299999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 155.241537,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796808476156,
+      "createdAt": "2026-12-09T08:54:21.787Z",
+      "updatedAt": "2026-12-09T09:27:59.740Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "91d79075-580d-48e9-9c4e-e048bc27749f",
+      "source": "tasks_api",
+      "sourceId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "usage": {
+        "aiCredits": 25.917249999999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 181.158787,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796808962426,
+      "createdAt": "2026-12-09T09:29:01.569Z",
+      "updatedAt": "2026-12-09T09:36:05.722Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "60ba9629-39b5-45e8-98eb-647a9b3b281e",
+      "source": "tasks_api",
+      "sourceId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "usage": {
+        "aiCredits": 31.383110000000016,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 212.541897,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796809569785,
+      "createdAt": "2026-12-09T09:37:06.692Z",
+      "updatedAt": "2026-12-09T09:46:12.922Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "107d6d18-429d-412e-90b8-72c66912ef8d",
+      "source": "tasks_api",
+      "sourceId": "e0a4392e-b232-4760-905d-58f1a5801c01",
+      "usage": {
+        "aiCredits": 32.63933,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 245.181227,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796810813427,
+      "createdAt": "2026-12-09T09:47:14.090Z",
+      "updatedAt": "2026-12-09T10:06:54.891Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "eac3a0f2-065f-4a79-baf6-157cf9014843",
+      "source": "tasks_api",
+      "sourceId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "usage": {
+        "aiCredits": 38.972093,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 38.972093,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796812568503,
+      "createdAt": "2026-12-09T10:27:07.046Z",
+      "updatedAt": "2026-12-09T10:36:13.226Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "cf57b539-be4d-4237-9012-148469d87c1a",
+      "source": "tasks_api",
+      "sourceId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "usage": {
+        "aiCredits": 48.101910000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 87.074003,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796812872727,
+      "createdAt": "2026-12-09T10:37:14.805Z",
+      "updatedAt": "2026-12-09T10:41:16.847Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "2dc0e468-6715-47e8-817d-f57e4a712350",
+      "source": "tasks_api",
+      "sourceId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "usage": {
+        "aiCredits": 48.910595,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 135.984598,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796813572313,
+      "createdAt": "2026-12-09T10:42:18.304Z",
+      "updatedAt": "2026-12-09T10:52:56.508Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "9d51c34a-1688-421f-90b3-3347a8cdf9dd",
+      "source": "tasks_api",
+      "sourceId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "usage": {
+        "aiCredits": 76.43340999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 212.418008,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796814001726,
+      "createdAt": "2026-12-09T10:54:00.373Z",
+      "updatedAt": "2026-12-09T11:00:07.189Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "b0da16e6-6774-420d-9a20-26c3fe976687",
+      "source": "tasks_api",
+      "sourceId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "usage": {
+        "aiCredits": 32.182260000000014,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 244.600268,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796814610041,
+      "createdAt": "2026-12-09T11:01:07.362Z",
+      "updatedAt": "2026-12-09T11:10:14.845Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "f3f15bee-2e2d-449f-ab09-a0a835adf264",
+      "source": "tasks_api",
+      "sourceId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "usage": {
+        "aiCredits": 43.33779000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 287.938058,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796814925364,
+      "createdAt": "2026-12-09T11:11:17.090Z",
+      "updatedAt": "2026-12-09T11:15:30.972Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "1f31fe41-4cbd-4e26-8c68-84e394bb7ee7",
+      "source": "tasks_api",
+      "sourceId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "usage": {
+        "aiCredits": 47.233614999999986,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 335.171673,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796815326037,
+      "createdAt": "2026-12-09T11:17:01.480Z",
+      "updatedAt": "2026-12-09T11:22:11.034Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a7673e8b-eaa0-432e-8fb2-c6d005d90cba",
+      "source": "tasks_api",
+      "sourceId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "usage": {
+        "aiCredits": 66.38806,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 401.559733,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796815751721,
+      "createdAt": "2026-12-09T11:23:11.980Z",
+      "updatedAt": "2026-12-09T11:29:16.423Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "9ae2fd81-68c0-4f0e-a32d-856ae57b1f14",
+      "source": "tasks_api",
+      "sourceId": "ded97398-de83-42ab-8aac-76ee7ebdffcd",
+      "usage": {
+        "aiCredits": 20.542194999999992,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 422.101928,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796816116037,
+      "createdAt": "2026-12-09T11:30:19.620Z",
+      "updatedAt": "2026-12-09T11:35:20.678Z"
+    }
+  ],
+  "conflictStage": null,
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "109a57d4-c37b-4bf0-9cbd-40928cb07508",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:40:36.280Z",
+      "updatedAt": "2026-12-09T08:40:37.934Z"
+    },
+    {
+      "id": "c65cc23a-cd38-4950-b4a5-03408cb3bff6",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7545677052",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:53:48.127Z",
+      "updatedAt": "2026-12-09T08:53:48.968Z"
+    },
+    {
+      "id": "965aa817-0acd-4bb0-86c1-c006e0742941",
+      "pieceId": "reconcile-timeout",
+      "kind": "post_comment",
+      "subject": "mention:implement:reconcile-timeout:1",
+      "state": "confirmed",
+      "providerRef": "7545678501",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:53:51.716Z",
+      "updatedAt": "2026-12-09T08:53:52.530Z"
+    },
+    {
+      "id": "5539c0b0-245b-409a-8931-5afea2936af4",
+      "pieceId": "reconcile-timeout",
+      "kind": "post_comment",
+      "subject": "mention:review:reconcile-timeout:1",
+      "state": "confirmed",
+      "providerRef": "7546526953",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:28:29.684Z",
+      "updatedAt": "2026-12-09T09:28:30.924Z"
+    },
+    {
+      "id": "aa3c8986-bcad-470e-86fc-1d5caa115001",
+      "pieceId": "reconcile-timeout",
+      "kind": "post_comment",
+      "subject": "mention:fix:reconcile-timeout:1",
+      "state": "confirmed",
+      "providerRef": "7546728955",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:36:37.387Z",
+      "updatedAt": "2026-12-09T09:36:38.968Z"
+    },
+    {
+      "id": "028921c0-ebcf-4933-bf1d-a46257db870a",
+      "pieceId": "reconcile-timeout",
+      "kind": "post_comment",
+      "subject": "mention:review:reconcile-timeout:2",
+      "state": "confirmed",
+      "providerRef": "7546977505",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:46:43.056Z",
+      "updatedAt": "2026-12-09T09:46:43.923Z"
+    },
+    {
+      "id": "2a7f8879-898f-4756-8eb3-b41412311875",
+      "pieceId": "reconcile-timeout",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:106:d35a8d0e5dc9c0e85f9d21019fa1247e38dff3b6",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y876moum",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:55:06.861Z",
+      "updatedAt": "2026-12-09T09:55:07.848Z"
+    },
+    {
+      "id": "8e9ae42a-ee42-46a9-bde9-7f43fbf0371e",
+      "pieceId": "refresh-feedback",
+      "kind": "post_comment",
+      "subject": "mention:implement:refresh-feedback:1",
+      "state": "confirmed",
+      "providerRef": "7547962567",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T10:26:03.811Z",
+      "updatedAt": "2026-12-09T10:26:04.772Z"
+    },
+    {
+      "id": "56c0b140-b6c2-4acc-a42f-69bddd1c5202",
+      "pieceId": "refresh-feedback",
+      "kind": "post_comment",
+      "subject": "mention:review:refresh-feedback:1",
+      "state": "confirmed",
+      "providerRef": "7548235474",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T10:36:44.175Z",
+      "updatedAt": "2026-12-09T10:36:45.038Z"
+    },
+    {
+      "id": "10077e06-76a5-4fef-87d8-d2c5e09222e5",
+      "pieceId": "refresh-feedback",
+      "kind": "post_comment",
+      "subject": "mention:fix:refresh-feedback:1",
+      "state": "confirmed",
+      "providerRef": "7548358290",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T10:41:48.947Z",
+      "updatedAt": "2026-12-09T10:41:49.804Z"
+    },
+    {
+      "id": "5d4327cd-e909-49b3-b8c6-d04ed3b40327",
+      "pieceId": "refresh-feedback",
+      "kind": "post_comment",
+      "subject": "mention:review:refresh-feedback:2",
+      "state": "confirmed",
+      "providerRef": "7548646462",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T10:53:27.616Z",
+      "updatedAt": "2026-12-09T10:53:28.596Z"
+    },
+    {
+      "id": "dc5b13c9-642a-49fc-8865-781b8f01c6ea",
+      "pieceId": "refresh-feedback",
+      "kind": "post_comment",
+      "subject": "mention:fix:refresh-feedback:2",
+      "state": "confirmed",
+      "providerRef": "7548822275",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T11:00:37.193Z",
+      "updatedAt": "2026-12-09T11:00:38.247Z"
+    },
+    {
+      "id": "413ff675-6f7b-4726-b109-4ec50f94a265",
+      "pieceId": "refresh-feedback",
+      "kind": "post_comment",
+      "subject": "mention:review:refresh-feedback:3",
+      "state": "confirmed",
+      "providerRef": "7549074640",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T11:10:44.738Z",
+      "updatedAt": "2026-12-09T11:10:45.609Z"
+    },
+    {
+      "id": "ba732800-8f65-4470-aebf-b66e0b53d36f",
+      "pieceId": "verify-document",
+      "kind": "post_comment",
+      "subject": "mention:implement:verify-document:1",
+      "state": "confirmed",
+      "providerRef": "7549217809",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T11:16:31.082Z",
+      "updatedAt": "2026-12-09T11:16:31.959Z"
+    },
+    {
+      "id": "1f5ddbcc-4a6a-451e-bb48-a2d684088dad",
+      "pieceId": "verify-document",
+      "kind": "post_comment",
+      "subject": "mention:review:verify-document:1",
+      "state": "confirmed",
+      "providerRef": "7549366590",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T11:22:41.323Z",
+      "updatedAt": "2026-12-09T11:22:42.609Z"
+    },
+    {
+      "id": "eaae075e-b7bc-4fee-b49e-a0040af0944c",
+      "pieceId": "verify-document",
+      "kind": "post_comment",
+      "subject": "mention:fix:verify-document:1",
+      "state": "confirmed",
+      "providerRef": "7549538783",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T11:29:47.809Z",
+      "updatedAt": "2026-12-09T11:29:48.740Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-09T08:40:37.934Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-09T08:46:50.378Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-09T08:53:47.081Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:53:48.968Z"
+    },
+    {
+      "pieceId": "reconcile-timeout",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:53:52.530Z"
+    },
+    {
+      "pieceId": "reconcile-timeout",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:28:30.924Z"
+    },
+    {
+      "pieceId": "reconcile-timeout",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:36:38.968Z"
+    },
+    {
+      "pieceId": "reconcile-timeout",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T09:46:43.923Z"
+    },
+    {
+      "pieceId": "reconcile-timeout",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-09T09:55:07.848Z"
+    },
+    {
+      "pieceId": "reconcile-timeout",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-09T09:55:07.849Z"
+    },
+    {
+      "pieceId": "reconcile-timeout",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-09T10:25:30.290Z"
+    },
+    {
+      "pieceId": "reconcile-timeout",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-09T10:25:30.290Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T10:26:04.773Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T10:36:45.038Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T10:41:49.805Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T10:53:28.596Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "GitHub status check failed (PROVIDER_ERROR); retrying automatically",
+      "occurredAt": "2026-12-09T10:57:08.369Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T11:00:38.247Z"
+    },
+    {
+      "pieceId": "refresh-feedback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T11:10:45.609Z"
+    },
+    {
+      "pieceId": "verify-document",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T11:16:31.960Z"
+    },
+    {
+      "pieceId": "verify-document",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T11:22:42.609Z"
+    },
+    {
+      "pieceId": "verify-document",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T11:29:48.741Z"
+    },
+    {
+      "pieceId": "verify-document",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-09T11:35:21.231Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-09T11:35:21.231Z"
+    }
+  ]
+}

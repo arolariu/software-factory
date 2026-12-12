@@ -1,0 +1,2857 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "555e00ca-7772-40d7-97c4-e3ec303be0b0",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-06T20:40:36.890Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.128Z"
+  },
+  "snapshotVersion": 5,
+  "updatedAt": "2026-12-09T08:27:03.134Z",
+  "createdAt": "2026-12-06T20:40:36.890Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "96",
+    "parentIssueNumber": 96,
+    "title": "Add custom prompt follow-up pass with AI prompt enhancement to the merge stage",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/96"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "needs_attention",
+    "resumeState": "resolving_conflicts",
+    "attentionCode": "CONFLICT_RESOLUTION_TIMEOUT",
+    "attentionNote": "Automatic conflict resolution timed out before the stage completed.",
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 97,
+      "url": "https://github.com/arolariu/software-factory/pull/97",
+      "headSha": "65f3070f8ed6fb34cef7dfaf6fbb2f73be469578",
+      "draft": true
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Add one owner-defined Copilot pass to the existing GitHub-managed merge stage. Reuse the offline AI enhancement pattern for a reviewable, reversible 4,000-character rewrite, then persist and dispatch at most one active pass through the existing run command, post-comment ledger, session observation and pre-merge revalidation; keep the explicit merge action independent and head-bound.",
+        "pieces": [
+          {
+            "id": "enhance-pass-prompt",
+            "title": "Add transient additional-instruction enhancement",
+            "scope": "Add the run-scoped enhancement request/response schemas, owner authorization, a reusable no-tools Copilot enhancement service and the existing classified timeout/provider failure mapping. Keep one run-owned prompt builder that demands a structured rewrite without inventing scope, fences owner input, validates the complete bounded result and performs no run, ledger or platform write. Add server/shared tests; do not add pass submission or portal controls yet.",
+            "acceptanceChecks": [
+              "A valid owned run request returns a structured editable prompt no longer than 4,000 characters",
+              "Owner instructions are fenced and invalid, timeout, cancelled, auth and provider responses become clear stable failures",
+              "Enhancement creates no pass, comment, session row, run event or merge effect",
+              "Tests prove strict schema/output validation and an absolute timeout covers runtime startup and the AI turn"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "persist-pass-action",
+            "title": "Persist and admit idempotent additional passes",
+            "scope": "Add a forward-only migration and the run-owned additional-pass model/store methods, bounded exact prompt storage, safe status/outcome types, run-detail projection and capability-derived availability. Extend the run action contract and command with pass request validation, stable request receipts, expected-head binding, one-active-pass and active-merge guards. Leave comment dispatch to the next piece and do not add a new run state or alter merge behavior.",
+            "acceptanceChecks": [
+              "Whitespace and over-limit prompts create no pass; a valid duplicate request returns one receipt and one history row",
+              "The command admits only an owned, capability-supported ready run with an open PR and matching expected head",
+              "While a pass or merge write is active, a second pass and merge are unavailable",
+              "Run detail exposes bounded running/completed/failed metadata without exposing the raw prompt in events or activity"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "dispatch-pass",
+            "title": "Dispatch and observe the custom Copilot pass",
+            "scope": "Extend the GitHub-managed adapter with one pass session role and a phase for admitted passes. Build the fixed-rules prompt once, fence the exact owner instructions, and reserve/post a unique comment through the existing mention and post_comment effect path. Observe provider task status, usage and safe completion/failure, reconcile uncertain writes, and re-enter existing conflict/check validation after a changed head. Do not implement new review policy or portal rendering.",
+            "acceptanceChecks": [
+              "One pass creates one uniquely marked ledger comment and session on the same PR, with no duplicate on restart or uncertain retry",
+              "Exact owner instructions appear once after non-overridable rules in an inert owner-instructions fence",
+              "Completed and failed provider tasks become visible pass outcomes without changing the completed plan or piece records",
+              "A changed head loses old merge evidence and must pass the existing conflict/check path before merge readiness returns",
+              "A failed pass ends only itself and leaves merge available; a non-changing completion may return directly to the verified merge stage"
+            ],
+            "dependsOn": [
+              "persist-pass-action"
+            ]
+          },
+          {
+            "id": "merge-pass-ui",
+            "title": "Expose enhancement and additional pass in the merge card",
+            "scope": "Extend RunDetailPage and its API client with the 4,000-character textarea, Enhance with AI, loading/error and Undo behavior, Run additional pass, active-pass progress and safe result. Reuse the existing page loader, CSRF helper and idempotent request pattern; keep the textarea optional and retain the existing merge method and confirmation. Add focused browser tests without changing other run stages or the work-item composer.",
+            "acceptanceChecks": [
+              "The merge card shows the field, enhancement/Undo, submit-pass action, merge method and merge button together",
+              "Empty/over-limit input and an active pass disable only the relevant additional-pass controls",
+              "Enhancement is editable, Undo restores the exact original, errors and stale/cancelled replies preserve the current text, and double activation sends once",
+              "An in-flight pass shows running status; terminal status and safe result replace it and return the user to the merge controls",
+              "Leaving the field empty preserves merge behavior and does not call the enhancement or pass endpoints"
+            ],
+            "dependsOn": [
+              "enhance-pass-prompt",
+              "dispatch-pass"
+            ]
+          },
+          {
+            "id": "document-pass-lifecycle",
+            "title": "Document and verify the merge-stage pass lifecycle",
+            "scope": "Update the lifecycle spec, data model, trust/threat documentation, architecture overview, runtime capability wording and M1/S5 diagrams needed to describe a capability-derived additional-pass sub-operation and its non-event prompt retention. Add no behavior. Run focused suites plus check, coverage and build on the pinned Node version, and make the PR evidence and ADR references explicit.",
+            "acceptanceChecks": [
+              "Documentation states that enhancement is transient, pass dispatch is ledger-backed, and pass prompt text never enters events, logs or transcripts",
+              "The documented state flow shows ready_for_review remaining the owner merge gate, with changed-head revalidation before it becomes actionable again",
+              "Relevant diagrams and architecture/data-model records identify the pass history and its single active-pass constraint",
+              "The targeted tests, type/Svelte checks, 95% coverage and production build are clean on Node 24.22.3"
+            ],
+            "dependsOn": [
+              "merge-pass-ui"
+            ]
+          }
+        ]
+      },
+      "headSha": "e18ac1b1e7ac0753548ca33cf56d9e5e2558d941",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-06T20:54:41.205Z",
+      "createdAt": "2026-12-06T20:46:52.737Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "enhance-pass-prompt",
+      "ordinal": 1,
+      "title": "Add transient additional-instruction enhancement",
+      "scope": "Add the run-scoped enhancement request/response schemas, owner authorization, a reusable no-tools Copilot enhancement service and the existing classified timeout/provider failure mapping. Keep one run-owned prompt builder that demands a structured rewrite without inventing scope, fences owner input, validates the complete bounded result and performs no run, ledger or platform write. Add server/shared tests; do not add pass submission or portal controls yet.",
+      "acceptanceChecks": [
+        "A valid owned run request returns a structured editable prompt no longer than 4,000 characters",
+        "Owner instructions are fenced and invalid, timeout, cancelled, auth and provider responses become clear stable failures",
+        "Enhancement creates no pass, comment, session row, run event or merge effect",
+        "Tests prove strict schema/output validation and an absolute timeout covers runtime startup and the AI turn"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T20:54:46.552Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T21:58:50.734Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "ordinal": 2,
+      "title": "Persist and admit idempotent additional passes",
+      "scope": "Add a forward-only migration and the run-owned additional-pass model/store methods, bounded exact prompt storage, safe status/outcome types, run-detail projection and capability-derived availability. Extend the run action contract and command with pass request validation, stable request receipts, expected-head binding, one-active-pass and active-merge guards. Leave comment dispatch to the next piece and do not add a new run state or alter merge behavior.",
+      "acceptanceChecks": [
+        "Whitespace and over-limit prompts create no pass; a valid duplicate request returns one receipt and one history row",
+        "The command admits only an owned, capability-supported ready run with an open PR and matching expected head",
+        "While a pass or merge write is active, a second pass and merge are unavailable",
+        "Run detail exposes bounded running/completed/failed metadata without exposing the raw prompt in events or activity"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T09:29:34.030Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T10:13:22.097Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "ordinal": 3,
+      "title": "Dispatch and observe the custom Copilot pass",
+      "scope": "Extend the GitHub-managed adapter with one pass session role and a phase for admitted passes. Build the fixed-rules prompt once, fence the exact owner instructions, and reserve/post a unique comment through the existing mention and post_comment effect path. Observe provider task status, usage and safe completion/failure, reconcile uncertain writes, and re-enter existing conflict/check validation after a changed head. Do not implement new review policy or portal rendering.",
+      "acceptanceChecks": [
+        "One pass creates one uniquely marked ledger comment and session on the same PR, with no duplicate on restart or uncertain retry",
+        "Exact owner instructions appear once after non-overridable rules in an inert owner-instructions fence",
+        "Completed and failed provider tasks become visible pass outcomes without changing the completed plan or piece records",
+        "A changed head loses old merge evidence and must pass the existing conflict/check path before merge readiness returns",
+        "A failed pass ends only itself and leaves merge available; a non-changing completion may return directly to the verified merge stage"
+      ],
+      "dependsOn": [
+        "persist-pass-action"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T10:13:58.269Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T11:39:33.175Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "ordinal": 4,
+      "title": "Expose enhancement and additional pass in the merge card",
+      "scope": "Extend RunDetailPage and its API client with the 4,000-character textarea, Enhance with AI, loading/error and Undo behavior, Run additional pass, active-pass progress and safe result. Reuse the existing page loader, CSRF helper and idempotent request pattern; keep the textarea optional and retain the existing merge method and confirmation. Add focused browser tests without changing other run stages or the work-item composer.",
+      "acceptanceChecks": [
+        "The merge card shows the field, enhancement/Undo, submit-pass action, merge method and merge button together",
+        "Empty/over-limit input and an active pass disable only the relevant additional-pass controls",
+        "Enhancement is editable, Undo restores the exact original, errors and stale/cancelled replies preserve the current text, and double activation sends once",
+        "An in-flight pass shows running status; terminal status and safe result replace it and return the user to the merge controls",
+        "Leaving the field empty preserves merge behavior and does not call the enhancement or pass endpoints"
+      ],
+      "dependsOn": [
+        "enhance-pass-prompt",
+        "dispatch-pass"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T11:40:08.301Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T12:18:43.425Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "ordinal": 5,
+      "title": "Document and verify the merge-stage pass lifecycle",
+      "scope": "Update the lifecycle spec, data model, trust/threat documentation, architecture overview, runtime capability wording and M1/S5 diagrams needed to describe a capability-derived additional-pass sub-operation and its non-event prompt retention. Add no behavior. Run focused suites plus check, coverage and build on the pinned Node version, and make the PR evidence and ADR references explicit.",
+      "acceptanceChecks": [
+        "Documentation states that enhancement is transient, pass dispatch is ledger-backed, and pass prompt text never enters events, logs or transcripts",
+        "The documented state flow shows ready_for_review remaining the owner merge gate, with changed-head revalidation before it becomes actionable again",
+        "Relevant diagrams and architecture/data-model records identify the pass history and its single active-pass constraint",
+        "The targeted tests, type/Svelte checks, 95% coverage and production build are clean on Node 24.22.3"
+      ],
+      "dependsOn": [
+        "merge-pass-ui"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-08T12:16:48.145Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-08T12:57:48.175Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "7c296524-f49b-4215-aa73-5fd1ec1e9142",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T20:46:52.131Z",
+      "readMarker": 1796589665156,
+      "turnEndedAt": "2026-12-06T20:46:52.131Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 40.439949,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:40:37.233Z",
+      "updatedAt": "2026-12-06T20:46:52.737Z"
+    },
+    {
+      "id": "16edfacb-208f-449c-97e6-e27f7fe32415",
+      "pieceId": "enhance-pass-prompt",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "sessionUrl": null,
+      "headSha": "e18ac1b1e7ac0753548ca33cf56d9e5e2558d941",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:09:44.150Z",
+      "readMarker": 1796590505086,
+      "turnEndedAt": "2026-12-06T21:09:44.150Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 101.306843,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:54:45.788Z",
+      "updatedAt": "2026-12-06T21:09:44.597Z"
+    },
+    {
+      "id": "65103da1-2fc0-49c8-b870-eb219536bc3f",
+      "pieceId": "enhance-pass-prompt",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "sessionUrl": null,
+      "headSha": "60a92a5330a5ea8274dbd6438bd13934052aa2af",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:15:22.974Z",
+      "readMarker": 1796591435296,
+      "turnEndedAt": "2026-12-06T21:15:22.974Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 143.821473,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:10:14.820Z",
+      "updatedAt": "2026-12-06T21:15:23.724Z"
+    },
+    {
+      "id": "0d00af7f-0e4e-4cf0-8fc0-3340f1f2b85c",
+      "pieceId": "enhance-pass-prompt",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "sessionUrl": null,
+      "headSha": "f31f9edc668d6a1e57a9c55771cf4f6152253f83",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:22:47.653Z",
+      "readMarker": 1796591777776,
+      "turnEndedAt": "2026-12-06T21:22:47.653Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 177.164513,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:15:54.578Z",
+      "updatedAt": "2026-12-06T21:22:48.067Z"
+    },
+    {
+      "id": "f631042b-cb13-43e5-b5fd-d8e9be9dce3c",
+      "pieceId": "enhance-pass-prompt",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "sessionUrl": null,
+      "headSha": "ca13115b1158beb66cf412b277f610df67556a4d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:28:19.172Z",
+      "readMarker": 1796592219638,
+      "turnEndedAt": "2026-12-06T21:28:19.172Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 230.900583,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:23:17.741Z",
+      "updatedAt": "2026-12-06T21:28:19.829Z"
+    },
+    {
+      "id": "5396c20d-773c-46d3-a595-56fc0a2ae25e",
+      "pieceId": "persist-pass-action",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "5c11e35ddb7f20ed063ab389d7d8d870703b91ea",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:02:59.941Z",
+      "readMarker": 1796594385101,
+      "turnEndedAt": "2026-12-06T22:02:59.941Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 51.14449,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:59:22.515Z",
+      "updatedAt": "2026-12-06T22:03:00.422Z"
+    },
+    {
+      "id": "b29b1b7b-8af5-41a5-a109-71e0701248bc",
+      "pieceId": "persist-pass-action",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "5c11e35ddb7f20ed063ab389d7d8d870703b91ea",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T09:41:28.927Z",
+      "readMarker": 1796635806039,
+      "turnEndedAt": "2026-12-07T09:41:28.927Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 243.409875,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:29:33.205Z",
+      "updatedAt": "2026-12-07T09:41:29.408Z"
+    },
+    {
+      "id": "c96a1fbd-1d95-4355-8116-b9aa4f6bbd3a",
+      "pieceId": "persist-pass-action",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "c451e1184c0c8c74363f093e3691fa3dad0382ab",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T09:46:02.362Z",
+      "readMarker": 1796636541163,
+      "turnEndedAt": "2026-12-07T09:46:02.362Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 333.01481,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:41:58.457Z",
+      "updatedAt": "2026-12-07T09:46:03.083Z"
+    },
+    {
+      "id": "2ae98442-70f4-4811-9ac2-b7122b7b126b",
+      "pieceId": "persist-pass-action",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "144b31d7284d40c008385188195fde1a1530de58",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T09:58:26.715Z",
+      "readMarker": 1796636824250,
+      "turnEndedAt": "2026-12-07T09:58:26.715Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 550.48122,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:46:33.282Z",
+      "updatedAt": "2026-12-07T09:58:27.256Z"
+    },
+    {
+      "id": "cd17b54f-d615-4d08-bc34-a40605eda3e1",
+      "pieceId": "persist-pass-action",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "7688d6f94404adea9e555af61e11336334ba9030",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:03:54.663Z",
+      "readMarker": 1796637572805,
+      "turnEndedAt": "2026-12-07T10:03:54.663Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 617.299575,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:59:06.017Z",
+      "updatedAt": "2026-12-07T10:03:55.432Z"
+    },
+    {
+      "id": "84226eb9-8fcd-4c90-a674-d942c407df1e",
+      "pieceId": "persist-pass-action",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "5292a9ce1f26f0c8d74cb5e6a7e671f5c5cf2fdc",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:08:39.359Z",
+      "readMarker": 1796637892618,
+      "turnEndedAt": "2026-12-07T10:08:39.359Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 660.05235,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:04:30.262Z",
+      "updatedAt": "2026-12-07T10:08:39.825Z"
+    },
+    {
+      "id": "55a8c48c-3b27-49c4-a755-3e7901b21de8",
+      "pieceId": "persist-pass-action",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "44820647489e16f275d5d994410b2eba25f4bfc6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:12:48.439Z",
+      "readMarker": 1796638177897,
+      "turnEndedAt": "2026-12-07T10:12:48.439Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 715.00162,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:09:14.634Z",
+      "updatedAt": "2026-12-07T10:12:49.270Z"
+    },
+    {
+      "id": "9dca114e-40e1-4a5f-8ee5-1cb7c497228a",
+      "pieceId": "dispatch-pass",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "799900154bebb7a6b5d114e2e41da6415654db03",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:31:39.750Z",
+      "readMarker": 1796638460215,
+      "turnEndedAt": "2026-12-07T10:31:39.750Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 969.510965,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:13:57.444Z",
+      "updatedAt": "2026-12-07T10:31:40.374Z"
+    },
+    {
+      "id": "529d3981-9d61-4118-8e19-6fb1cf6f6618",
+      "pieceId": "dispatch-pass",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "885f8b36923902a8e2988deeb7bddac583b5820f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:58:27.486Z",
+      "readMarker": 1796640652707,
+      "turnEndedAt": "2026-12-07T10:58:27.486Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1083.864105,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:32:11.314Z",
+      "updatedAt": "2026-12-07T10:58:28.137Z"
+    },
+    {
+      "id": "fb82648d-8b07-4eca-a81d-bfb8b50d494c",
+      "pieceId": "dispatch-pass",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "0cd2ffbcbdcb71768a6fe8c94145706ddf1c5a6f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T11:04:08.595Z",
+      "readMarker": 1796641163686,
+      "turnEndedAt": "2026-12-07T11:04:08.595Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1127.947305,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:58:59.335Z",
+      "updatedAt": "2026-12-07T11:04:09.053Z"
+    },
+    {
+      "id": "a8cc9ae6-d83b-45af-8dac-29355037ff0a",
+      "pieceId": "dispatch-pass",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "sessionUrl": null,
+      "headSha": "26e9ccc12f310852c94caadfb6e9ecd83f54a12f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T11:08:41.564Z",
+      "readMarker": 1796641517519,
+      "turnEndedAt": "2026-12-07T11:08:41.564Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1203.57942,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:04:39.292Z",
+      "updatedAt": "2026-12-07T11:08:42.257Z"
+    },
+    {
+      "id": "dda973ba-9a6d-47f2-a00c-e8164a8c436a",
+      "pieceId": "merge-pass-ui",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "90af6a5033a0baf627dc1efd8a7aa76e0d7ef729",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T11:48:47.230Z",
+      "readMarker": 1796643631775,
+      "turnEndedAt": "2026-12-07T11:48:47.230Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 48.8111365,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:40:07.476Z",
+      "updatedAt": "2026-12-07T11:48:47.769Z"
+    },
+    {
+      "id": "eff58fb3-28a0-4017-aa2b-c55c656b583c",
+      "pieceId": "merge-pass-ui",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "b3f43e727a76ea8ee4425e902f0f7a63477c837f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T11:52:20.201Z",
+      "readMarker": 1796644182575,
+      "turnEndedAt": "2026-12-07T11:52:20.201Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 85.9582015,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:49:17.756Z",
+      "updatedAt": "2026-12-07T11:52:20.893Z"
+    },
+    {
+      "id": "ae4f6b9a-43a0-4427-8e53-f17b8249fbd2",
+      "pieceId": "merge-pass-ui",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "377405641abf6f08e8315c1c7aa0f76f28606633",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T11:59:27.698Z",
+      "readMarker": 1796644394575,
+      "turnEndedAt": "2026-12-07T11:59:27.698Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 133.3308415,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:52:51.763Z",
+      "updatedAt": "2026-12-07T11:59:28.201Z"
+    },
+    {
+      "id": "8bfe1afc-a9ed-400a-b443-a5cedbdda50f",
+      "pieceId": "merge-pass-ui",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "a7b7dac81de772470fdf49cbff347c5423749b4a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:03:35.462Z",
+      "readMarker": 1796644820991,
+      "turnEndedAt": "2026-12-07T12:03:35.462Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 197.7663215,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:59:57.180Z",
+      "updatedAt": "2026-12-07T12:03:36.153Z"
+    },
+    {
+      "id": "0c587e3a-1108-453e-a059-d1a2ca6aa79d",
+      "pieceId": "merge-pass-ui",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "41372afe231eb80748c6de7f49bc729ccfb4dfa5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:11:40.007Z",
+      "readMarker": 1796645068969,
+      "turnEndedAt": "2026-12-07T12:11:40.007Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 229.8868365,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:04:05.557Z",
+      "updatedAt": "2026-12-07T12:11:40.624Z"
+    },
+    {
+      "id": "1ef60103-a378-45a3-a335-e8912861e411",
+      "pieceId": "merge-pass-ui",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "baa8d19fc16eddb8000c5bc4f00b45cdafbec88e",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:18:17.690Z",
+      "readMarker": 1796645555844,
+      "turnEndedAt": "2026-12-07T12:18:17.690Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 300.3301015,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:12:10.454Z",
+      "updatedAt": "2026-12-07T12:18:18.386Z"
+    },
+    {
+      "id": "44ca2785-68e1-49c8-9e8b-c8e39b40fd39",
+      "pieceId": "document-pass-lifecycle",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "6b02b4eb7a6946d9dca96f28621970de37fb9d9f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:24:23.535Z",
+      "readMarker": 1796645983537,
+      "turnEndedAt": "2026-12-07T12:24:23.535Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 375.339677,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:19:19.318Z",
+      "updatedAt": "2026-12-07T12:24:24.033Z"
+    },
+    {
+      "id": "03a54d3a-5f54-4798-ae62-0dd04ea42bd7",
+      "pieceId": "document-pass-lifecycle",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "9f4423088febf621e4e83c357bb70fabedd8c3c3",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:30:00.675Z",
+      "readMarker": 1796646319437,
+      "turnEndedAt": "2026-12-07T12:30:00.675Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 456.982522,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:24:53.647Z",
+      "updatedAt": "2026-12-07T12:30:01.399Z"
+    },
+    {
+      "id": "7c16cf69-267d-4b8c-a3a8-4552b070600d",
+      "pieceId": "document-pass-lifecycle",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "317f87afb4e2d0a8d9315c05f272012603875dbe",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:33:00.996Z",
+      "readMarker": 1796646655055,
+      "turnEndedAt": "2026-12-07T12:33:00.996Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 475.635997,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:30:30.059Z",
+      "updatedAt": "2026-12-07T12:33:01.434Z"
+    },
+    {
+      "id": "d728d936-6480-44aa-a435-bc33ffdcc656",
+      "pieceId": "document-pass-lifecycle",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "d8c01bf055f6d05fb7f1556ca60f78d4904a6e13",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:35:35.332Z",
+      "readMarker": 1796646836936,
+      "turnEndedAt": "2026-12-07T12:35:35.332Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 493.508857,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:33:31.079Z",
+      "updatedAt": "2026-12-07T12:35:36.007Z"
+    },
+    {
+      "id": "ced4366e-67ba-4e72-b5a7-2ae52e0204d8",
+      "pieceId": "document-pass-lifecycle",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "01284ab06101531bafdcc8fe04fc6ece5fd302a7",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:37:35.662Z",
+      "readMarker": 1796646988547,
+      "turnEndedAt": "2026-12-07T12:37:35.662Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 520.959612,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:36:04.292Z",
+      "updatedAt": "2026-12-07T12:37:36.057Z"
+    },
+    {
+      "id": "9e6ecb35-9ec8-47b2-a52f-388deb204408",
+      "pieceId": "document-pass-lifecycle",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "01284ab06101531bafdcc8fe04fc6ece5fd302a7",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T12:21:51.577Z",
+      "readMarker": 1796732232740,
+      "turnEndedAt": "2026-12-08T12:21:51.577Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 581.304852,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T12:16:47.231Z",
+      "updatedAt": "2026-12-08T12:21:52.038Z"
+    },
+    {
+      "id": "17b33dbc-d104-461f-870e-40f061f2a9dc",
+      "pieceId": "document-pass-lifecycle",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "sessionUrl": null,
+      "headSha": "d00ff37baa30cbca63e589778a2b9383d2e090e0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T12:26:56.205Z",
+      "readMarker": 1796732675148,
+      "turnEndedAt": "2026-12-08T12:26:56.205Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 629.957112,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T12:22:21.745Z",
+      "updatedAt": "2026-12-08T12:26:56.910Z"
+    },
+    {
+      "id": "fc507e42-18bb-400c-94e3-4f346e8677ea",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "modelSource": "provider",
+      "reasoningEffort": null,
+      "sessionId": "a89c3244-5dbf-4902-b21e-0944cde0e1d5",
+      "sessionUrl": null,
+      "headSha": "84c5c1a48a2b85ea346462c096e0da86ab972707",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T13:08:33.316Z",
+      "readMarker": 1796734734473,
+      "turnEndedAt": "2026-12-08T13:07:31.895Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 22.2622425,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T12:58:30.127Z",
+      "updatedAt": "2026-12-08T13:08:40.987Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "dispatch-pass",
+      "attempt": 1,
+      "headSha": "885f8b36923902a8e2988deeb7bddac583b5820f",
+      "reviewerSession": "529d3981-9d61-4118-8e19-6fb1cf6f6618",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/instructions.ts",
+            "line": 138,
+            "summary": "Neutralizing the instructions changes their content before Copilot receives them: for example, @scope/package gains a zero-width character and HTML comment syntax is replaced.",
+            "suggestion": "Preserve the exact instructions through a reversible, inert representation in the owner-instructions fence, while preventing live mentions and forged markers. Test round-tripping scoped package names, character references, HTML comments and fence-closing text."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:32:12.138Z",
+      "updatedAt": "2026-12-07T10:59:00.202Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "attempt": 2,
+      "headSha": "26e9ccc12f310852c94caadfb6e9ecd83f54a12f",
+      "reviewerSession": "a8cc9ae6-d83b-45af-8dac-29355037ff0a",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "90af6a5033a0baf627dc1efd8a7aa76e0d7ef729",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875cWTj",
+      "apiReviewRequestedAt": "2026-12-07T11:09:07.243Z",
+      "apiReviewCompletedAt": "2026-12-07T11:39:32.110Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T11:04:40.226Z",
+      "updatedAt": "2026-12-07T11:39:33.175Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "attempt": 1,
+      "headSha": "9f4423088febf621e4e83c357bb70fabedd8c3c3",
+      "reviewerSession": "03a54d3a-5f54-4798-ae62-0dd04ea42bd7",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "docs/architecture/diagrams/s5-github-managed-run.md",
+            "line": 152,
+            "summary": "The additional-pass sequence is nested inside the optional failed-conflict re-launch, so the diagram excludes passes after ordinary clean or successfully resolved conflict validation and permits them after a failed retry.",
+            "suggestion": "Move the pass sequence outside the failed-conflict re-launch option and show it only after reaching ready_for_review, regardless of which validation path reached that state."
+          },
+          {
+            "severity": "low",
+            "path": "docs/plans/issue-96/plan.md",
+            "line": 374,
+            "summary": "The PR description still says this is a planning-only PR with no production behavior change and does not provide the requested verification evidence or touched ADR references.",
+            "suggestion": "Update the PR description to describe the implemented changes and list the relevant ADRs, Node version, verification commands and results."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T12:24:54.484Z",
+      "updatedAt": "2026-12-07T12:30:30.933Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "attempt": 2,
+      "headSha": "d8c01bf055f6d05fb7f1556ca60f78d4904a6e13",
+      "reviewerSession": "d728d936-6480-44aa-a435-bc33ffdcc656",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "low",
+            "path": "docs/plans/issue-96/plan.md",
+            "line": 374,
+            "summary": "The PR description still claims that no production behavior changed and omits the requested verification evidence and affected ADR references.",
+            "suggestion": "Update the PR description to describe the implemented changes and include the relevant ADRs, Node version, verification commands and results. The previous fix comment records the available evidence."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T12:33:32.070Z",
+      "updatedAt": "2026-12-07T12:36:05.092Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "attempt": 3,
+      "headSha": "d00ff37baa30cbca63e589778a2b9383d2e090e0",
+      "reviewerSession": "17b33dbc-d104-461f-870e-40f061f2a9dc",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-pass-lifecycle",
+        "round": 3,
+        "headSha": "d00ff37baa30cbca63e589778a2b9383d2e090e0",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Run-engine spec documents transient enhancement, ledger-backed dispatch, and prompt exclusion from events, logs and factory-stored transcripts."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "M1 and S5 show the ready_for_review gate and changed-head conflict/check revalidation before merge."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The data model and E1 identify pass history; the data model and M1 state the single-active-pass constraint."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "The implementation reply records Node 24.22.3 focused tests, check, production build and server/UI coverage above 95%."
+          }
+        ],
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "84c5c1a48a2b85ea346462c096e0da86ab972707",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y876FmNR",
+      "apiReviewRequestedAt": "2026-12-08T12:27:20.234Z",
+      "apiReviewCompletedAt": "2026-12-08T12:57:47.020Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-08T12:22:22.690Z",
+      "updatedAt": "2026-12-08T12:57:48.175Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "attempt": 1,
+      "headSha": "60a92a5330a5ea8274dbd6438bd13934052aa2af",
+      "reviewerSession": "65103da1-2fc0-49c8-b870-eb219536bc3f",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/prompt-enhancement.ts",
+            "line": 80,
+            "summary": "The response parser accepts unfenced JSON and ignores surrounding prose or extra blocks, despite requiring exactly one closed json fence with no prose.",
+            "suggestion": "Require the complete trimmed model response to contain exactly one closed ```json block, then parse only its body; route every other shape through invalid-response correction."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/http/routes.ts",
+            "line": 393,
+            "summary": "Normal client cancellation after the POST body is consumed can close the response connection without emitting IncomingMessage.aborted, so the Copilot request is not cancelled promptly.",
+            "suggestion": "Also observe response/socket closure and abort while the response is unfinished, without treating the handler's normal completed response as cancellation; add a route-level cancellation test."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:10:15.863Z",
+      "updatedAt": "2026-12-06T21:15:55.780Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "attempt": 2,
+      "headSha": "ca13115b1158beb66cf412b277f610df67556a4d",
+      "reviewerSession": "f631042b-cb13-43e5-b5fd-d8e9be9dce3c",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "5c11e35ddb7f20ed063ab389d7d8d870703b91ea",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875OfHn",
+      "apiReviewRequestedAt": "2026-12-06T21:28:46.823Z",
+      "apiReviewCompletedAt": "2026-12-06T21:58:49.728Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:23:18.573Z",
+      "updatedAt": "2026-12-06T21:58:50.734Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "attempt": 1,
+      "headSha": "b3f43e727a76ea8ee4425e902f0f7a63477c837f",
+      "reviewerSession": "eff58fb3-28a0-4017-aa2b-c55c656b583c",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 253,
+            "summary": "After an ambiguous failure, a definitive rejected retry never clears the pending pass, leaving the instructions and merge controls locked.",
+            "suggestion": "Handle definitive retry rejections that establish no receipt exists, such as a changed head after the original request failed before admission. Release the pending request so the owner can edit and merge, and test that sequence."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 217,
+            "summary": "An enhancement reply can overwrite instructions after the merge card disappears due to a run-state change.",
+            "suggestion": "Cancel or invalidate the enhancement when the merge stage is left, not just when the page unmounts. Test a delayed reply across a transition to conflict validation."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 520,
+            "summary": "A changed pass outcome disappears while its new head is being revalidated because status is rendered only inside the merge-ready card.",
+            "suggestion": "Keep the latest pass's safe terminal status visible during conflict validation and recovery. Test a completed changed pass that moves the run to resolving_conflicts."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 260,
+            "summary": "A successful pass receipt immediately clears the pending guard even if the following detail reload fails, leaving the stale merge and pass controls enabled during an active pass.",
+            "suggestion": "Keep an accepted-pass guard or optimistic running state until a fresh detail confirms the pass, including when the reload fails. Test an accepted request followed by a failed detail read."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T11:49:18.667Z",
+      "updatedAt": "2026-12-07T11:52:52.615Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "attempt": 2,
+      "headSha": "a7b7dac81de772470fdf49cbff347c5423749b4a",
+      "reviewerSession": "8bfe1afc-a9ed-400a-b443-a5cedbdda50f",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 273,
+            "summary": "A failed CSRF read is treated as an uncertain pass submission even though no pass POST was sent, and a later ACTION_UNAVAILABLE retry leaves the merge controls locked.",
+            "suggestion": "Distinguish failures before the pass POST from uncertain submission outcomes. Release the pending request when it could not have been dispatched, and cover a failed CSRF read followed by a capability change."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 103,
+            "summary": "Any pass newer than the initial snapshot clears the accepted guard, even when it belongs to another request.",
+            "suggestion": "Reconcile the receipt against the submitted pass rather than only its previous pass number. Test a stale tab where another pass completes before the submitted pass is admitted and the accepted response arrives after a poll showing the other pass."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T11:59:58.000Z",
+      "updatedAt": "2026-12-07T12:04:06.452Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "attempt": 3,
+      "headSha": "baa8d19fc16eddb8000c5bc4f00b45cdafbec88e",
+      "reviewerSession": "1ef60103-a378-45a3-a335-e8912861e411",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/runs/RunDetailPage.svelte",
+            "line": 279,
+            "summary": "An ambiguous pass POST followed by a persistent ACTION_UNAVAILABLE retry leaves the instructions and merge controls locked even when no pass was admitted.",
+            "suggestion": "Provide a safe way to reconcile a rejected retry with the original request before releasing the guard. Cover a POST that fails before admission, followed by disabling the pass capability and repeated ACTION_UNAVAILABLE retries; the owner must regain editing and merge controls without risking a duplicate in-flight pass."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T12:12:11.374Z",
+      "updatedAt": "2026-12-07T12:18:43.425Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "attempt": 1,
+      "headSha": "c451e1184c0c8c74363f093e3691fa3dad0382ab",
+      "reviewerSession": "c96a1fbd-1d95-4355-8116-b9aa4f6bbd3a",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/module.ts",
+            "line": 262,
+            "summary": "A pass requested during an active merge can be accepted after the merge fails.",
+            "suggestion": "Reject new pass requests while the merge is active, while still replaying an existing receipt first. Add a test that submits a pass during an in-flight merge that subsequently fails, and verifies that no pass is created."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/commands.ts",
+            "line": 63,
+            "summary": "Pass admission and availability ignore whether runs are currently offered on the connection.",
+            "suggestion": "Include the current run capability availability in the admission and detail projection. Test disabling team runs while a run is ready, before the engine parks it, and verify that no new pass is accepted."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/module.ts",
+            "line": 262,
+            "summary": "A pass admission holds the engine-wide lock during the live GitHub read, blocking unrelated runs.",
+            "suggestion": "Coordinate admission and merge per run without holding the global worker lock across the provider read. Test that a delayed pass read does not block another run's worker tick or merge."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T09:41:59.401Z",
+      "updatedAt": "2026-12-07T09:46:34.179Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "attempt": 2,
+      "headSha": "7688d6f94404adea9e555af61e11336334ba9030",
+      "reviewerSession": "cd17b54f-d615-4d08-bc34-a40605eda3e1",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/commands.ts",
+            "line": 37,
+            "summary": "Receipt fingerprints depend on JSON property order, so an equivalent pass retry can be rejected as REQUEST_ID_REUSED.",
+            "suggestion": "Fingerprint the additional-pass fields in a fixed order while preserving the exact prompt. Test retrying an accepted request with the same values and request id but reordered JSON properties, and verify one receipt and one history row."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T09:59:06.834Z",
+      "updatedAt": "2026-12-07T10:04:31.265Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "attempt": 3,
+      "headSha": "44820647489e16f275d5d994410b2eba25f4bfc6",
+      "reviewerSession": "55a8c48c-3b27-49c4-a755-3e7901b21de8",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/module.ts",
+            "line": 264,
+            "summary": "A duplicate pass request is rejected if a merge queues while the original pass is reading the pull request, even though the original is then admitted.",
+            "suggestion": "Coalesce an identical in-flight pass request before rejecting new requests during a merge, while preserving changed-body rejection and the active-merge guard for distinct requests. Test a delayed pass read, a queued merge, and a duplicate arriving before the first receipt exists; both pass requests should return the same receipt and create one history row."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:09:15.447Z",
+      "updatedAt": "2026-12-07T10:13:22.097Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "7c296524-f49b-4215-aa73-5fd1ec1e9142",
+      "source": "tasks_api",
+      "sourceId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "usage": {
+        "aiCredits": 40.439949,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 40.439949,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796590008017,
+      "createdAt": "2026-12-06T20:41:41.449Z",
+      "updatedAt": "2026-12-06T20:46:52.131Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "16edfacb-208f-449c-97e6-e27f7fe32415",
+      "source": "tasks_api",
+      "sourceId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "usage": {
+        "aiCredits": 60.866894,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 101.306843,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796591381104,
+      "createdAt": "2026-12-06T20:55:15.397Z",
+      "updatedAt": "2026-12-06T21:09:44.150Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "65103da1-2fc0-49c8-b870-eb219536bc3f",
+      "source": "tasks_api",
+      "sourceId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "usage": {
+        "aiCredits": 42.51463,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 143.821473,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796591720103,
+      "createdAt": "2026-12-06T21:10:46.270Z",
+      "updatedAt": "2026-12-06T21:15:22.974Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "0d00af7f-0e4e-4cf0-8fc0-3340f1f2b85c",
+      "source": "tasks_api",
+      "sourceId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "usage": {
+        "aiCredits": 33.34304,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 177.164513,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796592164685,
+      "createdAt": "2026-12-06T21:16:24.827Z",
+      "updatedAt": "2026-12-06T21:22:47.653Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "5396c20d-773c-46d3-a595-56fc0a2ae25e",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 51.14449,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 51.14449,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595425274,
+      "createdAt": "2026-12-06T22:00:27.806Z",
+      "updatedAt": "2026-12-06T22:17:06.826Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "b29b1b7b-8af5-41a5-a109-71e0701248bc",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 192.265385,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 243.409875,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796636483672,
+      "createdAt": "2026-12-07T09:30:04.067Z",
+      "updatedAt": "2026-12-07T09:41:28.928Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "c96a1fbd-1d95-4355-8116-b9aa4f6bbd3a",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 89.60493500000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 333.01481,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796636757255,
+      "createdAt": "2026-12-07T09:42:28.926Z",
+      "updatedAt": "2026-12-07T09:46:02.362Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "2ae98442-70f4-4811-9ac2-b7122b7b126b",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 217.46641,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 550.48122,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796637501795,
+      "createdAt": "2026-12-07T09:47:02.562Z",
+      "updatedAt": "2026-12-07T09:58:26.716Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "cd17b54f-d615-4d08-bc34-a40605eda3e1",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 66.818355,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 617.299575,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796637829747,
+      "createdAt": "2026-12-07T09:59:42.526Z",
+      "updatedAt": "2026-12-07T10:03:54.664Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "84226eb9-8fcd-4c90-a674-d942c407df1e",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 42.75277500000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 660.05235,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796638115104,
+      "createdAt": "2026-12-07T10:05:07.639Z",
+      "updatedAt": "2026-12-07T10:08:39.360Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "55a8c48c-3b27-49c4-a755-3e7901b21de8",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 54.949269999999956,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 715.00162,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796638363555,
+      "createdAt": "2026-12-07T10:09:49.156Z",
+      "updatedAt": "2026-12-07T10:12:48.439Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "9dca114e-40e1-4a5f-8ee5-1cb7c497228a",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 254.50934500000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 969.510965,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796639495628,
+      "createdAt": "2026-12-07T10:14:33.289Z",
+      "updatedAt": "2026-12-07T10:31:39.750Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "529d3981-9d61-4118-8e19-6fb1cf6f6618",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 114.35314000000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1083.864105,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796641103034,
+      "createdAt": "2026-12-07T10:54:53.565Z",
+      "updatedAt": "2026-12-07T10:58:27.486Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "fb82648d-8b07-4eca-a81d-bfb8b50d494c",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 44.083199999999806,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1127.947305,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796641443340,
+      "createdAt": "2026-12-07T10:59:28.792Z",
+      "updatedAt": "2026-12-07T11:04:08.595Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "dda973ba-9a6d-47f2-a00c-e8164a8c436a",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 48.8111365,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 48.8111365,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796644121204,
+      "createdAt": "2026-12-07T11:41:08.944Z",
+      "updatedAt": "2026-12-07T11:48:47.231Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "eff58fb3-28a0-4017-aa2b-c55c656b583c",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 37.147065,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 85.9582015,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796644334582,
+      "createdAt": "2026-12-07T11:49:49.660Z",
+      "updatedAt": "2026-12-07T11:52:20.201Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "ae4f6b9a-43a0-4427-8e53-f17b8249fbd2",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 47.37263999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 133.3308415,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796644761772,
+      "createdAt": "2026-12-07T11:53:21.896Z",
+      "updatedAt": "2026-12-07T11:59:27.698Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "8bfe1afc-a9ed-400a-b443-a5cedbdda50f",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 64.43548000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 197.7663215,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796645007167,
+      "createdAt": "2026-12-07T12:00:29.094Z",
+      "updatedAt": "2026-12-07T12:03:35.462Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "0c587e3a-1108-453e-a059-d1a2ca6aa79d",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 32.12051499999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 229.8868365,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796645493711,
+      "createdAt": "2026-12-07T12:04:34.459Z",
+      "updatedAt": "2026-12-07T12:11:40.007Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "1ef60103-a378-45a3-a335-e8912861e411",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 70.44326500000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 300.3301015,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796645891902,
+      "createdAt": "2026-12-07T12:12:41.328Z",
+      "updatedAt": "2026-12-07T12:18:17.691Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "44ca2785-68e1-49c8-9e8b-c8e39b40fd39",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 75.00957549999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 375.339677,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796646257182,
+      "createdAt": "2026-12-07T12:19:51.227Z",
+      "updatedAt": "2026-12-07T12:24:23.535Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "03a54d3a-5f54-4798-ae62-0dd04ea42bd7",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 81.64284500000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 456.982522,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796646592402,
+      "createdAt": "2026-12-07T12:25:25.413Z",
+      "updatedAt": "2026-12-07T12:30:00.676Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "7c16cf69-267d-4b8c-a3a8-4552b070600d",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 18.653474999999958,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 475.635997,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796646774503,
+      "createdAt": "2026-12-07T12:31:01.650Z",
+      "updatedAt": "2026-12-07T12:33:00.996Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "d728d936-6480-44aa-a435-bc33ffdcc656",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 17.872860000000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 493.508857,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796646926566,
+      "createdAt": "2026-12-07T12:34:04.467Z",
+      "updatedAt": "2026-12-07T12:35:35.332Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "ced4366e-67ba-4e72-b5a7-2ae52e0204d8",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 35.22251,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 528.731367,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796732214884,
+      "createdAt": "2026-12-07T12:36:35.802Z",
+      "updatedAt": "2026-12-08T12:16:56.687Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "9e6ecb35-9ec8-47b2-a52f-388deb204408",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 52.573485000000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 581.304852,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796732505761,
+      "createdAt": "2026-12-08T12:17:19.881Z",
+      "updatedAt": "2026-12-08T12:21:51.578Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "f631042b-cb13-43e5-b5fd-d8e9be9dce3c",
+      "source": "tasks_api",
+      "sourceId": "3bc862ad-49c1-41eb-80a7-28ea13067bae",
+      "usage": {
+        "aiCredits": 53.73607000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 230.900583,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080910174,
+      "createdAt": "2026-12-06T21:23:47.634Z",
+      "updatedAt": "2026-12-12T13:08:31.893Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a8cc9ae6-d83b-45af-8dac-29355037ff0a",
+      "source": "tasks_api",
+      "sourceId": "07e33b22-c943-4bf3-b8e5-905e56291991",
+      "usage": {
+        "aiCredits": 79.40056000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1207.347865,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080919698,
+      "createdAt": "2026-12-07T11:05:09.545Z",
+      "updatedAt": "2026-12-12T13:08:40.818Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "17b33dbc-d104-461f-870e-40f061f2a9dc",
+      "source": "tasks_api",
+      "sourceId": "0dff775f-e7cb-471c-8a2d-b950a8cb7b55",
+      "usage": {
+        "aiCredits": 48.65226000000007,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 629.957112,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080928812,
+      "createdAt": "2026-12-08T12:22:52.767Z",
+      "updatedAt": "2026-12-12T13:08:49.913Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "fc507e42-18bb-400c-94e3-4f346e8677ea",
+      "source": "tasks_api",
+      "sourceId": "a89c3244-5dbf-4902-b21e-0944cde0e1d5",
+      "usage": {
+        "aiCredits": 24.1490475,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 24.1490475,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080929915,
+      "createdAt": "2026-12-08T12:59:24.740Z",
+      "updatedAt": "2026-12-12T13:08:50.975Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "failed",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "beac892fd8e8e01545cadfead1510859b578788e",
+    "expectedHeadSha": "65f3070f8ed6fb34cef7dfaf6fbb2f73be469578",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-08T14:31:25.422Z",
+    "deadlineAt": "2026-12-08T15:01:25.422Z",
+    "problemCode": "CONFLICT_RESOLUTION_TIMEOUT",
+    "manualRecheck": true,
+    "updatedAt": "2026-12-09T08:27:03.134Z"
+  },
+  "conflictAttempts": [
+    {
+      "attempt": 1,
+      "trigger": "automatic",
+      "guidance": null,
+      "mergerModel": "auto",
+      "observedModel": "gpt-6.1-terra",
+      "expectedBaseSha": "beac892fd8e8e01545cadfead1510859b578788e",
+      "expectedHeadSha": "84c5c1a48a2b85ea346462c096e0da86ab972707",
+      "state": "completed",
+      "outcome": "resolved",
+      "problemCode": null,
+      "problemNote": null,
+      "createdAt": "2026-12-08T12:58:18.158Z",
+      "updatedAt": "2026-12-08T13:08:40.986Z"
+    }
+  ],
+  "effects": [
+    {
+      "id": "6186ffc8-8b40-4c3f-926a-13ed8bc6979d",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:40:37.552Z",
+      "updatedAt": "2026-12-06T20:40:38.922Z"
+    },
+    {
+      "id": "ff9098a1-10d5-45bb-bafd-9965fbb46730",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7464764468",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:54:42.390Z",
+      "updatedAt": "2026-12-06T20:54:43.067Z"
+    },
+    {
+      "id": "716be9c5-6bba-47f8-83b3-30fef0bc91ac",
+      "pieceId": "enhance-pass-prompt",
+      "kind": "post_comment",
+      "subject": "mention:implement:enhance-pass-prompt:1",
+      "state": "confirmed",
+      "providerRef": "7464765318",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:54:45.788Z",
+      "updatedAt": "2026-12-06T20:54:46.535Z"
+    },
+    {
+      "id": "92bbfec3-4964-47da-b486-5710beb3ee73",
+      "pieceId": "enhance-pass-prompt",
+      "kind": "post_comment",
+      "subject": "mention:review:enhance-pass-prompt:1",
+      "state": "confirmed",
+      "providerRef": "7465004672",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:10:14.820Z",
+      "updatedAt": "2026-12-06T21:10:15.863Z"
+    },
+    {
+      "id": "14b70ed4-e753-4aad-a43f-8fb48dfc7a97",
+      "pieceId": "enhance-pass-prompt",
+      "kind": "post_comment",
+      "subject": "mention:fix:enhance-pass-prompt:1",
+      "state": "confirmed",
+      "providerRef": "7465087545",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:15:54.578Z",
+      "updatedAt": "2026-12-06T21:15:55.780Z"
+    },
+    {
+      "id": "3da60f9a-a1a3-42bf-a7ac-739531ba2778",
+      "pieceId": "enhance-pass-prompt",
+      "kind": "post_comment",
+      "subject": "mention:review:enhance-pass-prompt:2",
+      "state": "confirmed",
+      "providerRef": "7465196865",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:23:17.741Z",
+      "updatedAt": "2026-12-06T21:23:18.573Z"
+    },
+    {
+      "id": "cbdae978-8c7d-4756-99c9-acc355374830",
+      "pieceId": "enhance-pass-prompt",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:97:5c11e35ddb7f20ed063ab389d7d8d870703b91ea",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875OfHn",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:28:46.823Z",
+      "updatedAt": "2026-12-06T21:28:47.624Z"
+    },
+    {
+      "id": "6114ef46-f5da-4099-9cfc-9ba87fd1c17f",
+      "pieceId": "persist-pass-action",
+      "kind": "post_comment",
+      "subject": "mention:implement:persist-pass-action:1",
+      "state": "confirmed",
+      "providerRef": "7465730182",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:59:22.515Z",
+      "updatedAt": "2026-12-06T21:59:23.242Z"
+    },
+    {
+      "id": "89f899e7-9d50-47b1-a8d1-2e0dd232197d",
+      "pieceId": "persist-pass-action",
+      "kind": "post_comment",
+      "subject": "mention:implement:persist-pass-action:2",
+      "state": "confirmed",
+      "providerRef": "7477684230",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:29:33.205Z",
+      "updatedAt": "2026-12-07T09:29:34.029Z"
+    },
+    {
+      "id": "d7db9c7b-c666-42aa-b220-0f0434d012ab",
+      "pieceId": "persist-pass-action",
+      "kind": "post_comment",
+      "subject": "mention:review:persist-pass-action:1",
+      "state": "confirmed",
+      "providerRef": "7477988310",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:41:58.458Z",
+      "updatedAt": "2026-12-07T09:41:59.401Z"
+    },
+    {
+      "id": "6229033e-6e2e-488e-86d8-57d5535e3e9f",
+      "pieceId": "persist-pass-action",
+      "kind": "post_comment",
+      "subject": "mention:fix:persist-pass-action:1",
+      "state": "confirmed",
+      "providerRef": "7478100268",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:46:33.283Z",
+      "updatedAt": "2026-12-07T09:46:34.179Z"
+    },
+    {
+      "id": "243f0840-0b59-4ee2-a57a-a44c7f7718f0",
+      "pieceId": "persist-pass-action",
+      "kind": "post_comment",
+      "subject": "mention:review:persist-pass-action:2",
+      "state": "confirmed",
+      "providerRef": "7478406352",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:59:06.017Z",
+      "updatedAt": "2026-12-07T09:59:06.833Z"
+    },
+    {
+      "id": "96289772-c00d-4661-839f-9edc805598b9",
+      "pieceId": "persist-pass-action",
+      "kind": "post_comment",
+      "subject": "mention:fix:persist-pass-action:2",
+      "state": "confirmed",
+      "providerRef": "7478538232",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:04:30.263Z",
+      "updatedAt": "2026-12-07T10:04:31.265Z"
+    },
+    {
+      "id": "a9a85a34-6ccd-4334-9dde-0a24360d6dcf",
+      "pieceId": "persist-pass-action",
+      "kind": "post_comment",
+      "subject": "mention:review:persist-pass-action:3",
+      "state": "confirmed",
+      "providerRef": "7478655235",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:09:14.634Z",
+      "updatedAt": "2026-12-07T10:09:15.446Z"
+    },
+    {
+      "id": "4d5f31b6-d639-4780-bdad-b674b1e15b7d",
+      "pieceId": "dispatch-pass",
+      "kind": "post_comment",
+      "subject": "mention:implement:dispatch-pass:1",
+      "state": "confirmed",
+      "providerRef": "7478773317",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:13:57.444Z",
+      "updatedAt": "2026-12-07T10:13:58.269Z"
+    },
+    {
+      "id": "9b136292-eb9a-4152-bd62-eed72024ba16",
+      "pieceId": "dispatch-pass",
+      "kind": "post_comment",
+      "subject": "mention:review:dispatch-pass:1",
+      "state": "confirmed",
+      "providerRef": "7479210639",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:32:11.314Z",
+      "updatedAt": "2026-12-07T10:32:12.138Z"
+    },
+    {
+      "id": "b23c0bd5-5059-498b-904d-0984c0c6b209",
+      "pieceId": "dispatch-pass",
+      "kind": "post_comment",
+      "subject": "mention:fix:dispatch-pass:1",
+      "state": "confirmed",
+      "providerRef": "7479864009",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:58:59.335Z",
+      "updatedAt": "2026-12-07T10:59:00.201Z"
+    },
+    {
+      "id": "3a00cf30-dffd-48f8-ac3f-3bab12f804a8",
+      "pieceId": "dispatch-pass",
+      "kind": "post_comment",
+      "subject": "mention:review:dispatch-pass:2",
+      "state": "confirmed",
+      "providerRef": "7479998052",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:04:39.292Z",
+      "updatedAt": "2026-12-07T11:04:40.226Z"
+    },
+    {
+      "id": "f302b250-c132-4325-b6e3-ec475e03bfe4",
+      "pieceId": "dispatch-pass",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:97:90af6a5033a0baf627dc1efd8a7aa76e0d7ef729",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875cWTj",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:09:07.243Z",
+      "updatedAt": "2026-12-07T11:09:08.314Z"
+    },
+    {
+      "id": "cae87dde-6cc9-4879-9cda-1ea635d297f1",
+      "pieceId": "merge-pass-ui",
+      "kind": "post_comment",
+      "subject": "mention:implement:merge-pass-ui:1",
+      "state": "confirmed",
+      "providerRef": "7480868051",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:40:07.476Z",
+      "updatedAt": "2026-12-07T11:40:08.301Z"
+    },
+    {
+      "id": "5f460891-1570-4c39-8e7c-db58984de7dc",
+      "pieceId": "merge-pass-ui",
+      "kind": "post_comment",
+      "subject": "mention:review:merge-pass-ui:1",
+      "state": "confirmed",
+      "providerRef": "7481081497",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:49:17.756Z",
+      "updatedAt": "2026-12-07T11:49:18.666Z"
+    },
+    {
+      "id": "610216e9-9930-49a4-ac73-f622bca15e00",
+      "pieceId": "merge-pass-ui",
+      "kind": "post_comment",
+      "subject": "mention:fix:merge-pass-ui:1",
+      "state": "confirmed",
+      "providerRef": "7481162809",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:52:51.763Z",
+      "updatedAt": "2026-12-07T11:52:52.615Z"
+    },
+    {
+      "id": "4ec3717e-74bb-4507-a229-12e6efda7936",
+      "pieceId": "merge-pass-ui",
+      "kind": "post_comment",
+      "subject": "mention:review:merge-pass-ui:2",
+      "state": "confirmed",
+      "providerRef": "7481324417",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:59:57.181Z",
+      "updatedAt": "2026-12-07T11:59:57.999Z"
+    },
+    {
+      "id": "9c82ff79-b9e3-42c1-9b3b-f0d3715e0998",
+      "pieceId": "merge-pass-ui",
+      "kind": "post_comment",
+      "subject": "mention:fix:merge-pass-ui:2",
+      "state": "confirmed",
+      "providerRef": "7481420785",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:04:05.557Z",
+      "updatedAt": "2026-12-07T12:04:06.451Z"
+    },
+    {
+      "id": "083b1e09-92da-4f47-b263-eeb57d6ca3d2",
+      "pieceId": "merge-pass-ui",
+      "kind": "post_comment",
+      "subject": "mention:review:merge-pass-ui:3",
+      "state": "confirmed",
+      "providerRef": "7481620995",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:12:10.455Z",
+      "updatedAt": "2026-12-07T12:12:11.374Z"
+    },
+    {
+      "id": "77694ce0-7af6-4f14-9611-2fb84477efdb",
+      "pieceId": "document-pass-lifecycle",
+      "kind": "post_comment",
+      "subject": "mention:implement:document-pass-lifecycle:1",
+      "state": "confirmed",
+      "providerRef": "7481798622",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:19:19.318Z",
+      "updatedAt": "2026-12-07T12:19:20.111Z"
+    },
+    {
+      "id": "d85ef195-aab3-4bb2-ba19-ac2429fd9eb0",
+      "pieceId": "document-pass-lifecycle",
+      "kind": "post_comment",
+      "subject": "mention:review:document-pass-lifecycle:1",
+      "state": "confirmed",
+      "providerRef": "7481938422",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:24:53.647Z",
+      "updatedAt": "2026-12-07T12:24:54.484Z"
+    },
+    {
+      "id": "5aefd0ec-5a0e-41a3-adb1-b9e1c7e0f225",
+      "pieceId": "document-pass-lifecycle",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-pass-lifecycle:1",
+      "state": "confirmed",
+      "providerRef": "7482075898",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:30:30.059Z",
+      "updatedAt": "2026-12-07T12:30:30.933Z"
+    },
+    {
+      "id": "f381dfca-d153-43ba-b058-d68d78c45ff2",
+      "pieceId": "document-pass-lifecycle",
+      "kind": "post_comment",
+      "subject": "mention:review:document-pass-lifecycle:2",
+      "state": "confirmed",
+      "providerRef": "7482149724",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:33:31.079Z",
+      "updatedAt": "2026-12-07T12:33:32.069Z"
+    },
+    {
+      "id": "7e1c4edb-852f-4bef-aa65-18bf3f8f3b91",
+      "pieceId": "document-pass-lifecycle",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-pass-lifecycle:2",
+      "state": "confirmed",
+      "providerRef": "7482212289",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:36:04.293Z",
+      "updatedAt": "2026-12-07T12:36:05.092Z"
+    },
+    {
+      "id": "116beb2d-a47b-4473-8455-ffbdd60cc7dd",
+      "pieceId": "document-pass-lifecycle",
+      "kind": "post_comment",
+      "subject": "mention:implement:document-pass-lifecycle:2",
+      "state": "confirmed",
+      "providerRef": "7516631440",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T12:16:47.232Z",
+      "updatedAt": "2026-12-08T12:16:48.145Z"
+    },
+    {
+      "id": "c82f96bd-834f-41dd-9f16-c851b75cffc6",
+      "pieceId": "document-pass-lifecycle",
+      "kind": "post_comment",
+      "subject": "mention:review:document-pass-lifecycle:3",
+      "state": "confirmed",
+      "providerRef": "7516773788",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T12:22:21.745Z",
+      "updatedAt": "2026-12-08T12:22:22.689Z"
+    },
+    {
+      "id": "f6fcb51a-15aa-4d76-8518-ec14ce6bee91",
+      "pieceId": "document-pass-lifecycle",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:97:84c5c1a48a2b85ea346462c096e0da86ab972707",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y876FmNR",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T12:27:20.234Z",
+      "updatedAt": "2026-12-08T12:27:21.116Z"
+    },
+    {
+      "id": "d8951d19-19e7-4226-a477-e01baa0e299a",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:97:1:beac892fd8e8e01545cadfead1510859b578788e:84c5c1a48a2b85ea346462c096e0da86ab972707",
+      "state": "confirmed",
+      "providerRef": "7517685044",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T12:58:30.127Z",
+      "updatedAt": "2026-12-08T12:58:30.983Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-06T20:40:38.922Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T20:46:52.737Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T20:54:41.205Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:54:43.067Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:54:46.551Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:10:15.863Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:15:55.780Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:23:18.573Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T21:28:47.624Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T21:28:47.624Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-06T21:58:49.728Z"
+    },
+    {
+      "pieceId": "enhance-pass-prompt",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T21:58:49.728Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:59:23.242Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-06T22:03:00.422Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T22:03:00.423Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:29:23.669Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:29:34.029Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:41:59.401Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:46:34.179Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:59:06.834Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:04:31.265Z"
+    },
+    {
+      "pieceId": "persist-pass-action",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:09:15.446Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:13:58.269Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:32:12.138Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:59:00.201Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:04:40.226Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-07T11:09:08.314Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-07T11:09:08.315Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-07T11:39:32.110Z"
+    },
+    {
+      "pieceId": "dispatch-pass",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-07T11:39:32.111Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:40:08.301Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:49:18.667Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:52:52.615Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:59:57.999Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:04:06.451Z"
+    },
+    {
+      "pieceId": "merge-pass-ui",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:12:11.374Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:19:20.111Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:24:54.484Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:30:30.933Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:33:32.069Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:36:05.092Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-07T12:37:36.057Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T12:37:36.058Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-08T09:35:48.086Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-08T09:35:48.087Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-08T09:35:49.238Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.",
+      "occurredAt": "2026-12-08T09:35:49.238Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-08T12:16:36.977Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Resumed legacy plan run",
+      "occurredAt": "2026-12-08T12:16:36.977Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T12:16:48.145Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T12:22:22.690Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-08T12:27:21.116Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-08T12:27:21.117Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-08T12:57:47.020Z"
+    },
+    {
+      "pieceId": "document-pass-lifecycle",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-08T12:57:47.020Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-08T12:58:18.158Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-08T12:58:18.158Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T12:58:30.984Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-08T13:08:40.987Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-08T13:08:40.987Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-08T14:31:25.423Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-08T14:31:25.423Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-09T08:27:03.134Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Automatic conflict resolution timed out before the stage completed.",
+      "occurredAt": "2026-12-09T08:27:03.134Z"
+    }
+  ]
+}

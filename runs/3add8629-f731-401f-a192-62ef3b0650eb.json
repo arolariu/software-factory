@@ -1,0 +1,2931 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "3add8629-f731-401f-a192-62ef3b0650eb",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-06T20:35:54.625Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:02.019Z"
+  },
+  "snapshotVersion": 3,
+  "updatedAt": "2026-12-10T10:07:46.854Z",
+  "createdAt": "2026-12-06T20:35:54.625Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "91",
+    "parentIssueNumber": 91,
+    "title": "Allow screenshot attachments in the create work item description field",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/91"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 92,
+      "url": "https://github.com/arolariu/software-factory/pull/92",
+      "headSha": "d4a7e74bf3c8d865fbc9cc4a6683b52b2170d02a",
+      "draft": true
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Store screenshots on a factory-reserved branch in the target repository, pin issue Markdown to the resulting commit, and expose only an authenticated same-origin proxy for the pre-submit preview. Add shared limits and contracts, a validated/idempotent upload connector and receipt, connection-bound publication checks, and an accessible paste/drop/picker composer flow. Finish with private upload-to-issue, failure, preview, validation and accessibility coverage plus the affected architecture/data-model documentation.",
+        "pieces": [
+          {
+            "id": "attachment-contracts",
+            "title": "Define attachment limits, contracts and receipt persistence",
+            "scope": "Add shared screenshot types, the configurable 10 MB and 10-image constants, request/response schemas and pure client/server validation helpers. Add a forward-only timestamped migration and one repositories-module attachment-effect store: owner, connection, batch, request id, sanitized display name, detected MIME, size, bounded host/issue URL/branch/path, blob/commit SHA, attempt count, state and bounded reconciliation evidence (kind, observed ref/path/blob/commit and time). Add the owner-command uniqueness key and guarded state transitions, and expose a narrow store port rather than direct table writes. Register the migration and update the data-model reference. No provider call or composer UI belongs in this piece.",
+            "acceptanceChecks": [
+              "PNG, JPEG, GIF and WebP signatures are accepted; spoofed, truncated and other image/file content is rejected",
+              "The shared 10 MB and 10-image limits are used by all schema/client helper tests rather than duplicated literals",
+              "Original filenames cannot control a path; generated paths are unique and extension-safe",
+              "The migration is timestamped, registered and owned by one repositories-module store with bounded fields, evidence, guarded ledger states and unique (owner, connection, batch, kind, request-id) keys",
+              "Unit tests cover byte-size, MIME/signature, filename and count boundaries"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "github-attachment-store",
+            "title": "Commit attachments through the authenticated GitHub boundary",
+            "scope": "Add an authenticated, CSRF-protected upload endpoint and repository connector/client method for issue screenshots. Reuse the selected connection's owner grant and GitHub REST client to reserve, perform and confirm the owner-command attachment effect, create or use the factory attachment branch under a per-repository mutation lock, commit a unique path, and return a host-aware commit-pinned GitHub URL plus a same-origin preview URL. Reconcile an uncertain retry by stored path/blob/commit evidence; allow at most three attempts only after proved absence. Add owner cancel/recheck semantics, authorization, server validation and per-batch count. Never overwrite/reset unexpected branch history and never blind-retry. Leave composer state and publication binding to later pieces.",
+            "acceptanceChecks": [
+              "An accepted upload is committed only to the attachment branch/path and returns a token-free URL pinned to the commit",
+              "A repeated request id reconciles its effect and never blindly commits a duplicate, including after an uncertain response or restart",
+              "Unauthorized, wrong-connection, oversized, spoofed, wrong-type and excess-count uploads fail before or without a confirmed commit",
+              "Provider errors, rate limits and uncertain outcomes use typed, bounded responses without logging bytes, tokens or full filenames",
+              "Route and connector tests cover serialized creation, bounded owner retry after proved absence, uncertain reconciliation, guarded state transitions and host-aware sanitized repository URLs"
+            ],
+            "dependsOn": [
+              "attachment-contracts"
+            ]
+          },
+          {
+            "id": "publish-attachment-body",
+            "title": "Bind uploaded images when publishing a work item",
+            "scope": "Extend the create-issue wire type and existing GitHub work-item publisher to accept referenced receipt ids. Canonically match unique receipt ids and exact pinned image destinations after the existing text neutralizer, rejecting duplicate ids/URLs, a mismatched path/commit and any id outside the same owner, connection and active upload batch. Enforce the count and ignore removed/orphaned uploads. Pass the body through the existing issue endpoint, and add an authenticated same-origin receipt/image preview endpoint with fixed media type, nosniff/no-store headers and strict connection authorization. Do not alter AI drafting or other work-item forms.",
+            "acceptanceChecks": [
+              "Created issue Markdown contains each currently referenced stable attachment URL and renders no token",
+              "A foreign, mismatched, duplicated or unreferenced id/URL cannot publish; canonical matching is applied after neutralization",
+              "Removing an image reference leaves the orphan receipt/commit harmless and submission succeeds",
+              "The preview endpoint serves only a bound receipt's validated image and rejects arbitrary ids, paths, origins and repositories",
+              "Route and portal integration tests verify the upload receipts flow into the exact GitHub issue body, including a private connection"
+            ],
+            "dependsOn": [
+              "github-attachment-store"
+            ]
+          },
+          {
+            "id": "composer-attachments",
+            "title": "Add accessible paste, drop and picker attachments to the composer",
+            "scope": "Extend only IssuesPage's create work-item description with paste, drag/drop and file-picker intake, a keyboard-operable labelled Attach screenshot button, an upload state, live progress/error text and cursor-aware placeholder insertion. Track successful receipts and add a receipt-aware MarkdownPreview mode that allows only an explicit map of pinned URLs to same-origin proxy URLs; keep arbitrary provider Markdown images stripped by the default sanitizer. Replace/remove a placeholder without restoring stale full text, disable publication while uploads are pending, preserve typed text on failure, and keep AI controls unchanged. Use existing styles and no new dependency.",
+            "acceptanceChecks": [
+              "Paste, drop and file picker each start an upload and insert ![screenshot](pinnedUrl) at the saved cursor position",
+              "Oversized, wrong-type and excess-count candidates show a clear announced error without changing the existing description",
+              "A failed upload removes only its placeholder and preserves edits made before or during the request",
+              "Successful images render in the pre-submit preview through the authenticated same-origin URL",
+              "The attach control is keyboard operable, labelled, status/alert announced and not copied into issue edit or AI-only controls",
+              "Browser tests cover cursor insertion, pending publication, removal, concurrent edits and accessible failure/progress feedback"
+            ],
+            "dependsOn": [
+              "github-attachment-store"
+            ]
+          },
+          {
+            "id": "attachment-verification",
+            "title": "Prove and document the private upload-to-issue flow",
+            "scope": "Add the end-to-end Playwright coverage that exercises picker or paste upload, same-origin preview, issue creation and the resulting private repository image Markdown without using a real secret in fixtures. Fill remaining unit/browser gaps for signature/count boundaries, path sanitization, idempotency, failure recovery and accessibility. Update the directly affected ADR index, architecture overview, data model, threat model and issue-storage sequence/diagram documentation with the limits, trust flow, preview proxy and orphan policy. Run all repository quality gates and leave unrelated code unchanged.",
+            "acceptanceChecks": [
+              "An end-to-end test covers upload, preview and creation with a private-repository-shaped mocked GitHub flow",
+              "The final mocked issue body contains only the stable, token-free GitHub image Markdown currently referenced by the description",
+              "Focused and full validation cover paste/drop/picker, MIME spoofing, limits, cursor insertion and failed-upload text preservation",
+              "Documentation names the repository branch/path decision, effect-ledger transitions, 10 MB/10 limits, proxy trust boundary, private access behavior and orphan retention",
+              "Before merge, an authenticated private-repository smoke proof shows a successful image request and nonzero rendered pixels on the exact pinned issue URL, including GHE URL behavior where available",
+              "npm run check, npm test, npm run test:browser, coverage and npm run build pass on the pinned Node version"
+            ],
+            "dependsOn": [
+              "publish-attachment-body",
+              "composer-attachments"
+            ]
+          }
+        ]
+      },
+      "headSha": "53ef7702415d63614bc6ca5546d5e0cb9e1a76e5",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-06T20:56:43.423Z",
+      "createdAt": "2026-12-06T20:46:24.853Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "attachment-contracts",
+      "ordinal": 1,
+      "title": "Define attachment limits, contracts and receipt persistence",
+      "scope": "Add shared screenshot types, the configurable 10 MB and 10-image constants, request/response schemas and pure client/server validation helpers. Add a forward-only timestamped migration and one repositories-module attachment-effect store: owner, connection, batch, request id, sanitized display name, detected MIME, size, bounded host/issue URL/branch/path, blob/commit SHA, attempt count, state and bounded reconciliation evidence (kind, observed ref/path/blob/commit and time). Add the owner-command uniqueness key and guarded state transitions, and expose a narrow store port rather than direct table writes. Register the migration and update the data-model reference. No provider call or composer UI belongs in this piece.",
+      "acceptanceChecks": [
+        "PNG, JPEG, GIF and WebP signatures are accepted; spoofed, truncated and other image/file content is rejected",
+        "The shared 10 MB and 10-image limits are used by all schema/client helper tests rather than duplicated literals",
+        "Original filenames cannot control a path; generated paths are unique and extension-safe",
+        "The migration is timestamped, registered and owned by one repositories-module store with bounded fields, evidence, guarded ledger states and unique (owner, connection, batch, kind, request-id) keys",
+        "Unit tests cover byte-size, MIME/signature, filename and count boundaries"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T20:56:55.593Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T22:52:02.212Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "ordinal": 2,
+      "title": "Commit attachments through the authenticated GitHub boundary",
+      "scope": "Add an authenticated, CSRF-protected upload endpoint and repository connector/client method for issue screenshots. Reuse the selected connection's owner grant and GitHub REST client to reserve, perform and confirm the owner-command attachment effect, create or use the factory attachment branch under a per-repository mutation lock, commit a unique path, and return a host-aware commit-pinned GitHub URL plus a same-origin preview URL. Reconcile an uncertain retry by stored path/blob/commit evidence; allow at most three attempts only after proved absence. Add owner cancel/recheck semantics, authorization, server validation and per-batch count. Never overwrite/reset unexpected branch history and never blind-retry. Leave composer state and publication binding to later pieces.",
+      "acceptanceChecks": [
+        "An accepted upload is committed only to the attachment branch/path and returns a token-free URL pinned to the commit",
+        "A repeated request id reconciles its effect and never blindly commits a duplicate, including after an uncertain response or restart",
+        "Unauthorized, wrong-connection, oversized, spoofed, wrong-type and excess-count uploads fail before or without a confirmed commit",
+        "Provider errors, rate limits and uncertain outcomes use typed, bounded responses without logging bytes, tokens or full filenames",
+        "Route and connector tests cover serialized creation, bounded owner retry after proved absence, uncertain reconciliation, guarded state transitions and host-aware sanitized repository URLs"
+      ],
+      "dependsOn": [
+        "attachment-contracts"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 3,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T22:52:35.835Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T00:03:22.650Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "ordinal": 3,
+      "title": "Bind uploaded images when publishing a work item",
+      "scope": "Extend the create-issue wire type and existing GitHub work-item publisher to accept referenced receipt ids. Canonically match unique receipt ids and exact pinned image destinations after the existing text neutralizer, rejecting duplicate ids/URLs, a mismatched path/commit and any id outside the same owner, connection and active upload batch. Enforce the count and ignore removed/orphaned uploads. Pass the body through the existing issue endpoint, and add an authenticated same-origin receipt/image preview endpoint with fixed media type, nosniff/no-store headers and strict connection authorization. Do not alter AI drafting or other work-item forms.",
+      "acceptanceChecks": [
+        "Created issue Markdown contains each currently referenced stable attachment URL and renders no token",
+        "A foreign, mismatched, duplicated or unreferenced id/URL cannot publish; canonical matching is applied after neutralization",
+        "Removing an image reference leaves the orphan receipt/commit harmless and submission succeeds",
+        "The preview endpoint serves only a bound receipt's validated image and rejects arbitrary ids, paths, origins and repositories",
+        "Route and portal integration tests verify the upload receipts flow into the exact GitHub issue body, including a private connection"
+      ],
+      "dependsOn": [
+        "github-attachment-store"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 2,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T00:03:58.276Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T10:12:38.618Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "ordinal": 4,
+      "title": "Add accessible paste, drop and picker attachments to the composer",
+      "scope": "Extend only IssuesPage's create work-item description with paste, drag/drop and file-picker intake, a keyboard-operable labelled Attach screenshot button, an upload state, live progress/error text and cursor-aware placeholder insertion. Track successful receipts and add a receipt-aware MarkdownPreview mode that allows only an explicit map of pinned URLs to same-origin proxy URLs; keep arbitrary provider Markdown images stripped by the default sanitizer. Replace/remove a placeholder without restoring stale full text, disable publication while uploads are pending, preserve typed text on failure, and keep AI controls unchanged. Use existing styles and no new dependency.",
+      "acceptanceChecks": [
+        "Paste, drop and file picker each start an upload and insert ![screenshot](pinnedUrl) at the saved cursor position",
+        "Oversized, wrong-type and excess-count candidates show a clear announced error without changing the existing description",
+        "A failed upload removes only its placeholder and preserves edits made before or during the request",
+        "Successful images render in the pre-submit preview through the authenticated same-origin URL",
+        "The attach control is keyboard operable, labelled, status/alert announced and not copied into issue edit or AI-only controls",
+        "Browser tests cover cursor insertion, pending publication, removal, concurrent edits and accessible failure/progress feedback"
+      ],
+      "dependsOn": [
+        "github-attachment-store"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 3,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T11:45:28.271Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T12:11:17.463Z"
+    },
+    {
+      "pieceId": "attachment-verification",
+      "ordinal": 5,
+      "title": "Prove and document the private upload-to-issue flow",
+      "scope": "Add the end-to-end Playwright coverage that exercises picker or paste upload, same-origin preview, issue creation and the resulting private repository image Markdown without using a real secret in fixtures. Fill remaining unit/browser gaps for signature/count boundaries, path sanitization, idempotency, failure recovery and accessibility. Update the directly affected ADR index, architecture overview, data model, threat model and issue-storage sequence/diagram documentation with the limits, trust flow, preview proxy and orphan policy. Run all repository quality gates and leave unrelated code unchanged.",
+      "acceptanceChecks": [
+        "An end-to-end test covers upload, preview and creation with a private-repository-shaped mocked GitHub flow",
+        "The final mocked issue body contains only the stable, token-free GitHub image Markdown currently referenced by the description",
+        "Focused and full validation cover paste/drop/picker, MIME spoofing, limits, cursor insertion and failed-upload text preservation",
+        "Documentation names the repository branch/path decision, effect-ledger transitions, 10 MB/10 limits, proxy trust boundary, private access behavior and orphan retention",
+        "Before merge, an authenticated private-repository smoke proof shows a successful image request and nonzero rendered pixels on the exact pinned issue URL, including GHE URL behavior where available",
+        "npm run check, npm test, npm run test:browser, coverage and npm run build pass on the pinned Node version"
+      ],
+      "dependsOn": [
+        "publish-attachment-body",
+        "composer-attachments"
+      ],
+      "state": "revising",
+      "blocker": "implementer_failed",
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": null,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T12:11:53.295Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T12:39:48.153Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "39e7ff98-9be6-46c3-ae1c-e9474f49a281",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T20:46:24.203Z",
+      "readMarker": 1796589381415,
+      "turnEndedAt": "2026-12-06T20:46:24.203Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 49.676919,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:35:55.234Z",
+      "updatedAt": "2026-12-06T20:46:24.853Z"
+    },
+    {
+      "id": "08a56dd0-d03e-4c77-bc8b-4f015a50c5ca",
+      "pieceId": "attachment-contracts",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "sessionUrl": null,
+      "headSha": "53ef7702415d63614bc6ca5546d5e0cb9e1a76e5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:16:59.783Z",
+      "readMarker": 1796590634550,
+      "turnEndedAt": "2026-12-06T21:16:59.783Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 106.85712,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:56:54.930Z",
+      "updatedAt": "2026-12-06T21:17:00.198Z"
+    },
+    {
+      "id": "52ea8b1a-bcbe-4c4b-b717-a6bb1cb6ca69",
+      "pieceId": "attachment-contracts",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "sessionUrl": null,
+      "headSha": "341e95a6479b8d74d1b0b8153cebb8307dc45405",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:22:20.945Z",
+      "readMarker": 1796591873013,
+      "turnEndedAt": "2026-12-06T21:22:20.945Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 142.11057,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:17:30.800Z",
+      "updatedAt": "2026-12-06T21:22:21.599Z"
+    },
+    {
+      "id": "813fbaed-c91d-49b7-80b3-0b734ea4c2cc",
+      "pieceId": "attachment-contracts",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "sessionUrl": null,
+      "headSha": "6bd6793976a4907289ad4ad3603d8fcaff077aec",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:55:50.932Z",
+      "readMarker": 1796592202899,
+      "turnEndedAt": "2026-12-06T21:55:50.932Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 274.555551,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:22:52.557Z",
+      "updatedAt": "2026-12-06T21:55:51.378Z"
+    },
+    {
+      "id": "83826317-bdde-4ef5-ba68-f28712949e12",
+      "pieceId": "attachment-contracts",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "sessionUrl": null,
+      "headSha": "4bcba9262a9c4a4d5555b80ad31db6ba3b99c23f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:03:34.787Z",
+      "readMarker": 1796594202184,
+      "turnEndedAt": "2026-12-06T22:03:34.787Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 299.337111,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:56:21.832Z",
+      "updatedAt": "2026-12-06T22:03:35.433Z"
+    },
+    {
+      "id": "67016982-e868-4797-a76a-74eb660611d5",
+      "pieceId": "attachment-contracts",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "sessionUrl": null,
+      "headSha": "9839bc519fd37244d49a99d77d72b0b9e2669ed4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:14:43.838Z",
+      "readMarker": 1796594670003,
+      "turnEndedAt": "2026-12-06T22:14:43.838Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 333.970541,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:04:05.649Z",
+      "updatedAt": "2026-12-06T22:14:44.269Z"
+    },
+    {
+      "id": "87409615-88d3-442a-8949-8a03d7935b02",
+      "pieceId": "attachment-contracts",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "sessionUrl": null,
+      "headSha": "55068f14e81792c5040908e048f91aee2219c960",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:21:17.360Z",
+      "readMarker": 1796595340382,
+      "turnEndedAt": "2026-12-06T22:21:17.360Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 357.713711,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:15:13.809Z",
+      "updatedAt": "2026-12-06T22:21:17.982Z"
+    },
+    {
+      "id": "98ac12cb-02aa-4430-ac1b-741cae38a9b0",
+      "pieceId": "github-attachment-store",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "e7329aa3da81a90681301811a8b93f401fe5b684",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:58:40.784Z",
+      "readMarker": 1796597581548,
+      "turnEndedAt": "2026-12-06T22:58:40.784Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 51.432398,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:52:35.113Z",
+      "updatedAt": "2026-12-06T22:58:41.182Z"
+    },
+    {
+      "id": "1ba56b51-7c73-4b40-906d-12f6b263cc09",
+      "pieceId": "github-attachment-store",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "37aa0fb022c9895f2f5eca5f9070150a93f09e94",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T23:02:44.854Z",
+      "readMarker": 1796597975215,
+      "turnEndedAt": "2026-12-06T23:02:44.854Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 101.566178,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:59:11.716Z",
+      "updatedAt": "2026-12-06T23:02:45.607Z"
+    },
+    {
+      "id": "47baaebe-1e00-47f2-b541-ee138520c3dd",
+      "pieceId": "github-attachment-store",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "d1ca7c231726d95ff589ece4370d3034bda38af6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T23:41:10.212Z",
+      "readMarker": 1796598220336,
+      "turnEndedAt": "2026-12-06T23:41:10.212Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 391.408423,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T23:03:16.233Z",
+      "updatedAt": "2026-12-06T23:41:10.641Z"
+    },
+    {
+      "id": "c09532fe-b3de-4c6b-a976-f07aa0102e61",
+      "pieceId": "github-attachment-store",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "c9f9a509deb7f54a14b339d134b69248e956ebc9",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T23:45:11.163Z",
+      "readMarker": 1796600524057,
+      "turnEndedAt": "2026-12-06T23:45:11.163Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 446.859338,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T23:41:38.119Z",
+      "updatedAt": "2026-12-06T23:45:11.785Z"
+    },
+    {
+      "id": "0097fc45-45c7-4a7a-ac20-f01e1e71a414",
+      "pieceId": "github-attachment-store",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "66281622585763b6a4dcbe6fb2fb366c273fc40b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T23:59:22.731Z",
+      "readMarker": 1796600765048,
+      "turnEndedAt": "2026-12-06T23:59:22.731Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 539.472778,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T23:45:43.155Z",
+      "updatedAt": "2026-12-06T23:59:23.225Z"
+    },
+    {
+      "id": "3cbb61ab-da33-43a7-8216-b0fbb079c7f8",
+      "pieceId": "github-attachment-store",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "48621f9a89db9b45bf96fc56f964f1e55d4110db",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T00:02:57.160Z",
+      "readMarker": 1796601615687,
+      "turnEndedAt": "2026-12-07T00:02:57.160Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 617.798228,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T23:59:53.313Z",
+      "updatedAt": "2026-12-07T00:02:57.851Z"
+    },
+    {
+      "id": "a838e30c-bc0e-471b-af17-fafabb57d227",
+      "pieceId": "publish-attachment-body",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "111ae341f1d4e2944a0524ae485ce16892531eaf",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T00:25:13.429Z",
+      "readMarker": 1796601858734,
+      "turnEndedAt": "2026-12-07T00:25:13.429Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 851.260808,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T00:03:57.603Z",
+      "updatedAt": "2026-12-07T00:25:13.941Z"
+    },
+    {
+      "id": "3182db46-652a-4bf8-abb5-cbdeb06cbdcd",
+      "pieceId": "publish-attachment-body",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "5597f4a87b5c86d55b1ae35fcf6c866670aac406",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T00:29:47.236Z",
+      "readMarker": 1796603168994,
+      "turnEndedAt": "2026-12-07T00:29:47.236Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 934.877788,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T00:25:43.484Z",
+      "updatedAt": "2026-12-07T00:29:47.939Z"
+    },
+    {
+      "id": "c4191c78-dc91-4f64-94a6-9e9ff3d4b6bf",
+      "pieceId": "publish-attachment-body",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "b53223e4653ab3927c2af2c7644fdc98e389e0bc",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T00:42:57.375Z",
+      "readMarker": 1796603443791,
+      "turnEndedAt": "2026-12-07T00:42:57.375Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1083.165393,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T00:30:18.450Z",
+      "updatedAt": "2026-12-07T00:42:57.805Z"
+    },
+    {
+      "id": "b5250b35-6b20-4f06-9b35-465f685d9841",
+      "pieceId": "publish-attachment-body",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "ac2fe05ad358a9ae18290b81900df6128f6af95a",
+      "pendingTurnId": null,
+      "providerState": "failed",
+      "observedAt": "2026-12-07T00:47:02.001Z",
+      "readMarker": 1796604231749,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1180.089908,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T00:43:27.934Z",
+      "updatedAt": "2026-12-07T00:47:02.002Z"
+    },
+    {
+      "id": "86e5ba00-1d7e-4d41-864a-e5fde4b7aa44",
+      "pieceId": "publish-attachment-body",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "ac2fe05ad358a9ae18290b81900df6128f6af95a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:01:20.271Z",
+      "readMarker": 1796637323757,
+      "turnEndedAt": "2026-12-07T10:01:20.271Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1284.430148,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:54:59.753Z",
+      "updatedAt": "2026-12-07T10:01:20.995Z"
+    },
+    {
+      "id": "22ddca61-2a30-46c0-8289-56d4aeccdd65",
+      "pieceId": "publish-attachment-body",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "d534b53330e0593fb3154ce892eebbec9c20be2d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:07:20.829Z",
+      "readMarker": 1796637740794,
+      "turnEndedAt": "2026-12-07T10:07:20.829Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1329.718453,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:01:55.582Z",
+      "updatedAt": "2026-12-07T10:07:21.398Z"
+    },
+    {
+      "id": "1c8438ac-3783-4c48-af9e-33eb550dd1b5",
+      "pieceId": "publish-attachment-body",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "08cf666c9821aae3244e1eda218950a5c3cee238",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:12:05.553Z",
+      "readMarker": 1796638105976,
+      "turnEndedAt": "2026-12-07T10:12:05.553Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1390.524168,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:07:54.592Z",
+      "updatedAt": "2026-12-07T10:12:06.318Z"
+    },
+    {
+      "id": "5774fde5-892a-4dc9-a03a-ef822d689ae3",
+      "pieceId": "composer-attachments",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "5639243cd08a9770599caa4812afc05e639fd7e8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:24:54.585Z",
+      "readMarker": 1796638417835,
+      "turnEndedAt": "2026-12-07T10:24:54.585Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1505.259578,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:13:13.762Z",
+      "updatedAt": "2026-12-07T10:24:55.050Z"
+    },
+    {
+      "id": "82e4b05a-c4a4-4fb5-86f6-f5ad0d12a162",
+      "pieceId": "composer-attachments",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "d37c3e29b431df5f60d76af34e6f813b5bd0a09f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:29:53.711Z",
+      "readMarker": 1796639148230,
+      "turnEndedAt": "2026-12-07T10:29:53.711Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1561.077778,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:25:27.459Z",
+      "updatedAt": "2026-12-07T10:29:54.452Z"
+    },
+    {
+      "id": "7fd742fd-9430-4e8a-b4b3-a2ef8219eed7",
+      "pieceId": "composer-attachments",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "d3792b5be9e56185dbf85499b59e0a08ec8764f5",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-07T10:30:28.488Z",
+      "updatedAt": "2026-12-07T10:54:39.961Z"
+    },
+    {
+      "id": "377276b9-b2bf-4320-93ca-0bcd68dff0e6",
+      "pieceId": "composer-attachments",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "d3792b5be9e56185dbf85499b59e0a08ec8764f5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T11:55:05.725Z",
+      "readMarker": 1796643952852,
+      "turnEndedAt": "2026-12-07T11:55:05.725Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1634.198213,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:45:27.504Z",
+      "updatedAt": "2026-12-07T11:55:06.196Z"
+    },
+    {
+      "id": "a8d11887-d1e5-4169-9571-75ad1c902e4f",
+      "pieceId": "composer-attachments",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "146ac6241a2965ed0e45e082a9a9ba7c6ae9ca3f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:01:12.779Z",
+      "readMarker": 1796644559252,
+      "turnEndedAt": "2026-12-07T12:01:12.779Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1738.147603,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:55:36.726Z",
+      "updatedAt": "2026-12-07T12:01:13.515Z"
+    },
+    {
+      "id": "98dd689e-91cb-4c94-849b-8e5c0a4ec0ec",
+      "pieceId": "composer-attachments",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "4edf4efe956629561353cc55cc3c20c3b547d064",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:07:48.291Z",
+      "readMarker": 1796644924942,
+      "turnEndedAt": "2026-12-07T12:07:48.291Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1770.462588,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:01:42.584Z",
+      "updatedAt": "2026-12-07T12:07:48.728Z"
+    },
+    {
+      "id": "c9874f84-7ece-43db-a831-8a14aa27e0fb",
+      "pieceId": "composer-attachments",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "0152b3353d36d4f761e203f9a01f013ad4abafb4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:10:51.150Z",
+      "readMarker": 1796645324100,
+      "turnEndedAt": "2026-12-07T12:10:51.150Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1800.039898,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:08:18.928Z",
+      "updatedAt": "2026-12-07T12:10:51.852Z"
+    },
+    {
+      "id": "f049ba06-95ed-4c20-93b6-55436b34a4ff",
+      "pieceId": "attachment-verification",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "bc9b6af53b53f5e0e326a6b286d6b05fade7721d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:24:34.634Z",
+      "readMarker": 1796645534636,
+      "turnEndedAt": "2026-12-07T12:24:34.634Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1946.708698,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:11:51.698Z",
+      "updatedAt": "2026-12-07T12:24:35.202Z"
+    },
+    {
+      "id": "737f3f95-89c4-417c-b22e-6d306d1b6e9c",
+      "pieceId": "attachment-verification",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "10624ef6dde6b8c4fd1cd34d4fb653f0210adb36",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:27:06.288Z",
+      "readMarker": 1796646327797,
+      "turnEndedAt": "2026-12-07T12:27:06.288Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1962.881343,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:25:04.471Z",
+      "updatedAt": "2026-12-07T12:27:06.990Z"
+    },
+    {
+      "id": "d6642e94-c7e0-441e-802c-1abd5d3dc7b1",
+      "pieceId": "attachment-verification",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "0108da4b237c91694a764bbd65e3c5b0b885c811",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:35:13.849Z",
+      "readMarker": 1796646483547,
+      "turnEndedAt": "2026-12-07T12:35:13.849Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 2008.269698,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:27:38.753Z",
+      "updatedAt": "2026-12-07T12:35:14.311Z"
+    },
+    {
+      "id": "1907a45d-8dfa-4ca1-aa1f-cc0ada8b4b21",
+      "pieceId": "attachment-verification",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "a9636ad6dde0dfeaa646d73b390091f5e2ef9a20",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:37:45.893Z",
+      "readMarker": 1796646968077,
+      "turnEndedAt": "2026-12-07T12:37:45.893Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 2048.809393,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:35:44.963Z",
+      "updatedAt": "2026-12-07T12:37:46.588Z"
+    },
+    {
+      "id": "8df1a309-605a-4e5c-a06a-6b94fffb79e1",
+      "pieceId": "attachment-verification",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "sessionUrl": null,
+      "headSha": "d4a7e74bf3c8d865fbc9cc4a6683b52b2170d02a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:39:47.697Z",
+      "readMarker": 1796647123441,
+      "turnEndedAt": "2026-12-07T12:39:47.697Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 2076.185943,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:38:18.081Z",
+      "updatedAt": "2026-12-07T12:39:48.153Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "attachment-contracts",
+      "attempt": 1,
+      "headSha": "341e95a6479b8d74d1b0b8153cebb8307dc45405",
+      "reviewerSession": "52ea8b1a-bcbe-4c4b-b717-a6bb1cb6ca69",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/shared/attachments.ts",
+            "line": 95,
+            "summary": "Malformed or spoofed image payloads can pass signature and container checks as valid PNG, JPEG, GIF or WebP data.",
+            "suggestion": "Validate the encoded image payload and required integrity data, not only headers and chunk boundaries. Use a robust decoder/validator (or equivalent format-specific checks) and add positive real fixtures plus malformed CRC, compression-stream, frame and chunk cases for every accepted format."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:17:31.922Z",
+      "updatedAt": "2026-12-06T21:22:53.263Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "attempt": 2,
+      "headSha": "4bcba9262a9c4a4d5555b80ad31db6ba3b99c23f",
+      "reviewerSession": "83826317-bdde-4ef5-ba68-f28712949e12",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/shared/attachments.ts",
+            "line": 188,
+            "summary": "The exported shared validator still accepts payloads that are not decodable, while the strict decoder-backed validator is isolated and unused by production code.",
+            "suggestion": "Replace or retire the shared full-validation API. Keep browser-safe checks explicitly preflight-only and ensure the server attachment boundary uses one exported decoder-backed validator; add tests proving the public server contract rejects the same malformed fixtures."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-effects.ts",
+            "line": 79,
+            "summary": "Idempotent reservation compares metadata but not image bytes, so a reused request id can represent different screenshots with identical MIME, size and filename.",
+            "suggestion": "Compute a digest of the validated bytes, persist the bounded digest in the attachment effect, and include it in NewAttachmentEffect equivalence checks before reuse, reconciliation or provider writes."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:56:22.575Z",
+      "updatedAt": "2026-12-06T22:04:06.674Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "attempt": 3,
+      "headSha": "55068f14e81792c5040908e048f91aee2219c960",
+      "reviewerSession": "87409615-88d3-442a-8949-8a03d7935b02",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "e7329aa3da81a90681301811a8b93f401fe5b684",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875O10T",
+      "apiReviewRequestedAt": "2026-12-06T22:21:45.144Z",
+      "apiReviewCompletedAt": "2026-12-06T22:52:01.157Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T22:15:14.660Z",
+      "updatedAt": "2026-12-06T22:52:02.212Z"
+    },
+    {
+      "pieceId": "attachment-verification",
+      "attempt": 1,
+      "headSha": "10624ef6dde6b8c4fd1cd34d4fb653f0210adb36",
+      "reviewerSession": "737f3f95-89c4-417c-b22e-6d306d1b6e9c",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/AppShell.e2e.test.ts",
+            "line": 123,
+            "summary": "The Playwright test stubs the factory upload, preview and issue endpoints and captures the browser request, not the actual GitHub issue body. Separate server tests with a mocked provider do not prove the composer-to-server-to-GitHub flow end to end.",
+            "suggestion": "Run the composer against the real factory routes with a private-repository-shaped mocked GitHub transport, and assert the resulting provider issue body and authenticated preview contain only the currently referenced receipt."
+          },
+          {
+            "severity": "high",
+            "path": "docs/architecture/README.md",
+            "line": 107,
+            "summary": "The required authenticated private-repository rendering smoke proof remains open, so the proposed pinned URL has not been shown to render for an authorized issue viewer.",
+            "suggestion": "Before merge, record a real private-repository upload and issue proof showing the exact pinned image request succeeds and renders nonzero pixels for another authorized viewer; check the GHE host behavior where available."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T12:25:05.299Z",
+      "updatedAt": "2026-12-07T12:27:39.546Z"
+    },
+    {
+      "pieceId": "attachment-verification",
+      "attempt": 2,
+      "headSha": "a9636ad6dde0dfeaa646d73b390091f5e2ef9a20",
+      "reviewerSession": "1907a45d-8dfa-4ca1-aa1f-cc0ada8b4b21",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "docs/architecture/README.md",
+            "line": 107,
+            "summary": "The required authenticated private-repository smoke proof is still open, so the exact pinned issue URL has not been demonstrated to render for another authorized viewer.",
+            "suggestion": "Before merge, record an actual private-repository upload and issue proof showing that the exact pinned image request succeeds and renders nonzero pixels for a second authorized viewer. Verify GitHub Enterprise host behavior where available."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T12:35:45.770Z",
+      "updatedAt": "2026-12-07T12:38:18.897Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "attempt": 1,
+      "headSha": "d37c3e29b431df5f60d76af34e6f813b5bd0a09f",
+      "reviewerSession": "82e4b05a-c4a4-4fb5-86f6-f5ad0d12a162",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 166,
+            "summary": "Every upload error discards the placeholder and request identity, including an uncertain provider write. Retrying creates a new request ID instead of reconciling the old effect; uncertain effects also continue to occupy the server's batch limit, with no way in the composer to recheck or abandon them.",
+            "suggestion": "Retain the request identity and any returned effect ID for uncertain outcomes, expose the existing recheck/cancel flow and reuse the original request when retrying after proved absence. Cover a lost response and repeated failures reaching the batch limit."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 164,
+            "summary": "If the global repository scope changes while an upload is in flight, selectedCreateConn can be null during reload or point to another repository. A successful response then silently removes its placeholder rather than inserting the image, so returning to the original repository loses the screenshot reference despite the reported success.",
+            "suggestion": "Keep the completed receipt and placeholder bound to their original composer connection across scope changes, or prevent scope changes until the upload settles. Add a browser test that changes scope while the response is pending and verifies the image remains recoverable."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:25:28.279Z",
+      "updatedAt": "2026-12-07T10:30:29.225Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "attempt": 2,
+      "headSha": "146ac6241a2965ed0e45e082a9a9ba7c6ae9ca3f",
+      "reviewerSession": "a8d11887-d1e5-4169-9571-75ad1c902e4f",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 82,
+            "summary": "Recovery commands, batch IDs and receipts exist only in component memory. Reloading or leaving the page after an uncertain write loses the original request identity and any way to recheck or abandon it, contrary to the plan's restart recovery requirement.",
+            "suggestion": "Provide a durable, owner-bound way to restore outstanding upload identities and reconcile or abandon them after remount. Test a lost response followed by reload and an owner retry without creating a duplicate effect."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 695,
+            "summary": "Recheck remains enabled while an AI enhancement is running. It inserts and later replaces a placeholder in the description, but the AI response can overwrite that description with its earlier draft, silently losing the recovered screenshot and its reference.",
+            "suggestion": "Prevent recovery and AI draft operations from overlapping, or merge their results without replacing intervening edits. Add a browser test with a delayed AI response and a successful recheck."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 206,
+            "summary": "Cancel treats any successful response as an abandoned effect and removes it from the local count, but the server returns 204 even for an already confirmed effect, which cannot be abandoned and still counts against the batch limit. A lost confirmed response followed by cancel can therefore make later uploads fail unexpectedly at the server limit.",
+            "suggestion": "Reconcile the effect before dropping its local accounting, or make cancellation report whether it was abandoned or confirmed and retain confirmed receipts in the count. Test cancellation after a lost confirmed response."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 717,
+            "summary": "Cancelling the composer only hides it; it does not abandon outstanding recoveries as the plan requires. Unsettled effects continue to occupy the batch and the retained recovery state blocks a later draft, including when a network failure did not return an effect ID.",
+            "suggestion": "Make explicit composer cancellation safely resolve or abandon each outstanding owner command, including an outcome with no returned effect ID, and reset the batch only when its cleanup outcome is known. Add a cancellation-and-reopen browser test."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T11:55:37.551Z",
+      "updatedAt": "2026-12-07T12:01:43.332Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "attempt": 3,
+      "headSha": "0152b3353d36d4f761e203f9a01f013ad4abafb4",
+      "reviewerSession": "c9874f84-7ece-43db-a831-8a14aa27e0fb",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 69,
+            "summary": "The batch, receipts and recovery commands exist only in component memory. Reloading or leaving during or after an uncertain upload loses the request identity and prevents the owner from rechecking or abandoning the effect, contrary to the plan's restart recovery requirement.",
+            "suggestion": "Restore owner-bound upload identities and receipts after remount, including commands whose response was lost, and test retry after reload without a duplicate effect."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 724,
+            "summary": "Cancelling the composer only hides it; it neither abandons unsettled uploads nor resets the batch. Reopening retains the recovery and blocks publication, and a lost response without an effect ID has no cancellation control.",
+            "suggestion": "Resolve or abandon each outstanding owner command on explicit composer cancellation, including when its effect ID is unknown, and reset the batch only after cleanup is known. Cover cancellation and reopening."
+          },
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 406,
+            "summary": "After an AI edit, attaching or recovering a screenshot leaves Undo AI edit enabled. Undo restores the older full-body snapshot, silently removing the later screenshot reference and any subsequent description edits.",
+            "suggestion": "Prevent stale AI undo from discarding later attachment changes and edits, and cover attaching or recovering an image after an AI edit followed by undo."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T12:08:19.797Z",
+      "updatedAt": "2026-12-07T12:11:17.463Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "attempt": 1,
+      "headSha": "37aa0fb022c9895f2f5eca5f9070150a93f09e94",
+      "reviewerSession": "1ba56b51-7c73-4b40-906d-12f6b263cc09",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/http/routes.ts",
+            "line": 332,
+            "summary": "There is no authenticated, CSRF-protected attachment upload, recheck, or cancellation boundary; the existing issue routes cannot accept screenshots.",
+            "suggestion": "Add the owner-command routes and repository port, enforce connection and grant authorization, validate decoded uploads and batch limits, and return bounded typed responses including the pinned and same-origin preview URLs."
+          },
+          {
+            "severity": "high",
+            "path": "src/server/repositories/github.ts",
+            "line": 54,
+            "summary": "The GitHub repository connector does not upload attachments or reconcile effects; the attachment store and validator have no production callers.",
+            "suggestion": "Implement the locked, owner-grant-backed reserve/perform/confirm flow on the attachment branch, verify path/blob/commit evidence and host-aware URLs, and reconcile uncertain or restarted effects without blind writes. Allow bounded retries only after absence is safely proved; never reset unexpected branch history."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-effects.test.ts",
+            "line": 54,
+            "summary": "Tests cover isolated ledger transitions but not the required upload routes or GitHub connector, so authorization, serialization, provider failures, reconciliation and pinned URLs are unverified.",
+            "suggestion": "Add route and connector tests covering the piece's acceptance checks, including validation and count limits, wrong connections, concurrent uploads, uncertain outcomes, bounded owner retry and cancellation, and host-aware URLs."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T22:59:12.426Z",
+      "updatedAt": "2026-12-06T23:03:16.953Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "attempt": 2,
+      "headSha": "c9f9a509deb7f54a14b339d134b69248e956ebc9",
+      "reviewerSession": "c09532fe-b3de-4c6b-a976-f07aa0102e61",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/repositories/attachment-github.ts",
+            "line": 337,
+            "summary": "A rejected image write becomes permanently failed if the immediate absence check fails or the process stops before that check completes.",
+            "suggestion": "Persist the definitive rejection separately from unknown writes, and let an owner recheck or retry perform the absence check later before releasing the effect, subject to the attempt limit. Cover rate limiting or an unavailable read and restart between failure and reconciliation."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-github.ts",
+            "line": 339,
+            "summary": "A GitHub 409 or 422 leaves the receipt permanently failed without any subsequent reconciliation, even when the generated path is absent.",
+            "suggestion": "Surface the conflict, but allow an owner recheck to inspect the branch and path and safely release a definitively rejected write when absence is established, without retrying an unknown write blindly. Add conflict-and-recheck coverage."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-github.ts",
+            "line": 313,
+            "summary": "A successful write's returned commit and blob are lost if the verification read fails; recovery only inspects the current branch head.",
+            "suggestion": "Persist bounded candidate commit/blob evidence before verification and recheck that exact immutable commit. Test recovery when verification fails and the attachment branch is subsequently changed or deleted."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T23:41:38.805Z",
+      "updatedAt": "2026-12-06T23:45:43.937Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "attempt": 3,
+      "headSha": "48621f9a89db9b45bf96fc56f964f1e55d4110db",
+      "reviewerSession": "3cbb61ab-da33-43a7-8216-b0fbb079c7f8",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-github.ts",
+            "line": 309,
+            "summary": "A branch-creation 422 followed by an absent ref becomes a generic failed effect that can never be rechecked or retried, even after the underlying ref conflict is removed.",
+            "suggestion": "Preserve the definitive branch-creation rejection and let an owner recheck the branch and path before a bounded retry. Cover a 422 with an absent ref followed by recovery, without treating an unknown branch write as rejected."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-effects.ts",
+            "line": 165,
+            "summary": "An uncertain third branch-creation attempt remains stuck even when recheck observes the branch and proves the image write has not started.",
+            "suggestion": "Allow the image phase of the already-counted attempt to resume after branch creation is reconciled, without issuing a fourth branch or image attempt. Test two rejected branch writes followed by a successful third branch creation whose response is lost, including restart."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-github.ts",
+            "line": 39,
+            "summary": "The repository lock is released after a timed-out image PUT even though GitHub may still complete it, allowing another attachment PUT to overlap the unresolved write on the same branch.",
+            "suggestion": "Prevent subsequent branch mutations while an earlier provider write may still be in flight, including after restart, until safe reconciliation or another definitive outcome. Add a test with a delayed first provider write and a second upload."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T23:59:54.029Z",
+      "updatedAt": "2026-12-07T00:03:22.650Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "attempt": 1,
+      "headSha": "5597f4a87b5c86d55b1ae35fcf6c866670aac406",
+      "reviewerSession": "3182db46-652a-4bf8-abb5-cbdeb06cbdcd",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": ".containerignore",
+            "line": 24,
+            "summary": "The container build context excludes the new attachment limits and publication modules even though production code imports them.",
+            "suggestion": "Allowlist src/shared/attachment-limits.ts and src/server/repositories/attachment-publication.ts, plus the new test file, and verify the Containerfile checks and build."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-github.ts",
+            "line": 444,
+            "summary": "Preview checks the path through the contents API using the default JSON media type, which GitHub does not support for files between 1 and 100 MB. Allowed screenshots above 1 MB therefore cannot be reliably verified or previewed.",
+            "suggestion": "Use the supported object media type for the pinned path check, or an equivalent verified tree lookup, and cover a larger-than-1-MB image with a provider response matching GitHub's documented behavior."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-publication.ts",
+            "line": 86,
+            "summary": "An image nested in another image's alt text is counted as a rendered receipt: ![![screen](receipt-url)](https://example.com/other.png) passes binding but renders the outer image instead.",
+            "suggestion": "Count only image nodes that actually render as images, not nested alt-text tokens, and test that this body cannot satisfy a receipt reference."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-publication.ts",
+            "line": 95,
+            "summary": "A code span or fenced code block containing a literal reserved-path URL is rejected even when no attachment is being referenced, breaking otherwise valid existing issue bodies.",
+            "suggestion": "Distinguish literal code from rendered image destinations and allow code examples while continuing to reject unbound rendered attachment URLs."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T00:25:44.252Z",
+      "updatedAt": "2026-12-07T00:30:19.174Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "attempt": 2,
+      "headSha": "ac2fe05ad358a9ae18290b81900df6128f6af95a",
+      "reviewerSession": "b5250b35-6b20-4f06-9b35-465f685d9841",
+      "state": "failed",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T00:43:28.698Z",
+      "updatedAt": "2026-12-07T00:47:02.002Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "attempt": 3,
+      "headSha": "ac2fe05ad358a9ae18290b81900df6128f6af95a",
+      "reviewerSession": "86e5ba00-1d7e-4d41-864a-e5fde4b7aa44",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/identity/portal.ts",
+            "line": 261,
+            "summary": "Issue creation posts to the cached repository name without verifying its provider repository ID. If the original repository is transferred or deleted and another repository takes its name, a still-valid grant can publish the issue and attachment URLs to the wrong repository.",
+            "suggestion": "Verify that the current GitHub repository ID matches the selected connection before publishing, and reject a mismatch. Cover name reuse with a provider response for a different repository ID and assert no issue POST occurs."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-publication.ts",
+            "line": 76,
+            "summary": "The batch check only compares the receipt with the caller-supplied batch ID; no server-side state determines whether that batch is still active. A receipt from a published or abandoned composer can therefore be reused by supplying its old batch ID.",
+            "suggestion": "Track and validate the active batch lifecycle for the owner and connection, and reject receipts from batches that have ended. Test reuse after publication or abandonment as well as a currently active batch."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T09:55:00.719Z",
+      "updatedAt": "2026-12-07T10:01:56.908Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "attempt": 4,
+      "headSha": "08cf666c9821aae3244e1eda218950a5c3cee238",
+      "reviewerSession": "1c8438ac-3783-4c48-af9e-33eb550dd1b5",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/attachment-publication.ts",
+            "line": 76,
+            "summary": "The batch check only compares the receipt with the caller-supplied batch ID; no server-side state determines whether the batch remains active. A confirmed receipt can be reused after its original composer was published or abandoned.",
+            "suggestion": "Track and validate the owner and connection's active batch lifecycle, including safe handling of uncertain publication outcomes. Reject receipts from ended batches and test publication and abandonment as well as an active batch."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/identity/portal.ts",
+            "line": 263,
+            "summary": "Issue creation uses the cached grant after an asynchronous repository lookup without rechecking the connection. If the owner disconnects or changes the connection while that lookup is pending, the issue and its attachment URLs can still be posted with the old token.",
+            "suggestion": "Revalidate the selected connection generation, target and grant immediately before the actual provider write, including after any write-spacing wait. Test a disconnect or grant change while the repository lookup is paused and assert no issue POST occurs."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:07:56.019Z",
+      "updatedAt": "2026-12-07T10:12:38.618Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "39e7ff98-9be6-46c3-ae1c-e9474f49a281",
+      "source": "tasks_api",
+      "sourceId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "usage": {
+        "aiCredits": 49.676919,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 49.676919,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796589981641,
+      "createdAt": "2026-12-06T20:37:09.964Z",
+      "updatedAt": "2026-12-06T20:46:24.204Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "08a56dd0-d03e-4c77-bc8b-4f015a50c5ca",
+      "source": "tasks_api",
+      "sourceId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "usage": {
+        "aiCredits": 57.180201,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 106.85712,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796591817072,
+      "createdAt": "2026-12-06T20:57:27.364Z",
+      "updatedAt": "2026-12-06T21:16:59.783Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "52ea8b1a-bcbe-4c4b-b717-a6bb1cb6ca69",
+      "source": "tasks_api",
+      "sourceId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "usage": {
+        "aiCredits": 35.25345,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 142.11057,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796592138267,
+      "createdAt": "2026-12-06T21:18:09.537Z",
+      "updatedAt": "2026-12-06T21:22:20.945Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "813fbaed-c91d-49b7-80b3-0b734ea4c2cc",
+      "source": "tasks_api",
+      "sourceId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "usage": {
+        "aiCredits": 132.44498099999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 274.555551,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796594148204,
+      "createdAt": "2026-12-06T21:23:22.413Z",
+      "updatedAt": "2026-12-06T21:55:50.933Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "83826317-bdde-4ef5-ba68-f28712949e12",
+      "source": "tasks_api",
+      "sourceId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "usage": {
+        "aiCredits": 24.781560000000013,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 299.337111,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796594611705,
+      "createdAt": "2026-12-06T21:56:51.941Z",
+      "updatedAt": "2026-12-06T22:03:34.787Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "67016982-e868-4797-a76a-74eb660611d5",
+      "source": "tasks_api",
+      "sourceId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "usage": {
+        "aiCredits": 34.63343000000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 333.970541,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595280834,
+      "createdAt": "2026-12-06T22:04:35.100Z",
+      "updatedAt": "2026-12-06T22:14:43.838Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "98ac12cb-02aa-4430-ac1b-741cae38a9b0",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 51.432398,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 51.432398,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796597916512,
+      "createdAt": "2026-12-06T22:53:37.317Z",
+      "updatedAt": "2026-12-06T22:58:40.785Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "1ba56b51-7c73-4b40-906d-12f6b263cc09",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 50.133779999999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 101.566178,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796598160038,
+      "createdAt": "2026-12-06T22:59:41.342Z",
+      "updatedAt": "2026-12-06T23:02:44.854Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "47baaebe-1e00-47f2-b541-ee138520c3dd",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 289.84224500000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 391.408423,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796600464126,
+      "createdAt": "2026-12-06T23:03:45.221Z",
+      "updatedAt": "2026-12-06T23:41:10.213Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "c09532fe-b3de-4c6b-a976-f07aa0102e61",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 55.45091499999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 446.859338,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796600707252,
+      "createdAt": "2026-12-06T23:42:09.579Z",
+      "updatedAt": "2026-12-06T23:45:11.163Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "0097fc45-45c7-4a7a-ac20-f01e1e71a414",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 92.61343999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 539.472778,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796601558398,
+      "createdAt": "2026-12-06T23:46:13.154Z",
+      "updatedAt": "2026-12-06T23:59:22.732Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "3cbb61ab-da33-43a7-8216-b0fbb079c7f8",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 78.32545000000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 617.798228,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796601771256,
+      "createdAt": "2026-12-07T00:00:23.952Z",
+      "updatedAt": "2026-12-07T00:02:57.160Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "a838e30c-bc0e-471b-af17-fafabb57d227",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 233.46258,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 851.260808,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796603109103,
+      "createdAt": "2026-12-07T00:04:26.546Z",
+      "updatedAt": "2026-12-07T00:25:13.430Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "3182db46-652a-4bf8-abb5-cbdeb06cbdcd",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 83.61698000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 934.877788,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796603382776,
+      "createdAt": "2026-12-07T00:26:14.531Z",
+      "updatedAt": "2026-12-07T00:29:47.236Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c4191c78-dc91-4f64-94a6-9e9ff3d4b6bf",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 148.28760499999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1083.165393,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796604173168,
+      "createdAt": "2026-12-07T00:30:48.932Z",
+      "updatedAt": "2026-12-07T00:42:57.375Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b5250b35-6b20-4f06-9b35-465f685d9841",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 96.92451499999993,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1180.089908,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796604416511,
+      "createdAt": "2026-12-07T00:43:58.733Z",
+      "updatedAt": "2026-12-07T00:47:02.002Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "86e5ba00-1d7e-4d41-864a-e5fde4b7aa44",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 104.34024,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1284.430148,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796637675723,
+      "createdAt": "2026-12-07T09:55:37.046Z",
+      "updatedAt": "2026-12-07T10:01:20.272Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "22ddca61-2a30-46c0-8289-56d4aeccdd65",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 45.28830500000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1329.718453,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796638035890,
+      "createdAt": "2026-12-07T10:02:34.684Z",
+      "updatedAt": "2026-12-07T10:07:20.830Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "1c8438ac-3783-4c48-af9e-33eb550dd1b5",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 60.805714999999964,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1390.524168,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796638320340,
+      "createdAt": "2026-12-07T10:08:30.665Z",
+      "updatedAt": "2026-12-07T10:12:05.554Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "5774fde5-892a-4dc9-a03a-ef822d689ae3",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 114.73541,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1505.259578,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796639090041,
+      "createdAt": "2026-12-07T10:13:45.791Z",
+      "updatedAt": "2026-12-07T10:24:54.586Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "82e4b05a-c4a4-4fb5-86f6-f5ad0d12a162",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 55.81820000000016,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1561.077778,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796639389686,
+      "createdAt": "2026-12-07T10:26:04.611Z",
+      "updatedAt": "2026-12-07T10:29:53.712Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "377276b9-b2bf-4320-93ca-0bcd68dff0e6",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 73.12043499999982,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1634.198213,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796644501050,
+      "createdAt": "2026-12-07T11:45:57.803Z",
+      "updatedAt": "2026-12-07T11:55:05.726Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a8d11887-d1e5-4169-9571-75ad1c902e4f",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 103.94939,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1738.147603,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796644865960,
+      "createdAt": "2026-12-07T11:56:07.003Z",
+      "updatedAt": "2026-12-07T12:01:12.779Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "98dd689e-91cb-4c94-849b-8e5c0a4ec0ec",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 32.314985000000206,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1770.462588,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796645263828,
+      "createdAt": "2026-12-07T12:02:12.061Z",
+      "updatedAt": "2026-12-07T12:07:48.291Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "c9874f84-7ece-43db-a831-8a14aa27e0fb",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 29.577309999999898,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1800.039898,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796645446150,
+      "createdAt": "2026-12-07T12:08:49.379Z",
+      "updatedAt": "2026-12-07T12:10:51.150Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "f049ba06-95ed-4c20-93b6-55436b34a4ff",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 146.66879999999992,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1946.708698,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796646269815,
+      "createdAt": "2026-12-07T12:12:21.737Z",
+      "updatedAt": "2026-12-07T12:24:34.634Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "737f3f95-89c4-417c-b22e-6d306d1b6e9c",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 16.172645000000102,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1962.881343,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796646421907,
+      "createdAt": "2026-12-07T12:25:35.392Z",
+      "updatedAt": "2026-12-07T12:27:06.289Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d6642e94-c7e0-441e-802c-1abd5d3dc7b1",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 45.38835500000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 2008.269698,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796646909324,
+      "createdAt": "2026-12-07T12:28:09.029Z",
+      "updatedAt": "2026-12-07T12:35:13.849Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "1907a45d-8dfa-4ca1-aa1f-cc0ada8b4b21",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 40.53969499999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 2048.809393,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796647061585,
+      "createdAt": "2026-12-07T12:36:15.276Z",
+      "updatedAt": "2026-12-07T12:37:45.894Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "87409615-88d3-442a-8949-8a03d7935b02",
+      "source": "tasks_api",
+      "sourceId": "e408fe8f-dd1d-4d54-9c71-da492fb70546",
+      "usage": {
+        "aiCredits": 23.743169999999964,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 357.713711,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080911898,
+      "createdAt": "2026-12-06T22:15:44.123Z",
+      "updatedAt": "2026-12-12T13:08:33.096Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "8df1a309-605a-4e5c-a06a-6b94fffb79e1",
+      "source": "tasks_api",
+      "sourceId": "02be9f9a-287d-43c5-8027-f0d131f91707",
+      "usage": {
+        "aiCredits": 42.88367500000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 2091.693068,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080920827,
+      "createdAt": "2026-12-07T12:38:48.296Z",
+      "updatedAt": "2026-12-12T13:08:42.569Z"
+    }
+  ],
+  "conflictStage": null,
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "7430e63e-1f54-4b21-b8ef-a936c172f722",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:35:55.556Z",
+      "updatedAt": "2026-12-06T20:35:56.796Z"
+    },
+    {
+      "id": "78d7a42f-56ff-48e2-9c99-97cd6d3dd273",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7464795537",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:56:51.808Z",
+      "updatedAt": "2026-12-06T20:56:52.599Z"
+    },
+    {
+      "id": "b99bbf2d-737f-4968-912b-d9dc2fd47a1b",
+      "pieceId": "attachment-contracts",
+      "kind": "post_comment",
+      "subject": "mention:implement:attachment-contracts:1",
+      "state": "confirmed",
+      "providerRef": "7464796282",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:56:54.931Z",
+      "updatedAt": "2026-12-06T20:56:55.592Z"
+    },
+    {
+      "id": "ccb83553-b488-4f66-b12b-b4a16adfd903",
+      "pieceId": "attachment-contracts",
+      "kind": "post_comment",
+      "subject": "mention:review:attachment-contracts:1",
+      "state": "confirmed",
+      "providerRef": "7465111359",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:17:30.800Z",
+      "updatedAt": "2026-12-06T21:17:31.922Z"
+    },
+    {
+      "id": "dc144260-9fad-4cfa-a37f-d36217900ce3",
+      "pieceId": "attachment-contracts",
+      "kind": "post_comment",
+      "subject": "mention:fix:attachment-contracts:1",
+      "state": "confirmed",
+      "providerRef": "7465190471",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:22:52.557Z",
+      "updatedAt": "2026-12-06T21:22:53.262Z"
+    },
+    {
+      "id": "5dd7e2fa-73ca-4593-ad48-6a25d11547f3",
+      "pieceId": "attachment-contracts",
+      "kind": "post_comment",
+      "subject": "mention:review:attachment-contracts:2",
+      "state": "confirmed",
+      "providerRef": "7465688002",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:56:21.832Z",
+      "updatedAt": "2026-12-06T21:56:22.575Z"
+    },
+    {
+      "id": "29cb6c80-d3a7-49ed-8bce-8fda3e4beba8",
+      "pieceId": "attachment-contracts",
+      "kind": "post_comment",
+      "subject": "mention:fix:attachment-contracts:2",
+      "state": "confirmed",
+      "providerRef": "7465800663",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:04:05.649Z",
+      "updatedAt": "2026-12-06T22:04:06.673Z"
+    },
+    {
+      "id": "5fc02754-14ce-48b8-aafe-3d14e59faddb",
+      "pieceId": "attachment-contracts",
+      "kind": "post_comment",
+      "subject": "mention:review:attachment-contracts:3",
+      "state": "confirmed",
+      "providerRef": "7465971809",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:15:13.810Z",
+      "updatedAt": "2026-12-06T22:15:14.659Z"
+    },
+    {
+      "id": "615adc10-4c0d-46d1-89fa-45506bb85feb",
+      "pieceId": "attachment-contracts",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:92:e7329aa3da81a90681301811a8b93f401fe5b684",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875O10T",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:21:45.145Z",
+      "updatedAt": "2026-12-06T22:21:45.861Z"
+    },
+    {
+      "id": "1dd3ce56-002c-4bd3-8245-4b6c417f1867",
+      "pieceId": "github-attachment-store",
+      "kind": "post_comment",
+      "subject": "mention:implement:github-attachment-store:1",
+      "state": "confirmed",
+      "providerRef": "7466513361",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:52:35.113Z",
+      "updatedAt": "2026-12-06T22:52:35.834Z"
+    },
+    {
+      "id": "3ef82c81-da57-40a5-9067-917383ebc1c5",
+      "pieceId": "github-attachment-store",
+      "kind": "post_comment",
+      "subject": "mention:review:github-attachment-store:1",
+      "state": "confirmed",
+      "providerRef": "7466606545",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:59:11.716Z",
+      "updatedAt": "2026-12-06T22:59:12.425Z"
+    },
+    {
+      "id": "de862f45-e404-4eb9-8f10-326ca8306c85",
+      "pieceId": "github-attachment-store",
+      "kind": "post_comment",
+      "subject": "mention:fix:github-attachment-store:1",
+      "state": "confirmed",
+      "providerRef": "7466666849",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T23:03:16.233Z",
+      "updatedAt": "2026-12-06T23:03:16.953Z"
+    },
+    {
+      "id": "4bc76b70-5d6b-4ee7-b43f-4efb85de43e6",
+      "pieceId": "github-attachment-store",
+      "kind": "post_comment",
+      "subject": "mention:review:github-attachment-store:2",
+      "state": "confirmed",
+      "providerRef": "7467228855",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T23:41:38.119Z",
+      "updatedAt": "2026-12-06T23:41:38.805Z"
+    },
+    {
+      "id": "1b3febe2-f13b-40e3-9efb-892519bdc0d0",
+      "pieceId": "github-attachment-store",
+      "kind": "post_comment",
+      "subject": "mention:fix:github-attachment-store:2",
+      "state": "confirmed",
+      "providerRef": "7467290802",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T23:45:43.155Z",
+      "updatedAt": "2026-12-06T23:45:43.937Z"
+    },
+    {
+      "id": "658af308-df03-407c-bc6c-a565fc075525",
+      "pieceId": "github-attachment-store",
+      "kind": "post_comment",
+      "subject": "mention:review:github-attachment-store:3",
+      "state": "confirmed",
+      "providerRef": "7467493888",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T23:59:53.313Z",
+      "updatedAt": "2026-12-06T23:59:54.028Z"
+    },
+    {
+      "id": "d4f9a53f-8222-4a1a-abcc-49202bbd4a35",
+      "pieceId": "publish-attachment-body",
+      "kind": "post_comment",
+      "subject": "mention:implement:publish-attachment-body:1",
+      "state": "confirmed",
+      "providerRef": "7467555392",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T00:03:57.603Z",
+      "updatedAt": "2026-12-07T00:03:58.275Z"
+    },
+    {
+      "id": "527ff8d8-f033-45db-85e9-8095d38356f4",
+      "pieceId": "publish-attachment-body",
+      "kind": "post_comment",
+      "subject": "mention:review:publish-attachment-body:1",
+      "state": "confirmed",
+      "providerRef": "7467919544",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T00:25:43.484Z",
+      "updatedAt": "2026-12-07T00:25:44.252Z"
+    },
+    {
+      "id": "8c5e07a8-67c5-4929-a8cb-9dc61812da6e",
+      "pieceId": "publish-attachment-body",
+      "kind": "post_comment",
+      "subject": "mention:fix:publish-attachment-body:1",
+      "state": "confirmed",
+      "providerRef": "7467996675",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T00:30:18.450Z",
+      "updatedAt": "2026-12-07T00:30:19.174Z"
+    },
+    {
+      "id": "55dfccf2-7f44-4f4c-acbb-2348fb42dae5",
+      "pieceId": "publish-attachment-body",
+      "kind": "post_comment",
+      "subject": "mention:review:publish-attachment-body:2",
+      "state": "confirmed",
+      "providerRef": "7468203493",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T00:43:27.934Z",
+      "updatedAt": "2026-12-07T00:43:28.697Z"
+    },
+    {
+      "id": "503a26f0-f82d-4445-8415-cf3d31aeefa9",
+      "pieceId": "publish-attachment-body",
+      "kind": "post_comment",
+      "subject": "mention:review:publish-attachment-body:3",
+      "state": "confirmed",
+      "providerRef": "7478306514",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:54:59.754Z",
+      "updatedAt": "2026-12-07T09:55:00.719Z"
+    },
+    {
+      "id": "fee00eb5-ecf8-4759-8d65-b03f7c23be8d",
+      "pieceId": "publish-attachment-body",
+      "kind": "post_comment",
+      "subject": "mention:fix:publish-attachment-body:3",
+      "state": "confirmed",
+      "providerRef": "7478473784",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:01:55.583Z",
+      "updatedAt": "2026-12-07T10:01:56.908Z"
+    },
+    {
+      "id": "92a85324-df28-458d-98ff-80e2c5d6938b",
+      "pieceId": "publish-attachment-body",
+      "kind": "post_comment",
+      "subject": "mention:review:publish-attachment-body:4",
+      "state": "confirmed",
+      "providerRef": "7478621832",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:07:54.592Z",
+      "updatedAt": "2026-12-07T10:07:56.019Z"
+    },
+    {
+      "id": "0d0ba17d-758e-49b3-94b3-b8b25dd59533",
+      "pieceId": "composer-attachments",
+      "kind": "post_comment",
+      "subject": "mention:implement:composer-attachments:1",
+      "state": "confirmed",
+      "providerRef": "7478755306",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:13:13.762Z",
+      "updatedAt": "2026-12-07T10:13:14.579Z"
+    },
+    {
+      "id": "4d7a6160-4abe-4369-930f-bb7f1bb4dfaa",
+      "pieceId": "composer-attachments",
+      "kind": "post_comment",
+      "subject": "mention:review:composer-attachments:1",
+      "state": "confirmed",
+      "providerRef": "7479052429",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:25:27.459Z",
+      "updatedAt": "2026-12-07T10:25:28.278Z"
+    },
+    {
+      "id": "37217914-ad1e-4c56-9e04-c2aa8e8c67b8",
+      "pieceId": "composer-attachments",
+      "kind": "post_comment",
+      "subject": "mention:fix:composer-attachments:1",
+      "state": "confirmed",
+      "providerRef": "7479170466",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:30:28.488Z",
+      "updatedAt": "2026-12-07T10:30:29.225Z"
+    },
+    {
+      "id": "1c488fe5-3932-4745-a206-94273657eaf4",
+      "pieceId": "composer-attachments",
+      "kind": "post_comment",
+      "subject": "mention:implement:composer-attachments:2",
+      "state": "confirmed",
+      "providerRef": "7480990933",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:45:27.504Z",
+      "updatedAt": "2026-12-07T11:45:28.271Z"
+    },
+    {
+      "id": "8fae853d-fb80-42ca-bcea-f8e8f984aa49",
+      "pieceId": "composer-attachments",
+      "kind": "post_comment",
+      "subject": "mention:review:composer-attachments:2",
+      "state": "confirmed",
+      "providerRef": "7481225878",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:55:36.726Z",
+      "updatedAt": "2026-12-07T11:55:37.551Z"
+    },
+    {
+      "id": "baf04651-6166-4a81-8d87-5d2bf4d767a0",
+      "pieceId": "composer-attachments",
+      "kind": "post_comment",
+      "subject": "mention:fix:composer-attachments:2",
+      "state": "confirmed",
+      "providerRef": "7481365330",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:01:42.584Z",
+      "updatedAt": "2026-12-07T12:01:43.332Z"
+    },
+    {
+      "id": "25a41faf-5520-4d13-9395-65d033a4d2ff",
+      "pieceId": "composer-attachments",
+      "kind": "post_comment",
+      "subject": "mention:review:composer-attachments:3",
+      "state": "confirmed",
+      "providerRef": "7481523143",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:08:18.928Z",
+      "updatedAt": "2026-12-07T12:08:19.796Z"
+    },
+    {
+      "id": "cabdee54-d0fd-4d89-a26f-a29474a29ed1",
+      "pieceId": "attachment-verification",
+      "kind": "post_comment",
+      "subject": "mention:implement:attachment-verification:1",
+      "state": "confirmed",
+      "providerRef": "7481612868",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:11:51.698Z",
+      "updatedAt": "2026-12-07T12:11:53.295Z"
+    },
+    {
+      "id": "782c19ea-7a28-4147-a418-2db4b0505bde",
+      "pieceId": "attachment-verification",
+      "kind": "post_comment",
+      "subject": "mention:review:attachment-verification:1",
+      "state": "confirmed",
+      "providerRef": "7481943024",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:25:04.472Z",
+      "updatedAt": "2026-12-07T12:25:05.299Z"
+    },
+    {
+      "id": "b581e861-e9b3-4ff3-9c81-2ea474aa9c65",
+      "pieceId": "attachment-verification",
+      "kind": "post_comment",
+      "subject": "mention:fix:attachment-verification:1",
+      "state": "confirmed",
+      "providerRef": "7482006226",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:27:38.754Z",
+      "updatedAt": "2026-12-07T12:27:39.545Z"
+    },
+    {
+      "id": "38e41c80-8c0d-4baa-9d83-d798184a9178",
+      "pieceId": "attachment-verification",
+      "kind": "post_comment",
+      "subject": "mention:review:attachment-verification:2",
+      "state": "confirmed",
+      "providerRef": "7482204540",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:35:44.964Z",
+      "updatedAt": "2026-12-07T12:35:45.769Z"
+    },
+    {
+      "id": "a3839829-1db7-4adf-8b7a-d5d59ca18e8b",
+      "pieceId": "attachment-verification",
+      "kind": "post_comment",
+      "subject": "mention:fix:attachment-verification:2",
+      "state": "confirmed",
+      "providerRef": "7482266456",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:38:18.081Z",
+      "updatedAt": "2026-12-07T12:38:18.897Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-06T20:35:56.796Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T20:46:24.854Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T20:56:43.424Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:56:52.599Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:56:55.593Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:17:31.922Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:22:53.262Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:56:22.575Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:04:06.673Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:15:14.660Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T22:21:45.861Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T22:21:45.861Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-06T22:52:01.157Z"
+    },
+    {
+      "pieceId": "attachment-contracts",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T22:52:01.157Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:52:35.835Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:59:12.425Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T23:03:16.953Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "GitHub status check failed (PROVIDER_ERROR); retrying automatically",
+      "occurredAt": "2026-12-06T23:28:33.032Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T23:41:38.805Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T23:45:43.937Z"
+    },
+    {
+      "pieceId": "github-attachment-store",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T23:59:54.028Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T00:03:58.276Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T00:25:44.252Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T00:30:19.174Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T00:43:28.698Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "kind": "note",
+      "label": "Execution failed: CAPIError: 422 This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you’re doing authorized security work that requires more",
+      "occurredAt": "2026-12-07T00:47:02.003Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T00:47:02.003Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:53:42.297Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:55:00.719Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:01:56.908Z"
+    },
+    {
+      "pieceId": "publish-attachment-body",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:07:56.019Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:13:14.579Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:25:28.279Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:30:29.225Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-07T10:54:39.961Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T10:54:39.962Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T11:45:21.673Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:45:28.271Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:55:37.551Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:01:43.332Z"
+    },
+    {
+      "pieceId": "composer-attachments",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:08:19.796Z"
+    },
+    {
+      "pieceId": "attachment-verification",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:11:53.295Z"
+    },
+    {
+      "pieceId": "attachment-verification",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:25:05.299Z"
+    },
+    {
+      "pieceId": "attachment-verification",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:27:39.546Z"
+    },
+    {
+      "pieceId": "attachment-verification",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:35:45.770Z"
+    },
+    {
+      "pieceId": "attachment-verification",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:38:18.897Z"
+    },
+    {
+      "pieceId": "attachment-verification",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-07T12:39:48.153Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T12:39:48.154Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-10T10:07:46.855Z"
+    }
+  ]
+}
