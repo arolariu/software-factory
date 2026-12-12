@@ -7,7 +7,8 @@ import {
   type Plan, type ConflictAttemptRecord, type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord,
   type RoundRecord, type RunRecord, type RunState, type RunSyncMode, type SessionRecord, type SessionRole, type Verdict,
   type WorkMode, type NewRunCostCheckpoint, type RunCostCheckpoint, type WorkspaceRecord, type WorkspaceState,
-  type LocalPassKind, type LocalTurnRecord, type LocalTurnStatus,
+  type LocalPassKind, type LocalTurnRecord, type LocalTurnStatus, type LocalFailureCategory,
+  type LocalTurnStatusTransition, type LocalSessionEventKind, type LocalSessionEventRecord,
 } from '../runs/types.js';
 
 export type RequestKind = 'start' | 'plan_decision' | 'action' | 'stop' | 'takeover';
@@ -92,9 +93,20 @@ export type NewWorkspace = {
   pushedSha?: string | null; state: WorkspaceState; retainUntil?: number | null;
 };
 export type WorkspacePatch = Partial<Pick<WorkspaceRecord, 'baseSha' | 'headSha' | 'pushedSha' | 'state' | 'retainUntil'>>;
-export type NewLocalTurn = Pick<LocalTurnRecord, 'sessionRowId' | 'runId' | 'passKind' | 'baseSha'>;
+export type NewLocalTurn = Pick<LocalTurnRecord, 'sessionRowId' | 'runId' | 'passKind' | 'baseSha'> & {
+  promptSummary?: string | null;
+};
 export type LocalTurnPatch = Partial<Pick<LocalTurnRecord, 'resultSha' | 'status' | 'errorCode' | 'errorNote'
+  | 'failureCategory' | 'errorDetail' | 'exitCode' | 'exitSignal' | 'retryCount' | 'toolCallCount'
+  | 'failedToolCount' | 'promptSummary' | 'lastOutputExcerpt' | 'statusHistory'
   | 'startedAt' | 'endedAt' | 'heartbeatAt'>>;
+export type NewLocalSessionEvent = {
+  runId: string;
+  sessionRowId: string;
+  kind: LocalSessionEventKind;
+  payload: Record<string, unknown>;
+  occurredAt?: number;
+};
 // The API body itself, so a validated body saves as is; the run_defaults CHECK admits only the two work modes.
 export type RunDefaults = ApiDto<'runDefaults'>;
 
@@ -167,7 +179,14 @@ type WorkspaceRow = {
 type LocalTurnRow = {
   session_row_id: string; run_id: string; pass_kind: LocalPassKind; base_sha: string; result_sha: string | null;
   status: LocalTurnStatus; error_code: string | null; error_note: string | null;
+  failure_category: LocalFailureCategory | null; error_detail: string | null;
+  exit_code: number | null; exit_signal: string | null; retry_count: number;
+  tool_call_count: number; failed_tool_count: number;
+  prompt_summary: string | null; last_output_excerpt: string | null; status_history_json: string;
   started_at: number | null; ended_at: number | null; heartbeat_at: number | null; created_at: number; updated_at: number;
+};
+type LocalSessionEventRow = {
+  seq: number; run_id: string; session_row_id: string; kind: LocalSessionEventKind; payload_json: string; occurred_at: number;
 };
 type TakeoverIntentRow = {
   run_id: string; requester_id: string; request_id: string; fingerprint: string;
@@ -326,8 +345,18 @@ const toWorkspace = (row: WorkspaceRow): WorkspaceRecord => ({
 const toLocalTurn = (row: LocalTurnRow): LocalTurnRecord => ({
   sessionRowId: row.session_row_id, runId: row.run_id, passKind: row.pass_kind, baseSha: row.base_sha,
   resultSha: row.result_sha, status: row.status, errorCode: row.error_code, errorNote: row.error_note,
+  failureCategory: row.failure_category, errorDetail: row.error_detail,
+  exitCode: row.exit_code, exitSignal: row.exit_signal, retryCount: row.retry_count,
+  toolCallCount: row.tool_call_count, failedToolCount: row.failed_tool_count,
+  promptSummary: row.prompt_summary, lastOutputExcerpt: row.last_output_excerpt,
+  statusHistory: JSON.parse(row.status_history_json) as LocalTurnStatusTransition[],
   startedAt: row.started_at, endedAt: row.ended_at, heartbeatAt: row.heartbeat_at,
   createdAt: row.created_at, updatedAt: row.updated_at,
+});
+const toLocalSessionEvent = (row: LocalSessionEventRow): LocalSessionEventRecord => ({
+  seq: row.seq, runId: row.run_id, sessionRowId: row.session_row_id, kind: row.kind,
+  payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+  occurredAt: row.occurred_at,
 });
 
 // This store neither authorizes nor performs effects. Patches merge over the stored record, and the store alone keeps
@@ -671,9 +700,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     "SELECT * FROM run_workspaces WHERE state='provisioning' ORDER BY created_at ASC,run_id ASC",
   );
   const insertLocalTurn = db.prepare<unknown[], LocalTurnRow>(`INSERT INTO run_local_turns
-    (session_row_id,run_id,pass_kind,base_sha,status,created_at,updated_at)
-    VALUES (?,?,?,?,'queued',?,?) RETURNING *`);
+    (session_row_id,run_id,pass_kind,base_sha,status,prompt_summary,status_history_json,created_at,updated_at)
+    VALUES (?,?,?,?,'queued',?,?,?,?) RETURNING *`);
   const localTurnRow = db.prepare<[string], LocalTurnRow>('SELECT * FROM run_local_turns WHERE session_row_id=?');
+  const localTurnsByRunRows = db.prepare<[string], LocalTurnRow>(
+    'SELECT * FROM run_local_turns WHERE run_id=? ORDER BY created_at ASC,rowid ASC',
+  );
   const activeLocalTurnRows = db.prepare<[], LocalTurnRow>(
     "SELECT * FROM run_local_turns WHERE status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
   );
@@ -681,8 +713,23 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     "SELECT * FROM run_local_turns WHERE run_id=? AND status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
   );
   const writeLocalTurn = db.prepare(`UPDATE run_local_turns SET
-    result_sha=?,status=?,error_code=?,error_note=?,started_at=?,ended_at=?,heartbeat_at=?,updated_at=?
+    result_sha=?,status=?,error_code=?,error_note=?,failure_category=?,error_detail=?,exit_code=?,exit_signal=?,
+    retry_count=?,tool_call_count=?,failed_tool_count=?,prompt_summary=?,last_output_excerpt=?,status_history_json=?,
+    started_at=?,ended_at=?,heartbeat_at=?,updated_at=?
     WHERE session_row_id=?`);
+  const insertLocalSessionEvent = db.prepare<[string, string, LocalSessionEventKind, string, number], LocalSessionEventRow>(
+    `INSERT INTO run_local_session_events (run_id,session_row_id,kind,payload_json,occurred_at)
+      VALUES (?,?,?,?,?) RETURNING *`,
+  );
+  const countLocalSessionEventsRow = db.prepare<[string], { total: number }>(
+    'SELECT COUNT(*) AS total FROM run_local_session_events WHERE session_row_id=?',
+  );
+  const localSessionEventsByRun = db.prepare<[string, number, number], LocalSessionEventRow>(
+    'SELECT * FROM run_local_session_events WHERE run_id=? AND seq>? ORDER BY seq ASC LIMIT ?',
+  );
+  const localSessionEventsBySession = db.prepare<[string, string, number, number], LocalSessionEventRow>(
+    'SELECT * FROM run_local_session_events WHERE run_id=? AND session_row_id=? AND seq>? ORDER BY seq ASC LIMIT ?',
+  );
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -1229,8 +1276,18 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     const row = localTurnRow.get(sessionRowId);
     if (!row) return;
     const next = { ...toLocalTurn(row), ...patch };
+    const clippedHistory = next.statusHistory.slice(-32);
     writeLocalTurn.run(
-      next.resultSha, next.status, next.errorCode, next.errorNote,
+      next.resultSha, next.status, next.errorCode,
+      next.errorNote === null ? null : clip(next.errorNote, 2000),
+      next.failureCategory,
+      next.errorDetail === null ? null : clip(next.errorDetail, 2000),
+      next.exitCode,
+      next.exitSignal === null ? null : clip(next.exitSignal, 32),
+      next.retryCount, next.toolCallCount, next.failedToolCount,
+      next.promptSummary === null ? null : clip(next.promptSummary, 500),
+      next.lastOutputExcerpt === null ? null : clip(next.lastOutputExcerpt, 1000),
+      JSON.stringify(clippedHistory),
       next.startedAt, next.endedAt, next.heartbeatAt, now(), sessionRowId,
     );
   });
@@ -1466,16 +1523,44 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     addLocalTurn(input: NewLocalTurn): LocalTurnRecord {
       const at = now();
-      return toLocalTurn(insertLocalTurn.get(input.sessionRowId, input.runId, input.passKind, input.baseSha, at, at) as LocalTurnRow);
+      const summary = input.promptSummary == null ? null : clip(input.promptSummary, 500);
+      const historyJson = JSON.stringify([{ status: 'queued', at }]);
+      return toLocalTurn(
+        insertLocalTurn.get(input.sessionRowId, input.runId, input.passKind, input.baseSha, summary, historyJson, at, at) as LocalTurnRow,
+      );
     },
     localTurn(sessionRowId: string): LocalTurnRecord | undefined {
       const row = localTurnRow.get(sessionRowId);
       return row && toLocalTurn(row);
     },
+    localTurnsForRun(runId: string): LocalTurnRecord[] {
+      return localTurnsByRunRows.all(runId).map(toLocalTurn);
+    },
     activeLocalTurns(runId?: string): LocalTurnRecord[] {
       return (runId === undefined ? activeLocalTurnRows.all() : activeLocalTurnRowsByRun.all(runId)).map(toLocalTurn);
     },
     updateLocalTurn: updateLocalTurn.immediate,
+    appendLocalSessionEvent(input: NewLocalSessionEvent): LocalSessionEventRecord {
+      const at = input.occurredAt ?? now();
+      const json = JSON.stringify(input.payload);
+      return toLocalSessionEvent(
+        insertLocalSessionEvent.get(input.runId, input.sessionRowId, input.kind, json, at) as LocalSessionEventRow,
+      );
+    },
+    countLocalSessionEvents(sessionRowId: string): number {
+      return countLocalSessionEventsRow.get(sessionRowId)?.total ?? 0;
+    },
+    localSessionEvents(
+      runId: string,
+      options?: { sessionRowId?: string; afterSeq?: number; limit?: number },
+    ): LocalSessionEventRecord[] {
+      const afterSeq = options?.afterSeq ?? 0;
+      const limit = Math.min(500, Math.max(1, options?.limit ?? 200));
+      const rows = options?.sessionRowId === undefined
+        ? localSessionEventsByRun.all(runId, afterSeq, limit)
+        : localSessionEventsBySession.all(runId, options.sessionRowId, afterSeq, limit);
+      return rows.map(toLocalSessionEvent);
+    },
   };
 }
 export type RunStore = ReturnType<typeof createRunStore>;
