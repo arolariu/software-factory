@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "68654047-b33d-41e5-80c1-ffb87b5854c0",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-12T13:23:42.403Z",
+    "lastHeartbeatAt": "2026-12-12T13:23:43.217Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-12T13:23:42.403Z",
+  "createdAt": "2026-12-12T13:23:42.403Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "117",
+    "parentIssueNumber": 117,
+    "title": "Add near-real-time Copilot session console to the agentic run tab",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/117"
+  },
+  "config": {
+    "workMode": "factory_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": "xhigh"
+    },
+    "implementer": {
+      "model": "mai-code-2",
+      "reasoningEffort": "xhigh"
+    },
+    "reviewer": {
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sameFamily": true
+    },
+    "merger": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "planning",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": null
+  },
+  "revisions": [],
+  "pieces": [],
+  "sessions": [],
+  "reviewRounds": [],
+  "costCheckpoints": [],
+  "conflictStage": null,
+  "conflictAttempts": [],
+  "effects": [],
+  "activity": []
+}
