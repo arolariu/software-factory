@@ -1210,6 +1210,7 @@ it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and
     if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
     return Response.json({ items: [], nextCursor: null });
   });
+  await page.getByRole('tab', { name: /Compute & Runs/ }).click();
   const form = await vi.waitFor(() => {
     const el = target.querySelector('form.team-runs');
     expect(el).not.toBeNull();
