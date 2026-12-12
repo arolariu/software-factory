@@ -917,6 +917,60 @@ it('validates cost checkpoints, fills missing checkpoints, and selects cost hydr
   expect(store.costHydrationCandidates(1)).toHaveLength(1);
 });
 
+it('streams insight materials in scoped order with deduplicated connections and stable cursors', () => {
+  const { store, clock } = fixture();
+  const firstRun = store.createRun(newRun(80));
+  store.createPieces(firstRun, plan);
+  const first = store.addSession({
+    ...implementer(firstRun, 'p1', 'insights-1'), role: 'planner', pieceId: null, workMode: 'github_managed',
+  });
+  clock.now = 1_500;
+  store.updateSession(first.id, { observedAt: 1_500 });
+  store.upsertCostCheckpoint({
+    runId: firstRun, stage: 'planning', runSessionId: first.id, source: 'tasks_api', sourceId: 'insights-1',
+    usage: { aiCredits: 3, premiumRequests: 2 }, sourceCoverage: { aiCredits: 3, premiumRequests: 2 },
+    observationMarker: 3,
+  });
+  const review = store.addSession({
+    runId: firstRun, pieceId: 'p1', role: 'reviewer', workMode: 'github_managed', model: 'gpt-5',
+    reasoningEffort: null, sessionId: 'insights-review', headSha: 'abc', pendingTurnId: null,
+  });
+  store.updateSession(review.id, { observedAt: 1_500 });
+  store.upsertCostCheckpoint({
+    runId: firstRun, stage: 'review', runSessionId: review.id, source: 'sdk', sourceId: 'insights-review',
+    usage: { aiCredits: 2, premiumRequests: 1 }, sourceCoverage: { aiCredits: 2, premiumRequests: 1 },
+    observationMarker: 2,
+  });
+
+  const secondRun = store.createRun(newRun(81, { connectionId: 'conn-other', repoId: 'other', providerRepoId: '8' }));
+  store.createPieces(secondRun, plan);
+  const second = store.addSession({
+    ...implementer(secondRun, 'p1', 'insights-2'), role: 'planner', pieceId: null, workMode: 'github_managed',
+  });
+  clock.now = 1_600;
+  store.updateSession(second.id, { observedAt: 1_600 });
+
+  const scope = {
+    requesterId: 'alice',
+    connectionIds: ['conn-other', 'conn', 'conn'],
+    start: 1_000,
+    end: 2_000,
+  } as const;
+  const all = [...store.insightsMaterials(scope)];
+  expect(all.map(({ run }) => run.id)).toEqual([firstRun, secondRun]);
+  expect(all[0]?.costs.map(({ observationMarker }) => observationMarker)).toEqual([2, 3]);
+  expect([...store.insightsMaterials({ ...scope, connectionIds: [] })]).toEqual([]);
+
+  const after = { connectionId: 'conn', repoId: 'repo', id: firstRun };
+  expect([...store.insightsMaterials({ ...scope, after })].map(({ run }) => run.id)).toEqual([secondRun]);
+  expect([...store.insightsMaterials({ ...scope, repoId: 'repo' })].map(({ run }) => run.id)).toEqual([firstRun]);
+  expect([...store.insightsMaterials({
+    ...scope,
+    repoId: 'repo',
+    after: { connectionId: 'conn', repoId: 'repo', id: firstRun },
+  })]).toEqual([]);
+});
+
 it('lists only needs_attention runs held on PLAN_INCOMPATIBLE', () => {
   const { store } = fixture();
   const held = store.createRun(newRun(51));

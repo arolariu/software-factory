@@ -1890,6 +1890,9 @@ it('uses default workModes, serializes concurrent work, handles refreshRun edge 
   const stoppedRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 43 });
   store.transition(stoppedRun.id, ['planning'], 'stopped');
   await engine.refreshRun(stoppedRun.id);
+  const mirroredRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 44 });
+  db.prepare("UPDATE runs SET sync_mode='mirrored' WHERE id=?").run(mirroredRun.id);
+  await engine.refreshRun(mirroredRun.id);
 
   // refreshRun maps RunAccessLost to ApiFailure, plain Error to PROVIDER_ERROR, and swallows aborted errors.
   vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -2202,9 +2202,12 @@ it('exposes jobs port and getArtifactBranchDrift on portal and runs startup reco
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       auth.start();
+      auth.start();
       await new Promise((resolve) => setImmediate(resolve));
       vi.advanceTimersByTime(30_000);
       await new Promise((resolve) => setImmediate(resolve));
+      auth.stop();
+      auth.stop();
     } finally {
       vi.useRealTimers();
     }
