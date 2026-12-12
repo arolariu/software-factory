@@ -181,7 +181,7 @@ export type InsightsPosition = { connectionId: string; repoId: string; id: strin
 export type InsightsScope = { requesterId: string; connectionIds: readonly string[]; repoId?: string; start: number; end: number;
   after?: InsightsPosition };
 export type InsightsMaterial = {
-  run: Pick<RunRecord, 'id' | 'repoId' | 'connectionId' | 'repoOwner' | 'repoName' | 'workItemKey' | 'title' | 'issueUrl' | 'state' | 'updatedAt'>;
+  run: Pick<RunRecord, 'id' | 'repoId' | 'connectionId' | 'repoOwner' | 'repoName' | 'workItemKey' | 'title' | 'issueUrl' | 'workMode' | 'state' | 'updatedAt'>;
   sessions: SessionRecord[];
   costs: RunCostCheckpoint[];
 };
@@ -189,7 +189,8 @@ export type InsightsMaterial = {
 export const insightsMaterialSql = (repoFilter: boolean, after = false) => `
   SELECT s.*, r.repo_id AS insight_repo_id, r.connection_id AS insight_connection_id,
     r.repo_owner AS insight_repo_owner, r.repo_name AS insight_repo_name, r.work_item_key AS insight_work_item_key,
-    r.title AS insight_title, r.issue_url AS insight_issue_url, r.state AS insight_state, r.updated_at AS insight_updated_at,
+    r.title AS insight_title, r.issue_url AS insight_issue_url, r.work_mode AS insight_work_mode,
+    r.state AS insight_state, r.updated_at AS insight_updated_at,
     CASE WHEN c.run_id IS NULL THEN NULL ELSE json_object(
       'run_id',c.run_id,'stage',c.stage,'run_session_id',c.run_session_id,'source',c.source,'source_id',c.source_id,
       'ai_credits',c.ai_credits,'premium_requests',c.premium_requests,'source_ai_credits',c.source_ai_credits,
@@ -210,8 +211,8 @@ export const insightsMaterialSql = (repoFilter: boolean, after = false) => `
 
 type InsightsRow = SessionRow & {
   insight_repo_id: string; insight_connection_id: string; insight_repo_owner: string; insight_repo_name: string;
-  insight_work_item_key: string; insight_title: string; insight_issue_url: string; insight_state: RunState;
-  insight_updated_at: number; insight_cost: string | null;
+  insight_work_item_key: string; insight_title: string; insight_issue_url: string; insight_work_mode: WorkMode;
+  insight_state: RunState; insight_updated_at: number; insight_cost: string | null;
 };
 const orderedInsightsMaterial = (material: InsightsMaterial): InsightsMaterial => {
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -1357,7 +1358,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
               run: {
                 id: row.run_id, repoId: row.insight_repo_id, connectionId: row.insight_connection_id,
                 repoOwner: row.insight_repo_owner, repoName: row.insight_repo_name, workItemKey: row.insight_work_item_key,
-                title: row.insight_title, issueUrl: row.insight_issue_url, state: row.insight_state, updatedAt: row.insight_updated_at,
+                title: row.insight_title, issueUrl: row.insight_issue_url, workMode: row.insight_work_mode,
+                state: row.insight_state, updatedAt: row.insight_updated_at,
               },
               sessions: [], costs: [],
             };

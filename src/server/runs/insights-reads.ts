@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { costBucketFor, type AnalyticsTimeRange } from '../../shared/analytics.js';
+import { analyticsTimeWindowSpecs, costBucketFor, type AnalyticsTimeRange } from '../../shared/analytics.js';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
@@ -29,7 +29,11 @@ export function createInsightsReads(deps: {
   }
   function identity(requester: Requester, query: ApiDto<'insightsRunsQuery'>) {
     return createHmac('sha256', deps.cursorKey).update('insights-filter.')
-      .update(JSON.stringify([requester.id, query.range, query.repoId ?? null, query.model ?? null, query.stage ?? null, query.bucket ?? null]))
+      .update(JSON.stringify([
+        requester.id, query.range, query.repoId ?? null, query.model ?? null, query.stage ?? null,
+        query.bucket ?? null, query.from ?? null, query.to ?? null, query.workMode ?? null,
+        query.state ?? null, query.excludeUnknown ?? null,
+      ]))
       .digest('base64url');
   }
   function encode(filter: string, at: number, revision: string, after: InsightsPosition) {
@@ -61,12 +65,35 @@ export function createInsightsReads(deps: {
   return {
     insights(requester: Requester, query: ApiDto<'insightsQuery'>): ApiDto<'insights'> {
       const { repositories, unchecked, connectionIds } = scope(requester);
-      return { range: query.range, repositories, unchecked, ...summarizeInsights(deps.store, {
+      const range = query.range as AnalyticsTimeRange;
+      const now = (deps.now ?? Date.now)();
+      const current = summarizeInsights(deps.store, {
         requesterId: requester.id, connectionIds, ...(query.repoId !== undefined && { repoId: query.repoId }),
-        range: query.range as AnalyticsTimeRange, now: (deps.now ?? Date.now)(),
-      }) };
+        range, now,
+      });
+      const windowMs = analyticsTimeWindowSpecs[range].windowMs;
+      const prior = connectionIds.length === 0
+        ? null
+        : summarizeInsights(deps.store, {
+          requesterId: requester.id, connectionIds, ...(query.repoId !== undefined && { repoId: query.repoId }),
+          range, now: now - windowMs,
+        });
+      const priorTotals = prior
+        ? { ...prior.totals, timelineCredits: (prior.timeline ?? []).map((bucket) => bucket.credits) }
+        : {
+          runs: 0, measuredRuns: 0, sessions: 0, credits: null, averageCreditsPerRun: null,
+          premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0,
+          timelineCredits: Array.from({ length: analyticsTimeWindowSpecs[range].buckets }, () => null),
+        };
+      return { range: query.range, repositories, unchecked, ...current, priorTotals };
     },
     insightsRuns(requester: Requester, query: ApiDto<'insightsRunsQuery'>): ApiDto<'insightsRuns'> {
+      const fromMs = query.from !== undefined ? Date.parse(query.from) : null;
+      const toMs = query.to !== undefined ? Date.parse(query.to) : null;
+      if ((fromMs !== null && !Number.isFinite(fromMs)) || (toMs !== null && !Number.isFinite(toMs)) ||
+        (fromMs !== null && toMs !== null && fromMs > toMs)) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
       const filter = identity(requester, query);
       const position = query.cursor ? decode(query.cursor, filter) : undefined;
       const at = position?.at ?? (deps.now ?? Date.now)();
@@ -76,12 +103,19 @@ export function createInsightsReads(deps: {
       if (position && position.revision !== revision) throw new ApiFailure('SNAPSHOT_CHANGED');
       const items: ApiDto<'insightsRuns'>['items'] = [];
       let last: InsightsPosition | undefined;
+      const excludeUnknown = query.excludeUnknown === '1';
       summarizeInsights(deps.store, { requesterId: requester.id, connectionIds,
         ...(query.repoId !== undefined && { repoId: query.repoId }), ...(position && { after: position.after }),
         range: query.range as AnalyticsTimeRange, now: at }, ({ run, allocations, position: rowPosition }) => {
-        if (!allocations.some((row) =>
-          (query.model === undefined || row.model === query.model) && (query.stage === undefined || row.stage === query.stage)) ||
+        if ((query.workMode !== undefined && run.workMode !== query.workMode) ||
+          (query.state !== undefined && run.state !== query.state) ||
           (query.bucket !== undefined && (run.credits === null || costBucketFor(run.credits).id !== query.bucket))) return;
+        if (!allocations.some((row) =>
+          (!excludeUnknown || row.model !== 'Unknown') &&
+          (query.model === undefined || row.model === query.model) &&
+          (query.stage === undefined || row.stage === query.stage) &&
+          (fromMs === null || row.at >= fromMs) &&
+          (toMs === null || row.at <= toMs))) return;
         items.push(run);
         if (items.length <= limit) last = rowPosition;
         if (items.length > limit) return false;
