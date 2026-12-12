@@ -227,4 +227,50 @@ it('creates a new request after a definitive refusal and reuses it after an unce
   await vi.waitFor(() => expect(requestIds).toHaveLength(3));
   expect(requestIds[1]).not.toBe(requestIds[0]);
   expect(requestIds[2]).toBe(requestIds[1]);
+
+  await page.getByLabelText('Copilot account').selectOptions('acc-2');
+  await button.click();
+  await vi.waitFor(() => expect(requestIds).toHaveLength(4));
+  expect(requestIds[3]).not.toBe(requestIds[2]);
+  await page.getByLabelText('Clear instructions and feedback on takeover').click();
+  await button.click();
+  await vi.waitFor(() => expect(requestIds).toHaveLength(5));
+  expect(requestIds[4]).not.toBe(requestIds[3]);
+});
+
+it('treats 400 as definitive and 408/429 as uncertain, with first-account fallback', async () => {
+  const requestIds: string[] = [];
+  const statuses = [400, 408, 429, 429];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/runs/run-43/takeover-preview') return Response.json(samplePreview);
+    if (url === '/api/copilot/accounts') {
+      return Response.json({ ...sampleAccounts, defaultAccountId: 'missing-account' });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-tok' });
+    if (url === '/api/runs/run-43/takeover' && init?.method === 'POST') {
+      requestIds.push((JSON.parse(String(init.body)) as { requestId: string }).requestId);
+      return Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: statuses.shift()! });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  const controller = new AbortController();
+  instance = mount(TakeoverDialog, {
+    target,
+    props: { open: true, runId: 'run-43', lifetime: controller.signal, onTakenOver: vi.fn() },
+  });
+  const select = page.getByLabelText('Copilot account');
+  await expect.element(select).toHaveValue('acc-1');
+  const button = page.getByRole('button', { name: 'Take over run' });
+  await button.click();
+  await vi.waitFor(() => expect(requestIds).toHaveLength(1));
+  await button.click();
+  await vi.waitFor(() => expect(requestIds).toHaveLength(2));
+  expect(requestIds[1]).not.toBe(requestIds[0]);
+  await button.click();
+  await vi.waitFor(() => expect(requestIds).toHaveLength(3));
+  expect(requestIds[2]).toBe(requestIds[1]);
+  await button.click();
+  await vi.waitFor(() => expect(requestIds).toHaveLength(4));
+  expect(requestIds[3]).toBe(requestIds[2]);
 });

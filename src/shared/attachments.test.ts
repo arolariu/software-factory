@@ -121,6 +121,20 @@ it('rejects WebP RIFF and chunk shapes during preflight', () => {
   for (const bytes of cases) expect(detectAttachmentMimeTypePreflight(bytes)).toBeUndefined();
 });
 
+it('never throws for deterministic single-byte preflight mutations', () => {
+  for (const mime of ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const) {
+    const original = image(mime);
+    for (let offset = 0; offset < original.length; offset += 1) {
+      for (const mutation of [original[offset]! ^ 1, original[offset]! ^ 0x80, 0xff]) {
+        const bytes = patch(original, [[offset, mutation]]);
+        expect(() => detectAttachmentMimeTypePreflight(bytes)).not.toThrow();
+        const detected = detectAttachmentMimeTypePreflight(bytes);
+        if (detected) expect(() => preflightAttachmentImage(bytes, detected)).not.toThrow();
+      }
+    }
+  }
+});
+
 it('uses one byte limit, accepting the boundary and rejecting the next byte', () => {
   const boundary = new Uint8Array(ATTACHMENT_MAX_BYTES);
   boundary.set(image('image/webp'));

@@ -376,6 +376,24 @@ it('rejects WebP RIFF, chunk ordering, padding and frame variants', async () => 
   await rejectsImage(duplicateChunk, 'image/webp');
 });
 
+it('fails closed for deterministic single-byte mutations of every supported image', { timeout: 60_000 }, async () => {
+  for (const mime of Object.keys(fixtures) as AttachmentMimeType[]) {
+    const original = copy(mime);
+    for (let offset = 0; offset < original.length; offset += 1) {
+      for (const mutation of [original[offset]! ^ 1, original[offset]! ^ 0x80, 0xff]) {
+        const bytes = Uint8Array.from(original);
+        bytes[offset] = mutation;
+        try {
+          const validated = await validateAttachmentImage(bytes, mime);
+          expect(validated.mimeType).toBe(mime);
+        } catch (error) {
+          expect(error).toBeInstanceOf(AttachmentValidationError);
+        }
+      }
+    }
+  }
+});
+
 it('rejects declared MIME mismatches, unsupported types, truncation and spoofed signatures', async () => {
   await expect(validateAttachmentImage(new Uint8Array(), 'image/png'))
     .rejects.toThrowError(new AttachmentValidationError('ATTACHMENT_TOO_LARGE'));
