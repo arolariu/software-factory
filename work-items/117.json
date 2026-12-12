@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-work-item",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "workItemKey": "117",
+  "issueUrl": "https://github.com/arolariu/software-factory/issues/117",
+  "title": "Add near-real-time Copilot session console to the agentic run tab",
+  "createdInFactory": true,
+  "origin": "composer",
+  "createdAt": "2026-12-12T13:22:22.000Z",
+  "updatedAt": "2026-12-12T13:22:22.717Z",
+  "createdBy": {
+    "ownerAlias": "arolariu",
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox"
+  },
+  "attachments": [
+    {
+      "repositoryPath": "attachments/a8351eb1-565b-5c05-8f9b-d62a80e2e0c7.png",
+      "commitSha": "3fae8811c3070fcca69e3186af6f859ba18dc710",
+      "mimeType": "image/png",
+      "displayName": "image.png"
+    }
+  ],
+  "runs": []
+}
