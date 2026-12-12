@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T14:52:27.620Z"
+    "lastHeartbeatAt": "2026-12-12T14:52:31.632Z"
   },
-  "snapshotVersion": 185,
-  "updatedAt": "2026-12-12T14:45:52.363Z",
+  "snapshotVersion": 190,
+  "updatedAt": "2026-12-12T14:52:29.046Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 125,
       "url": "https://github.com/arolariu/software-factory/pull/125",
-      "headSha": "2a0db622e07726bd4c248f91675c8c832ba9db94",
+      "headSha": "8c7f95aa5585e01added5b8e57d6507a6aa38d7d",
       "draft": true
     }
   },
@@ -473,19 +473,19 @@
       "sessionId": "c6fdbd9a-d4a7-4c8c-80d1-c1a01a7983d8",
       "sessionUrl": null,
       "headSha": "2a0db622e07726bd4c248f91675c8c832ba9db94",
-      "pendingTurnId": "mention:review:define-schema-artifacts:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-12T14:51:56.824Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-12T14:52:28.496Z",
       "readMarker": 1797086824833,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-12T14:52:28.496Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 193.4953585,
+        "aiCredits": 195.9198985,
         "premiumRequests": null
       },
       "createdAt": "2026-12-12T14:46:22.570Z",
-      "updatedAt": "2026-12-12T14:51:56.824Z"
+      "updatedAt": "2026-12-12T14:52:29.046Z"
     }
   ],
   "reviewRounds": [
@@ -552,9 +552,38 @@
       "attempt": 2,
       "headSha": "2a0db622e07726bd4c248f91675c8c832ba9db94",
       "reviewerSession": "cec6a2f5-d2c0-4f75-8489-4740172a1f25",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "define-schema-artifacts",
+        "round": 2,
+        "headSha": "2a0db622e07726bd4c248f91675c8c832ba9db94",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Verified work-item and run contracts each map exactly once to work-items/schema.json and runs/schema.json through the shared catalog."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Generated UTF-8 JSON is deterministic, draft-2020-12 meta-valid, supported recursively, compilable, and exactly equivalent to the TypeBox source."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Schema paths are recognized as schema artifacts, rejected as metadata record paths, and the run id schema is reserved."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Tests prove unsupported paths, malformed data, invalid root or nested schemas, source mismatches, empty input, and oversized entries fail clearly."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -565,7 +594,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T14:46:23.268Z",
-      "updatedAt": "2026-12-12T14:46:23.268Z"
+      "updatedAt": "2026-12-12T14:52:29.046Z"
     }
   ],
   "costCheckpoints": [
@@ -643,16 +672,16 @@
       "source": "tasks_api",
       "sourceId": "c6fdbd9a-d4a7-4c8c-80d1-c1a01a7983d8",
       "usage": {
-        "aiCredits": 26.353110000000015,
+        "aiCredits": 28.777649999999994,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 193.4953585,
+        "aiCredits": 195.9198985,
         "premiumRequests": null
       },
-      "observationMarker": 1797087114735,
+      "observationMarker": 1797087145168,
       "createdAt": "2026-12-12T14:46:52.714Z",
-      "updatedAt": "2026-12-12T14:51:56.824Z"
+      "updatedAt": "2026-12-12T14:52:28.496Z"
     }
   ],
   "conflictStage": null,
