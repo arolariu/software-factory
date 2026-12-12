@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-work-item",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "workItemKey": "126",
+  "issueUrl": "https://github.com/arolariu/software-factory/issues/126",
+  "title": "Harden factory-managed runtime and expose detailed Copilot agentic session data",
+  "createdInFactory": true,
+  "origin": "composer",
+  "createdAt": "2026-12-12T14:08:30.000Z",
+  "updatedAt": "2026-12-12T14:08:30.747Z",
+  "createdBy": {
+    "ownerAlias": "arolariu",
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox"
+  },
+  "attachments": [
+    {
+      "repositoryPath": "attachments/b2adca74-863c-5b2f-a927-9b8c0b899657.png",
+      "commitSha": "dcd61d9b5023d29cdaa87401331bd4eb5bfacea5",
+      "mimeType": "image/png",
+      "displayName": "image.png"
+    }
+  ],
+  "runs": []
+}
