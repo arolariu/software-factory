@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T14:34:11.417Z"
+    "lastHeartbeatAt": "2026-12-12T14:34:15.436Z"
   },
-  "snapshotVersion": 111,
-  "updatedAt": "2026-12-12T14:27:06.740Z",
+  "snapshotVersion": 116,
+  "updatedAt": "2026-12-12T14:34:13.353Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 125,
       "url": "https://github.com/arolariu/software-factory/pull/125",
-      "headSha": "c79638c4d7d2f074079de86998f17cbc4da662a3",
+      "headSha": "0d918b5e0a3ab2c5dba2c1d777a88269b9fc97ce",
       "draft": true
     }
   },
@@ -423,19 +423,19 @@
       "sessionId": "c6fdbd9a-d4a7-4c8c-80d1-c1a01a7983d8",
       "sessionUrl": null,
       "headSha": "c79638c4d7d2f074079de86998f17cbc4da662a3",
-      "pendingTurnId": "mention:review:define-schema-artifacts:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-12T14:33:41.818Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-12T14:34:12.796Z",
       "readMarker": 1797085701213,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-12T14:34:12.796Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 111.3365085,
         "premiumRequests": null
       },
       "createdAt": "2026-12-12T14:27:36.495Z",
-      "updatedAt": "2026-12-12T14:33:41.818Z"
+      "updatedAt": "2026-12-12T14:34:13.353Z"
     }
   ],
   "reviewRounds": [
@@ -444,9 +444,47 @@
       "attempt": 1,
       "headSha": "c79638c4d7d2f074079de86998f17cbc4da662a3",
       "reviewerSession": "940860a2-f772-4d60-92d2-c089391f24be",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "define-schema-artifacts",
+        "round": 1,
+        "headSha": "c79638c4d7d2f074079de86998f17cbc4da662a3",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Verified each TypeBox definition maps once to work-items/schema.json or runs/schema.json and the catalog exposes exactly those two paths."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Focused tests prove repeated byte identity, valid parsed JSON, TypeBox source equivalence, and equivalent acceptance of valid and invalid payload samples."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Both schema paths are recognized explicitly, rejected by assertArtifactPath, and runs/schema.json is rejected as a run snapshot id."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "Syntax and oversized bytes fail clearly, but Compile accepts invalid JSON Schema keywords and constraints, so an invalid source catalog entry can pass materialization."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "src/shared/branch-metadata.ts",
+            "line": 465,
+            "summary": "Compile is treated as JSON Schema meta-validation even though it accepts structurally invalid schemas.",
+            "suggestion": "Validate parsed and source definitions against the supported JSON Schema meta-schema before compilation and exact source comparison; convert meta-validation failure into a clear catalog-entry TypeError."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -457,7 +495,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T14:27:37.332Z",
-      "updatedAt": "2026-12-12T14:27:37.332Z"
+      "updatedAt": "2026-12-12T14:34:13.353Z"
     }
   ],
   "costCheckpoints": [
@@ -508,9 +546,9 @@
         "aiCredits": 111.3365085,
         "premiumRequests": null
       },
-      "observationMarker": 1797086019482,
+      "observationMarker": 1797086050028,
       "createdAt": "2026-12-12T14:28:07.390Z",
-      "updatedAt": "2026-12-12T14:33:41.818Z"
+      "updatedAt": "2026-12-12T14:34:12.797Z"
     }
   ],
   "conflictStage": null,
