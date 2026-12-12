@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "3ed43092-bb22-40d1-b0ab-d72e853d3dd0",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-12T13:18:27.140Z",
+    "lastHeartbeatAt": "2026-12-12T13:18:28.058Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-12T13:18:27.140Z",
+  "createdAt": "2026-12-12T13:18:27.140Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "116",
+    "parentIssueNumber": 116,
+    "title": "Replace issue description textarea with markdown editor supporting screenshot attachments",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/116"
+  },
+  "config": {
+    "workMode": "factory_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": "xhigh"
+    },
+    "implementer": {
+      "model": "mai-code-2",
+      "reasoningEffort": "xhigh"
+    },
+    "reviewer": {
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sameFamily": true
+    },
+    "merger": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "planning",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": null
+  },
+  "revisions": [],
+  "pieces": [],
+  "sessions": [],
+  "reviewRounds": [],
+  "costCheckpoints": [],
+  "conflictStage": null,
+  "conflictAttempts": [],
+  "effects": [],
+  "activity": []
+}
