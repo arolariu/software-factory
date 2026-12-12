@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-work-item",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "workItemKey": "119",
+  "issueUrl": "https://github.com/arolariu/software-factory/issues/119",
+  "title": "Add resizable, collapsible panels with pull-out drawers to the jobs page",
+  "createdInFactory": true,
+  "origin": "composer",
+  "createdAt": "2026-12-12T13:35:50.000Z",
+  "updatedAt": "2026-12-12T13:35:51.041Z",
+  "createdBy": {
+    "ownerAlias": "arolariu",
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox"
+  },
+  "attachments": [],
+  "runs": []
+}
