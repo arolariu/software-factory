@@ -1,8 +1,9 @@
-import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 import { FastifyOtelInstrumentation } from '@fastify/otel';
 import type { Span } from '@opentelemetry/api';
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
+import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { PeriodicExportingMetricReader, type IMetricReader } from '@opentelemetry/sdk-metrics';
 import { NodeSDK } from '@opentelemetry/sdk-node';
@@ -77,21 +78,16 @@ export function startBackendTelemetry(
       ? [new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() })]
       : []);
   const instrumentations = overrides.instrumentations ?? [
-    ...getNodeAutoInstrumentations({
-      '@opentelemetry/instrumentation-fs': { enabled: false },
-      '@opentelemetry/instrumentation-dns': { enabled: false },
-      '@opentelemetry/instrumentation-net': { enabled: false },
-      '@opentelemetry/instrumentation-http': {
-        requestHook: removeUrlQuery,
-        headersToSpanAttributes: {
-          client: { requestHeaders: [], responseHeaders: [] },
-          server: { requestHeaders: [], responseHeaders: [] },
-        },
+    new HttpInstrumentation({
+      requestHook: removeUrlQuery,
+      headersToSpanAttributes: {
+        client: { requestHeaders: [], responseHeaders: [] },
+        server: { requestHeaders: [], responseHeaders: [] },
       },
-      '@opentelemetry/instrumentation-undici': {
-        requestHook: removeUrlQuery,
-        headersToSpanAttributes: { requestHeaders: [], responseHeaders: [] },
-      },
+    }),
+    new UndiciInstrumentation({
+      requestHook: removeUrlQuery,
+      headersToSpanAttributes: { requestHeaders: [], responseHeaders: [] },
     }),
     new FastifyOtelInstrumentation({
       registerOnInitialization: true,
