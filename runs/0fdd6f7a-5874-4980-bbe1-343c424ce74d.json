@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-12T14:07:07.517Z"
+    "lastHeartbeatAt": "2026-12-12T14:12:02.543Z"
   },
-  "snapshotVersion": 26,
-  "updatedAt": "2026-12-12T14:07:07.280Z",
+  "snapshotVersion": 29,
+  "updatedAt": "2026-12-12T14:12:01.743Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "awaiting_approval",
+    "state": "working",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -302,13 +302,193 @@
       },
       "headSha": "33d9481093d1c8b7f582a8ae3b118690181ed0e0",
       "outsideFiles": 0,
-      "decision": null,
+      "decision": "approve",
       "feedback": null,
-      "decidedAt": null,
+      "decidedAt": "2026-12-12T14:12:01.743Z",
       "createdAt": "2026-12-12T14:07:07.280Z"
     }
   ],
-  "pieces": [],
+  "pieces": [
+    {
+      "pieceId": "backend-foundation",
+      "ordinal": 1,
+      "title": "Initialize backend traces, metrics and Fastify instrumentation",
+      "scope": "Add exact-pinned official Node OpenTelemetry dependencies; introduce an OTel-first executable/bootstrap entry point; parse standard OTEL variables and an explicit disabled mode; set service name, package version and deployment environment; configure OTLP/no-op exporters, sampling, batching and shutdown; register supported Node HTTP, Fastify, fetch/outbound HTTP and SQLite instrumentation; and add a Fastify HTTP hook/plugin for route-template request counts, duration, error counts and W3C extraction. Tests use in-memory exporters and must prove a request creates a server span with an outbound child and that missing or disabled configuration does not fail startup.",
+      "acceptanceChecks": [
+        "Telemetry is initialized before main application imports in the production executable.",
+        "Resource attributes include exact service name, package version and deployment environment.",
+        "A Fastify request and nested outbound HTTP call share one trace, and HTTP metric labels are bounded.",
+        "Absent endpoints and OTEL_SDK_DISABLED=true start and stop without collector or exporter errors.",
+        "Sampling follows standard OTEL variables with a documented low-volume production default."
+      ],
+      "dependsOn": [],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-12T14:12:01.743Z"
+    },
+    {
+      "pieceId": "backend-logging",
+      "ordinal": 2,
+      "title": "Add correlated structured logging and error recording",
+      "scope": "Create one backend structured logger backed by the OTel Logs API/SDK bridge (or the Fastify/Pino integration path), with readable local development output. Inject trace_id and span_id from active context; add safe exception/status recording for Fastify sendProblem/framework errors, process unhandledRejection and uncaughtException handling, and background worker catches. Replace all production server console.log/warn/error/info use with that logger or injected Fastify child logger, retaining stable reason codes and behavior. Add explicit redaction for tokens, cookies, authorization values, prompt/user text and unsafe exception properties; canary tests must prove none is emitted.",
+      "acceptanceChecks": [
+        "Application server files have no remaining direct console diagnostics outside explicit local bootstrap/reporting fallbacks.",
+        "Fastify, background and process failures set ERROR span status, record a safe exception, and emit a correlated log.",
+        "Normal and error log records carry trace_id and span_id when an active context exists.",
+        "Tests with secret and prompt canaries prove redaction before console and OTLP export.",
+        "Local development output remains readable while OTLP is absent or disabled."
+      ],
+      "dependsOn": [
+        "backend-foundation"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-12T14:12:01.743Z"
+    },
+    {
+      "pieceId": "backend-domain",
+      "ordinal": 3,
+      "title": "Instrument runs, sessions, jobs, providers and merge flows",
+      "scope": "Add a small vendor-neutral domain telemetry facade and place manual spans around run advance/lifecycle, phase transitions, Copilot/local session start-observe-finish, scheduled-job claim/schedule/execute, GitHub and other provider request boundaries, merge execution and conflict-resolution attempts. Add run started/succeeded/failed counters, phase and external latency histograms, job execution counters, and observable in-flight or queue-depth instruments wired to existing state. Use a fixed span/attribute vocabulary and allow-listed bounded values; never record prompts, transcripts, URLs, branch names, response bodies or secret-bearing errors. Preserve the effect ledger and runtime contract, and test representative GitHub-managed, factory-managed and scheduled-job paths plus error status.",
+      "acceptanceChecks": [
+        "One run flow contains run, phase and session spans with documented bounded identifiers and outcomes.",
+        "Job scheduling/execution and merge/conflict handling emit duration and success/failure telemetry exactly once.",
+        "Provider calls create external spans and latency/error metrics without recording URLs, tokens or response content.",
+        "Queue depth/in-flight instruments report existing scheduler state without creating business state or persistence.",
+        "Instrumented failures set ERROR status and share the correlated logger behavior."
+      ],
+      "dependsOn": [
+        "backend-logging"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-12T14:12:01.743Z"
+    },
+    {
+      "pieceId": "frontend-otel",
+      "ordinal": 4,
+      "title": "Instrument the Svelte portal and propagate browser trace context",
+      "scope": "Add exact-pinned browser OpenTelemetry packages and initialize a web provider before Svelte mounting. Instrument document load, resource and key owner interactions, fetch/XHR calls, in-app navigation, safe unhandled errors/rejections, page latency, API latency/errors and client error counters. Use a public non-secret runtime telemetry configuration derived from standard server OTEL settings; default to no-op when absent or disabled. Propagate W3C traceparent through the common portal fetch path to Fastify, permit only that propagation header if a future origin configuration requires CORS, and verify a UI action remains in one trace through the backend. Do not capture URLs/query/body fields, cookies, tokens, form values, issue text or owner/repository names.",
+      "acceptanceChecks": [
+        "Svelte mounts only after browser telemetry initialization completes or selects a no-op configuration.",
+        "Page load, in-app navigation, key actions, fetch and browser errors/rejections produce safe telemetry.",
+        "A browser fetch carries traceparent and Fastify recognizes its span as the same trace.",
+        "Absent, invalid and disabled public browser configuration falls back to a no-op provider without UI breakage.",
+        "Browser telemetry attributes and tests contain no query/body/cookie/token/PII canaries, and bundle impact is reported."
+      ],
+      "dependsOn": [
+        "backend-foundation"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-12T14:12:01.743Z"
+    },
+    {
+      "pieceId": "telemetry-docs",
+      "ordinal": 5,
+      "title": "Document configuration and complete end-to-end verification",
+      "scope": "Document every supported standard OTEL environment variable, FACTORY browser/public configuration behavior, service/resource overrides, sampling defaults, signal endpoints, explicit disable flag, no-endpoint fallback and TLS/CORS expectations. Add a local collector recipe that requires no checked-in backend or collector image, update operator startup and security notes, and add a final integration test using in-memory providers to join browser context, Fastify, outbound and domain spans while checking sanitized logs and metrics. Review architecture and trust-model deltas, package size and shutdown behavior; update directly affected docs only and do not add observability infrastructure.",
+      "acceptanceChecks": [
+        "README and example configuration list endpoint, service, sampler, exporter, deployment environment and disable settings.",
+        "Instructions run the factory without OTel and against a local OTLP collector without changing product behavior.",
+        "An integration test proves browser-to-Fastify-to-outbound context continuity plus correlated logs and bounded metrics.",
+        "Final secret/canary review covers traces, metrics, logs, browser events and shutdown failures.",
+        "Only directly affected architecture/trust documentation changes, and no collector/backend is introduced."
+      ],
+      "dependsOn": [
+        "backend-domain",
+        "frontend-otel"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-12T14:12:01.743Z"
+    }
+  ],
   "sessions": [
     {
       "id": "93e2e5f2-d9fa-47d2-a0fe-b7da33d25fd5",
@@ -383,6 +563,12 @@
       "kind": "state",
       "label": "Awaiting approval",
       "occurredAt": "2026-12-12T14:07:07.281Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-12T14:12:01.743Z"
     }
   ]
 }
