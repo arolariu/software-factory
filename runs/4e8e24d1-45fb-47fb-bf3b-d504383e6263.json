@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T15:58:01.981Z"
+    "lastHeartbeatAt": "2026-12-12T15:58:06.005Z"
   },
-  "snapshotVersion": 330,
-  "updatedAt": "2026-12-12T15:52:17.056Z",
+  "snapshotVersion": 335,
+  "updatedAt": "2026-12-12T15:58:04.036Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 125,
       "url": "https://github.com/arolariu/software-factory/pull/125",
-      "headSha": "4861d08dca5a74b54624b118e896e58e5d7aa241",
+      "headSha": "64bed018486a648419d84b6d8ae8a0e47aa60462",
       "draft": true
     }
   },
@@ -573,19 +573,19 @@
       "sessionId": "f8d0c084-a25d-4958-bcbb-f581ef41d5bc",
       "sessionUrl": null,
       "headSha": "4861d08dca5a74b54624b118e896e58e5d7aa241",
-      "pendingTurnId": "mention:review:publish-schema-batch:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-12T15:57:32.328Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-12T15:58:03.363Z",
       "readMarker": 1797090817948,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-12T15:58:03.363Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 119.3031968,
+        "aiCredits": 120.2585113,
         "premiumRequests": null
       },
       "createdAt": "2026-12-12T15:52:48.607Z",
-      "updatedAt": "2026-12-12T15:57:32.328Z"
+      "updatedAt": "2026-12-12T15:58:04.036Z"
     }
   ],
   "reviewRounds": [
@@ -780,9 +780,43 @@
       "attempt": 2,
       "headSha": "4861d08dca5a74b54624b118e896e58e5d7aa241",
       "reviewerSession": "35d8ffc5-0b87-4a31-8aa2-0480ac66a0d0",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "publish-schema-batch",
+        "round": 2,
+        "headSha": "4861d08dca5a74b54624b118e896e58e5d7aa241",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Changed schema files and active metadata share the same bounded createCommitOnBranch mutation."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The publisher compares schema blob IDs and adds changed schemas or deletes obsolete managed paths in the metadata batch."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Required paths and schema bytes are validated before publication; missing and invalid catalog tests assert no mutation."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Matching schema blobs are omitted, and an entirely unchanged batch returns the verified head without a commit."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Batch bounds and CAS retry remain covered; tests verify required and obsolete schema deletion, no-op head movement, outbox completion, and portal takeover."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -793,7 +827,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T15:52:49.656Z",
-      "updatedAt": "2026-12-12T15:52:49.656Z"
+      "updatedAt": "2026-12-12T15:58:04.037Z"
     }
   ],
   "costCheckpoints": [
@@ -939,16 +973,16 @@
       "source": "tasks_api",
       "sourceId": "f8d0c084-a25d-4958-bcbb-f581ef41d5bc",
       "usage": {
-        "aiCredits": 11.362557499999994,
+        "aiCredits": 12.317871999999994,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 119.3031968,
+        "aiCredits": 120.2585113,
         "premiumRequests": null
       },
-      "observationMarker": 1797091048573,
+      "observationMarker": 1797091078955,
       "createdAt": "2026-12-12T15:53:17.864Z",
-      "updatedAt": "2026-12-12T15:57:32.329Z"
+      "updatedAt": "2026-12-12T15:58:03.364Z"
     }
   ],
   "conflictStage": null,
