@@ -121,11 +121,23 @@ function privacyProcessor(processor: SpanProcessor): SpanProcessor {
   };
 }
 
-function exporterUrl(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS', endpoint: string, protocol: OtlpProtocol): string {
-  if (protocol === 'grpc' || env[`OTEL_EXPORTER_OTLP_${signal}_ENDPOINT`]?.trim()) return endpoint;
-  const url = new URL(endpoint);
-  url.pathname = `${url.pathname.replace(/\/?$/, '/')}v1/${signal.toLowerCase()}`;
-  return url.toString();
+function exporterUrl(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS', endpoint: string | null, protocol: OtlpProtocol): string | null {
+  if (!endpoint) return null;
+  try {
+    if (protocol === 'grpc') {
+      new URL(/^[\w]{1,8}:\/\//.test(endpoint) ? endpoint : `https://${endpoint}`);
+      return endpoint;
+    }
+    const url = new URL(endpoint);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error();
+    if (!env[`OTEL_EXPORTER_OTLP_${signal}_ENDPOINT`]?.trim()) {
+      url.pathname = `${url.pathname.replace(/\/?$/, '/')}v1/${signal.toLowerCase()}`;
+    }
+    return url.toString();
+  } catch {
+    console.error('Invalid telemetry endpoint; export disabled.');
+    return null;
+  }
 }
 
 export function startBackendTelemetry(
@@ -135,17 +147,19 @@ export function startBackendTelemetry(
   const config = parseBackendTelemetryConfig(env);
   if (config.disabled) return { config, shutdown: async () => undefined };
 
+  const traceUrl = overrides.spanProcessors ? null : exporterUrl(env, 'TRACES', config.traceEndpoint, config.traceProtocol);
+  const metricUrl = overrides.metricReaders ? null : exporterUrl(env, 'METRICS', config.metricEndpoint, config.metricProtocol);
   const spanProcessors = overrides.spanProcessors
-    ?? (config.traceEndpoint
+    ?? (traceUrl
       ? [new BatchSpanProcessor({ exporter: new ({
         grpc: GrpcTraceExporter, 'http/json': JsonTraceExporter, 'http/protobuf': ProtoTraceExporter,
-      }[config.traceProtocol])({ url: exporterUrl(env, 'TRACES', config.traceEndpoint, config.traceProtocol) }) })]
+      }[config.traceProtocol])({ url: traceUrl }) })]
       : []);
   const metricReaders = overrides.metricReaders
-    ?? (config.metricEndpoint
+    ?? (metricUrl
       ? [new PeriodicExportingMetricReader({ exporter: new ({
         grpc: GrpcMetricExporter, 'http/json': JsonMetricExporter, 'http/protobuf': ProtoMetricExporter,
-      }[config.metricProtocol])({ url: exporterUrl(env, 'METRICS', config.metricEndpoint, config.metricProtocol) }) })]
+      }[config.metricProtocol])({ url: metricUrl }) })]
       : []);
   const instrumentations = overrides.instrumentations ?? [
     new HttpInstrumentation({

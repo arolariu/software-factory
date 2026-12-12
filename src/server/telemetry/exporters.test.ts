@@ -72,3 +72,19 @@ it('falls back for a blank metric endpoint and an unsupported protocol', async (
   ]);
   await telemetry.shutdown();
 });
+
+it('disables invalid endpoints without revealing their values or failing startup', async () => {
+  const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const telemetry = startBackendTelemetry({
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'not a valid endpoint',
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: 'file:///sensitive',
+    }, { instrumentations: [] });
+    expect(calls).toEqual([]);
+    expect(diagnostic).toHaveBeenCalledTimes(2);
+    expect(diagnostic).toHaveBeenCalledWith('Invalid telemetry endpoint; export disabled.');
+    await telemetry.shutdown();
+  } finally {
+    diagnostic.mockRestore();
+  }
+});
