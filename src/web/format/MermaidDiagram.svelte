@@ -5,6 +5,7 @@
   };
 
   let mermaidPromise: Promise<MermaidApi> | null = null;
+  let renderQueue: Promise<void> = Promise.resolve();
   let renderSeq = 0;
 
   function loadMermaid(): Promise<MermaidApi> {
@@ -45,6 +46,62 @@
     }
     return mermaidPromise;
   }
+
+  function queueRender(id: string, text: string): Promise<{ svg: string }> {
+    const render = renderQueue
+      .then(() => loadMermaid())
+      .then((api) => api.render(id, text));
+    renderQueue = render.then(() => undefined, () => undefined);
+    return render;
+  }
+
+  function renderDiagnostic(reason: unknown): string {
+    let message = '';
+    let line = '';
+
+    if (typeof reason === 'string') {
+      message = reason;
+    } else if (reason && typeof reason === 'object') {
+      const value = reason as {
+        message?: unknown;
+        line?: unknown;
+        hash?: { line?: unknown; loc?: { first_line?: unknown } };
+        loc?: { first_line?: unknown };
+      };
+      if (typeof value.message === 'string') message = value.message;
+      const oneBasedLine = value.hash?.loc?.first_line ?? value.loc?.first_line ?? value.line;
+      if (typeof oneBasedLine === 'number' || typeof oneBasedLine === 'string') {
+        line = String(oneBasedLine).trim();
+      } else if (typeof value.hash?.line === 'number' || typeof value.hash?.line === 'string') {
+        const zeroBasedLine = String(value.hash.line).trim();
+        const numericLine = Number(zeroBasedLine);
+        line = zeroBasedLine && Number.isFinite(numericLine) ? String(numericLine + 1) : '';
+      }
+      if (!message) {
+        try {
+          const serialized = JSON.stringify(reason);
+          if (serialized && serialized !== '{}') message = serialized;
+        } catch {
+          // Try the object's safe string representation next.
+        }
+      }
+      if (!message) {
+        try {
+          const stringified = String(reason);
+          if (stringified !== '[object Object]') message = stringified;
+        } catch {
+          // Fall through to the safe generic diagnostic.
+        }
+      }
+    }
+
+    message = message.trim();
+    if (!message) return 'Mermaid did not provide a diagnostic; see the browser console for details.';
+    if (line && !/\bline\s*(?::|#)?\s*\d+\b/i.test(message)) {
+      return `Line ${line}: ${message}`;
+    }
+    return message;
+  }
 </script>
 
 <script lang="ts">
@@ -55,23 +112,23 @@
   let view = $state<'diagram' | 'source'>('diagram');
   let zoom = $state(100);
   let svg = $state<string | null>(null);
-  let failed = $state(false);
+  let diagnostic = $state<string | null>(null);
   let copied = $state(false);
 
   $effect(() => {
     const text = source;
     let cancelled = false;
     svg = null;
-    failed = false;
+    diagnostic = null;
     const id = `sf-mermaid-${++renderSeq}`;
-    void loadMermaid()
-      .then((api) => api.render(id, text))
+    void queueRender(id, text)
       .then((result) => {
         if (cancelled) return;
         svg = sanitizeSvg(result.svg);
       })
-      .catch(() => {
-        if (!cancelled) failed = true;
+      .catch((reason: unknown) => {
+        console.error('Mermaid render failed.', reason);
+        if (!cancelled) diagnostic = renderDiagnostic(reason);
       });
     return () => { cancelled = true; };
   });
@@ -88,14 +145,14 @@
   <figcaption class="mermaid-bar">
     <span class="mermaid-tag">Mermaid diagram</span>
     <div class="mermaid-controls">
-      {#if !failed && view === 'diagram'}
+      {#if !diagnostic && view === 'diagram'}
         <div class="zoom-group" role="group" aria-label="Diagram zoom">
           <button type="button" class="tool-btn" aria-label="Zoom out" onclick={() => { zoom = Math.max(60, zoom - 20); }} disabled={zoom <= 60}>−</button>
           <button type="button" class="tool-btn zoom-pct" aria-label="Reset zoom" onclick={() => { zoom = 100; }}>{`${zoom}%`}</button>
           <button type="button" class="tool-btn" aria-label="Zoom in" onclick={() => { zoom = Math.min(180, zoom + 20); }} disabled={zoom >= 180}>+</button>
         </div>
       {/if}
-      {#if !failed}
+      {#if !diagnostic}
         <div class="view-toggle" role="group" aria-label="Diagram view">
           <button type="button" class="tool-btn" aria-pressed={view === 'diagram'} onclick={() => { view = 'diagram'; }}>Diagram</button>
           <button type="button" class="tool-btn" aria-pressed={view === 'source'} onclick={() => { view = 'source'; }}>Source</button>
@@ -105,9 +162,11 @@
     </div>
   </figcaption>
 
-  {#if view === 'source' || failed}
+  {#if view === 'source' || diagnostic}
     <div class="source-wrap">
-      {#if failed}<p class="fallback-note muted">Diagram could not be rendered — showing source.</p>{/if}
+      {#if diagnostic}
+        <p class="fallback-note muted">{diagnostic} Showing source.</p>
+      {/if}
       <pre class="source-code"><code>{source}</code></pre>
     </div>
   {:else if svg}
