@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  analyticsTimeWindows, costBucketFor, costBuckets, type CostBucketId,
+  analyticsTimeWindows, costBucketFor, costBuckets, insightsTimeBucketIndex, insightsTimeBuckets,
+  type CostBucketId,
 } from './analytics.js';
 
 describe('analytics definitions', () => {
@@ -35,5 +36,22 @@ describe('analytics definitions', () => {
 
   it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])('rejects invalid credit value %s', (credits) => {
     expect(() => costBucketFor(credits)).toThrow(RangeError);
+  });
+
+  it('partitions every time range into contiguous buckets and maps timestamps accurately', () => {
+    const now = Date.UTC(2026, 11, 12, 16, 0, 0);
+    for (const range of ['1h', '24h', '7d', '30d', '3m', '3y'] as const) {
+      const buckets = insightsTimeBuckets(range, now);
+      const spec = analyticsTimeWindows.find((w) => w.id === range)!;
+      expect(buckets).toHaveLength(spec.buckets);
+      expect(buckets[0]!.startMs).toBe(now - spec.windowMs);
+      expect(buckets.at(-1)!.endMs).toBe(now);
+      expect(buckets.at(-1)!.partial).toBe(true);
+      expect(buckets[0]!.partial).toBe(false);
+      expect(insightsTimeBucketIndex(now, range, now)).toBe(spec.buckets - 1);
+      expect(insightsTimeBucketIndex(now - spec.windowMs, range, now)).toBe(0);
+      expect(insightsTimeBucketIndex(now - spec.windowMs - 1, range, now)).toBe(-1);
+      expect(insightsTimeBucketIndex(now + 1, range, now)).toBe(-1);
+    }
   });
 });
