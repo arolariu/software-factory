@@ -1,9 +1,12 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
+import { Check as CheckSchema, Compile, Meta } from 'typebox/schema';
 import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   artifactProviders,
   assertArtifactPath,
+  branchMetadataSchemaPath,
+  branchMetadataSchemaPaths,
   type ArtifactProvider,
 } from './artifacts.js';
 
@@ -388,6 +391,173 @@ export const RunBranchSnapshot = strictObject({
   activity: Type.Array(branchActivitySchema, { maxItems: RUN_SNAPSHOT_MAX_ACTIVITY }),
 });
 export type RunBranchSnapshot = Static<typeof RunBranchSnapshot>;
+
+export type BranchMetadataSchemaArtifact = {
+  repositoryPath: typeof branchMetadataSchemaPaths[number];
+  namespace: 'work-items' | 'runs';
+  source: 'WorkItemBranchMetadata' | 'RunBranchSnapshot';
+  kind: 'software-factory-work-item' | 'software-factory-run';
+  schemaVersion: 1;
+  maxBytes: number;
+  bytes: Uint8Array;
+};
+
+type BranchMetadataSchemaDefinition = Omit<BranchMetadataSchemaArtifact, 'bytes' | 'repositoryPath'> & {
+  repositoryPath: string;
+  schema: TSchema;
+};
+
+const branchMetadataSchemaDefinitions: readonly BranchMetadataSchemaDefinition[] = [
+  {
+    repositoryPath: branchMetadataSchemaPath('work-items'),
+    namespace: 'work-items',
+    source: 'WorkItemBranchMetadata',
+    kind: 'software-factory-work-item',
+    schemaVersion: 1,
+    maxBytes: WORK_ITEM_METADATA_MAX_BYTES,
+    schema: WorkItemBranchMetadata,
+  },
+  {
+    repositoryPath: branchMetadataSchemaPath('runs'),
+    namespace: 'runs',
+    source: 'RunBranchSnapshot',
+    kind: 'software-factory-run',
+    schemaVersion: 1,
+    maxBytes: RUN_SNAPSHOT_MAX_BYTES,
+    schema: RunBranchSnapshot,
+  },
+];
+
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const serializeSchema = (schema: TSchema): string => JSON.stringify(schema);
+const jsonSchemaMeta = Meta['https://json-schema.org/draft/2020-12/schema'];
+const supportedSchemaKeywords = new Set([
+  '$comment',
+  '$id',
+  '$schema',
+  'additionalProperties',
+  'anyOf',
+  'const',
+  'default',
+  'deprecated',
+  'description',
+  'enum',
+  'examples',
+  'format',
+  'items',
+  'maxItems',
+  'maxLength',
+  'maximum',
+  'minLength',
+  'minimum',
+  'pattern',
+  'properties',
+  'readOnly',
+  'required',
+  'title',
+  'type',
+  'writeOnly',
+]);
+
+function assertSupportedJsonSchema(value: unknown, depth = 0): asserts value is TSchema {
+  if (depth > 64 || value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('Invalid branch metadata schema structure.');
+  }
+  const schema = value as Record<string, unknown>;
+  const keys = Object.keys(schema);
+  if (keys.length === 0 || keys.some((key) => !supportedSchemaKeywords.has(key))) {
+    throw new TypeError('Unsupported branch metadata schema keyword.');
+  }
+  if (!keys.some((key) => key === 'type' || key === 'anyOf' || key === 'const' || key === 'enum')) {
+    throw new TypeError('Branch metadata schema node has no type or value definition.');
+  }
+  if (!CheckSchema(jsonSchemaMeta, schema)) {
+    throw new TypeError('Schema does not match the JSON Schema draft 2020-12 meta-schema.');
+  }
+
+  const properties = schema['properties'];
+  if (properties !== undefined) {
+    if (properties === null || typeof properties !== 'object' || Array.isArray(properties)) {
+      throw new TypeError('Schema properties must be an object.');
+    }
+    for (const child of Object.values(properties)) {
+      assertSupportedJsonSchema(child, depth + 1);
+    }
+  }
+  const items = schema['items'];
+  if (items !== undefined) {
+    assertSupportedJsonSchema(items, depth + 1);
+  }
+  const additionalProperties = schema['additionalProperties'];
+  if (additionalProperties !== undefined && typeof additionalProperties === 'object') {
+    assertSupportedJsonSchema(additionalProperties, depth + 1);
+  }
+  const anyOf = schema['anyOf'];
+  if (anyOf !== undefined) {
+    if (!Array.isArray(anyOf)) {
+      throw new TypeError('Schema anyOf must be an array.');
+    }
+    for (const child of anyOf) {
+      assertSupportedJsonSchema(child, depth + 1);
+    }
+  }
+}
+
+function definitionForPath(repositoryPath: string): BranchMetadataSchemaDefinition {
+  const definition = branchMetadataSchemaDefinitions.find((candidate) => candidate.repositoryPath === repositoryPath);
+  if (!definition) {
+    throw new TypeError(`Unsupported branch metadata schema path: "${repositoryPath}".`);
+  }
+  return definition;
+}
+
+export function parseBranchMetadataSchemaArtifact(
+  repositoryPath: string,
+  bytes: Uint8Array,
+): TSchema {
+  const definition = definitionForPath(repositoryPath);
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw new TypeError(`Branch metadata schema "${repositoryPath}" is empty or is not a byte array.`);
+  }
+  if (bytes.length > definition.maxBytes) {
+    throw new TypeError(
+      `Branch metadata schema "${repositoryPath}" exceeds ${definition.maxBytes} bytes.`,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(utf8Decoder.decode(bytes));
+  } catch {
+    throw new TypeError(`Branch metadata schema "${repositoryPath}" is not valid UTF-8 JSON.`);
+  }
+  try {
+    assertSupportedJsonSchema(parsed);
+    Compile(parsed as TSchema);
+  } catch {
+    throw new TypeError(`Branch metadata schema "${repositoryPath}" is not a valid JSON Schema.`);
+  }
+  if (JSON.stringify(parsed) !== serializeSchema(definition.schema)) {
+    throw new TypeError(`Branch metadata schema "${repositoryPath}" does not match ${definition.source}.`);
+  }
+  return parsed as TSchema;
+}
+
+export function getBranchMetadataSchemaArtifacts(): BranchMetadataSchemaArtifact[] {
+  return branchMetadataSchemaDefinitions.map((definition) => {
+    const bytes = utf8Encoder.encode(serializeSchema(definition.schema));
+    parseBranchMetadataSchemaArtifact(definition.repositoryPath, bytes);
+    return {
+      repositoryPath: definition.repositoryPath as BranchMetadataSchemaArtifact['repositoryPath'],
+      namespace: definition.namespace,
+      source: definition.source,
+      kind: definition.kind,
+      schemaVersion: definition.schemaVersion,
+      maxBytes: definition.maxBytes,
+      bytes,
+    };
+  });
+}
 
 export function parseWorkItemBranchMetadata(
   rawText: string,

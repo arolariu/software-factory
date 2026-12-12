@@ -1,12 +1,17 @@
 import type SQLite from 'better-sqlite3';
 import {
   ARTIFACT_MANIFEST_PATH,
+  branchMetadataSchemaPaths,
+  RUN_METADATA_SCHEMA_PATH,
+  WORK_ITEM_METADATA_SCHEMA_PATH,
   runSnapshotPath,
   workItemMetadataPath,
 } from '../../shared/artifacts.js';
 import {
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
+  getBranchMetadataSchemaArtifacts,
+  parseBranchMetadataSchemaArtifact,
   RUN_SNAPSHOT_MAX_BYTES,
   WORK_ITEM_METADATA_MAX_BYTES,
   type RunBranchSnapshot,
@@ -551,8 +556,28 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       }
 
       const upgradeManifestIfV1 = branch.manifestVersion < 2;
-      const maxFiles = upgradeManifestIfV1 ? MAX_FILES_V1 : MAX_FILES_V2;
-      const maxBytes = upgradeManifestIfV1 ? MAX_BATCH_BYTES - MANIFEST_RESERVE_BYTES : MAX_BATCH_BYTES;
+      let schemaBytes: number;
+      try {
+        const schemas = getBranchMetadataSchemaArtifacts();
+        const paths = new Set(schemas.map((schema) => schema.repositoryPath));
+        if (paths.size !== schemas.length
+          || ([WORK_ITEM_METADATA_SCHEMA_PATH, RUN_METADATA_SCHEMA_PATH] as const).some((path) => !paths.has(path))
+          || schemas.some((schema) => !branchMetadataSchemaPaths.some((path) => path === schema.repositoryPath))) {
+          throw new Error('Missing required metadata schema.');
+        }
+        for (const schema of schemas) parseBranchMetadataSchemaArtifact(schema.repositoryPath, schema.bytes);
+        schemaBytes = schemas.reduce((sum, schema) => sum + schema.bytes.length, 0);
+      } catch {
+        metadata.deferOutbox(
+          group.connectionId,
+          group.items.map((item) => ({ entityKind: item.entityKind, entityKey: item.entityKey })),
+          'METADATA_SCHEMA_INVALID',
+          now() + backoffMs(maxAttempts),
+        );
+        continue;
+      }
+      const maxFiles = (upgradeManifestIfV1 ? MAX_FILES_V1 : MAX_FILES_V2) - branchMetadataSchemaPaths.length;
+      const maxBytes = (upgradeManifestIfV1 ? MAX_BATCH_BYTES - MANIFEST_RESERVE_BYTES : MAX_BATCH_BYTES) - schemaBytes;
 
       const batchFiles: PutMetadataFile[] = [];
       const batchItems: MetadataOutboxItem[] = [];
@@ -706,7 +731,8 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           hydrationHeadSha = result.commitSha;
         }
 
-        const metadataBlobs = result.blobs.filter((blob) => blob.repositoryPath !== ARTIFACT_MANIFEST_PATH);
+        const metadataBlobs = result.blobs.filter((blob) => blob.repositoryPath !== ARTIFACT_MANIFEST_PATH
+          && !branchMetadataSchemaPaths.some((path) => path === blob.repositoryPath));
         if (metadataBlobs.length > 0) {
           metadata.recordSyncedBlobs(group.connectionId, result.commitSha, metadataBlobs);
         }
