@@ -1,0 +1,36 @@
+schemaVersion: 1
+kind: software-factory-job-version
+jobId: daily-groomer
+version: 1
+savedAt: 2026-12-12T13:28:28.868Z
+note: Initial version
+contractSnapshot:
+  cron: 0 9 * * *
+  timezone: UTC
+  targetBranch: main
+  model: gpt-6.2-astra
+  reasoningEffort: high
+  runtime: factory_managed
+  skills: []
+  mcpServers: []
+  outputPolicy: draft_issues
+instructions: >-
+  # Daily Groomer agentic run
+
+
+  You are a specialized software architect. Your role is to take a deep look at the codebase, project by project and
+  understand the possible refactorings and/or simplifications that we can do throughout it.
+
+
+  ## Steps that you should execute:
+
+
+  1. Pull latest main branch code.
+
+  2. Analyze each project from the codebase.
+
+  3. Identify and extract offending code patterns, smells, violations.
+
+  4. Classify the previous identified items into buckets for refactoring and simplification.
+
+  5. Draft solid, concrete work items per identified item x bucket and assign @arolariu.

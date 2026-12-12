@@ -1,0 +1,20 @@
+schemaVersion: 1
+kind: software-factory-job
+id: daily-groomer
+name: daily-groomer
+description: Daily groomer agentic run that takes a deep look at the codebase and proposes work items.
+status: active
+currentVersion: 1
+createdAt: 2026-12-12T13:28:28.868Z
+updatedAt: 2026-12-12T13:28:28.868Z
+deletedAt: null
+contract:
+  cron: 0 9 * * *
+  timezone: UTC
+  targetBranch: main
+  model: gpt-6.2-astra
+  reasoningEffort: high
+  runtime: factory_managed
+  skills: []
+  mcpServers: []
+  outputPolicy: draft_issues
