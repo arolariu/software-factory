@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T15:58:32.109Z"
+    "lastHeartbeatAt": "2026-12-12T16:28:52.639Z"
   },
-  "snapshotVersion": 339,
+  "snapshotVersion": 347,
   "updatedAt": "2026-12-12T15:58:04.036Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
@@ -270,7 +270,7 @@
       "dependsOn": [
         "define-schema-artifacts"
       ],
-      "state": "in_review",
+      "state": "revising",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -279,17 +279,17 @@
       "prUrl": null,
       "headSha": null,
       "headRef": null,
-      "roundsUsed": 1,
+      "roundsUsed": 2,
       "openFindings": null,
-      "checks": "pending",
-      "checksPassed": 1,
-      "checksTotal": 5,
+      "checks": "failed",
+      "checksPassed": 10,
+      "checksTotal": 11,
       "checksWaitStartedAt": null,
       "assignedAt": "2026-12-12T15:23:57.457Z",
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-12T15:52:17.057Z"
+      "updatedAt": "2026-12-12T16:28:52.222Z"
     },
     {
       "pieceId": "consume-schema-read",
@@ -586,6 +586,27 @@
       },
       "createdAt": "2026-12-12T15:52:48.607Z",
       "updatedAt": "2026-12-12T15:58:04.036Z"
+    },
+    {
+      "id": "c200bda4-4660-4fcd-9fd0-db39036bc053",
+      "pieceId": "publish-schema-batch",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "64bed018486a648419d84b6d8ae8a0e47aa60462",
+      "pendingTurnId": "mention:fix:publish-schema-batch:2",
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-12T16:28:51.520Z",
+      "updatedAt": "2026-12-12T16:28:51.520Z"
     }
   ],
   "reviewRounds": [
@@ -780,8 +801,8 @@
       "attempt": 2,
       "headSha": "4861d08dca5a74b54624b118e896e58e5d7aa241",
       "reviewerSession": "35d8ffc5-0b87-4a31-8aa2-0480ac66a0d0",
-      "state": "posted",
-      "counted": false,
+      "state": "followed_up",
+      "counted": true,
       "verdict": {
         "schemaVersion": 2,
         "pieceId": "publish-schema-batch",
@@ -819,15 +840,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": "pending",
+      "apiReviewStatus": "skipped",
       "apiReviewHeadSha": "64bed018486a648419d84b6d8ae8a0e47aa60462",
       "apiReviewProviderRef": "RR_kwDOV9a3Y878N3wb",
       "apiReviewRequestedAt": "2026-12-12T15:58:29.407Z",
-      "apiReviewCompletedAt": null,
-      "apiReviewReason": null,
+      "apiReviewCompletedAt": "2026-12-12T16:28:47.161Z",
+      "apiReviewReason": "TIMEOUT",
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T15:52:49.656Z",
-      "updatedAt": "2026-12-12T15:58:30.026Z"
+      "updatedAt": "2026-12-12T16:28:52.222Z"
     }
   ],
   "costCheckpoints": [
@@ -1131,6 +1152,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-12T15:58:29.407Z",
       "updatedAt": "2026-12-12T15:58:30.026Z"
+    },
+    {
+      "id": "99c86b0d-3f26-445d-ac9e-b61b51b69848",
+      "pieceId": "publish-schema-batch",
+      "kind": "post_comment",
+      "subject": "mention:fix:publish-schema-batch:2",
+      "state": "confirmed",
+      "providerRef": "7655574229",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-12T16:28:51.521Z",
+      "updatedAt": "2026-12-12T16:28:52.222Z"
     }
   ],
   "activity": [
@@ -1241,6 +1274,24 @@
       "kind": "note",
       "label": "Copilot API review: scheduled",
       "occurredAt": "2026-12-12T15:58:30.026Z"
+    },
+    {
+      "pieceId": "publish-schema-batch",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-12T16:28:47.161Z"
+    },
+    {
+      "pieceId": "publish-schema-batch",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-12T16:28:47.161Z"
+    },
+    {
+      "pieceId": "publish-schema-batch",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-12T16:28:52.222Z"
     }
   ]
 }
