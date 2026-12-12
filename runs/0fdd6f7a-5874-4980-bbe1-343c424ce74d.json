@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-12T14:01:26.332Z"
+    "lastHeartbeatAt": "2026-12-12T14:02:02.445Z"
   },
-  "snapshotVersion": 1,
-  "updatedAt": "2026-12-12T14:01:26.034Z",
+  "snapshotVersion": 6,
+  "updatedAt": "2026-12-12T14:01:59.031Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -61,15 +61,62 @@
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
-    "pull": null
+    "pull": {
+      "number": 123,
+      "url": "https://github.com/arolariu/software-factory/pull/123",
+      "headSha": "fd07f72fe3cf4df2b06aea41660d2079373b0bac",
+      "draft": true
+    }
   },
   "revisions": [],
   "pieces": [],
-  "sessions": [],
+  "sessions": [
+    {
+      "id": "93e2e5f2-d9fa-47d2-a0fe-b7da33d25fd5",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "8ce17abd-6b84-4215-b429-fcf43480493c",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": "assign:plan:1",
+      "providerState": "queued",
+      "observedAt": "2026-12-12T14:02:01.673Z",
+      "readMarker": 1797084099145,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-12T14:01:26.989Z",
+      "updatedAt": "2026-12-12T14:02:01.673Z"
+    }
+  ],
   "reviewRounds": [],
   "costCheckpoints": [],
   "conflictStage": null,
   "conflictAttempts": [],
-  "effects": [],
-  "activity": []
+  "effects": [
+    {
+      "id": "9fe40e2a-e41b-42bc-8592-a8893c28a26e",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-12T14:01:27.307Z",
+      "updatedAt": "2026-12-12T14:01:29.052Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-12T14:01:29.052Z"
+    }
+  ]
 }
