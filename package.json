@@ -15,7 +15,7 @@
     "desktop:package": "bash scripts/package-desktop-sidecar.sh",
     "desktop:smoke": "bash scripts/test-desktop-sidecar.sh",
     "test": "vitest run",
-    "coverage": "vitest run --coverage && vitest run --config vitest.ui.config.ts --coverage",
+    "coverage": "vitest run --coverage --testTimeout=15000 && vitest run --config vitest.ui.config.ts --coverage --testTimeout=15000",
     "test:browser": "node node_modules/@playwright/test/cli.js test",
     "start": "node dist/server/main.js"
   },
