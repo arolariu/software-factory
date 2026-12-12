@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T14:27:07.784Z"
+    "lastHeartbeatAt": "2026-12-12T14:27:37.921Z"
   },
-  "snapshotVersion": 86,
+  "snapshotVersion": 89,
   "updatedAt": "2026-12-12T14:27:06.740Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
@@ -411,9 +411,51 @@
       },
       "createdAt": "2026-12-12T14:12:55.580Z",
       "updatedAt": "2026-12-12T14:27:06.740Z"
+    },
+    {
+      "id": "940860a2-f772-4d60-92d2-c089391f24be",
+      "pieceId": "define-schema-artifacts",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "c79638c4d7d2f074079de86998f17cbc4da662a3",
+      "pendingTurnId": "mention:review:define-schema-artifacts:1",
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-12T14:27:36.495Z",
+      "updatedAt": "2026-12-12T14:27:36.495Z"
     }
   ],
-  "reviewRounds": [],
+  "reviewRounds": [
+    {
+      "pieceId": "define-schema-artifacts",
+      "attempt": 1,
+      "headSha": "c79638c4d7d2f074079de86998f17cbc4da662a3",
+      "reviewerSession": "940860a2-f772-4d60-92d2-c089391f24be",
+      "state": "reviewing",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-12T14:27:37.332Z",
+      "updatedAt": "2026-12-12T14:27:37.332Z"
+    }
+  ],
   "costCheckpoints": [
     {
       "stage": "planning",
@@ -488,6 +530,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-12T14:12:55.581Z",
       "updatedAt": "2026-12-12T14:12:56.269Z"
+    },
+    {
+      "id": "31d55aaa-9964-4d8c-9fdb-b6842bce58fa",
+      "pieceId": "define-schema-artifacts",
+      "kind": "post_comment",
+      "subject": "mention:review:define-schema-artifacts:1",
+      "state": "confirmed",
+      "providerRef": "7653272529",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-12T14:27:36.496Z",
+      "updatedAt": "2026-12-12T14:27:37.331Z"
     }
   ],
   "activity": [
@@ -520,6 +574,12 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-12T14:12:56.269Z"
+    },
+    {
+      "pieceId": "define-schema-artifacts",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-12T14:27:37.332Z"
     }
   ]
 }
