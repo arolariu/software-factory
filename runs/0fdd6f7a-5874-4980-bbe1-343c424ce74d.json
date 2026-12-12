@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-12T14:53:11.789Z"
+    "lastHeartbeatAt": "2026-12-12T14:54:13.994Z"
   },
-  "snapshotVersion": 173,
-  "updatedAt": "2026-12-12T14:45:04.997Z",
+  "snapshotVersion": 180,
+  "updatedAt": "2026-12-12T14:54:12.436Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 123,
       "url": "https://github.com/arolariu/software-factory/pull/123",
-      "headSha": "f779fd91a71c6511c8ffb7bd62189f06815df62d",
+      "headSha": "13b39a214dbb94ce1badce3d2c8b44f8a276dadb",
       "draft": true
     }
   },
@@ -550,19 +550,19 @@
       "sessionId": "8ce17abd-6b84-4215-b429-fcf43480493c",
       "sessionUrl": null,
       "headSha": "f779fd91a71c6511c8ffb7bd62189f06815df62d",
-      "pendingTurnId": "mention:review:backend-foundation:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-12T14:53:11.211Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-12T14:54:11.821Z",
       "readMarker": 1797086781554,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-12T14:54:11.821Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 157.09479,
+        "aiCredits": 162.87578,
         "premiumRequests": null
       },
       "createdAt": "2026-12-12T14:45:34.724Z",
-      "updatedAt": "2026-12-12T14:53:11.211Z"
+      "updatedAt": "2026-12-12T14:54:12.436Z"
     }
   ],
   "reviewRounds": [
@@ -571,9 +571,43 @@
       "attempt": 1,
       "headSha": "f779fd91a71c6511c8ffb7bd62189f06815df62d",
       "reviewerSession": "6cf7f7f4-ac23-4cb3-a490-26e533544c29",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "backend-foundation",
+        "round": 1,
+        "headSha": "f779fd91a71c6511c8ffb7bd62189f06815df62d",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "src/server/main.ts imports bootstrap.ts first and waits on backendTelemetryReady; bootstrap.ts starts the Node SDK before build-app.ts or other application dependencies execute."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "src/server/telemetry/sdk.ts creates a resource with service.name, package service.version, and deployment.environment; sdk tests export and inspect all three attributes."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "In-memory Fastify tests verify a server trace with a nested fetch client span, while metrics contain only method, status class and the Fastify route template; tests cover URL/header redaction."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "config and SDK tests cover no endpoint and OTEL_SDK_DISABLED=true with idempotent shutdown; production smoke verification starts and serves health in both modes."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "backendSampler handles standard always_on, always_off, traceidratio and parentbased variants, while an unset or unsupported sampler resolves to parentbased_traceidratio at 0.1."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -584,7 +618,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T14:45:35.505Z",
-      "updatedAt": "2026-12-12T14:45:35.505Z"
+      "updatedAt": "2026-12-12T14:54:12.436Z"
     }
   ],
   "costCheckpoints": [
@@ -628,16 +662,16 @@
       "source": "tasks_api",
       "sourceId": "8ce17abd-6b84-4215-b429-fcf43480493c",
       "usage": {
-        "aiCredits": 53.163219999999995,
+        "aiCredits": 58.94421,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 157.09479,
+        "aiCredits": 162.87578,
         "premiumRequests": null
       },
-      "observationMarker": 1797087188901,
+      "observationMarker": 1797087249666,
       "createdAt": "2026-12-12T14:46:05.237Z",
-      "updatedAt": "2026-12-12T14:53:11.211Z"
+      "updatedAt": "2026-12-12T14:54:11.822Z"
     }
   ],
   "conflictStage": null,
