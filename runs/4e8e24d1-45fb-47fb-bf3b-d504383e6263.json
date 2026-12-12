@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T15:40:45.825Z"
+    "lastHeartbeatAt": "2026-12-12T15:40:49.851Z"
   },
-  "snapshotVersion": 260,
-  "updatedAt": "2026-12-12T15:35:40.326Z",
+  "snapshotVersion": 265,
+  "updatedAt": "2026-12-12T15:40:46.980Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 125,
       "url": "https://github.com/arolariu/software-factory/pull/125",
-      "headSha": "ca05940e90aa84c88173f899a5054b3e6bbd6483",
+      "headSha": "c5e613ca709e455f27711b09ad5ab7a847fbe975",
       "draft": true
     }
   },
@@ -523,19 +523,19 @@
       "sessionId": "f8d0c084-a25d-4958-bcbb-f581ef41d5bc",
       "sessionUrl": null,
       "headSha": "ca05940e90aa84c88173f899a5054b3e6bbd6483",
-      "pendingTurnId": "mention:review:publish-schema-batch:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-12T15:40:14.160Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-12T15:40:46.150Z",
       "readMarker": 1797089814813,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-12T15:40:46.150Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 56.6792698,
+        "aiCredits": 59.5694088,
         "premiumRequests": null
       },
       "createdAt": "2026-12-12T15:36:10.191Z",
-      "updatedAt": "2026-12-12T15:40:14.160Z"
+      "updatedAt": "2026-12-12T15:40:46.980Z"
     }
   ],
   "reviewRounds": [
@@ -651,9 +651,68 @@
       "attempt": 1,
       "headSha": "ca05940e90aa84c88173f899a5054b3e6bbd6483",
       "reviewerSession": "96d851cd-1935-4b3e-baf5-640fea62f0e5",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "publish-schema-batch",
+        "round": 1,
+        "headSha": "ca05940e90aa84c88173f899a5054b3e6bbd6483",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Changed schema additions and metadata are submitted together through one createCommitOnBranch mutation."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The publisher compares desired schema blob IDs and adds changed files or deletes obsolete registered paths in the metadata mutation."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Both the outbox and publisher validate required catalog paths and schema bytes before the branch write."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "Identical metadata is always added to the mutation, even when both metadata and schemas already match the branch."
+          },
+          {
+            "index": 5,
+            "status": "fail",
+            "evidence": "Fast-forward accepts deletion of required schemas without provenance or catalog checks, and the portal integration test fails on the changed commit contents."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "src/server/repositories/artifact-github.ts",
+            "line": 3521,
+            "summary": "Identical publication inputs still dispatch a commit mutation.",
+            "suggestion": "Compare metadata blob IDs with the current CAS head as well as schema IDs. If no additions or deletions remain, return the existing head without dispatching a mutation, while preserving outbox completion and CAS behavior. Add a regression for repeated identical publication."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "src/server/repositories/artifact-github.ts",
+            "line": 1396,
+            "summary": "Fast-forward accepts removal of a required schema even when the commit is not owner-verified.",
+            "suggestion": "Distinguish intentional removal of obsolete managed paths from deletion of a required catalog entry. Preserve drift protection for required schemas, including the unverified-commit fallback, and test required and obsolete deletions separately."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "src/server/identity/portal.test.ts",
+            "line": 4189,
+            "summary": "The portal takeover integration test fails because it expects one added file but the mutation now includes two schema files.",
+            "suggestion": "Update the integration fixture and assertions to verify the metadata and schema additions in the same mutation while retaining the takeover and idempotent replay checks. Obtain permission to change this file if the piece target-path restriction still applies."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -664,7 +723,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T15:36:10.937Z",
-      "updatedAt": "2026-12-12T15:36:10.937Z"
+      "updatedAt": "2026-12-12T15:40:46.980Z"
     }
   ],
   "costCheckpoints": [
@@ -776,16 +835,16 @@
       "source": "tasks_api",
       "sourceId": "f8d0c084-a25d-4958-bcbb-f581ef41d5bc",
       "usage": {
-        "aiCredits": 26.1167028,
+        "aiCredits": 29.006841799999997,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 56.6792698,
+        "aiCredits": 59.5694088,
         "premiumRequests": null
       },
-      "observationMarker": 1797090010783,
+      "observationMarker": 1797090041087,
       "createdAt": "2026-12-12T15:36:41.093Z",
-      "updatedAt": "2026-12-12T15:40:14.161Z"
+      "updatedAt": "2026-12-12T15:40:46.150Z"
     }
   ],
   "conflictStage": null,
