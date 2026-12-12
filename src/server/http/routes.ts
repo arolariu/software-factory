@@ -10,6 +10,7 @@ import { registerJobRoutes } from './job-routes.js';
 import type { GatedEffect, PortalModules, PortalOptions, Requester } from './portal-modules.js';
 import { ApiFailure, sendProblem } from './problems.js';
 import { DraftExecutionError, DraftResponseError } from '../identity/work-item-draft.js';
+import { logEvent } from '../telemetry/logger.js';
 
 const cookieName = 'factory_session';
 const cookieOptionsFor = (secure: boolean) => ({ httpOnly: true, secure, sameSite: 'lax', path: '/' }) as const;
@@ -56,10 +57,7 @@ const draftProblemCodes: Record<DraftFailureCategory, ApiFailure['code']> = {
   unknown: 'DRAFT_UNKNOWN',
 };
 
-export function logDraftFailure(
-  logger: Pick<FastifyRequest['log'], 'warn'>,
-  error: unknown,
-): DraftFailureCategory {
+export function logDraftFailure(error: unknown): DraftFailureCategory {
   const category = classifyDraftFailure(error);
   const diagnostics = error instanceof DraftExecutionError || error instanceof DraftResponseError
     ? error.diagnostics
@@ -68,9 +66,7 @@ export function logDraftFailure(
     ? diagnostics.phase : 'service';
   const attempts = Number.isSafeInteger(diagnostics?.attempts) && (diagnostics?.attempts ?? -1) >= 0 && (diagnostics?.attempts ?? 0) <= 3
     ? diagnostics!.attempts! : 0;
-  logger.warn({
-    draftFailure: { category, phase, attempts },
-  }, 'Work item draft failed');
+  logEvent('warn', 'WORK_ITEM_DRAFT_FAILED', { category, phase, attempts });
   return category;
 }
 
@@ -445,7 +441,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
         const category = classifyDraftFailure(error);
         if (error instanceof ApiFailure && category === 'unknown'
           && !(error instanceof DraftExecutionError) && !(error instanceof DraftResponseError)) throw error;
-        logDraftFailure(request.log, error);
+        logDraftFailure(error);
         throw new ApiFailure(draftProblemCodes[category]);
       }
       return json(reply, s.draftedIssue, result);
@@ -474,7 +470,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
           const category = classifyDraftFailure(error);
           if (error instanceof ApiFailure && category === 'unknown'
             && !(error instanceof DraftExecutionError) && !(error instanceof DraftResponseError)) throw error;
-          logDraftFailure(request.log, error);
+          logDraftFailure(error);
           throw new ApiFailure(draftProblemCodes[category]);
         }
         return json(reply, s.draftedIssueField, result);

@@ -198,7 +198,7 @@ it('seeds all built-ins in one transaction, skipping a name an owner skill holds
   expect(store.latestVersions().size).toBe(0);
   const id = store.create(owner, { files: md('pdf-tools', 'Mine.') }).detail.skill.id;
   store.seedBuiltIns([{ name: 'pdf-tools', files: md('pdf-tools', 'Built in.') }, ...builtInSkills], 'rev-1');
-  expect(warn).toHaveBeenCalledExactlyOnceWith('Built-in skill pdf-tools was not installed: the name is in use.');
+  expect(warn).toHaveBeenCalledExactlyOnceWith('[WARN] BUILT_IN_SKILL_NAME_IN_USE');
   expect(store.detail(owner, id).skill).toMatchObject({ origin: 'owner', latestVersion: 1, description: 'Mine.' });
   expect(store.latestVersions().size).toBe(4);
 });

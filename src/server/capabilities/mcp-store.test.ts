@@ -425,7 +425,7 @@ it('adds a built-in version only when a release changes its declared tools, and 
     INSERT INTO mcp_server_versions (${columns}) VALUES ('mine', 1, 'local', '{"command":"x","args":[],"env":{}}', 60000, '["x"]',
       '[]', 'owner', NULL, 1);`);
   store.seedBuiltIn('rev-2');
-  expect(warn).toHaveBeenCalledExactlyOnceWith('Built-in server software-factory was not installed: the name is in use.');
+  expect(warn).toHaveBeenCalledExactlyOnceWith('[WARN] BUILT_IN_SERVER_NAME_IN_USE');
   expect(store.detail(owner, 'mine').server).toMatchObject({ origin: 'owner', latestVersion: 1, transport: 'local' });
   expect(audit().map(({ action, object_id, object_version }) => [action, object_id, object_version]))
     .toEqual([['BUILT_IN_SEEDED', 'factory', 2]]);

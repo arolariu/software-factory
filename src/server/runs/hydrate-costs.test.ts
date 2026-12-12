@@ -285,8 +285,7 @@ it('rejects mismatched task identities and continues hydrating other sources', a
   });
   await hydrateCosts({ store, access: provider, signal: signal(), random: () => 0, now: () => 250 });
   expect(store.costCheckpoints(runId)).toMatchObject([{ sourceId: 'valid', usage: { aiCredits: 2 } }]);
-  expect(log).toHaveBeenCalledWith('Cost hydration completed.',
-    { selected: 3, captured: 1, unavailable: 2, failed: 0, timedOut: false });
+  expect(log).toHaveBeenCalledWith('[INFO] COST_HYDRATION_COMPLETED {"selected":3,"captured":1,"unavailable":2,"failed":0,"timedOut":false}');
 });
 
 it('leaves prior factory_managed SDK checkpoints intact without calling provider access', async () => {
@@ -299,8 +298,7 @@ it('leaves prior factory_managed SDK checkpoints intact without calling provider
   await hydrateCosts({ store, access: { open }, signal: signal(), random: () => 0, now: () => 250 });
   expect(open).not.toHaveBeenCalled();
   expect(store.costCheckpoints(runId)).toEqual(before);
-  expect(log).toHaveBeenCalledWith('Cost hydration completed.',
-    { selected: 1, captured: 0, unavailable: 0, failed: 0, timedOut: false });
+  expect(log).toHaveBeenCalledWith('[INFO] COST_HYDRATION_COMPLETED {"selected":1,"captured":0,"unavailable":0,"failed":0,"timedOut":false}');
 });
 
 it('bounds selection, rotates its starting point, and cancels an outstanding provider call', async () => {

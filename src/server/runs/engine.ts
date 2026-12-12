@@ -36,6 +36,7 @@ import { verifiedSessionUrl } from './session-url.js';
 import { captureCost, costObservationMarker } from './costs.js';
 import { costTaskTakenUp, progressOf, runningSession } from './github-managed/copilot-sessions.js';
 import { pickUsage } from './usage.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -765,7 +766,7 @@ export function createRunEngine(deps: {
       return schedule(runId, now() + retryAfterSeconds(error) * 1_000);
     }
     if (signal?.aborted) return;
-    console.error('Team run worker failed.');
+    recordSafeFailure('TEAM_RUN_WORKER_FAILED');
     const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
     const note = `GitHub status check failed (${code}); retrying automatically`;
     if (store.activity(runId, 1)[0]?.label !== note) store.addActivity(runId, 'note', note);

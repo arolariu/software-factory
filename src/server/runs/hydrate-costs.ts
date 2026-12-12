@@ -2,6 +2,7 @@ import { addAbortListener } from 'node:events';
 import type { createRunStore } from '../persistence/run-store.js';
 import { captureCost, costObservationMarker, recoverPersistedCosts } from './costs.js';
 import type { AgentTask, RunAccess, SessionRecord, SessionUsage } from './types.js';
+import { logEvent } from '../telemetry/logger.js';
 
 const maxCandidates = 50;
 const passTimeoutMs = 30_000;
@@ -97,6 +98,8 @@ export async function hydrateCosts(deps: {
     }
   }
   if (!deps.signal.aborted) {
-    console.info('Cost hydration completed.', { selected: candidates.length, captured, unavailable, failed, timedOut: signal.aborted });
+    logEvent('info', 'COST_HYDRATION_COMPLETED', {
+      selected: candidates.length, captured, unavailable, failed, timedOut: signal.aborted,
+    });
   }
 }

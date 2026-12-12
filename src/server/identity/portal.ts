@@ -48,6 +48,8 @@ import { createGitHubPort } from '../runs/github/github-port.js';
 import { createGitHubRest } from '../runs/github/rest.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import { validateIssueAttachments } from '../repositories/attachment-publication.js';
+import { logEvent } from '../telemetry/logger.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
 
 const visualEvidenceExtensions: Record<AttachmentMimeType, string> = {
   'image/png': 'png',
@@ -330,18 +332,14 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         }
         return 'owned';
       }
-      console.warn('Artifact branch ownership check failed open.', {
-        connectionId: run.connectionId,
-        runId: run.id,
-        status: check.status,
+      logEvent('warn', 'ARTIFACT_BRANCH_OWNERSHIP_CHECK_FAILED_OPEN', {
+        outcome: check.status,
       });
       return 'owned';
     } catch (error) {
       if (signal?.aborted) throw error;
-      console.warn('Artifact branch ownership check failed open.', {
-        connectionId: run.connectionId,
-        runId: run.id,
-        code: error instanceof ApiFailure ? error.code : 'UNAVAILABLE',
+      logEvent('warn', 'ARTIFACT_BRANCH_OWNERSHIP_CHECK_FAILED_OPEN', {
+        reasonCode: error instanceof ApiFailure ? error.code : 'UNAVAILABLE',
       });
       return 'owned';
     }
@@ -678,7 +676,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
             ...(confirmedAttachments.length > 0 && { attachments: confirmedAttachments }),
           });
         } catch {
-          console.error('Work-item provenance capture failed.', { connectionId, workItemKey: key });
+          recordSafeFailure('WORK_ITEM_PROVENANCE_CAPTURE_FAILED');
         }
         const issue: IssueRow = withRuns(requester, connectionId)({
           key,
@@ -813,11 +811,11 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           repositoryDocuments = selectRepositoryDocumentation(index.entries,
             [input.prompt, input.title, input.body].filter(Boolean).join('\n'));
         } catch { /* Documentation is optional. */ }
-        if (!signal?.aborted) console.info({
-          connectionId, cache, paths: repositoryDocuments.map(({ path }) => path),
+        if (!signal?.aborted) logEvent('info', 'REPOSITORY_DOCUMENTATION_RETRIEVED', {
+          cache,
           characters: repositoryDocuments.reduce((sum, { excerpt }) => sum + excerpt.length, 0),
           durationMs: Math.max(0, performance.now() - started),
-        }, 'Repository documentation retrieval');
+        });
       } catch { /* The original idea-only prompt remains available. */ }
     }
     signal?.throwIfAborted();
@@ -941,7 +939,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     try {
       await checkAccess(owner, null);
     } catch {
-      if (!worker.signal.aborted) console.warn('Jobs background access check failed.');
+      if (!worker.signal.aborted) recordSafeFailure('JOBS_BACKGROUND_ACCESS_CHECK_FAILED', 'warn');
     }
     if (worker.signal.aborted) return;
     await task(owner);
@@ -1115,12 +1113,12 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
       try {
         metadataSync.enqueueWorkItemBackfill();
       } catch {
-        console.error('Work-item metadata backfill failed.');
+        recordSafeFailure('WORK_ITEM_METADATA_BACKFILL_FAILED');
       }
       try {
         teamRuns?.enqueueStartupBackfill();
       } catch {
-        console.error('Run metadata backfill failed.');
+        recordSafeFailure('RUN_METADATA_BACKFILL_FAILED');
       }
       metadataSync.start();
       for (const target of teamRuns?.pendingTakeoverConnections?.() ?? []) {
@@ -1132,7 +1130,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         const owner = resolveOwnerRequester();
         if (!owner) return;
         jobsRecovering = workerSignal.run(worker.signal, () => runOwnerJobsTask(owner, jobsModule.recoverInterrupted))
-          .catch(() => { console.error('Jobs startup recovery failed.'); })
+          .catch(() => { recordSafeFailure('JOBS_STARTUP_RECOVERY_FAILED'); })
           .finally(() => { jobsRecovering = undefined; });
       }).unref();
       if (teamRuns) {
@@ -1140,24 +1138,24 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           hydrationTimer = undefined;
           if (worker.signal.aborted) return;
           hydrating = teamRuns.hydrateCosts(worker.signal, (signal, work) => workerSignal.run(signal, work))
-            .catch(() => { console.error('Cost hydration failed.', { code: 'HYDRATION_FAILED' }); })
+            .catch(() => { recordSafeFailure('HYDRATION_FAILED'); })
             .finally(() => { hydrating = undefined; });
         }).unref();
       }
       timer = setInterval(() => {
         if (launcher && !launching) {
           launching = workerSignal.run(worker.signal, () => launcher.runNext(worker.signal))
-            .catch(() => { console.error('Supervised task worker failed.'); })
+            .catch(() => { recordSafeFailure('SUPERVISED_TASK_WORKER_FAILED'); })
             .finally(() => { launching = undefined; });
         }
         if (teamRuns && !advancing) {
           advancing = workerSignal.run(worker.signal, () => teamRuns.runNext(worker.signal))
-            .catch(() => { console.error('Team run worker failed.'); })
+            .catch(() => { recordSafeFailure('TEAM_RUN_WORKER_FAILED'); })
             .finally(() => { advancing = undefined; });
         }
         if (running) return;
         running = workerSignal.run(worker.signal, () => repositories.runNextOperation(worker.signal))
-          .then(() => undefined, () => { console.error('Repository Sync worker failed.'); })
+          .then(() => undefined, () => { recordSafeFailure('REPOSITORY_SYNC_WORKER_FAILED'); })
           .finally(() => { running = undefined; });
       }, workerIntervalMs).unref();
       jobsTimer = setInterval(() => {
@@ -1165,7 +1163,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
         const owner = resolveOwnerRequester();
         if (!owner) return;
         jobsTicking = workerSignal.run(worker.signal, () => runOwnerJobsTask(owner, jobsModule.tick))
-          .catch(() => { console.error('Jobs scheduler tick failed.'); })
+          .catch(() => { recordSafeFailure('JOBS_SCHEDULER_TICK_FAILED'); })
           .finally(() => { jobsTicking = undefined; });
       }, jobsTickIntervalMs).unref();
     },

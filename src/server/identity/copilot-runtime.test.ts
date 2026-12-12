@@ -145,8 +145,8 @@ it('warns without failing when forceStop or temp directory removal throws', asyn
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try {
     await expect(withCopilotRuntime('fixture', async () => client, async () => 'done')).resolves.toBe('done');
-    expect(warn).toHaveBeenCalledWith('Copilot runtime cleanup could not be confirmed.');
-    expect(warn).toHaveBeenCalledWith('Copilot runtime temporary directory could not be removed.');
+    expect(warn).toHaveBeenCalledWith('[WARN] OPERATION_FAILED {"reasonCode":"COPILOT_RUNTIME_CLEANUP_UNCONFIRMED"}');
+    expect(warn).toHaveBeenCalledWith('[WARN] OPERATION_FAILED {"reasonCode":"COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED"}');
   } finally { warn.mockRestore(); }
 });
 

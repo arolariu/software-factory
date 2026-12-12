@@ -1277,7 +1277,7 @@ describe('createJobScheduler', () => {
       await scheduler.tick(requester);
       await vi.waitFor(() => {
         expect(warnSpy).toHaveBeenCalledWith(
-          'Failed to record GitHub-managed job tracking issue; will retry on next tick.',
+          '[WARN] OPERATION_FAILED {"reasonCode":"GITHUB_JOB_TRACKING_FAILED"}',
         );
       });
 
@@ -1336,7 +1336,7 @@ describe('createJobScheduler', () => {
       await scheduler.tick(requester);
       await vi.waitFor(() => {
         expect(warnSpy).toHaveBeenCalledWith(
-          'GitHub-managed job launch result was uncertain; will reconcile on next tick.',
+          '[WARN] OPERATION_FAILED {"reasonCode":"GITHUB_JOB_LAUNCH_UNCERTAIN"}',
         );
       });
       expect(branch.readRun('gh-uncertain-launch', 'sched-20261210T0730Z')).toMatchObject({
@@ -2825,10 +2825,7 @@ describe('createJobScheduler', () => {
 
       // Tick 1: availability fails -> sanitized warning + lastScheduleProblem persisted in SQLite!
       await scheduler.tick(requester);
-      expect(warnSpy).toHaveBeenCalledWith(
-        { connectionId: 'c1', jobId: 'diag-job', code: 'COPILOT_REAUTH_REQUIRED' },
-        'Scheduled job slot skipped',
-      );
+      expect(warnSpy).toHaveBeenCalledWith('[WARN] SCHEDULED_JOB_SLOT_SKIPPED {"reasonCode":"COPILOT_REAUTH_REQUIRED"}');
       expect(store.getJob(requester.id, 'c1', 'diag-job')?.lastScheduleProblem).toEqual({
         code: 'COPILOT_REAUTH_REQUIRED',
         at: '2026-12-10T07:31:00.000Z',
