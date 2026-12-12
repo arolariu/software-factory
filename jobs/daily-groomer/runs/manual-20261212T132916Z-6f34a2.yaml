@@ -9,17 +9,125 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-12T14:14:16.943Z
 startedAt: 2026-12-12T13:29:16.943Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-12T13:30:08.156Z
+durationSec: 51
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 11.502
+outcome: needs_decision
+summary: "Drafted two work items for @​arolariu: check whether migration-number conflicts can be caught before merge,
+  and determine whether recurring CI failures share a cause. The review used repository metadata only; no source-level
+  findings were verified."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (a9c0743): 10 open PRs, 11 open issues, 8 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: ad0164a438d6a57df5cf3fee468b9aa56be6ecbc639c88030675817bf913fbb6
+output:
+  reportMarkdown: >-
+    # Daily grooming report
+
+
+    `main` was not pulled. The snapshot identifies `a9c0743dd267` as its head but contains no source tree or workflow
+    logs, so a project-by-project code review was not possible.
+
+
+    | Area | Evidence | Recommendation |
+
+    | --- | --- | --- |
+
+    | Backend migrations | Three integration commits explicitly mention renumbering migrations: `7f35b93f365a`,
+    `9bfe3ad26a30`, and `1dd11df5a5e0`. | Check whether contributors can detect a numbering conflict before integrating
+    `main`. The history shows coordination work, not a broken migration. |
+
+    | Desktop, BYOC Runner, and dependency updates | A `glib` update failed on the same SHA as Desktop at `640f97664730`
+    and as BYOC Runner at `7c77f193ecff`. | Compare the first failing steps before proposing a shared workflow change.
+    Matching SHAs do not establish a shared cause. |
+
+    | Frontend and run pipeline | Mermaid rendering (#86, PR #94) and conflict-resolution timeouts (#105, PR #106)
+    already have issues and planning PRs. | Keep those investigations on their existing threads; the snapshot provides
+    no distinct code finding to file. |
+
+
+    Both items below are proposals for @​arolariu; no issues were created or assigned.
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Check migration-number conflicts before parallel changes merge
+    summary: Determine whether the existing migration checks catch conflicting version claims against current main, and
+      close the gap only if one exists.
+    body: >-
+      Proposed assignee: @​arolariu
+
+
+      **Bucket: migration maintenance.** Commits `7f35b93f365a`, `9bfe3ad26a30`, and `1dd11df5a5e0` each describe
+      renumbering migrations during integration. The question is whether a contributor can see a conflict before doing
+      that integration work.
+
+
+      **Acceptance criteria**
+
+      - Trace how the repository declares a migration version and which existing check, if any, compares a PR's
+      additions with current `main`.
+
+      - Verify that two different pending migrations claiming the same version are flagged before merge, while distinct
+      valid versions pass. If an existing check covers this, record where it runs and close without adding another.
+
+      - If there is a gap, extend the narrowest existing check to identify the conflicting version and declarations.
+      Leave applied migrations and runtime ordering unchanged.
+    labels:
+      - backend
+      - automation
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
+  - id: draft-2
+    kind: issue
+    title: Find the first failing step in paired glib, Desktop, and BYOC runs
+    summary: Compare two same-commit failure pairs to decide whether one shared fix is warranted or the failures need
+      separate owners.
+    body: >-
+      Proposed assignee: @​arolariu
+
+
+      **Bucket: CI reliability.** Start with these pairs rather than treating all failures as one incident:
+
+
+      | Commit | Failed runs |
+
+      | --- | --- |
+
+      | `640f97664730` | [glib update](https://github.com/arolariu/software-factory/actions/runs/48794126570) and
+      [Desktop](https://github.com/arolariu/software-factory/actions/runs/48794068220) |
+
+      | `7c77f193ecff` | [glib update](https://github.com/arolariu/software-factory/actions/runs/48790110175) and [BYOC
+      Runner](https://github.com/arolariu/software-factory/actions/runs/48790093266) |
+
+
+      **Acceptance criteria**
+
+      - For each run, identify the first failing step and summarize its diagnostic without copying raw logs. Distinguish
+      the initiating error from downstream failures.
+
+      - Compare those findings with the [BYOC failure after PR #114
+      merged](https://github.com/arolariu/software-factory/actions/runs/48874676773). Record which failures share a
+      cause, which are independent, and which remain undetermined.
+
+      - Recommend a shared fix only if the evidence points to the same failing configuration or step. Otherwise route
+      each confirmed cause to its owning workflow without coupling unrelated jobs.
+    labels:
+      - pipeline
+      - dependencies
+      - github
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
