@@ -10,9 +10,13 @@ export interface BackendTelemetryConfig {
   deploymentEnvironment: string;
   traceEndpoint: string | null;
   metricEndpoint: string | null;
+  traceProtocol: OtlpProtocol;
+  metricProtocol: OtlpProtocol;
   sampler: string;
   samplerArgument: number | null;
 }
+
+export type OtlpProtocol = 'grpc' | 'http/json' | 'http/protobuf';
 
 export function telemetryServiceVersion(): string {
   return typeof packageVersion === 'string' && packageVersion.length > 0
@@ -25,8 +29,14 @@ function trueValue(value: string | undefined): boolean {
 }
 
 function endpoint(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS'): string | null {
-  const value = env[`OTEL_EXPORTER_OTLP_${signal}_ENDPOINT`] ?? env['OTEL_EXPORTER_OTLP_ENDPOINT'];
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+  return env[`OTEL_EXPORTER_OTLP_${signal}_ENDPOINT`]?.trim()
+    || env['OTEL_EXPORTER_OTLP_ENDPOINT']?.trim() || null;
+}
+
+function protocol(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS'): OtlpProtocol {
+  const value = env[`OTEL_EXPORTER_OTLP_${signal}_PROTOCOL`]?.trim()
+    || env['OTEL_EXPORTER_OTLP_PROTOCOL']?.trim();
+  return value === 'grpc' || value === 'http/json' ? value : 'http/protobuf';
 }
 
 function resourceAttributes(value: string | undefined): Record<string, string> {
@@ -68,6 +78,8 @@ export function parseBackendTelemetryConfig(
       ?? 'development',
     traceEndpoint: endpoint(env, 'TRACES'),
     metricEndpoint: endpoint(env, 'METRICS'),
+    traceProtocol: protocol(env, 'TRACES'),
+    metricProtocol: protocol(env, 'METRICS'),
     sampler: env['OTEL_TRACES_SAMPLER']?.trim().toLowerCase() || 'parentbased_traceidratio',
     samplerArgument: samplerArgument(env['OTEL_TRACES_SAMPLER_ARG']),
   };

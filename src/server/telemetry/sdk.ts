@@ -1,7 +1,11 @@
 import { FastifyOtelInstrumentation } from '@fastify/otel';
 import { SpanKind, type Attributes, type Span } from '@opentelemetry/api';
-import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import { OTLPMetricExporter as GrpcMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
+import { OTLPMetricExporter as JsonMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
+import { OTLPMetricExporter as ProtoMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
+import { OTLPTraceExporter as GrpcTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
+import { OTLPTraceExporter as JsonTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import { OTLPTraceExporter as ProtoTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { resourceFromAttributes } from '@opentelemetry/resources';
@@ -20,6 +24,7 @@ import {
 import {
   parseBackendTelemetryConfig,
   type BackendTelemetryConfig,
+  type OtlpProtocol,
 } from './config.js';
 
 const defaultSamplingRatio = 0.1;
@@ -116,6 +121,13 @@ function privacyProcessor(processor: SpanProcessor): SpanProcessor {
   };
 }
 
+function exporterUrl(env: NodeJS.ProcessEnv, signal: 'TRACES' | 'METRICS', endpoint: string, protocol: OtlpProtocol): string {
+  if (protocol === 'grpc' || env[`OTEL_EXPORTER_OTLP_${signal}_ENDPOINT`]?.trim()) return endpoint;
+  const url = new URL(endpoint);
+  url.pathname = `${url.pathname.replace(/\/?$/, '/')}v1/${signal.toLowerCase()}`;
+  return url.toString();
+}
+
 export function startBackendTelemetry(
   env: NodeJS.ProcessEnv = process.env,
   overrides: BackendTelemetryOverrides = {},
@@ -125,11 +137,15 @@ export function startBackendTelemetry(
 
   const spanProcessors = overrides.spanProcessors
     ?? (config.traceEndpoint
-      ? [new BatchSpanProcessor({ exporter: new OTLPTraceExporter() })]
+      ? [new BatchSpanProcessor({ exporter: new ({
+        grpc: GrpcTraceExporter, 'http/json': JsonTraceExporter, 'http/protobuf': ProtoTraceExporter,
+      }[config.traceProtocol])({ url: exporterUrl(env, 'TRACES', config.traceEndpoint, config.traceProtocol) }) })]
       : []);
   const metricReaders = overrides.metricReaders
     ?? (config.metricEndpoint
-      ? [new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() })]
+      ? [new PeriodicExportingMetricReader({ exporter: new ({
+        grpc: GrpcMetricExporter, 'http/json': JsonMetricExporter, 'http/protobuf': ProtoMetricExporter,
+      }[config.metricProtocol])({ url: exporterUrl(env, 'METRICS', config.metricEndpoint, config.metricProtocol) }) })]
       : []);
   const instrumentations = overrides.instrumentations ?? [
     new HttpInstrumentation({
@@ -178,6 +194,8 @@ export function startBackendTelemetry(
   let shutdown: Promise<void> | undefined;
   return {
     config,
-    shutdown: () => shutdown ??= sdk.shutdown(),
+    shutdown: () => shutdown ??= sdk.shutdown().catch(() => {
+      console.error('Telemetry shutdown failed.');
+    }),
   };
 }

@@ -18,9 +18,26 @@ it('uses safe defaults and the package version when OTLP is absent', () => {
     deploymentEnvironment: 'development',
     traceEndpoint: null,
     metricEndpoint: null,
+    traceProtocol: 'http/protobuf',
+    metricProtocol: 'http/protobuf',
     sampler: 'parentbased_traceidratio',
     samplerArgument: null,
   });
+});
+
+it('falls back from blank signal endpoints and protocols to general settings', () => {
+  const config = parseBackendTelemetryConfig({
+    OTEL_EXPORTER_OTLP_ENDPOINT: ' http://collector:4318/base ',
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ' ',
+    OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: '',
+    OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc',
+    OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: ' ',
+    OTEL_EXPORTER_OTLP_METRICS_PROTOCOL: 'http/json',
+  });
+  expect(config.traceEndpoint).toBe('http://collector:4318/base');
+  expect(config.metricEndpoint).toBe('http://collector:4318/base');
+  expect(config.traceProtocol).toBe('grpc');
+  expect(config.metricProtocol).toBe('http/json');
 });
 
 it('reads standard OTLP, service, environment and disable settings', () => {

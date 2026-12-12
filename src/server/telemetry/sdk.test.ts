@@ -1,6 +1,6 @@
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { context, metrics, propagation, trace } from '@opentelemetry/api';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { startBackendTelemetry } from './sdk.js';
 
 afterEach(() => {
@@ -24,6 +24,23 @@ it('is a complete no-op when explicitly disabled', async () => {
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid',
   }, { instrumentations: [] });
   await expect(telemetry.shutdown()).resolves.toBeUndefined();
+});
+
+it('treats a failed shutdown as best-effort, safe and idempotent', async () => {
+  const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const shutdown = vi.fn().mockRejectedValue(new Error('sensitive collector response'));
+  const telemetry = startBackendTelemetry({}, {
+    spanProcessors: [{ onStart: () => undefined, onEnd: () => undefined, forceFlush: async () => undefined, shutdown }],
+    instrumentations: [],
+  });
+  try {
+    await Promise.all([telemetry.shutdown(), telemetry.shutdown()]);
+    expect(shutdown).toHaveBeenCalledTimes(1);
+    expect(diagnostic).toHaveBeenCalledOnce();
+    expect(diagnostic).toHaveBeenCalledWith('Telemetry shutdown failed.');
+  } finally {
+    diagnostic.mockRestore();
+  }
 });
 
 it('sets the required resource and exports a configured trace', async () => {
