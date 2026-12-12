@@ -37,6 +37,15 @@ interface StartupOptions {
 const supportedDataFilesystems = new Set(['ext4', 'xfs', 'btrfs', 'zfs']);
 const invalidPort = 'PORT must be a valid TCP port.';
 const invalidGatewayPort = 'FACTORY_GATEWAY_PORT must be a valid UDP port.';
+const startupFailureCodes: Readonly<Record<string, string>> = {
+  [invalidPort]: 'INVALID_PORT',
+  [invalidGatewayPort]: 'INVALID_GATEWAY_PORT',
+  'FACTORY_GATEWAY_ADVERTISE_ADDR must contain comma-separated IP:port or [IPv6]:port socket addresses.': 'INVALID_GATEWAY_ADVERTISE_ADDR',
+  'Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.': 'LEGACY_IDENTITY_UNSUPPORTED',
+  'Management mode requires a canonical HTTPS public origin.': 'INVALID_PUBLIC_ORIGIN',
+  'Setup codes require an interactive operator terminal.': 'SETUP_TERMINAL_REQUIRED',
+  'Owner rebind requires an interactive operator terminal.': 'REBIND_TERMINAL_REQUIRED',
+};
 export const desktopOrigin = 'https://factory.localhost';
 // Public Client ID of the arolariu-software-factory GitHub App (device flow enabled; not a secret).
 export const defaultGitHubClientId = 'Iv23liltv4OpmsNxSuQU';
@@ -250,9 +259,11 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
     };
     process.once('SIGTERM', stop).once('SIGINT', stop);
     return { ...server, close: stop };
-  } catch {
+  } catch (error) {
+    const code = error instanceof Error && Object.hasOwn(startupFailureCodes, error.message)
+      ? startupFailureCodes[error.message]! : 'SERVER_START_FAILED';
+    recordSafeFailure(code);
     await shutdownBackendTelemetry();
-    recordSafeFailure('SERVER_START_FAILED');
     process.exitCode = 1;
     return undefined;
   }

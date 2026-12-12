@@ -3,7 +3,7 @@ import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from './build-app.js';
 import { migrate } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
@@ -52,6 +52,22 @@ function seedConnections() {
 }
 
 describe('Fastify foundation', () => {
+  it('records unhandled route errors without logging exception contents', async () => {
+    const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const server = await makeApp(() => { throw new Error('token-canary cookie-canary prompt-canary'); });
+      const response = await server.inject('/healthz');
+      expect(response.statusCode).toBe(500);
+      expect(response.json()).toEqual({ statusCode: 500, error: 'Internal Server Error', message: 'Internal Server Error' });
+      expect(JSON.stringify(output.mock.calls)).toContain('UNHANDLED_HTTP_ERROR');
+      expect(JSON.stringify(output.mock.calls)).not.toContain('token-canary');
+      expect(JSON.stringify(output.mock.calls)).not.toContain('cookie-canary');
+      expect(JSON.stringify(output.mock.calls)).not.toContain('prompt-canary');
+    } finally {
+      output.mockRestore();
+    }
+  });
+
   it('reports healthy only after migration and stops reporting readiness during drain', async () => {
     let draining = false;
     const server = await makeApp(() => draining);

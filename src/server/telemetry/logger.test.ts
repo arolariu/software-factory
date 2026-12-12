@@ -1,11 +1,18 @@
 import { context, trace, type Span } from '@opentelemetry/api';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { InMemoryLogRecordExporter, SimpleLogRecordProcessor as SimpleLogProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { logEvent } from './logger.js';
 import { installProcessErrorLogging, recordSafeFailure } from './errors.js';
 import { startBackendTelemetry } from './sdk.js';
+import { buildApp } from '../build-app.js';
+import { openDatabase } from '../persistence/open.js';
+import { logDraftFailure } from '../http/routes.js';
+import { DraftExecutionError } from '../identity/work-item-draft.js';
 
 const logExporter = new InMemoryLogRecordExporter();
 const spanExporter = new InMemorySpanExporter();
@@ -59,13 +66,35 @@ it('emits readable structured records and correlates active spans', () => {
   }
 });
 
+it('exports bounded draft diagnostics with active trace context', () => {
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const span = trace.getTracer('test').startSpan('draft');
+  context.with(trace.setSpan(context.active(), span), () => {
+    logDraftFailure(new DraftExecutionError('network', {
+      phase: 'send', attempts: 2, source: new Error('prompt-canary token-canary'),
+    }));
+  });
+  span.end();
+  const log = logExporter.getFinishedLogRecords().at(-1);
+  expect(log?.body).toBe('WORK_ITEM_DRAFT_FAILED');
+  expect(log?.attributes).toMatchObject({
+    category: 'network', phase: 'send', attempts: 2,
+    trace_id: span.spanContext().traceId, span_id: span.spanContext().spanId,
+  });
+  expect(JSON.stringify([output.mock.calls, log])).not.toContain('prompt-canary');
+  expect(JSON.stringify([output.mock.calls, log])).not.toContain('token-canary');
+});
+
 it('creates a safe error span for failures without an active request span', async () => {
   recordSafeFailure('UNHANDLED_REJECTION');
   await new Promise((resolve) => setTimeout(resolve, 0));
   const span = spanExporter.getFinishedSpans().at(-1);
+  const log = logExporter.getFinishedLogRecords().at(-1);
   expect(span?.status.code).toBe(2);
-  expect(JSON.stringify(span)).toContain('INTERNAL_ERROR');
-  expect(JSON.stringify(span)).not.toContain('UNHANDLED_REJECTION');
+  expect(JSON.stringify(span)).toContain('UNHANDLED_REJECTION');
+  expect(log?.attributes['reasonCode']).toBe('UNHANDLED_REJECTION');
+  expect(log?.attributes['trace_id']).toBe(span?.spanContext().traceId);
+  expect(log?.attributes['span_id']).toBe(span?.spanContext().spanId);
 });
 
 it('logs process failures without exposing rejection or exception content', () => {
@@ -75,20 +104,64 @@ it('logs process failures without exposing rejection or exception content', () =
   const terminate = vi.fn();
   const removeHandlers = installProcessErrorLogging(processEvents, { escalate, terminate });
 
-  processEvents.emit('unhandledRejection', new Error('prompt-canary token-canary'));
-  processEvents.emit('uncaughtException', new Error('secret-canary'));
+  const error = Object.assign(new Error('prompt-canary token-canary'), {
+    cookie: 'cookie-canary', authorization: 'authorization-canary',
+    cause: new Error('exception-property-canary'),
+  });
+  processEvents.emit('unhandledRejection', error);
+  processEvents.emit('uncaughtException', error);
 
   expect(escalate).toHaveBeenCalledWith('UNHANDLED_REJECTION');
   expect(terminate).toHaveBeenCalledWith('UNCAUGHT_EXCEPTION');
   const lines = output.mock.calls.map(([line]) => String(line)).join('\n');
-  for (const canary of ['prompt-canary', 'token-canary', 'secret-canary']) {
+  const exported = JSON.stringify([logExporter.getFinishedLogRecords(), spanExporter.getFinishedSpans()]);
+  for (const canary of ['prompt-canary', 'token-canary', 'cookie-canary', 'authorization-canary', 'exception-property-canary']) {
     expect(lines).not.toContain(canary);
+    expect(exported).not.toContain(canary);
   }
   expect(lines).toContain('"reasonCode":"UNHANDLED_REJECTION"');
   expect(lines).toContain('"reasonCode":"UNCAUGHT_EXCEPTION"');
+  expect(exported).toContain('UNHANDLED_REJECTION');
+  expect(exported).toContain('UNCAUGHT_EXCEPTION');
   removeHandlers();
   expect(processEvents.listenerCount('unhandledRejection')).toBe(0);
   expect(processEvents.listenerCount('uncaughtException')).toBe(0);
+});
+
+it('records a Fastify failure with correlated, redacted exported telemetry', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'factory-telemetry-'));
+  mkdirSync(join(directory, 'assets'));
+  writeFileSync(join(directory, 'index.html'), 'test');
+  const db = openDatabase(join(directory, 'db.sqlite'));
+  const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const app = await buildApp({
+    db, staticRoot: directory, build: { revision: null, builtAt: null, runUrl: null },
+    isDraining: () => { throw Object.assign(new Error('prompt-canary token-canary'), {
+      cookie: 'cookie-canary', authorization: 'authorization-canary',
+    }); },
+  });
+  try {
+    const span = trace.getTracer('test').startSpan('request');
+    const response = await context.with(trace.setSpan(context.active(), span), () => app.inject('/healthz'));
+    span.end();
+    expect(response.statusCode).toBe(500);
+    const record = logExporter.getFinishedLogRecords().at(-1);
+    const exportedSpan = spanExporter.getFinishedSpans().find(
+      (item) => item.spanContext().spanId === record?.attributes['span_id'],
+    );
+    expect(exportedSpan?.status.code).toBe(2);
+    expect(exportedSpan?.events[0]?.attributes?.['exception.message']).toBe('UNHANDLED_HTTP_ERROR');
+    expect(record?.attributes['trace_id']).toBe(exportedSpan?.spanContext().traceId);
+    expect(record?.attributes['span_id']).toBe(exportedSpan?.spanContext().spanId);
+    const payload = JSON.stringify([output.mock.calls, record, exportedSpan]);
+    for (const canary of ['prompt-canary', 'token-canary', 'cookie-canary', 'authorization-canary']) {
+      expect(payload).not.toContain(canary);
+    }
+  } finally {
+    await app.close();
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 it('records only a stable safe exception and status', () => {

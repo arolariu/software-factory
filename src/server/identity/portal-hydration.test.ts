@@ -85,7 +85,7 @@ it('cancels pending startup hydration on immediate stop and logs safe errors whe
 
     fake.hydrate.mockRejectedValueOnce(new Error('private upstream token'));
     failing.start();
-    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('Cost hydration failed.', { code: 'HYDRATION_FAILED' }));
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"HYDRATION_FAILED"}'));
   } finally {
     errors.mockRestore();
     await cancelled.close();

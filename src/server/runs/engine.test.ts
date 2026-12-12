@@ -440,7 +440,7 @@ it('logs an unexpected phase error without details and retries later', async () 
   const failing = vi.fn<Phase>(async () => { throw new Error('Plan text and ghu_secret'); });
   const { engine, store, clock, run } = fixture({ githubPlanning: failing });
   await engine.runNext();
-  expect(log).toHaveBeenCalledExactlyOnceWith('Team run worker failed.');
+  expect(log).toHaveBeenCalledExactlyOnceWith('[ERROR] OPERATION_FAILED {"reasonCode":"TEAM_RUN_WORKER_FAILED"}');
   expect(store.run(run.id)).toMatchObject({ state: 'planning', nextPollAt: clock.now + pollMs.waiting });
 
   const { engine: other, open } = fixture();

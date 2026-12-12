@@ -1238,10 +1238,7 @@ it('rejects untrusted ownership changes from runHydrator: marks branch drifted, 
     observedHeadSha: head2,
     lastHydratedCommitSha: null,
   });
-  expect(warnSpy).toHaveBeenCalledWith(
-    'Rejected untrusted run ownership change from artifact branch.',
-    { connectionId: 'conn-1', repositoryPath: 'runs/run-owned-1.json', headSha: head2 },
-  );
+  expect(warnSpy).toHaveBeenCalledWith('[WARN] UNTRUSTED_RUN_OWNERSHIP_CHANGE_REJECTED');
   warnSpy.mockRestore();
 });
 
@@ -1497,11 +1494,7 @@ it('catches serialization failures per item in flushDueOutbox, deferring only th
     attempts: 1,
     next_attempt_at: clock + 5_000,
   });
-  expect(warnSpy).toHaveBeenCalledWith('Artifact metadata serialization failed; deferring item.', {
-    connectionId: 'conn-1',
-    entityKind: 'run',
-    entityKey: 'run-throws',
-  });
+  expect(warnSpy).toHaveBeenCalledWith('[WARN] OPERATION_FAILED {"reasonCode":"ARTIFACT_METADATA_SERIALIZATION_FAILED"}');
   warnSpy.mockRestore();
 });
 

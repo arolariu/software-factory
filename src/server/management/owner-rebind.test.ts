@@ -136,9 +136,9 @@ it('rejects rebind from the CLI with legacy config or without a terminal', async
   const argv = ['node', 'factory', 'rebind-github-app'];
   try {
     await runCli({ FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, argv);
-    expect(error.mock.calls.at(-1)?.[1]).toMatchObject({ message: /Legacy file-configured identity mode is not supported/ });
+    expect(error.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"LEGACY_IDENTITY_UNSUPPORTED"');
     await runCli({}, argv);
-    expect(error.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Owner rebind requires an interactive operator terminal.' });
+    expect(error.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"REBIND_TERMINAL_REQUIRED"');
     expect(process.exitCode).toBe(1);
   } finally { process.exitCode = exitCode; error.mockRestore(); }
 });

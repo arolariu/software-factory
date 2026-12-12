@@ -452,7 +452,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           } catch (error) {
             hadTransientFailure = true;
             if (firstTransientError === undefined) firstTransientError = error;
-            logEvent('warn', 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED');
+            recordSafeFailure('ARTIFACT_METADATA_BLOB_HYDRATION_FAILED', 'warn');
           }
         }
       }),
@@ -553,7 +553,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           try {
             bytes = serializeWorkItem(connection, ownerAlias, record);
           } catch {
-            logEvent('warn', 'ARTIFACT_METADATA_SERIALIZATION_FAILED');
+            recordSafeFailure('ARTIFACT_METADATA_SERIALIZATION_FAILED', 'warn');
             metadata.deferOutbox(
               group.connectionId,
               [{ entityKind: item.entityKind, entityKey: item.entityKey }],
@@ -608,7 +608,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           }
           bytes = serializeJsonBytes(snapshot);
         } catch {
-          logEvent('warn', 'ARTIFACT_METADATA_SERIALIZATION_FAILED');
+          recordSafeFailure('ARTIFACT_METADATA_SERIALIZATION_FAILED', 'warn');
           metadata.deferOutbox(
             group.connectionId,
             [{ entityKind: item.entityKind, entityKey: item.entityKey }],

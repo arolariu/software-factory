@@ -1,7 +1,19 @@
-import { SpanStatusCode, trace } from '@opentelemetry/api';
+import { SpanStatusCode, trace, type Span } from '@opentelemetry/api';
 import { logEvent, type LogLevel } from './logger.js';
 
 const safeCode = /^[A-Z][A-Z0-9_]{0,63}$/;
+const recordedCodes = new WeakMap<object, Set<string>>();
+
+export function isRecordedFailure(span: object, code: unknown): code is string {
+  return typeof code === 'string' && recordedCodes.get(span)?.has(code) === true;
+}
+
+function recordException(span: Span, code: string): void {
+  const codes = recordedCodes.get(span) ?? new Set<string>();
+  codes.add(code);
+  recordedCodes.set(span, codes);
+  span.recordException(new Error(code));
+}
 
 export function recordSafeFailure(reasonCode: string, level: LogLevel = 'error'): void {
   const code = safeCode.test(reasonCode) ? reasonCode : 'INTERNAL_ERROR';
@@ -9,13 +21,13 @@ export function recordSafeFailure(reasonCode: string, level: LogLevel = 'error')
   try {
     const span = trace.getActiveSpan();
     if (span) {
-      span.recordException(new Error(code));
+      recordException(span, code);
       span.setStatus({ code: SpanStatusCode.ERROR, message: code });
       logEvent(level, 'OPERATION_FAILED', { reasonCode: code });
       logged = true;
     } else {
       trace.getTracer('software-factory').startActiveSpan('application.error', (errorSpan) => {
-        errorSpan.recordException(new Error(code));
+        recordException(errorSpan, code);
         errorSpan.setStatus({ code: SpanStatusCode.ERROR, message: code });
         logEvent(level, 'OPERATION_FAILED', { reasonCode: code });
         logged = true;

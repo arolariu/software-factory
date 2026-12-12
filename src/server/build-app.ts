@@ -11,6 +11,7 @@ import { registerManagementRoutes, type ManagementRoutes } from './http/manageme
 import { registerPortalRoutes } from './http/routes.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
 import { registerFastifyTelemetry } from './telemetry/fastify.js';
+import { recordSafeFailure } from './telemetry/errors.js';
 
 export interface BuildMetadata {
   revision: string | null;
@@ -36,11 +37,20 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     throw new Error('The compiled portal assets are missing.');
   }
   const app = Fastify({
-    logger: options.logger ?? false,
+    logger: false,
     logController: new LogController({ disableRequestLogging: true }),
     requestIdHeader: false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
     frameworkErrors: sendProblem,
+  });
+  app.setErrorHandler((error, _request, reply) => {
+    recordSafeFailure('UNHANDLED_HTTP_ERROR');
+    const status = typeof error === 'object' && error !== null && 'statusCode' in error
+      ? error.statusCode : undefined;
+    if (typeof status === 'number' && status >= 400 && status < 500) return reply.send(error);
+    return reply.send(Object.assign(new Error('Internal Server Error'), {
+      statusCode: typeof status === 'number' && status >= 500 && status <= 599 ? status : 500,
+    }));
   });
   registerFastifyTelemetry(app);
   if (options.allowRequest) {

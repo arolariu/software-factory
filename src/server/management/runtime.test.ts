@@ -153,7 +153,7 @@ it('skips overlapping authorization polls and logs worker errors when polling fa
     // Close DB so next pollNext rejects and the worker failure logger runs.
     db.close();
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(errorLog).toHaveBeenCalledWith('Authorization worker failed.');
+    expect(errorLog).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"AUTHORIZATION_WORKER_FAILED"}');
   } finally {
     errorLog.mockRestore();
     await runtime.close();

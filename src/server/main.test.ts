@@ -340,13 +340,13 @@ it('rejects legacy file-configured mode, non-loopback HTTP origins, and non-inte
   const args = ['node', 'factory', 'setup-code'];
   try {
     await runCli({ FACTORY_DATA_DIR: dataDir }, args, artifactDir);
-    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Setup codes require an interactive operator terminal.' });
+    expect(report.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"SETUP_TERMINAL_REQUIRED"');
     await runCli({ FACTORY_DATA_DIR: dataDir, FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, args, artifactDir);
-    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({ message: /Legacy file-configured identity mode is not supported/ });
+    expect(report.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"LEGACY_IDENTITY_UNSUPPORTED"');
     await runCli({
       FACTORY_DATA_DIR: dataDir, FACTORY_PUBLIC_ORIGIN: 'http://factory.example',
     }, [], artifactDir);
-    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({ message: 'Management mode requires a canonical HTTPS public origin.' });
+    expect(report.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"INVALID_PUBLIC_ORIGIN"');
   } finally {
     process.exitCode = previous;
     report.mockRestore();
@@ -487,9 +487,7 @@ it('validates FACTORY_GATEWAY_PORT and wires BYOC gateway env vars into CLI star
       FACTORY_GATEWAY_ADVERTISE_ADDR: 'factory.lan:41234',
     }, [], artifactDir)).toBeUndefined();
     expect(process.exitCode).toBe(1);
-    expect(report.mock.calls.at(-1)?.[1]).toMatchObject({
-      message: expect.stringMatching(/FACTORY_GATEWAY_ADVERTISE_ADDR/),
-    });
+    expect(report.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"INVALID_GATEWAY_ADVERTISE_ADDR"');
 
     process.exitCode = 0;
     const server = await runCli({

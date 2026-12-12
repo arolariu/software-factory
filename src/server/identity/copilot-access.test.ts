@@ -270,7 +270,7 @@ it('warns without failing when temporary directory removal throws', async () => 
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try {
     await expect(withCopilotRuntime('ghu_fixture', create, async () => 'done')).resolves.toBe('done');
-    expect(warn).toHaveBeenCalledWith('Copilot runtime temporary directory could not be removed.');
+    expect(warn).toHaveBeenCalledWith('[WARN] OPERATION_FAILED {"reasonCode":"COPILOT_RUNTIME_DIRECTORY_CLEANUP_FAILED"}');
   } finally { warn.mockRestore(); }
 });
 

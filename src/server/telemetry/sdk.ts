@@ -36,7 +36,7 @@ import {
   type OtlpProtocol,
 } from './config.js';
 import { logEvent } from './logger.js';
-import { recordSafeFailure } from './errors.js';
+import { isRecordedFailure, recordSafeFailure } from './errors.js';
 
 const defaultSamplingRatio = 0.1;
 const sensitiveUrlAttributes = ['http.target', 'http.url', 'url.full', 'url.path', 'url.query'] as const;
@@ -112,7 +112,11 @@ function safeSpan(span: ReadableSpan): ReadableSpan {
     events: span.events.filter((event) => event.name === 'exception').map((event) => ({
       name: 'exception',
       time: event.time,
-      attributes: { 'exception.type': 'Error', 'exception.message': 'INTERNAL_ERROR' },
+      attributes: {
+        'exception.type': 'Error',
+        'exception.message': isRecordedFailure(span, event.attributes?.['exception.message'])
+          ? event.attributes!['exception.message'] : 'INTERNAL_ERROR',
+      },
     })),
     duration: span.duration,
     ended: span.ended,

@@ -4,12 +4,14 @@ export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 const safeFields = new Set([
   'code', 'reasonCode', 'statusCode', 'durationMs', 'count', 'selected', 'captured',
-  'unavailable', 'failed', 'timedOut', 'characters', 'cache', 'outcome',
+  'unavailable', 'failed', 'timedOut', 'characters', 'cache', 'outcome', 'category', 'phase', 'attempts',
 ]);
 const safeCode = /^[A-Z][A-Z0-9_]{0,63}$/;
 const safeEnums: Record<string, ReadonlySet<string>> = {
   cache: new Set(['hit', 'miss', 'unavailable']),
   outcome: new Set(['completed', 'failed', 'moved', 'owned', 'running', 'skipped', 'stepped_down']),
+  category: new Set(['invalid_response', 'timeout', 'network', 'auth', 'rate_limit', 'quota', 'cancelled', 'invalid_input', 'unknown']),
+  phase: new Set(['auth', 'start', 'send', 'validate', 'service']),
 };
 const severity = {
   debug: SeverityNumber.DEBUG,
