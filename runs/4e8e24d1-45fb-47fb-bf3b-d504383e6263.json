@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-12T14:10:34.274Z"
+    "lastHeartbeatAt": "2026-12-12T14:12:50.716Z"
   },
-  "snapshotVersion": 31,
-  "updatedAt": "2026-12-12T14:10:33.525Z",
+  "snapshotVersion": 34,
+  "updatedAt": "2026-12-12T14:12:49.860Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "awaiting_approval",
+    "state": "working",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -215,13 +215,153 @@
       },
       "headSha": "ee38a7b495e1084fe58850f6aead4d277bf58bb4",
       "outsideFiles": 0,
-      "decision": null,
+      "decision": "approve",
       "feedback": null,
-      "decidedAt": null,
+      "decidedAt": "2026-12-12T14:12:49.860Z",
       "createdAt": "2026-12-12T14:10:33.525Z"
     }
   ],
-  "pieces": [],
+  "pieces": [
+    {
+      "pieceId": "define-schema-artifacts",
+      "ordinal": 1,
+      "title": "Define canonical metadata schema artifacts",
+      "scope": "In shared code, derive deterministic JSON Schema bytes from WorkItemBranchMetadata and RunBranchSnapshot, define work-items/schema.json and runs/schema.json as reserved sibling paths, expose a desired catalog, and validate parsing, semantic equivalence, byte determinism and size limits. Keep metadata payload schemas unchanged.",
+      "acceptanceChecks": [
+        "Each branch metadata kind maps to exactly one stable sibling schema path.",
+        "Published schema bytes are valid deterministic JSON and semantically match the TypeBox source.",
+        "Reserved schema paths are accepted only as schema artifacts, not as metadata records.",
+        "Malformed or oversized catalog entries are rejected with a clear error."
+      ],
+      "dependsOn": [],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-12T14:12:49.860Z"
+    },
+    {
+      "pieceId": "publish-schema-batch",
+      "ordinal": 2,
+      "title": "Reconcile schemas in metadata batches",
+      "scope": "Extend the existing metadata-sync/artifact-GitHub batch so every due metadata publication reconciles the complete schema catalog in the same CAS commit. Add changed additions, delete obsolete managed schema paths, count all bytes and files against existing bounds, fail before provider dispatch on missing or invalid required schema content, and suppress no-op schema commits. Cover updates, removals, fast-forward and uncertain outcomes in the existing tests.",
+      "acceptanceChecks": [
+        "Metadata and changed schema files are committed in one createCommitOnBranch mutation.",
+        "Schema updates and managed removals appear on the next successful metadata publish.",
+        "A missing or invalid required schema prevents any branch write.",
+        "Unchanged schema bytes produce no schema addition or schema-only commit.",
+        "Batch limits, CAS retry, fast-forward and drift behavior remain correct."
+      ],
+      "dependsOn": [
+        "define-schema-artifacts"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-12T14:12:49.860Z"
+    },
+    {
+      "pieceId": "consume-schema-read",
+      "ordinal": 3,
+      "title": "Validate metadata with published schemas",
+      "scope": "Update metadata-tree hydration and fast-forward validation to recognize managed schema files, read a metadata file's sibling schema, parse and size-cap it, and require it to match the trusted local catalog before schema-based validation. Keep the existing local TypeBox parser for old branches where the schema is absent, and reject malformed or mismatched published schemas without changing metadata consumers.",
+      "acceptanceChecks": [
+        "Valid published schemas participate in work-item and run hydration validation.",
+        "Older branches without schema files hydrate with existing behavior.",
+        "Malformed, mismatched or oversized remote schemas do not weaken or bypass validation.",
+        "Schema files are not stored or counted as work-item or run metadata records."
+      ],
+      "dependsOn": [
+        "publish-schema-batch"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-12T14:12:49.860Z"
+    },
+    {
+      "pieceId": "document-schema-contract",
+      "ordinal": 4,
+      "title": "Document and verify the schema contract",
+      "scope": "Update the architecture artifact-branch description, branch-storage design, metadata-sync design and affected diagram to show work-items/schema.json and runs/schema.json, their sibling lookup rule, update/removal and legacy fallback behavior. Add no new glossary term unless implementation proves one is necessary, then run complete verification on the pinned Node toolchain.",
+      "acceptanceChecks": [
+        "The documented branch tree includes both schema files and the sibling discovery rule.",
+        "Docs state atomic update/removal, no-op behavior, publish failure and old-branch fallback.",
+        "The affected diagram names schema reconciliation in the existing metadata batch.",
+        "Focused tests, complete tests and coverage, type checks and build pass."
+      ],
+      "dependsOn": [
+        "consume-schema-read"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-12T14:12:49.860Z"
+    }
+  ],
   "sessions": [
     {
       "id": "5da46759-b9e8-4e94-9e86-09de57314335",
@@ -296,6 +436,12 @@
       "kind": "state",
       "label": "Awaiting approval",
       "occurredAt": "2026-12-12T14:10:33.526Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-12T14:12:49.860Z"
     }
   ]
 }
