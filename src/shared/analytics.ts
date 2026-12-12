@@ -59,3 +59,73 @@ export function costBucketFor(credits: number): CostBucket {
   if (!bucket) throw new RangeError('credits do not belong to a cost bucket');
   return bucket;
 }
+
+export interface InsightsTimeBucket {
+  id: string;
+  label: string;
+  shortLabel: string;
+  startMs: number;
+  endMs: number;
+  startAt: string;
+  endAt: string;
+  partial: boolean;
+}
+
+const timeFmt = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' });
+const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const weekdayFmt = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' });
+const monthFmt = new Intl.DateTimeFormat('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+
+function formatBucketLabels(
+  spec: AnalyticsTimeWindow,
+  startMs: number,
+  endMs: number,
+): { label: string; shortLabel: string } {
+  const anchor = new Date(spec.unit === 'day' ? endMs : startMs);
+  if (spec.unit === 'minute' || spec.unit === 'hour') {
+    const text = timeFmt.format(anchor);
+    return { label: `${dayFmt.format(anchor)} ${text}`, shortLabel: text };
+  }
+  if (spec.unit === 'day') {
+    const day = dayFmt.format(anchor);
+    return { label: day, shortLabel: spec.buckets <= 7 ? weekdayFmt.format(anchor) : day };
+  }
+  if (spec.unit === 'month') {
+    const text = monthFmt.format(anchor);
+    return { label: text, shortLabel: text };
+  }
+  const year = String(anchor.getUTCFullYear());
+  return { label: year, shortLabel: year };
+}
+
+export function insightsTimeBuckets(range: AnalyticsTimeRange, now: number): InsightsTimeBucket[] {
+  const spec = analyticsTimeWindowSpecs[range];
+  const windowStart = now - spec.windowMs;
+  const stepMs = spec.windowMs / spec.buckets;
+  return Array.from({ length: spec.buckets }, (_, index) => {
+    const startMs = Math.round(windowStart + index * stepMs);
+    const endMs = index === spec.buckets - 1
+      ? now
+      : Math.max(startMs, Math.round(windowStart + (index + 1) * stepMs) - 1);
+    const { label, shortLabel } = formatBucketLabels(spec, startMs, endMs);
+    return {
+      id: new Date(startMs).toISOString(),
+      label,
+      shortLabel,
+      startMs,
+      endMs,
+      startAt: new Date(startMs).toISOString(),
+      endAt: new Date(endMs).toISOString(),
+      partial: index === spec.buckets - 1,
+    };
+  });
+}
+
+export function insightsTimeBucketIndex(timestamp: number, range: AnalyticsTimeRange, now: number): number {
+  const spec = analyticsTimeWindowSpecs[range];
+  const windowStart = now - spec.windowMs;
+  if (timestamp < windowStart || timestamp > now) return -1;
+  if (timestamp === now) return spec.buckets - 1;
+  const index = Math.floor(((timestamp - windowStart) / spec.windowMs) * spec.buckets);
+  return Math.min(spec.buckets - 1, Math.max(0, index));
+}

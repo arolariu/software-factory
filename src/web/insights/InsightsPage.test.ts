@@ -87,14 +87,14 @@ it('keeps long analytics labels and exact tables inside a 320px workspace', asyn
   const longModel = 'claude-sonnet-5-5-with-an-intentionally-long-provider-label';
   vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
     ? Response.json({ items: [run], nextCursor: null })
-    : Response.json({ ...summary, models: [{ ...summary.models[1], model: longModel }] })));
+    : Response.json({ ...summary, models: [{ ...summary.models[1]!, model: longModel }] })));
   target.style.width = '320px';
   render();
   await expect.element(page.getByRole('region', { name: 'Insights overview' })).toBeVisible();
   const root = target.firstElementChild as HTMLElement;
   expect(root.scrollWidth).toBeLessThanOrEqual(root.clientWidth);
 
-  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await page.getByRole('region', { name: 'Models' }).getByRole('button', { name: 'Table', exact: true }).click();
   const table = page.getByRole('region', { name: 'Models contribution table' }).element() as HTMLElement;
   expect(table.scrollWidth).toBeGreaterThan(table.clientWidth);
   table.focus();
@@ -138,10 +138,11 @@ it('shows typed tables, coverage, keyboard drills, combined filters and paginate
   expect(document.activeElement?.textContent).toBe('Load more runs');
   await expect.element(more).toHaveAttribute('aria-disabled', 'true');
   await page.getByRole('button', { name: 'Clear filters' }).click();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('region', { name: 'Models' }).getByRole('button', { name: 'Stages', exact: true }).click();
   await page.getByRole('button', { name: 'Drill into stage Review' }).click();
   await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('stage=review') && !url.includes('model='))).toBe(true));
   await page.getByRole('button', { name: 'Show runs for model-a, Review' }).click();
-  await page.getByRole('button', { name: 'Drill into model-a, Review' }).click();
   for (const bucket of costBuckets) {
     await page.getByLabelText('Filter cost bucket').selectOptions(bucket.id);
     await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => params(url).get('bucket') === bucket.id &&
@@ -149,51 +150,62 @@ it('shows typed tables, coverage, keyboard drills, combined filters and paginate
   }
   await page.getByLabelText('Date range').selectOptions('30d');
   await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === '/api/insights?range=30d')).toBe(true));
-  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('heading', { name: /Matching runs/ })).not.toBeInTheDocument();
   expect(fetchMock.mock.calls.every(([url]) => url.startsWith('/api/insights'))).toBe(true);
   expect(target.textContent).not.toContain('NaN');
 });
 
-it('matches global row drills to their totals and shows contextual breakdowns in both directions', async () => {
+it('supports composable cross-filtering, sticky filter bar, Exclude Unknown zoom, metric switcher, and drawer controls', async () => {
   const fetchMock = vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
     ? Response.json({ items: [run], nextCursor: null }) : Response.json(summary));
   vi.stubGlobal('fetch', fetchMock);
   render();
   const latest = () => params(fetchMock.mock.calls.filter(([url]) => url.startsWith('/api/insights/runs')).at(-1)![0]);
-  const panel = () => [...target.querySelectorAll('section')].find((section) => section.querySelector('h2')?.textContent === 'Matching runs')!;
+  const drawer = () => target.querySelector('aside.drawer')!;
+
+  // Primary metric switcher
+  await page.getByRole('group', { name: 'Primary metric' }).getByRole('button', { name: 'Est. USD' }).click();
+  await page.getByRole('group', { name: 'Primary metric' }).getByRole('button', { name: 'AI credits' }).click();
+
+  // Exclude Unknown toggle + callout + restore
+  await page.getByRole('button', { name: 'Exclude Unknown' }).click();
+  await expect.element(page.getByText(/Known models zoomed:/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Drill into model Unknown' })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Restore Unknown' }).click();
+  await expect.element(page.getByRole('button', { name: 'Drill into model Unknown' })).toBeVisible();
+
+  // Model drill -> drawer opens with contextual breakdown
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('button', { name: 'Show runs for model-a, Review' })).toBeVisible();
-  expect(panel().textContent).not.toContain('Unknown · Review');
-  expect(panel().textContent).toContain('model-a · Unknown');
+  expect(drawer().textContent).not.toContain('Unknown · Review');
+  expect(drawer().textContent).toContain('model-a · Unknown');
+
+  // Sticky cross-filter bar appears; Escape closes drawer while preserving filters; Open matching runs reopens it
+  await expect.element(page.getByRole('region', { name: 'Active cross-filters' })).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  expect(target.querySelector('aside.drawer')).toBeNull();
+  await page.getByRole('button', { name: 'Open matching runs' }).click();
+  expect(target.querySelector('aside.drawer')).not.toBeNull();
+
+  // Composing stage filter via breakdown row
   await page.getByRole('button', { name: 'Show runs for model-a, Review' }).click();
   await vi.waitFor(() => expect([latest().get('model'), latest().get('stage')]).toEqual(['model-a', 'review']));
-  expect(panel().textContent).not.toContain('model-a · Unknown');
+  expect(drawer().textContent).not.toContain('model-a · Unknown');
 
-  await page.getByRole('button', { name: 'Drill into stage Review' }).click();
-  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage')]).toEqual([null, 'review']));
-  expect(panel().textContent).toContain('Unknown · Review');
-  expect(page.getByRole('button', { name: 'Show runs for Unknown, Review' }).element().closest('tr')?.textContent).toContain('7');
-  expect(panel().textContent).not.toContain('model-a · Unknown');
-  await page.getByRole('button', { name: 'Show runs for Unknown, Review' }).click();
-  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage')]).toEqual(['Unknown', 'review']));
+  // Adding cost bucket disables model-by-stage breakdown
   await page.getByLabelText('Filter cost bucket').selectOptions('100-300');
   await vi.waitFor(() => expect(latest().get('bucket')).toBe('100-300'));
   await expect.element(page.getByText('The model-by-stage breakdown is unavailable with a cost bucket filter. Clear the cost bucket to see it.')).toBeVisible();
+
+  // Clearing via selects and switching model
   await page.getByLabelText('Filter cost bucket').selectOptions('');
   await page.getByLabelText('Filter model').selectOptions('');
   await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual([null, 'review', null]));
-  await page.getByLabelText('Filter model').selectOptions('model-a');
-  await page.getByLabelText('Filter stage').selectOptions('');
-  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage')]).toEqual(['model-a', null]));
-  await page.getByLabelText('Filter cost bucket').selectOptions('0-100');
-  await page.getByRole('button', { name: 'Drill into model Unknown' }).click();
-  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual(['Unknown', null, null]));
-  for (const bucket of costBuckets) {
-    await page.getByRole('button', { name: `Drill into ${bucket.label}` }).click();
-    await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual([null, null, bucket.id]));
-  }
-  await page.getByRole('button', { name: 'Drill into model-a, Review' }).click();
-  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual(['model-a', 'review', null]));
+  expect(drawer().textContent).toContain('Unknown · Review');
+  await page.getByRole('button', { name: 'Show runs for Unknown, Review' }).click();
+  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage')]).toEqual(['Unknown', 'review']));
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await vi.waitFor(() => expect([latest().get('model'), latest().get('stage'), latest().get('bucket')]).toEqual([null, null, null]));
 });
 
 it('distinguishes unmeasured metrics from rounded estimates', async () => {
@@ -212,7 +224,7 @@ it('distinguishes unmeasured metrics from rounded estimates', async () => {
   })));
   render();
 
-  await page.getByRole('button', { name: 'Table' }).click();
+  await page.getByRole('region', { name: 'Models' }).getByRole('button', { name: 'Table' }).click();
   const button = page.getByRole('button', { name: 'Drill into model estimated' });
   await expect.element(button).toBeVisible();
   const row = button.element().closest('tr')!;
@@ -234,6 +246,7 @@ it('handles loading, retry, empty, signed-out, and scoped requests', async () =>
   await page.getByRole('button', { name: 'Retry' }).click();
   await expect.element(page.getByText('No runs recorded in this period.')).toBeVisible();
   await expect.element(page.getByText('No model sessions recorded in this period.')).toBeVisible();
+  await page.getByRole('region', { name: 'Models' }).getByRole('button', { name: 'Stages', exact: true }).click();
   await expect.element(page.getByText('No stage sessions recorded in this period.')).toBeVisible();
   expect(fetchMock.mock.calls[0]![0]).toBe('/api/insights?range=7d&repoId=r1');
   expect(target.textContent).not.toContain('NaN');
@@ -292,7 +305,7 @@ it('keeps a drill opened while a summary refresh was in flight', async () => {
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   pending.resolve(Response.json(summary));
-  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: /Matching runs/ })).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Remove model filter model-a' })).toBeVisible();
   expect(document.activeElement).toBe(page.getByRole('button', { name: 'Drill into model model-a' }).element());
@@ -355,6 +368,7 @@ it('retries a failed drill and marks a failed refresh stale', async () => {
     return failSummary ? new Response(null, { status: 503 }) : Response.json(summary);
   }));
   render({ scope: 'r1' });
+  await page.getByRole('region', { name: 'Models' }).getByRole('button', { name: 'Stages', exact: true }).click();
   await page.getByRole('button', { name: 'Drill into stage Unknown' }).click();
   await expect.element(page.getByText('Runs could not be loaded. Try again.')).toBeVisible();
   await page.getByRole('button', { name: 'Retry runs' }).click();
@@ -384,7 +398,7 @@ it('clears the old scope and ignores its pending drill when repository scope cha
   await expect.element(page.getByText('No model sessions recorded in this period.')).toBeVisible();
   expect(fetchMock.mock.calls.some(([url]) => url === '/api/insights?range=7d&repoId=r2')).toBe(true);
   pending.resolve(Response.json({ items: [run], nextCursor: null }));
-  await expect.element(page.getByRole('heading', { name: 'Matching runs' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('heading', { name: /Matching runs/ })).not.toBeInTheDocument();
   expect(target.textContent).not.toContain('Fix pagination');
 });
 
@@ -397,19 +411,20 @@ it('preserves exact cost values, small nonzero values and bucket boundaries', as
         runs: bucket.id === '0-100' ? 1 : 0, credits: bucket.id === '0-100' ? 99.999 : 0 })) })));
   render();
   await expect.element(page.getByText('2 runs · 1 measured · ≥ 5.49 AI credits')).toBeVisible();
-  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  const contrib = page.getByRole('region', { name: 'Models' });
+  await contrib.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
   expect(row.textContent).toContain('≥ 5.499');
   expect(row.textContent).toContain('≥ 0.00001');
   expect(row.textContent).toContain('0.001');
-  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  await contrib.getByRole('button', { name: 'Cost bands', exact: true }).click();
   const costTable = page.getByRole('region', { name: 'Cost bands contribution table' });
   expect(costTable.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')?.textContent)
     .toContain('≥ 99.999');
-  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await page.getByRole('region', { name: 'Cost bands' }).getByRole('button', { name: 'Models', exact: true }).click();
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
-  expect(page.getByRole('link', { name: 'Fix pagination' }).element().closest('tr')?.textContent).toContain('≥ 0.000001');
+  expect(page.getByRole('link', { name: 'Fix pagination' }).element().closest('li')?.textContent).toContain('≥ 0.000001');
 });
 
 it('truncates floating-point artifacts without overstating lower bounds or crossing buckets', async () => {
@@ -421,11 +436,12 @@ it('truncates floating-point artifacts without overstating lower bounds or cross
   })));
   render();
   await expect.element(page.getByText('2 runs · 1 measured · ≥ 0.3 AI credits')).toBeVisible();
-  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  const contrib = page.getByRole('region', { name: 'Models' });
+  await contrib.getByRole('button', { name: 'Table', exact: true }).click();
   const row = page.getByRole('button', { name: 'Drill into model model-a' }).element().closest('tr')!;
   expect(row.textContent).toContain('≥ 1E-25');
   expect(row.textContent).not.toContain('0.30000000000000004');
-  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  await contrib.getByRole('button', { name: 'Cost bands', exact: true }).click();
   const costTable = page.getByRole('region', { name: 'Cost bands contribution table' });
   expect(costTable.getByRole('button', { name: 'Drill into 0 to <100 credits' }).element().closest('tr')?.textContent)
     .toContain('≥ 99.999999999');
@@ -437,7 +453,7 @@ it('exposes every scrolling table as a named keyboard-focusable region', async (
     ? Response.json({ items: [run], nextCursor: null }) : Response.json(summary)));
   render();
   await expect.element(page.getByRole('region', { name: 'Insights overview' })).toBeVisible();
-  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await page.getByRole('region', { name: 'Models' }).getByRole('button', { name: 'Table', exact: true }).click();
 
   const verifyRegion = async (name: string) => {
     const region = page.getByRole('region', { name, exact: true }).element() as HTMLElement;
@@ -449,16 +465,15 @@ it('exposes every scrolling table as a named keyboard-focusable region', async (
     await vi.waitFor(() => expect(region.scrollLeft).toBeGreaterThan(0));
   };
   await verifyRegion('Models contribution table');
-  await page.getByRole('button', { name: 'Stages', exact: true }).click();
+  await page.getByRole('region', { name: 'Models' }).getByRole('button', { name: 'Stages', exact: true }).click();
   await verifyRegion('Stages contribution table');
-  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  await page.getByRole('region', { name: 'Stages' }).getByRole('button', { name: 'Cost bands', exact: true }).click();
   await verifyRegion('Cost bands contribution table');
-  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await page.getByRole('region', { name: 'Cost bands' }).getByRole('button', { name: 'Models', exact: true }).click();
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   await verifyRegion('Models by stage table');
   await verifyRegion('Selected model and stage breakdown table');
-  await verifyRegion('Matching runs table');
 });
 
 it('moves keyboard focus to a stable control when retrying a failed page', async () => {
@@ -801,4 +816,77 @@ it('renders every empty contribution lens and ignores non-arrow scrolling keys',
   const chart = page.getByRole('group', { name: 'AI credits per run distribution' }).element() as HTMLElement;
   chart.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
   expect(chart.scrollLeft).toBe(0);
+});
+
+it('supports sticky cross-filter bar removals, Inspect runs, Exclude Unknown clearing Unknown model, and repo scoping', async () => {
+  const richSummary: ApiDto<'insights'> = {
+    ...summary,
+    timeline: [{
+      id: '2026-12-12T00:00:00.000Z', label: 'Dec 12', shortLabel: 'Sat',
+      startAt: '2026-12-12T00:00:00.000Z', endAt: '2026-12-12T23:59:59.999Z', partial: true,
+      runs: 1, measuredRuns: 1, sessions: 2, credits: 5.5, unmeasuredSessions: 1,
+      byStage: [{ stage: 'review', credits: 5.5, sessions: 2, runs: 1, unmeasuredSessions: 1 }],
+      byModel: [{ model: 'model-a', credits: 5.5, sessions: 2, runs: 1, unmeasuredSessions: 1 }],
+      byRuntime: [{ workMode: 'github_managed', credits: 5.5, sessions: 2, runs: 1, unmeasuredSessions: 1 }],
+    }],
+    topRuns: [{
+      runId: 'run-1', repoId: 'r1', repoName: 'catalog', workItemKey: '42', title: 'Fix pagination',
+      issueUrl: 'https://github.com/example/repo/issues/42', state: 'completed', workMode: 'github_managed',
+      credits: 5.5, sessions: 2, unmeasuredSessions: 1, updatedAt: '2026-12-12T10:00:00.000Z',
+      stageCredits: [{ stage: 'review', credits: 5.5, sessions: 2, unmeasuredSessions: 1 }],
+    }],
+    repoBreakdown: [{ repoId: 'r1', repoName: 'catalog', runs: 2, measuredRuns: 1, sessions: 2, credits: 5.5, unmeasuredSessions: 1 }],
+    runtimes: [{ workMode: 'github_managed', runs: 2, measuredRuns: 1, sessions: 2, credits: 5.5, unmeasuredSessions: 1 }],
+    outcomes: [{ state: 'completed', runs: 2, credits: 5.5, unmeasuredSessions: 1 }],
+  };
+  const richRun: ApiDto<'insightsRuns'>['items'][number] = {
+    ...run,
+    workMode: 'github_managed',
+    sessions: 2,
+    stageCredits: [{ stage: 'review', credits: 5.5, sessions: 2, unmeasuredSessions: 1 }],
+  };
+  const setScope = vi.fn();
+  const fetchMock = vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [richRun], nextCursor: null }) : Response.json(richSummary));
+  vi.stubGlobal('fetch', fetchMock);
+  render({ setScope });
+
+  // Open via Inspect runs button
+  await page.getByRole('button', { name: 'Inspect runs (2)' }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+
+  // Clicking a top run highlights it in the drawer
+  await page.getByRole('button', { name: /Inspect top run Fix pagination/ }).click();
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+
+  // Compose time + runtime + outcome + cost + model + stage cross-filters and remove chips via sticky bar & drawer
+  await page.getByRole('button', { name: /Filter timeline Dec 12, Review/ }).click();
+  await page.getByRole('button', { name: /Filter runtime GitHub-managed/ }).click();
+  await page.getByRole('button', { name: /Filter outcome Completed/ }).click();
+  await page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).click();
+  await page.getByRole('button', { name: 'Drill into model Unknown' }).click();
+
+  // Toggling Exclude Unknown drops active model=Unknown filter and sends excludeUnknown=1
+  await page.getByRole('button', { name: 'Exclude Unknown' }).click();
+  await vi.waitFor(() => {
+    const last = params(fetchMock.mock.calls.filter(([u]) => u.startsWith('/api/insights/runs')).at(-1)![0]);
+    expect(last.get('model')).toBeNull();
+    expect(last.get('excludeUnknown')).toBe('1');
+  });
+
+  // Remove chips via sticky cross-filter bar and drawer
+  const bar = page.getByRole('region', { name: 'Active cross-filters' });
+  await bar.getByRole('button', { name: /Time: Dec 12/ }).click();
+  await bar.getByRole('button', { name: /Runtime: GitHub-managed/ }).click();
+  await bar.getByRole('button', { name: /Outcome: Completed/ }).click();
+  await bar.getByRole('button', { name: /Cost: 0 to <100 credits/ }).click();
+  await bar.getByRole('button', { name: /Stage: Review/ }).click();
+
+  // Compose and clear all via sticky bar
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await bar.getByRole('button', { name: 'Clear all' }).click();
+
+  // Scope to repository from Band 5
+  await page.getByRole('button', { name: 'Scope to repository catalog' }).click();
+  expect(setScope).toHaveBeenCalledWith('r1');
 });

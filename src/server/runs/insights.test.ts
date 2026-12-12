@@ -491,3 +491,70 @@ it('rejects malformed or stale Insights cursors and handles unknown stages and n
     expect(synthetic.stages.some((s) => s.stage === 'unknown')).toBe(true);
   } finally { db.close(); }
 });
+
+it('projects timeline, prior totals, distribution percentiles, top runs, runtimes, outcomes and extended drill filters', () => {
+  const { db, store, session, cost } = fixture();
+  try {
+    const r1 = store.createRun(runInput(1, { workMode: 'github_managed', title: 'Alpha run' }));
+    const r2 = store.createRun(runInput(2, { workMode: 'factory_managed', title: 'Beta run' }));
+    const rPrior = store.createRun(runInput(3, { workMode: 'github_managed', title: 'Prior run' }));
+    db.prepare("UPDATE runs SET state='completed' WHERE id=?").run(r1);
+    db.prepare("UPDATE runs SET state='failed' WHERE id=?").run(r2);
+
+    session(r1, 's1', { model: 'model-a', observed: start + 60_000 });
+    cost(r1, 's1', { stage: 'planning', credits: 20, coverage: 20 });
+    session(r1, 's1b', { model: 'Unknown', observed: start + 60_000 });
+    cost(r1, 's1b', { stage: 'implementation', credits: 80, coverage: 80 });
+
+    session(r2, 's2', { model: 'model-b', observed: now });
+    cost(r2, 's2', { stage: 'review', credits: 400, coverage: 400 });
+
+    session(rPrior, 'sp', { model: 'model-a', observed: start - 60_000, created: start - 60_000, updated: start - 60_000 });
+    cost(rPrior, 'sp', { stage: 'planning', credits: 50, coverage: 50 });
+
+    const connection = { id: 'connection', repoId: 'repo', name: 'org/repo', provider: 'github' as const,
+      host: 'github.com', repositoryUrl: 'https://github.com/org/repo', accountLabel: 'owner',
+      state: 'connected' as const, access: 'checked' as const };
+    const reads = createInsightsReads({ store, connections: () => ({ items: [connection] }),
+      access: () => 'valid', cursorKey: new Uint8Array(32).fill(5), now: () => now });
+    const owner = { id: 'owner' };
+
+    const result = reads.insights(owner, { range: '1h' });
+    expect(Value.Check(ApiSchemas.insights, result)).toBe(true);
+    expect(result.timeline).toHaveLength(6);
+    expect(result.timeline![0]!.credits).toBe(100);
+    expect(result.timeline![5]!.credits).toBe(400);
+    expect(result.priorTotals?.credits).toBe(50);
+    expect(result.priorTotals?.timelineCredits).toHaveLength(6);
+    expect(result.distribution?.medianCredits).toBe(250);
+    expect(result.distribution?.p90Credits).toBe(400);
+    expect(result.distribution?.runPoints).toHaveLength(2);
+    expect(result.topRuns?.map((r) => r.runId)).toEqual([r2, r1]);
+    expect(result.repoBreakdown).toHaveLength(1);
+    expect(result.runtimes?.map((r) => r.workMode)).toEqual(['github_managed', 'factory_managed']);
+    expect(result.outcomes?.map((o) => o.state).sort()).toEqual(['completed', 'failed']);
+
+    // Filter by time bucket (from/to)
+    const firstBucket = result.timeline![0]!;
+    const bucketRuns = reads.insightsRuns(owner, { range: '1h', from: firstBucket.startAt, to: firstBucket.endAt });
+    expect(bucketRuns.items.map((r) => r.runId)).toEqual([r1]);
+    expect(bucketRuns.items[0]!.workMode).toBe('github_managed');
+    expect(bucketRuns.items[0]!.stageCredits).toHaveLength(2);
+
+    // Filter by workMode, state, and excludeUnknown
+    expect(reads.insightsRuns(owner, { range: '1h', workMode: 'factory_managed' }).items.map((r) => r.runId)).toEqual([r2]);
+    expect(reads.insightsRuns(owner, { range: '1h', state: 'failed' }).items.map((r) => r.runId)).toEqual([r2]);
+    expect(reads.insightsRuns(owner, { range: '1h', model: 'Unknown', excludeUnknown: '1' }).items).toEqual([]);
+    expect(reads.insightsRuns(owner, { range: '1h', excludeUnknown: '1' }).items).toHaveLength(2);
+
+    // Invalid time bounds rejected
+    expect(() => reads.insightsRuns(owner, {
+      range: '1h', from: new Date(now).toISOString(), to: new Date(start).toISOString(),
+    })).toThrow('INVALID_REQUEST');
+
+    // Empty connections returns empty priorTotals without scanning
+    const emptyReads = createInsightsReads({ store, connections: () => ({ items: [] }),
+      access: () => 'valid', cursorKey: new Uint8Array(32).fill(5), now: () => now });
+    expect(emptyReads.insights(owner, { range: '1h' }).priorTotals?.credits).toBeNull();
+  } finally { db.close(); }
+});

@@ -563,6 +563,10 @@ src/web/insights/**
 !src/web/insights/InsightsPage.test.ts
 !src/web/insights/InsightsAnalytics.svelte
 !src/web/insights/InsightsAnalytics.test.ts
+!src/web/insights/InsightsTimeline.svelte
+!src/web/insights/InsightsSankey.svelte
+!src/web/insights/InsightsDistribution.svelte
+!src/web/insights/InsightsRunsDrawer.svelte
 !src/web/insights/insights-view.ts
 !src/web/insights/insights-view.test.ts
 !src/web/information/
