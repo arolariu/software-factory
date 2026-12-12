@@ -703,6 +703,10 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
 
   // Create a new blank job with validation, duplicate check, API error, and empty branch/instructions fallback
   await page.getByRole('button', { name: 'New job' }).click();
+  await page.getByLabelText('Short description').fill('Sweep security findings nightly');
+  await page.getByLabelText('New job timezone').selectOptions('Europe/Bucharest');
+  await page.getByLabelText('Model & reasoning effort').selectOptions('claude-haiku-4.5');
+  await page.getByLabelText('New job reasoning effort').selectOptions('low');
   await page.getByLabelText('Job name').fill('!!!');
   await page.getByRole('button', { name: 'Create job' }).click();
   await expect.element(page.getByText(/Enter a job name/i)).toBeVisible();

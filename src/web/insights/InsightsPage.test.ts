@@ -743,3 +743,62 @@ it('displays Not measured and exact measured totals, empty model-stage breakdown
   await expect.element(page.getByRole('link', { name: 'ISSUE-9' })).toBeVisible();
   (page.getByRole('button', { name: 'Load more runs' }).element() as HTMLButtonElement).click();
 });
+
+it('covers every matrix tone, stale refresh, and individual filter-chip removal', async () => {
+  const matrix = [
+    ['null', null],
+    ['zero', 0],
+    ['low', 0.2],
+    ['medium', 0.5],
+    ['high', 1],
+  ] as const;
+  const customSummary: ApiDto<'insights'> = {
+    ...summary,
+    models: matrix.map(([model]) => ({ ...aggregate, model })),
+    stages: [],
+    modelStages: matrix.map(([model, credits]) => ({
+      ...aggregate, model, stage: 'review', credits, unmeasuredSessions: credits === null ? 1 : 0,
+    })),
+  };
+  let summaryReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.startsWith('/api/insights/runs')) return Response.json({ items: [run], nextCursor: null });
+    summaryReads += 1;
+    return summaryReads === 1 ? Response.json(customSummary) : new Response(null, { status: 503 });
+  }));
+  render();
+
+  await expect.element(page.getByRole('region', { name: 'Models by stage table' })).toBeVisible();
+  for (const tone of ['unmeasured', 'zero', 'low', 'medium', 'high']) {
+    expect(target.querySelectorAll(`.matrix-cell.${tone}`)).toHaveLength(1);
+  }
+  const region = page.getByRole('region', { name: 'Models by stage table' }).element() as HTMLElement;
+  region.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+  expect(region.scrollLeft).toBe(0);
+
+  await page.getByRole('button', { name: 'Drill into high, Review' }).click();
+  await page.getByLabelText('Filter cost bucket').selectOptions('0-100');
+  await page.getByRole('button', { name: 'Remove stage filter Review' }).click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(page.getByLabelText('Filter stage').element()));
+  await page.getByRole('button', { name: 'Remove cost filter 0 to <100 credits' }).click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(page.getByLabelText('Filter cost bucket').element()));
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
+});
+
+it('renders every empty contribution lens and ignores non-arrow scrolling keys', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [], nextCursor: null })
+    : Response.json({ ...summary, totals: emptyAggregate, models: [], stages: [], costBuckets: [], modelStages: [] })));
+  render();
+
+  await expect.element(page.getByText('No model sessions recorded in this period.')).toBeVisible();
+  await page.getByRole('button', { name: 'Stages', exact: true }).click();
+  await expect.element(page.getByText('No stage sessions recorded in this period.').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Cost bands', exact: true }).click();
+  await expect.element(page.getByText('No cost-band runs recorded in this period.')).toBeVisible();
+  const chart = page.getByRole('group', { name: 'AI credits per run distribution' }).element() as HTMLElement;
+  chart.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+  expect(chart.scrollLeft).toBe(0);
+});
