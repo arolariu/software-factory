@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T13:18:27.140Z",
-    "lastHeartbeatAt": "2026-12-12T13:18:28.058Z"
+    "lastHeartbeatAt": "2026-12-12T13:19:36.310Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 11,
   "updatedAt": "2026-12-12T13:18:27.140Z",
   "createdAt": "2026-12-12T13:18:27.140Z",
   "requester": {
@@ -65,11 +65,71 @@
   },
   "revisions": [],
   "pieces": [],
-  "sessions": [],
+  "sessions": [
+    {
+      "id": "7e8e3f8b-bb3b-4b0e-94cc-feeedd6606e8",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "09c70f10-9d7c-4423-bd21-18908260cdcf",
+      "sessionUrl": null,
+      "headSha": "a9c0743dd267216ec2062681450a555f9b5aaab0",
+      "pendingTurnId": "planner_initial",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-12T13:19:35.367Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-12T13:18:35.148Z",
+      "updatedAt": "2026-12-12T13:19:35.368Z"
+    }
+  ],
   "reviewRounds": [],
   "costCheckpoints": [],
   "conflictStage": null,
   "conflictAttempts": [],
   "effects": [],
-  "activity": []
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-12T13:18:38.485Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:18:46.995Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-12T13:18:46.996Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:19:04.138Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T13:19:14.916Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:19:20.042Z"
+    }
+  ]
 }
