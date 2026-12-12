@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-12T16:32:05.419Z"
+    "lastHeartbeatAt": "2026-12-12T16:32:31.488Z"
   },
-  "snapshotVersion": 335,
+  "snapshotVersion": 339,
   "updatedAt": "2026-12-12T16:32:03.352Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
@@ -818,15 +818,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": null,
-      "apiReviewHeadSha": null,
-      "apiReviewProviderRef": null,
-      "apiReviewRequestedAt": null,
+      "apiReviewStatus": "pending",
+      "apiReviewHeadSha": "fcd8d6c94d104ed30f906fb6e1fff77838fdd457",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y878OFF5",
+      "apiReviewRequestedAt": "2026-12-12T16:32:28.767Z",
       "apiReviewCompletedAt": null,
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T16:27:54.295Z",
-      "updatedAt": "2026-12-12T16:32:03.352Z"
+      "updatedAt": "2026-12-12T16:32:29.477Z"
     }
   ],
   "costCheckpoints": [
@@ -1072,6 +1072,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-12T16:27:53.464Z",
       "updatedAt": "2026-12-12T16:27:54.294Z"
+    },
+    {
+      "id": "b8720f55-0cd1-4bd2-a89f-a9f9ffeb5fb6",
+      "pieceId": "backend-foundation",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:123:fcd8d6c94d104ed30f906fb6e1fff77838fdd457",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y878OFF5",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-12T16:32:28.767Z",
+      "updatedAt": "2026-12-12T16:32:29.477Z"
     }
   ],
   "activity": [
@@ -1182,6 +1194,18 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-12T16:27:54.294Z"
+    },
+    {
+      "pieceId": "backend-foundation",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-12T16:32:29.477Z"
+    },
+    {
+      "pieceId": "backend-foundation",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-12T16:32:29.478Z"
     }
   ]
 }
