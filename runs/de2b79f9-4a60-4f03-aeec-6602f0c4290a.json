@@ -1,0 +1,613 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "de2b79f9-4a60-4f03-aeec-6602f0c4290a",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T18:34:28.712Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:07.870Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-04T19:22:16.386Z",
+  "createdAt": "2026-12-04T18:34:28.712Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "44",
+    "parentIssueNumber": 44,
+    "title": "Add read-only Information pane documenting the three Software Factory runtimes",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/44"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 48,
+      "url": "https://github.com/arolariu/software-factory/pull/48",
+      "headSha": "2cf394a68f55e1715bd71f27257a1e9ae8a5b873"
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Register a canonical, non-scoped Information route and Factory rail entry, then add a static typed Svelte pane that documents and compares exactly the three issue-defined runtimes with focused route, navigation, content, and accessibility checks. The work remains frontend-only, read-only, and does not change runtime behavior.",
+        "pieces": [
+          {
+            "id": "register-information-route",
+            "title": "Register the Information route and rail entry",
+            "scope": "Extend src/web/shell/routes.ts with the information page and rail ids, /information route, title, href, and a Factory-group entry before Skills. Add the shared information icon and focused route tests for the canonical route, href, and unscoped behavior. Leave pane markup and AppShell rendering to the dependent piece; do not change the relative order of any existing entry.",
+            "acceptanceChecks": [
+              "The rail configuration lists Information immediately before Skills, with every existing item in its original relative order.",
+              "routeOf('/information') returns the Information title and rail id, and its canonical href is /information with no repository query.",
+              "The shared icon registry includes the Information icon, and existing route and shell conventions remain unchanged."
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "build-information-pane",
+            "title": "Build and wire the read-only runtime Information pane",
+            "scope": "Add a typed static runtime content source and a presentational Information page under src/web, wire it through AppShell, and style it with shared portal tokens. Render an intro, one section for each exact issue-defined runtime, and a responsive comparison covering repository support, recommended task size, compute location, and communication. Add focused component and shell tests for content, active navigation, accessibility structure, narrow layout behavior, and the absence of inputs, mutating controls, and page-level network calls. Leave all runtime and backend behavior untouched.",
+            "acceptanceChecks": [
+              "Selecting Information renders the page, sets its rail item as current, and uses Information as the page and document title.",
+              "The page contains exactly three runtime sections named GitHub-managed, Factory-managed, and BYOC, with all owner-supplied repository, task-size, creation, compute, and communication facts.",
+              "A responsive side-by-side comparison covers repository support, recommended task size, compute location, and communication.",
+              "The pane is semantic, keyboard readable, theme-token based, narrow-width responsive, and contains no inputs, mutating buttons, or fetch/API logic.",
+              "Focused tests cover the complete rail order, client-side navigation and active state, and all three runtime names; existing type checks and targeted tests pass."
+            ],
+            "dependsOn": [
+              "register-information-route"
+            ]
+          }
+        ]
+      },
+      "headSha": "687e7309985be307a1bf658e6dc200455a6717b6",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T18:40:43.736Z",
+      "createdAt": "2026-12-04T18:39:11.202Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "register-information-route",
+      "ordinal": 1,
+      "title": "Register the Information route and rail entry",
+      "scope": "Extend src/web/shell/routes.ts with the information page and rail ids, /information route, title, href, and a Factory-group entry before Skills. Add the shared information icon and focused route tests for the canonical route, href, and unscoped behavior. Leave pane markup and AppShell rendering to the dependent piece; do not change the relative order of any existing entry.",
+      "acceptanceChecks": [
+        "The rail configuration lists Information immediately before Skills, with every existing item in its original relative order.",
+        "routeOf('/information') returns the Information title and rail id, and its canonical href is /information with no repository query.",
+        "The shared icon registry includes the Information icon, and existing route and shell conventions remain unchanged."
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T18:40:51.641Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T18:51:55.911Z"
+    },
+    {
+      "pieceId": "build-information-pane",
+      "ordinal": 2,
+      "title": "Build and wire the read-only runtime Information pane",
+      "scope": "Add a typed static runtime content source and a presentational Information page under src/web, wire it through AppShell, and style it with shared portal tokens. Render an intro, one section for each exact issue-defined runtime, and a responsive comparison covering repository support, recommended task size, compute location, and communication. Add focused component and shell tests for content, active navigation, accessibility structure, narrow layout behavior, and the absence of inputs, mutating controls, and page-level network calls. Leave all runtime and backend behavior untouched.",
+      "acceptanceChecks": [
+        "Selecting Information renders the page, sets its rail item as current, and uses Information as the page and document title.",
+        "The page contains exactly three runtime sections named GitHub-managed, Factory-managed, and BYOC, with all owner-supplied repository, task-size, creation, compute, and communication facts.",
+        "A responsive side-by-side comparison covers repository support, recommended task size, compute location, and communication.",
+        "The pane is semantic, keyboard readable, theme-token based, narrow-width responsive, and contains no inputs, mutating buttons, or fetch/API logic.",
+        "Focused tests cover the complete rail order, client-side navigation and active state, and all three runtime names; existing type checks and targeted tests pass."
+      ],
+      "dependsOn": [
+        "register-information-route"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T18:52:31.493Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T19:05:30.063Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "55cad758-0bea-4b28-94b3-37e3989d3a4f",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:39:10.559Z",
+      "readMarker": 1796409296837,
+      "turnEndedAt": "2026-12-04T18:39:10.559Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 31.28148,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:34:29.583Z",
+      "updatedAt": "2026-12-04T18:39:11.202Z"
+    },
+    {
+      "id": "92f2251e-9d48-4c03-8fc5-ffb177988891",
+      "pieceId": "register-information-route",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "sessionUrl": null,
+      "headSha": "687e7309985be307a1bf658e6dc200455a6717b6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:48:24.519Z",
+      "readMarker": 1796409674577,
+      "turnEndedAt": "2026-12-04T18:48:24.519Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 74.69335,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:40:50.717Z",
+      "updatedAt": "2026-12-04T18:48:25.018Z"
+    },
+    {
+      "id": "2469eaf6-45e6-498a-914a-1d8295a0a719",
+      "pieceId": "register-information-route",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "sessionUrl": null,
+      "headSha": "062a39390f793776888d320db586423ef07ee935",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:51:27.554Z",
+      "readMarker": 1796410158328,
+      "turnEndedAt": "2026-12-04T18:51:27.554Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 88.28131,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:48:55.136Z",
+      "updatedAt": "2026-12-04T18:51:28.368Z"
+    },
+    {
+      "id": "3d7eb14c-ab88-4720-b69c-357b1658d4ca",
+      "pieceId": "build-information-pane",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "sessionUrl": null,
+      "headSha": "54dc2dd2751c2ac19ae7cb9f1b967b79587fb1f7",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T18:58:15.499Z",
+      "readMarker": 1796410369686,
+      "turnEndedAt": "2026-12-04T18:58:15.499Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 109.89572,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:52:30.626Z",
+      "updatedAt": "2026-12-04T18:58:16.024Z"
+    },
+    {
+      "id": "e0476bd4-f42d-4c39-9de2-c5cac024cf78",
+      "pieceId": "build-information-pane",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "sessionUrl": null,
+      "headSha": "7dbbba98cb11b6cc7cfc751d30c06df07a5fa042",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:04:53.919Z",
+      "readMarker": 1796410756717,
+      "turnEndedAt": "2026-12-04T19:04:53.919Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 142.75571,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T18:58:45.548Z",
+      "updatedAt": "2026-12-04T19:04:54.664Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "build-information-pane",
+      "attempt": 1,
+      "headSha": "7dbbba98cb11b6cc7cfc751d30c06df07a5fa042",
+      "reviewerSession": "e0476bd4-f42d-4c39-9de2-c5cac024cf78",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T18:58:46.532Z",
+      "updatedAt": "2026-12-04T19:05:30.063Z"
+    },
+    {
+      "pieceId": "register-information-route",
+      "attempt": 1,
+      "headSha": "062a39390f793776888d320db586423ef07ee935",
+      "reviewerSession": "2469eaf6-45e6-498a-914a-1d8295a0a719",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T18:48:56.015Z",
+      "updatedAt": "2026-12-04T18:51:55.911Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "55cad758-0bea-4b28-94b3-37e3989d3a4f",
+      "source": "tasks_api",
+      "sourceId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "usage": {
+        "aiCredits": 31.28148,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 31.28148,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796409550559,
+      "createdAt": "2026-12-06T09:46:04.226Z",
+      "updatedAt": "2026-12-06T09:46:04.226Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "92f2251e-9d48-4c03-8fc5-ffb177988891",
+      "source": "tasks_api",
+      "sourceId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "usage": {
+        "aiCredits": 43.41186999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 74.69335,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796410104519,
+      "createdAt": "2026-12-06T09:46:04.226Z",
+      "updatedAt": "2026-12-06T09:46:04.226Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "2469eaf6-45e6-498a-914a-1d8295a0a719",
+      "source": "tasks_api",
+      "sourceId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "usage": {
+        "aiCredits": 13.58796000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 88.28131,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796410287554,
+      "createdAt": "2026-12-06T09:46:04.226Z",
+      "updatedAt": "2026-12-06T09:46:04.226Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "3d7eb14c-ab88-4720-b69c-357b1658d4ca",
+      "source": "tasks_api",
+      "sourceId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "usage": {
+        "aiCredits": 21.614409999999992,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 109.89572,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796410695499,
+      "createdAt": "2026-12-06T09:46:04.226Z",
+      "updatedAt": "2026-12-06T09:46:04.226Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "e0476bd4-f42d-4c39-9de2-c5cac024cf78",
+      "source": "tasks_api",
+      "sourceId": "c9d15f55-e918-479f-9831-2cc88d7514ad",
+      "usage": {
+        "aiCredits": 36.800380000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 146.6961,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796828170558,
+      "createdAt": "2026-12-06T09:46:04.227Z",
+      "updatedAt": "2026-12-09T14:56:12.038Z"
+    }
+  ],
+  "conflictStage": null,
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "2b4d250f-dd34-4e1a-91b7-309c9a472642",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:34:29.918Z",
+      "updatedAt": "2026-12-04T18:34:32.106Z"
+    },
+    {
+      "id": "e16ca0cb-b594-4018-bfcc-2570ed8519c1",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7420765195",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:40:44.863Z",
+      "updatedAt": "2026-12-04T18:40:45.919Z"
+    },
+    {
+      "id": "ec18e16b-3b03-4c82-af78-5d5cfa205a39",
+      "pieceId": "register-information-route",
+      "kind": "post_comment",
+      "subject": "mention:implement:register-information-route:1",
+      "state": "confirmed",
+      "providerRef": "7420767390",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:40:50.717Z",
+      "updatedAt": "2026-12-04T18:40:51.641Z"
+    },
+    {
+      "id": "477b695f-198f-49ee-adf9-540d938a2ba8",
+      "pieceId": "register-information-route",
+      "kind": "post_comment",
+      "subject": "mention:review:register-information-route:1",
+      "state": "confirmed",
+      "providerRef": "7420956796",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:48:55.136Z",
+      "updatedAt": "2026-12-04T18:48:56.015Z"
+    },
+    {
+      "id": "9724766c-c7b0-4217-850c-470f2b35329e",
+      "pieceId": "build-information-pane",
+      "kind": "post_comment",
+      "subject": "mention:implement:build-information-pane:1",
+      "state": "confirmed",
+      "providerRef": "7421042471",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:52:30.626Z",
+      "updatedAt": "2026-12-04T18:52:31.493Z"
+    },
+    {
+      "id": "8c0e1c9e-adec-4d1f-a97c-db1ae1f7c997",
+      "pieceId": "build-information-pane",
+      "kind": "post_comment",
+      "subject": "mention:review:build-information-pane:1",
+      "state": "confirmed",
+      "providerRef": "7421203000",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T18:58:45.549Z",
+      "updatedAt": "2026-12-04T18:58:46.532Z"
+    },
+    {
+      "id": "f8ffb283-c633-4c9d-adbb-1cb408ce755e",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:48",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:06:10.278Z",
+      "updatedAt": "2026-12-04T19:06:11.763Z"
+    },
+    {
+      "id": "84b13ac1-bfb0-4acd-b632-a783f4493061",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:48:2cf394a68f55e1715bd71f27257a1e9ae8a5b873",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:22:13.529Z",
+      "updatedAt": "2026-12-04T19:22:16.385Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T18:34:32.106Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T18:39:11.202Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T18:40:43.736Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:40:45.920Z"
+    },
+    {
+      "pieceId": "register-information-route",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:40:51.641Z"
+    },
+    {
+      "pieceId": "register-information-route",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:48:56.015Z"
+    },
+    {
+      "pieceId": "build-information-pane",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:52:31.493Z"
+    },
+    {
+      "pieceId": "build-information-pane",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T18:58:46.532Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-04T19:06:11.763Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-04T19:06:11.763Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-04T19:22:16.385Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-04T19:22:16.386Z"
+    }
+  ]
+}

@@ -1,0 +1,2641 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "e0ea2dc9-9eb6-495e-9672-f34591b17981",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-06T22:22:54.397Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:07.897Z"
+  },
+  "snapshotVersion": 2,
+  "updatedAt": "2026-12-09T09:34:56.589Z",
+  "createdAt": "2026-12-06T22:22:54.397Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "87",
+    "parentIssueNumber": 87,
+    "title": "Add issue edit dialog and reusable AI generation to the Issues tab",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/87"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 100,
+      "url": "https://github.com/arolariu/software-factory/pull/100",
+      "headSha": "6d1a89c87588dc8c47d3b24390edf98cf702c51c",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Add host-declared issue edit metadata and a revision-checked, effect-ledged sparse update operation; introduce a separate focused per-field Copilot endpoint; extract reusable host-agnostic AI assistance while preserving create behavior; and build an accessible issue edit dialog with review-before-apply, retry/undo, conflict handling, list refresh, tests, and UI screenshot evidence.",
+        "pieces": [
+          {
+            "id": "issue-edit-backend",
+            "title": "Add capability-driven issue update backend",
+            "scope": "Extend the normalized repository-provider/connector contract and shared TypeBox wire types with issue edit capability, current values, valid label and assignable-user options, and expected revision. Implement provider-specific live metadata and update behavior, with unsupported or closed fields unavailable. Add an authenticated CSRF-protected update endpoint that accepts an owner request id, expected revision, and only a sparse changed-field patch; validate and constrain values, reserve and confirm an update_work_item effect, call no host API outside the provider, handle revision/closed/permission conflicts, refresh the snapshot after success, and return the fresh normalized issue. Add focused provider, portal, route, and schema tests. Leave Copilot field generation and all UI work to later pieces.",
+            "acceptanceChecks": [
+              "Live issue details name editable fields, their current values, and valid labels or assignable users from the host abstraction",
+              "The update request contains only changed supported fields plus expected revision and owner request id",
+              "Unsupported fields, unknown labels or assignees, an empty title, and a closed or stale issue fail before or during the provider write with an actionable problem",
+              "A successful update is effect-ledged, returns a fresh revision, and refreshes the repository snapshot without a blind retry",
+              "Backend tests cover normal update, no-op/validation, conflict, provider failure, neutralization, and request-id replay"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "field-ai-backend",
+            "title": "Add lightweight per-field generation endpoint",
+            "scope": "Add a separate bounded TypeBox request/response and authenticated route for generation of one editable field in create or edit context. Resolve repository identity, edit capability, valid labels/assignees, and a live issue context on the server. Build a field-specific fenced prompt with one focused turn, minimal current content, no documentation index or full-issue pipeline, and strict field output validation. Propagate request cancellation and classify timeout, invalid output, authentication, and provider failures separately while leaving no partial result. Add drafter, portal, and route tests proving one field is generated and sibling values and the full-draft path are untouched.",
+            "acceptanceChecks": [
+              "The per-field endpoint is distinct from the whole-draft endpoint and has one field-specific response shape",
+              "Generation uses one focused Copilot turn without repository documentation ranking, recent-issue listing, or full-issue regeneration",
+              "A request changes only the named field in both existing-issue and create contexts",
+              "Labels and assignees resolve only to server-declared exact choices",
+              "Cancellation, timeout, invalid output, retryable failure, and retry behavior are covered without returning a partial multi-field draft"
+            ],
+            "dependsOn": [
+              "issue-edit-backend"
+            ]
+          },
+          {
+            "id": "shared-ai-assistance",
+            "title": "Extract shared AI controls for work-item fields",
+            "scope": "Create a standalone host-agnostic Svelte AI-assistance component and move the existing create composer prompt, Generate/Enhance action, loading stages, error display, result application callback, and Undo presentation into its prop contract: prompt, bounded context, loading/error state, and onResult. Keep the existing create flow behavior and full-draft endpoint unchanged. Add a compact per-field mode that calls the focused endpoint, updates only its field, supports cancellation, retry and undo, and reports field-local errors. Reuse constrained option rendering for labels and assignees and add component plus Issues create regression tests. Capture, attach, and link before/after evidence for the refactored create UI in the PR description; no dialog implementation belongs here.",
+            "acceptanceChecks": [
+              "The Issues create flow and the later edit flow consume the same named AI-assistance component with the defined host-agnostic props",
+              "Generate, Enhance, optimistic progress, failure preservation, Preview, and whole-draft Undo behave as before in the create flow",
+              "Each generation-capable create field has independent loading, inline error/retry, cancellation, and undo with unchanged sibling values",
+              "Unknown model labels or assignees cannot become selected values",
+              "Component/browser tests cover loading, result, failure, retry, cancellation, and undo",
+              "The PR includes accessible captioned before and after screenshots for the changed create UI"
+            ],
+            "dependsOn": [
+              "field-ai-backend"
+            ]
+          },
+          {
+            "id": "issue-edit-dialog",
+            "title": "Add accessible issue editing and reviewed AI apply",
+            "scope": "Add Edit to open issue rows and a keyboard-navigable, labelled, focus-trapped dialog populated from the live edit descriptor. Render only fields declared editable, use repository labels and valid assignable users, validate locally, compare a baseline to send only changed fields, preserve edits on save failure, confirm unsaved discard, and explain stale-closure/remote-change conflicts with a controlled reload path. Show saving state and refresh the Issues list on success. Reuse the shared AI component for whole-item and per-field generation; whole-item results appear as a review/comparison that the owner explicitly applies, with undo, while per-field changes remain local. Add UI/component tests for capability filtering, sparse save, errors, conflicts, confirmation, focus, and refresh. Capture, attach, and link before/after evidence for the new dialog in the PR description; leave backend and shared-component internals unchanged.",
+            "acceptanceChecks": [
+              "Every open issue offers Edit while closed issues and pull requests do not, and only capability-declared fields appear",
+              "The dialog is prefilled, keyboard navigable, labelled, focus-trapped, and returns focus; unsaved close requires confirmation",
+              "Save sends only changed values and title validation, saving state, failure preservation, stale conflict, and list refresh are visible and tested",
+              "Whole-item AI output cannot replace dialog values until the owner reviews and explicitly applies it, and an undo path restores the prior values",
+              "Per-field AI loading, errors, retry, cancellation, and undo affect only that field in the edit context",
+              "The PR includes accessible captioned before and after screenshots for the new edit dialog"
+            ],
+            "dependsOn": [
+              "shared-ai-assistance"
+            ]
+          }
+        ]
+      },
+      "headSha": "ff1369342b153d1ef1486eb2a3c305f157b0867f",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-07T09:52:04.175Z",
+      "createdAt": "2026-12-06T22:28:18.428Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "issue-edit-backend",
+      "ordinal": 1,
+      "title": "Add capability-driven issue update backend",
+      "scope": "Extend the normalized repository-provider/connector contract and shared TypeBox wire types with issue edit capability, current values, valid label and assignable-user options, and expected revision. Implement provider-specific live metadata and update behavior, with unsupported or closed fields unavailable. Add an authenticated CSRF-protected update endpoint that accepts an owner request id, expected revision, and only a sparse changed-field patch; validate and constrain values, reserve and confirm an update_work_item effect, call no host API outside the provider, handle revision/closed/permission conflicts, refresh the snapshot after success, and return the fresh normalized issue. Add focused provider, portal, route, and schema tests. Leave Copilot field generation and all UI work to later pieces.",
+      "acceptanceChecks": [
+        "Live issue details name editable fields, their current values, and valid labels or assignable users from the host abstraction",
+        "The update request contains only changed supported fields plus expected revision and owner request id",
+        "Unsupported fields, unknown labels or assignees, an empty title, and a closed or stale issue fail before or during the provider write with an actionable problem",
+        "A successful update is effect-ledged, returns a fresh revision, and refreshes the repository snapshot without a blind retry",
+        "Backend tests cover normal update, no-op/validation, conflict, provider failure, neutralization, and request-id replay"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T11:46:32.718Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T12:12:56.433Z"
+    },
+    {
+      "pieceId": "field-ai-backend",
+      "ordinal": 2,
+      "title": "Add lightweight per-field generation endpoint",
+      "scope": "Add a separate bounded TypeBox request/response and authenticated route for generation of one editable field in create or edit context. Resolve repository identity, edit capability, valid labels/assignees, and a live issue context on the server. Build a field-specific fenced prompt with one focused turn, minimal current content, no documentation index or full-issue pipeline, and strict field output validation. Propagate request cancellation and classify timeout, invalid output, authentication, and provider failures separately while leaving no partial result. Add drafter, portal, and route tests proving one field is generated and sibling values and the full-draft path are untouched.",
+      "acceptanceChecks": [
+        "The per-field endpoint is distinct from the whole-draft endpoint and has one field-specific response shape",
+        "Generation uses one focused Copilot turn without repository documentation ranking, recent-issue listing, or full-issue regeneration",
+        "A request changes only the named field in both existing-issue and create contexts",
+        "Labels and assignees resolve only to server-declared exact choices",
+        "Cancellation, timeout, invalid output, retryable failure, and retry behavior are covered without returning a partial multi-field draft"
+      ],
+      "dependsOn": [
+        "issue-edit-backend"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-07T12:13:30.317Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T13:14:51.106Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "ordinal": 3,
+      "title": "Extract shared AI controls for work-item fields",
+      "scope": "Create a standalone host-agnostic Svelte AI-assistance component and move the existing create composer prompt, Generate/Enhance action, loading stages, error display, result application callback, and Undo presentation into its prop contract: prompt, bounded context, loading/error state, and onResult. Keep the existing create flow behavior and full-draft endpoint unchanged. Add a compact per-field mode that calls the focused endpoint, updates only its field, supports cancellation, retry and undo, and reports field-local errors. Reuse constrained option rendering for labels and assignees and add component plus Issues create regression tests. Capture, attach, and link before/after evidence for the refactored create UI in the PR description; no dialog implementation belongs here.",
+      "acceptanceChecks": [
+        "The Issues create flow and the later edit flow consume the same named AI-assistance component with the defined host-agnostic props",
+        "Generate, Enhance, optimistic progress, failure preservation, Preview, and whole-draft Undo behave as before in the create flow",
+        "Each generation-capable create field has independent loading, inline error/retry, cancellation, and undo with unchanged sibling values",
+        "Unknown model labels or assignees cannot become selected values",
+        "Component/browser tests cover loading, result, failure, retry, cancellation, and undo",
+        "The PR includes accessible captioned before and after screenshots for the changed create UI"
+      ],
+      "dependsOn": [
+        "field-ai-backend"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-08T12:16:55.310Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-08T13:20:57.122Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "ordinal": 4,
+      "title": "Add accessible issue editing and reviewed AI apply",
+      "scope": "Add Edit to open issue rows and a keyboard-navigable, labelled, focus-trapped dialog populated from the live edit descriptor. Render only fields declared editable, use repository labels and valid assignable users, validate locally, compare a baseline to send only changed fields, preserve edits on save failure, confirm unsaved discard, and explain stale-closure/remote-change conflicts with a controlled reload path. Show saving state and refresh the Issues list on success. Reuse the shared AI component for whole-item and per-field generation; whole-item results appear as a review/comparison that the owner explicitly applies, with undo, while per-field changes remain local. Add UI/component tests for capability filtering, sparse save, errors, conflicts, confirmation, focus, and refresh. Capture, attach, and link before/after evidence for the new dialog in the PR description; leave backend and shared-component internals unchanged.",
+      "acceptanceChecks": [
+        "Every open issue offers Edit while closed issues and pull requests do not, and only capability-declared fields appear",
+        "The dialog is prefilled, keyboard navigable, labelled, focus-trapped, and returns focus; unsaved close requires confirmation",
+        "Save sends only changed values and title validation, saving state, failure preservation, stale conflict, and list refresh are visible and tested",
+        "Whole-item AI output cannot replace dialog values until the owner reviews and explicitly applies it, and an undo path restores the prior values",
+        "Per-field AI loading, errors, retry, cancellation, and undo affect only that field in the edit context",
+        "The PR includes accessible captioned before and after screenshots for the new edit dialog"
+      ],
+      "dependsOn": [
+        "shared-ai-assistance"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 3,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-08T14:04:01.547Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-09T08:48:40.135Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "370ea898-de14-49c2-8055-64ccc59389f2",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:28:17.811Z",
+      "readMarker": 1796595802128,
+      "turnEndedAt": "2026-12-06T22:28:17.811Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 29.93902,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:22:55.597Z",
+      "updatedAt": "2026-12-06T22:28:18.428Z"
+    },
+    {
+      "id": "31fe642d-c03e-4b95-95e9-39c42bac6eab",
+      "pieceId": "issue-edit-backend",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "sessionUrl": null,
+      "headSha": "ff1369342b153d1ef1486eb2a3c305f157b0867f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:25:52.499Z",
+      "readMarker": 1796637306646,
+      "turnEndedAt": "2026-12-07T10:25:52.499Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 143.931816,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:54:45.362Z",
+      "updatedAt": "2026-12-07T10:25:53.157Z"
+    },
+    {
+      "id": "b22aacd0-cdf0-49f7-aac5-5f6381db2a90",
+      "pieceId": "issue-edit-backend",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "sessionUrl": null,
+      "headSha": "aea767c1676e333a46e98d1c30f5920c91c66577",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T10:33:54.489Z",
+      "readMarker": 1796639209316,
+      "turnEndedAt": "2026-12-07T10:33:54.489Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 195.288306,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T10:26:29.881Z",
+      "updatedAt": "2026-12-07T10:33:55.180Z"
+    },
+    {
+      "id": "c3bea01c-74ce-42da-9d02-30ffd32b8c13",
+      "pieceId": "issue-edit-backend",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "969ca9b4eebeda9ec05ea536568b8a13eb9fda58",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-07T10:34:27.636Z",
+      "updatedAt": "2026-12-07T10:54:28.725Z"
+    },
+    {
+      "id": "e7462acb-31cb-45c5-a829-dbac7bbce2e9",
+      "pieceId": "issue-edit-backend",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "sessionUrl": null,
+      "headSha": "969ca9b4eebeda9ec05ea536568b8a13eb9fda58",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T11:54:40.345Z",
+      "readMarker": 1796644013145,
+      "turnEndedAt": "2026-12-07T11:54:40.345Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 226.045176,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:46:31.864Z",
+      "updatedAt": "2026-12-07T11:54:40.809Z"
+    },
+    {
+      "id": "97eeba5f-5570-4909-89b2-d0b58a2312be",
+      "pieceId": "issue-edit-backend",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "sessionUrl": null,
+      "headSha": "de818e19c603b478fe8d69125c8c8b24246902cb",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:00:45.352Z",
+      "readMarker": 1796644534404,
+      "turnEndedAt": "2026-12-07T12:00:45.352Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 261.219276,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T11:55:10.979Z",
+      "updatedAt": "2026-12-07T12:00:46.072Z"
+    },
+    {
+      "id": "f5dd8cee-86ea-4fef-bdfd-2c66a082e533",
+      "pieceId": "issue-edit-backend",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "sessionUrl": null,
+      "headSha": "d9679257af463ce7ed6f0d9e3877e07208439ef8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:07:22.285Z",
+      "readMarker": 1796644902106,
+      "turnEndedAt": "2026-12-07T12:07:22.285Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 276.242876,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:01:18.995Z",
+      "updatedAt": "2026-12-07T12:07:22.727Z"
+    },
+    {
+      "id": "1ea76fa2-8baa-4468-9f2e-ef115b861bc4",
+      "pieceId": "issue-edit-backend",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "sessionUrl": null,
+      "headSha": "6613a2af7cb428eee4918574e643940462000419",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:12:27.813Z",
+      "readMarker": 1796645294211,
+      "turnEndedAt": "2026-12-07T12:12:27.813Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 295.115056,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:07:52.967Z",
+      "updatedAt": "2026-12-07T12:12:28.548Z"
+    },
+    {
+      "id": "43d889e0-f862-4ec8-9c39-7a9ce03ef510",
+      "pieceId": "field-ai-backend",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "sessionUrl": null,
+      "headSha": "773b19e7e1c94757c44d83ab6a75d979bb7dd3c8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:38:53.279Z",
+      "readMarker": 1796645633302,
+      "turnEndedAt": "2026-12-07T12:38:53.279Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 412.143222,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:13:29.368Z",
+      "updatedAt": "2026-12-07T12:38:53.944Z"
+    },
+    {
+      "id": "b3d0eefd-58ff-4455-b805-3ec3dddd1800",
+      "pieceId": "field-ai-backend",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "sessionUrl": null,
+      "headSha": "06109f632dcd1bc2c88d6cff5bf4373112131eb8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T12:43:58.372Z",
+      "readMarker": 1796647186333,
+      "turnEndedAt": "2026-12-07T12:43:58.372Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 472.789342,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T12:39:23.412Z",
+      "updatedAt": "2026-12-07T12:43:59.134Z"
+    },
+    {
+      "id": "8b6104cd-b9a3-4196-8dbb-39fa91d06314",
+      "pieceId": "shared-ai-assistance",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "880ab6c3535f397f982c8497cf67f1b3fb681e07",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T13:18:58.805Z",
+      "readMarker": 1796649351020,
+      "turnEndedAt": "2026-12-07T13:18:58.805Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 19.5139665,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T13:15:23.552Z",
+      "updatedAt": "2026-12-07T13:18:59.234Z"
+    },
+    {
+      "id": "16ac733e-2a80-42a2-9cee-1da163b83035",
+      "pieceId": "shared-ai-assistance",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "880ab6c3535f397f982c8497cf67f1b3fb681e07",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T12:33:40.528Z",
+      "readMarker": 1796732238708,
+      "turnEndedAt": "2026-12-08T12:33:40.528Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 121.6329915,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T12:16:54.323Z",
+      "updatedAt": "2026-12-08T12:33:41.159Z"
+    },
+    {
+      "id": "17dbbb13-9500-4050-88ea-53dbb30872b6",
+      "pieceId": "shared-ai-assistance",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "28c050c6c5a8ea465441447dd5fb3dc89fe5a097",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T12:38:13.911Z",
+      "readMarker": 1796733274114,
+      "turnEndedAt": "2026-12-08T12:38:13.911Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 186.2699215,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T12:34:10.177Z",
+      "updatedAt": "2026-12-08T12:38:14.628Z"
+    },
+    {
+      "id": "096849c4-b8c6-4d93-82e7-9bd318745c0a",
+      "pieceId": "shared-ai-assistance",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "c36944be4edf7ea099458fa6b239071166cf2058",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T12:53:59.612Z",
+      "readMarker": 1796733549593,
+      "turnEndedAt": "2026-12-08T12:53:59.612Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 298.4135165,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T12:38:45.373Z",
+      "updatedAt": "2026-12-08T12:54:00.179Z"
+    },
+    {
+      "id": "81b190b6-1998-4b6e-9011-5323117f870e",
+      "pieceId": "shared-ai-assistance",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "c7f8f2de135245b64d895b30273b17a61d801979",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T12:58:03.588Z",
+      "readMarker": 1796734497985,
+      "turnEndedAt": "2026-12-08T12:58:03.588Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 356.6193765,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T12:54:30.152Z",
+      "updatedAt": "2026-12-08T12:58:04.285Z"
+    },
+    {
+      "id": "65c1f8a0-cffd-416f-86ea-9ca2861d8216",
+      "pieceId": "shared-ai-assistance",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "0fe49b97746bd5ba237e4c1620221900fb035ec5",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T13:11:24.111Z",
+      "readMarker": 1796734747376,
+      "turnEndedAt": "2026-12-08T13:11:24.111Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 447.1525965,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T12:58:37.708Z",
+      "updatedAt": "2026-12-08T13:11:24.663Z"
+    },
+    {
+      "id": "18038cc0-4569-4fb0-8d1f-97a5a090b79a",
+      "pieceId": "shared-ai-assistance",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "9f97214ac3d83556eb467ba3d5eb4e6b59d47e86",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T13:20:30.416Z",
+      "readMarker": 1796735540859,
+      "turnEndedAt": "2026-12-08T13:20:30.416Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 506.9223215,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T13:11:52.338Z",
+      "updatedAt": "2026-12-08T13:20:31.119Z"
+    },
+    {
+      "id": "c395fc33-ca53-4878-86e5-39e909d72ba6",
+      "pieceId": "issue-edit-dialog",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "011cc1afce900f5e4858cfda93d6537990743166",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T13:23:33.140Z",
+      "readMarker": 1796736113404,
+      "turnEndedAt": "2026-12-08T13:23:33.140Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 536.3057815,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T13:21:31.153Z",
+      "updatedAt": "2026-12-08T13:23:33.557Z"
+    },
+    {
+      "id": "efe03ee2-e576-4e43-919f-634966751aad",
+      "pieceId": "issue-edit-dialog",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "011cc1afce900f5e4858cfda93d6537990743166",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T14:16:56.244Z",
+      "readMarker": 1796738666397,
+      "turnEndedAt": "2026-12-08T14:16:56.244Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 633.6227915,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T14:04:00.694Z",
+      "updatedAt": "2026-12-08T14:16:56.698Z"
+    },
+    {
+      "id": "95d9b242-12c3-4733-b1f5-35c872b33cfc",
+      "pieceId": "issue-edit-dialog",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "db4bcc42a1ae25a461d8a24412b0ac4fe2ed9ec8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-08T14:22:35.616Z",
+      "readMarker": 1796739474259,
+      "turnEndedAt": "2026-12-08T14:22:35.616Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 682.3072015,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T14:17:27.236Z",
+      "updatedAt": "2026-12-08T14:22:36.354Z"
+    },
+    {
+      "id": "8e9fcb3f-1b29-4fda-b9a2-9e9ddb403f71",
+      "pieceId": "issue-edit-dialog",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "13bf0700067f20d7b9b5c92f66e696aec651dff8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:26:53.633Z",
+      "readMarker": 1796739816193,
+      "turnEndedAt": "2026-12-09T08:26:53.633Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 757.2108515,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-08T14:23:06.498Z",
+      "updatedAt": "2026-12-09T08:26:54.329Z"
+    },
+    {
+      "id": "aa6e4b7e-fff4-48fe-b34c-4795dddbf2a6",
+      "pieceId": "issue-edit-dialog",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "bec78bdda63588a578cb80306e5bf947edfde6f4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:30:59.337Z",
+      "readMarker": 1796804870221,
+      "turnEndedAt": "2026-12-09T08:30:59.337Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 833.3564465,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:27:24.244Z",
+      "updatedAt": "2026-12-09T08:31:00.101Z"
+    },
+    {
+      "id": "5695ebd5-43b7-4596-9bb2-9f92da2589a9",
+      "pieceId": "issue-edit-dialog",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "b19c862621b1ef256d629c955b9a08752cc5a0c1",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:42:36.160Z",
+      "readMarker": 1796805116845,
+      "turnEndedAt": "2026-12-09T08:42:36.160Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 906.6505165,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:31:29.833Z",
+      "updatedAt": "2026-12-09T08:42:36.625Z"
+    },
+    {
+      "id": "7841b305-1738-4878-9bef-1edca4c4c029",
+      "pieceId": "issue-edit-dialog",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "d76b496e6ebced2bf09b7c6571336f10b1e09213",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:48:13.167Z",
+      "readMarker": 1796805810242,
+      "turnEndedAt": "2026-12-09T08:48:13.167Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 981.8876465,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:43:05.968Z",
+      "updatedAt": "2026-12-09T08:48:13.884Z"
+    },
+    {
+      "id": "c89f2429-d586-45d9-8171-f0dad3246dc5",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "modelSource": "provider",
+      "reasoningEffort": null,
+      "sessionId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "sessionUrl": null,
+      "headSha": "b1eb25359f3a724daa1c1d59bf06013d49efdee6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-09T08:55:49.056Z",
+      "readMarker": 1796806189179,
+      "turnEndedAt": "2026-12-09T08:55:19.272Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 1077.1196015,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-09T08:49:20.776Z",
+      "updatedAt": "2026-12-09T08:55:57.257Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "field-ai-backend",
+      "attempt": 1,
+      "headSha": "06109f632dcd1bc2c88d6cff5bf4373112131eb8",
+      "reviewerSession": "b3d0eefd-58ff-4455-b805-3ec3dddd1800",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "880ab6c3535f397f982c8497cf67f1b3fb681e07",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875fNoS",
+      "apiReviewRequestedAt": "2026-12-07T12:44:24.973Z",
+      "apiReviewCompletedAt": "2026-12-07T13:14:49.958Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T12:39:24.277Z",
+      "updatedAt": "2026-12-07T13:14:51.106Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "attempt": 1,
+      "headSha": "aea767c1676e333a46e98d1c30f5920c91c66577",
+      "reviewerSession": "b22aacd0-cdf0-49f7-aac5-5f6381db2a90",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/sync.ts",
+            "line": 76,
+            "summary": "No-op validation compares raw text while providers later neutralize or escape it, so a canonical no-op can reserve and perform an unnecessary host write.",
+            "suggestion": "Canonicalize candidate title and description values through the provider before sparse no-op comparison, and test that equivalent neutralized values fail before the provider update."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T10:26:30.917Z",
+      "updatedAt": "2026-12-07T10:34:28.849Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "attempt": 2,
+      "headSha": "de818e19c603b478fe8d69125c8c8b24246902cb",
+      "reviewerSession": "97eeba5f-5570-4909-89b2-d0b58a2312be",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/azure-devops.ts",
+            "line": 21,
+            "summary": "Azure DevOps normalization discards labels and assignees, turning unsupported-only requests into empty updates that can reserve an effect and perform a test-only patch.",
+            "suggestion": "Preserve unsupported keys during normalization so sparse validation rejects FIELD_UNAVAILABLE, and defensively reject an empty canonical patch before reserving an effect."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/sync.ts",
+            "line": 264,
+            "summary": "A post-write generation check can report ACCESS_UNVERIFIED after the effect is confirmed, while the next generation changes the replay fingerprint and makes the confirmed request unrecoverable.",
+            "suggestion": "Complete the access and generation guard before an update write and skip or safely bypass the post-callback check once the durable effect has been confirmed, while permitting replay of that confirmed logical request."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T11:55:11.831Z",
+      "updatedAt": "2026-12-07T12:01:19.851Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "attempt": 3,
+      "headSha": "6613a2af7cb428eee4918574e643940462000419",
+      "reviewerSession": "1ea76fa2-8baa-4468-9f2e-ef115b861bc4",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/repositories/sync.ts",
+            "line": 404,
+            "summary": "The update does not revalidate connection generation and grant state after the awaited edit-metadata read, so a reconnect or denial during that read can still lead to a write with stale credentials.",
+            "suggestion": "Re-check current(found, requester) immediately after metadata normalization and before reserving or beginning the update; retain confirmed bypass only for changes after the write starts, and test a generation change during editWorkItem."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-07T12:07:53.933Z",
+      "updatedAt": "2026-12-07T12:12:56.433Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "attempt": 1,
+      "headSha": "db4bcc42a1ae25a461d8a24412b0ac4fe2ed9ec8",
+      "reviewerSession": "95d9b242-12c3-4733-b1f5-35c872b33cfc",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-edit-dialog",
+        "round": 1,
+        "headSha": "db4bcc42a1ae25a461d8a24412b0ac4fe2ed9ec8",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "IssuesPage adds Edit only to open issue rows, and the dialog renders fields from the live descriptor."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The labelled native modal is prefilled, restores trigger focus and asks before discarding changed values."
+          },
+          {
+            "index": 3,
+            "status": "fail",
+            "evidence": "The immediate reload can restore stale rows; retries of definitive failures reuse failed request IDs, and unchanged or unavailable selections can prevent valid sparse saves."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Whole-item output is staged in a review section, applied explicitly and has a whole-draft undo."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Field controls keep independent busy, error, retry, cancellation and undo state; the dialog tests exercise field generation without changing a sibling."
+          },
+          {
+            "index": 6,
+            "status": "pass",
+            "evidence": "The owner instructed the implementation retry to proceed without the visual-evidence requirement."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 692,
+            "summary": "A successful save can revert to the old issue in the list indefinitely. The server queues snapshot synchronization asynchronously, but the immediate reload clears rowsOverride and prefers an existing stale snapshot row over createdRows; a current snapshot does not trigger polling.",
+            "suggestion": "Retain the returned issue as an overlay until a sufficiently fresh snapshot includes the update, and test a save where the first list read precedes synchronization."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssueEditDialog.svelte",
+            "line": 111,
+            "summary": "A definitive provider failure such as RATE_LIMITED is recorded as a failed effect, but retrying unchanged reuses its request ID. The backend returns the stored failure on every replay, so the offered retry cannot succeed even after the host recovers.",
+            "suggestion": "Use a new request ID after a known definitive failure, while preserving the original ID for pending or uncertain outcomes; cover both cases."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssueEditDialog.svelte",
+            "line": 104,
+            "summary": "Removing and reselecting a label or assignee changes array order, so the dialog sends it as changed even when the selection is identical. The backend compares selections as sets and rejects the entire patch with NO_CHANGES, including any genuine title or body edit.",
+            "suggestion": "Compare label and assignee selections as sets before computing dirty state and the sparse patch; test reordering alongside a real edit."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssueEditDialog.svelte",
+            "line": 51,
+            "summary": "An existing assignee absent from the host's current assignable options makes the entire form invalid even when only the title is changed. That assignee is not rendered as a checkbox, so the owner cannot remove it to unblock saving.",
+            "suggestion": "Validate constrained selections when they are changed, and render existing unavailable selections so they can be explicitly removed. Test an unrelated sparse edit and removal."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 694,
+            "summary": "Saving adds the edited row to createdRows, whose merge does not filter by the currently selected repository or checked connections. Switching scopes can therefore show an edited issue from a different repository, including after its access is no longer checked.",
+            "suggestion": "Limit retained edited rows to the currently checked connections in scope and add a regression that changes scope or access after saving."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-08T14:17:28.345Z",
+      "updatedAt": "2026-12-08T14:23:07.419Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "attempt": 2,
+      "headSha": "bec78bdda63588a578cb80306e5bf947edfde6f4",
+      "reviewerSession": "aa6e4b7e-fff4-48fe-b34c-4795dddbf2a6",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-edit-dialog",
+        "round": 2,
+        "headSha": "bec78bdda63588a578cb80306e5bf947edfde6f4",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Edit appears on open issue rows, and the live descriptor determines which fields are rendered."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The native labelled modal is prefilled, restores trigger focus and confirms unsaved discard."
+          },
+          {
+            "index": 3,
+            "status": "fail",
+            "evidence": "A later snapshot can leave an obsolete saved overlay indefinitely, and an uncertain retry cannot recover from a definitive stored failure."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Whole-item output is staged for explicit review and application, with undo restoring previous values."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Field generation has independent loading, retry, cancellation and undo; tests exercise field-local changes."
+          },
+          {
+            "index": 6,
+            "status": "pass",
+            "evidence": "The owner instructed the implementation retry to proceed without visual evidence."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 104,
+            "summary": "The saved overlay is removed only when a snapshot contains exactly its revision. If another edit or closure occurs before the queued sync, the snapshot may skip that revision or omit the issue entirely; the stale overlay then persists indefinitely and polling never stops.",
+            "suggestion": "Reconcile overlays using authoritative evidence that a snapshot was fetched after the saved update, including newer revisions and removal from the open list. Add regressions where the first refreshed snapshot skips directly to a later revision and where the issue closes."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssueEditDialog.svelte",
+            "line": 131,
+            "summary": "Once a save is uncertain, every subsequent failure preserves uncertain and the same request ID, even when replay returns a definitive stored failure such as RATE_LIMITED. For example, a lost rate-limit response is recorded as failed by the backend, but each retry returns that failure again and editing remains disabled.",
+            "suggestion": "Recognize definitive terminal responses during replay and clear the pending ID so a fresh request can be made; retain the ID when the outcome remains pending or uncertain. Add a regression for a lost definitive response followed by replay."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T08:27:25.085Z",
+      "updatedAt": "2026-12-09T08:31:31.095Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "attempt": 3,
+      "headSha": "d76b496e6ebced2bf09b7c6571336f10b1e09213",
+      "reviewerSession": "7841b305-1738-4878-9bef-1edca4c4c029",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-edit-dialog",
+        "round": 3,
+        "headSha": "d76b496e6ebced2bf09b7c6571336f10b1e09213",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Open issue rows offer Edit and the live descriptor controls the rendered fields."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The prefilled labelled native modal restores focus and confirms unsaved discard."
+          },
+          {
+            "index": 3,
+            "status": "fail",
+            "evidence": "The recorded-failure retry is fixed, but saved overlays can still revert to stale data or poll indefinitely."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Whole-item suggestions are staged for explicit review and application, with undo."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Per-field assistance keeps separate busy, retry, cancellation and undo state."
+          },
+          {
+            "index": 6,
+            "status": "pass",
+            "evidence": "The owner waived visual evidence for the implementation retry."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 123,
+            "summary": "A saved overlay cannot reconcile when the relevant open snapshot remains truncated. For a closed issue, removal requires a complete snapshot; for an open issue beyond the first ten pages, it requires the row in those pages. Polls repeatedly reload only those first pages and clear Load more results, so the overlay and polling persist indefinitely, repeatedly collapsing expanded details.",
+            "suggestion": "Reconcile against authoritative evidence without treating a truncated page as complete, and retain or incorporate additional pages across polling. Cover a saved issue beyond the initial page limit and a closure in a large repository."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 123,
+            "summary": "An absent row in a complete snapshot is treated as proof of closure even when that snapshot predates the saved issue. For example, an issue created and edited before the next snapshot can then close remotely; the old empty snapshot removes its overlay. An in-flight sync that read the issue open can subsequently publish the old row, and polling has stopped, leaving the closed issue visible indefinitely.",
+            "suggestion": "Keep the closure overlay until a snapshot is known to incorporate a host read after the confirmed update and closure, rather than relying on absence alone. Test an older empty snapshot followed by an in-flight stale sync."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 115,
+            "summary": "Matching revisions alone can discard a freshly saved overlay over an older snapshot. GitHub revisions are second-resolution updated_at values, so an edit made in the same second as the cached version can return the same revision despite changed fields. The equality shortcut then shows the old row and stops polling.",
+            "suggestion": "Require evidence that the snapshot incorporates the update, not revision equality alone, and test a successful edit whose returned revision equals the baseline revision."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-09T08:43:06.843Z",
+      "updatedAt": "2026-12-09T08:48:40.135Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "attempt": 1,
+      "headSha": "28c050c6c5a8ea465441447dd5fb3dc89fe5a097",
+      "reviewerSession": "17dbbb13-9500-4050-88ea-53dbb30872b6",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "shared-ai-assistance",
+        "round": 1,
+        "headSha": "28c050c6c5a8ea465441447dd5fb3dc89fe5a097",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "IssuesPage consumes the reusable AiAssistance component. The edit dialog is the subsequent piece."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "A valid field-generated set of 11–20 labels is sent unchanged to the whole-draft endpoint, whose schema accepts at most 10 labels."
+          },
+          {
+            "index": 3,
+            "status": "fail",
+            "evidence": "The field controls implement loading, retry, cancellation and undo, but comma-containing label names are split into different labels after generation."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "The create composer uses a free-form labels input and does not pass allowed choices to AiAssistance; valid generated labels containing commas are split into unvalidated names."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "AiAssistance.test.ts and WorkPages.test.ts cover result application, loading, failure, retry, cancellation and undo."
+          },
+          {
+            "index": 6,
+            "status": "pass",
+            "evidence": "The owner explicitly waived screenshots and PR updates in the implementation retry; no images are present in the PR description."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 579,
+            "summary": "The labels field remains a free-form input rather than using server-declared choices, and the field assistance receives no options.",
+            "suggestion": "Supply authoritative bounded label choices to a reusable constrained control and to the assistance component, preserving the existing draft when choices cannot be loaded."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 301,
+            "summary": "A valid generated label containing a comma is converted to text and later split into multiple different labels when drafting or publishing.",
+            "suggestion": "Keep selected labels as structured exact option values throughout generation, undo and submission, and add a regression with a comma-containing label."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 290,
+            "summary": "Field generation accepts up to 20 labels, but whole-draft requests allow at most 10, so enhancing a valid generated set of 11–20 labels fails validation.",
+            "suggestion": "Reconcile the label bounds without silently discarding the owner's selection, and test enhancement after a field result near the limit."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-08T12:34:11.017Z",
+      "updatedAt": "2026-12-08T12:38:46.386Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "attempt": 2,
+      "headSha": "c7f8f2de135245b64d895b30273b17a61d801979",
+      "reviewerSession": "81b190b6-1998-4b6e-9011-5323117f870e",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "shared-ai-assistance",
+        "round": 2,
+        "headSha": "c7f8f2de135245b64d895b30273b17a61d801979",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "IssuesPage uses the host-agnostic AiAssistance component; the edit dialog is the next piece."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "An unsuccessful label-options lookup disables whole-draft generation and even label-free creation, although labels were optional before this change."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Field requests have independent controls and undo; structured label arrays preserve comma-containing names through create and enhancement."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "The constrained picker prevents unknown selections but cannot select valid repository labels beyond the first GitHub page."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Component and Issues browser tests cover loading, results, errors, retry, cancellation, undo and exact label values."
+          },
+          {
+            "index": 6,
+            "status": "pass",
+            "evidence": "The owner waived screenshots and PR updates in the implementation retry; the PR description contains no images."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 59,
+            "summary": "A failed or pending optional label-options lookup blocks whole-draft AI and all issue creation, even when no labels are selected.",
+            "suggestion": "Allow label-free drafting and creation when options are unavailable while preserving and validating any selected labels; add a regression for a failed lookup."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "src/server/identity/portal.ts",
+            "line": 378,
+            "summary": "Create options read only the first 100 GitHub labels. The constrained picker has no way to select valid labels on later pages, whereas the old composer could submit them.",
+            "suggestion": "Provide bounded pagination or search over authoritative host labels to the picker and align label generation with that choice source; test a repository with more than 100 labels."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-08T12:54:31.136Z",
+      "updatedAt": "2026-12-08T12:58:38.434Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "attempt": 3,
+      "headSha": "9f97214ac3d83556eb467ba3d5eb4e6b59d47e86",
+      "reviewerSession": "18038cc0-4569-4fb0-8d1f-97a5a090b79a",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "shared-ai-assistance",
+        "round": 3,
+        "headSha": "9f97214ac3d83556eb467ba3d5eb4e6b59d47e86",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "IssuesPage uses the host-agnostic AiAssistance component; the edit dialog is the subsequent piece."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Whole-draft progress, preview and undo remain covered, and label-free creation and drafting work during pending or failed option reads."
+          },
+          {
+            "index": 3,
+            "status": "fail",
+            "evidence": "Label generation on a later page cannot retain selected labels from another page: the server permits only current-page choices."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Generated choices are constrained against server-fetched labels; the picker offers paginated host choices."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Component and Issues browser tests cover result, loading, failure, retry, cancellation and undo."
+          },
+          {
+            "index": 6,
+            "status": "pass",
+            "evidence": "The owner waived create screenshots and PR-description updates in the implementation retry."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/server/identity/portal.ts",
+            "line": 425,
+            "summary": "Label generation permits only the current page even though the picker retains and displays selected labels from other pages. Generating on page two therefore either rejects a model result preserving a selected page-one label or replaces the selection without it.",
+            "suggestion": "Align field generation with all selectable current values using bounded, server-verified choices, without trusting browser-supplied label names. Add a regression selecting labels across pages and generating while preserving valid off-page selections."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-08T13:11:53.398Z",
+      "updatedAt": "2026-12-08T13:20:57.122Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "370ea898-de14-49c2-8055-64ccc59389f2",
+      "source": "tasks_api",
+      "sourceId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "usage": {
+        "aiCredits": 29.93902,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 29.93902,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796596094846,
+      "createdAt": "2026-12-06T22:24:04.401Z",
+      "updatedAt": "2026-12-06T22:28:17.812Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "31fe642d-c03e-4b95-95e9-39c42bac6eab",
+      "source": "tasks_api",
+      "sourceId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "usage": {
+        "aiCredits": 113.992796,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 143.931816,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796639149005,
+      "createdAt": "2026-12-07T09:55:25.680Z",
+      "updatedAt": "2026-12-07T10:25:52.499Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b22aacd0-cdf0-49f7-aac5-5f6381db2a90",
+      "source": "tasks_api",
+      "sourceId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "usage": {
+        "aiCredits": 51.35649000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 195.288306,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796639631628,
+      "createdAt": "2026-12-07T10:27:03.044Z",
+      "updatedAt": "2026-12-07T10:33:54.490Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "e7462acb-31cb-45c5-a829-dbac7bbce2e9",
+      "source": "tasks_api",
+      "sourceId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "usage": {
+        "aiCredits": 30.756869999999992,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 226.045176,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796644477203,
+      "createdAt": "2026-12-07T11:47:02.651Z",
+      "updatedAt": "2026-12-07T11:54:40.345Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "97eeba5f-5570-4909-89b2-d0b58a2312be",
+      "source": "tasks_api",
+      "sourceId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "usage": {
+        "aiCredits": 35.17409999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 261.219276,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796644842486,
+      "createdAt": "2026-12-07T11:55:41.783Z",
+      "updatedAt": "2026-12-07T12:00:45.352Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "f5dd8cee-86ea-4fef-bdfd-2c66a082e533",
+      "source": "tasks_api",
+      "sourceId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "usage": {
+        "aiCredits": 15.023600000000044,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 276.242876,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796645239218,
+      "createdAt": "2026-12-07T12:01:48.249Z",
+      "updatedAt": "2026-12-07T12:07:22.286Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "1ea76fa2-8baa-4468-9f2e-ef115b861bc4",
+      "source": "tasks_api",
+      "sourceId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "usage": {
+        "aiCredits": 18.872179999999958,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 295.115056,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796645544826,
+      "createdAt": "2026-12-07T12:08:23.745Z",
+      "updatedAt": "2026-12-07T12:12:27.814Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "43d889e0-f862-4ec8-9c39-7a9ce03ef510",
+      "source": "tasks_api",
+      "sourceId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "usage": {
+        "aiCredits": 117.028166,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 412.143222,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796647130045,
+      "createdAt": "2026-12-07T12:13:58.855Z",
+      "updatedAt": "2026-12-07T12:38:53.279Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "8b6104cd-b9a3-4196-8dbb-39fa91d06314",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 19.5139665,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 19.5139665,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796732221072,
+      "createdAt": "2026-12-07T13:16:25.949Z",
+      "updatedAt": "2026-12-08T12:17:02.727Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "16ac733e-2a80-42a2-9cee-1da163b83035",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 102.11902500000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 121.6329915,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796733215307,
+      "createdAt": "2026-12-08T12:17:25.898Z",
+      "updatedAt": "2026-12-08T12:33:40.529Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "17dbbb13-9500-4050-88ea-53dbb30872b6",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 64.63693,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 186.2699215,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796733489248,
+      "createdAt": "2026-12-08T12:34:40.574Z",
+      "updatedAt": "2026-12-08T12:38:13.912Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "096849c4-b8c6-4d93-82e7-9bd318745c0a",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 112.143595,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 298.4135165,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796734435164,
+      "createdAt": "2026-12-08T12:39:15.149Z",
+      "updatedAt": "2026-12-08T12:53:59.613Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "81b190b6-1998-4b6e-9011-5323117f870e",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 58.20585999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 356.6193765,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796734678859,
+      "createdAt": "2026-12-08T12:55:02.301Z",
+      "updatedAt": "2026-12-08T12:58:03.589Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "65c1f8a0-cffd-416f-86ea-9ca2861d8216",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 90.53322000000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 447.1525965,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796735477496,
+      "createdAt": "2026-12-08T12:59:07.095Z",
+      "updatedAt": "2026-12-08T13:11:24.111Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "18038cc0-4569-4fb0-8d1f-97a5a090b79a",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 59.769724999999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 506.9223215,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796736025648,
+      "createdAt": "2026-12-08T13:12:24.523Z",
+      "updatedAt": "2026-12-08T13:20:30.416Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c395fc33-ca53-4878-86e5-39e909d72ba6",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 29.383459999999957,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 536.3057815,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796736208311,
+      "createdAt": "2026-12-08T13:22:01.471Z",
+      "updatedAt": "2026-12-08T13:23:33.140Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "efe03ee2-e576-4e43-919f-634966751aad",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 97.31700999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 633.6227915,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796739411895,
+      "createdAt": "2026-12-08T14:04:31.311Z",
+      "updatedAt": "2026-12-08T14:16:56.245Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "95d9b242-12c3-4733-b1f5-35c872b33cfc",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 48.68441000000007,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 682.3072015,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796739750722,
+      "createdAt": "2026-12-08T14:17:59.655Z",
+      "updatedAt": "2026-12-08T14:22:35.617Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "8e9fcb3f-1b29-4fda-b9a2-9e9ddb403f71",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 74.90364999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 757.2108515,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796804808135,
+      "createdAt": "2026-12-08T14:23:36.113Z",
+      "updatedAt": "2026-12-09T08:26:53.634Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "aa6e4b7e-fff4-48fe-b34c-4795dddbf2a6",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 76.14559499999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 833.3564465,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796805052857,
+      "createdAt": "2026-12-09T08:27:56.219Z",
+      "updatedAt": "2026-12-09T08:30:59.338Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "5695ebd5-43b7-4596-9bb2-9f92da2589a9",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 73.29407000000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 906.6505165,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796805751505,
+      "createdAt": "2026-12-09T08:32:00.021Z",
+      "updatedAt": "2026-12-09T08:42:36.161Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "7841b305-1738-4878-9bef-1edca4c4c029",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 75.23712999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 981.8876465,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796806088739,
+      "createdAt": "2026-12-09T08:43:37.014Z",
+      "updatedAt": "2026-12-09T08:48:13.168Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "c89f2429-d586-45d9-8171-f0dad3246dc5",
+      "source": "tasks_api",
+      "sourceId": "f79de805-3cdf-4b8b-9316-715cb8b16505",
+      "usage": {
+        "aiCredits": 95.23195500000008,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 1077.1196015,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796810811907,
+      "createdAt": "2026-12-09T08:49:46.334Z",
+      "updatedAt": "2026-12-09T10:06:53.424Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b3d0eefd-58ff-4455-b805-3ec3dddd1800",
+      "source": "tasks_api",
+      "sourceId": "0c8a4321-2bb5-4584-92dc-3acd649b3485",
+      "usage": {
+        "aiCredits": 60.646119999999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 472.789342,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080922574,
+      "createdAt": "2026-12-07T12:39:53.948Z",
+      "updatedAt": "2026-12-12T13:08:43.966Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "resolved",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "6e2afaf19ab920ee2d993e6e60bbbb69cf77e801",
+    "expectedHeadSha": "6d1a89c87588dc8c47d3b24390edf98cf702c51c",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-09T08:49:09.609Z",
+    "deadlineAt": "2026-12-09T09:19:09.609Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-09T08:55:57.256Z"
+  },
+  "conflictAttempts": [
+    {
+      "attempt": 1,
+      "trigger": "automatic",
+      "guidance": null,
+      "mergerModel": "auto",
+      "observedModel": "gpt-6.1-terra",
+      "expectedBaseSha": "6e2afaf19ab920ee2d993e6e60bbbb69cf77e801",
+      "expectedHeadSha": "b1eb25359f3a724daa1c1d59bf06013d49efdee6",
+      "state": "completed",
+      "outcome": "resolved",
+      "problemCode": null,
+      "problemNote": null,
+      "createdAt": "2026-12-09T08:49:10.238Z",
+      "updatedAt": "2026-12-09T08:55:57.256Z"
+    }
+  ],
+  "effects": [
+    {
+      "id": "a16c4af6-412a-4744-bc59-ad463b9a642f",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:22:55.900Z",
+      "updatedAt": "2026-12-06T22:22:57.594Z"
+    },
+    {
+      "id": "d03bcb52-5ba6-4898-b620-22000a865bb6",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7478299039",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:54:41.380Z",
+      "updatedAt": "2026-12-07T09:54:42.173Z"
+    },
+    {
+      "id": "9c318278-1eb4-4960-bfe1-39855bf85cc7",
+      "pieceId": "issue-edit-backend",
+      "kind": "post_comment",
+      "subject": "mention:implement:issue-edit-backend:1",
+      "state": "confirmed",
+      "providerRef": "7478300627",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:54:45.362Z",
+      "updatedAt": "2026-12-07T09:54:46.212Z"
+    },
+    {
+      "id": "c96b6e98-9cce-4000-8909-52fcfa6d9476",
+      "pieceId": "issue-edit-backend",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-edit-backend:1",
+      "state": "confirmed",
+      "providerRef": "7479077216",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:26:29.881Z",
+      "updatedAt": "2026-12-07T10:26:30.917Z"
+    },
+    {
+      "id": "5ffda61b-436c-42fb-9d84-6facf3d0cf32",
+      "pieceId": "issue-edit-backend",
+      "kind": "post_comment",
+      "subject": "mention:fix:issue-edit-backend:1",
+      "state": "confirmed",
+      "providerRef": "7479266385",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T10:34:27.636Z",
+      "updatedAt": "2026-12-07T10:34:28.849Z"
+    },
+    {
+      "id": "a2c29816-0c0d-495b-bef0-474fd234e20a",
+      "pieceId": "issue-edit-backend",
+      "kind": "post_comment",
+      "subject": "mention:implement:issue-edit-backend:2",
+      "state": "confirmed",
+      "providerRef": "7481016383",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:46:31.864Z",
+      "updatedAt": "2026-12-07T11:46:32.718Z"
+    },
+    {
+      "id": "b232de5c-a565-4032-817c-821cbf0830b8",
+      "pieceId": "issue-edit-backend",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-edit-backend:2",
+      "state": "confirmed",
+      "providerRef": "7481215793",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T11:55:10.980Z",
+      "updatedAt": "2026-12-07T11:55:11.831Z"
+    },
+    {
+      "id": "6514e52b-2128-4ccc-b099-f610b6ae4c3d",
+      "pieceId": "issue-edit-backend",
+      "kind": "post_comment",
+      "subject": "mention:fix:issue-edit-backend:2",
+      "state": "confirmed",
+      "providerRef": "7481356504",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:01:18.995Z",
+      "updatedAt": "2026-12-07T12:01:19.851Z"
+    },
+    {
+      "id": "b3e80aa0-2144-4ac7-aa4f-05129d45869f",
+      "pieceId": "issue-edit-backend",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-edit-backend:3",
+      "state": "confirmed",
+      "providerRef": "7481512165",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:07:52.967Z",
+      "updatedAt": "2026-12-07T12:07:53.932Z"
+    },
+    {
+      "id": "e6e5a850-2c31-4949-bd4f-e556ddf8ca63",
+      "pieceId": "field-ai-backend",
+      "kind": "post_comment",
+      "subject": "mention:implement:field-ai-backend:1",
+      "state": "confirmed",
+      "providerRef": "7481653718",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:13:29.368Z",
+      "updatedAt": "2026-12-07T12:13:30.317Z"
+    },
+    {
+      "id": "a97030d8-719b-435c-a0ee-19806efd264e",
+      "pieceId": "field-ai-backend",
+      "kind": "post_comment",
+      "subject": "mention:review:field-ai-backend:1",
+      "state": "confirmed",
+      "providerRef": "7482292972",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:39:23.413Z",
+      "updatedAt": "2026-12-07T12:39:24.277Z"
+    },
+    {
+      "id": "71ad9d50-7064-444b-8e08-f3d31e499aa2",
+      "pieceId": "field-ai-backend",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:100:880ab6c3535f397f982c8497cf67f1b3fb681e07",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875fNoS",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T12:44:24.973Z",
+      "updatedAt": "2026-12-07T12:44:25.806Z"
+    },
+    {
+      "id": "e8e1a18f-ed02-4f31-b8c5-56ed48d244b8",
+      "pieceId": "shared-ai-assistance",
+      "kind": "post_comment",
+      "subject": "mention:implement:shared-ai-assistance:1",
+      "state": "confirmed",
+      "providerRef": "7483190299",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T13:15:23.552Z",
+      "updatedAt": "2026-12-07T13:15:24.378Z"
+    },
+    {
+      "id": "83bca002-b874-4dc4-a5dd-66de0d9cff25",
+      "pieceId": "shared-ai-assistance",
+      "kind": "post_comment",
+      "subject": "mention:implement:shared-ai-assistance:2",
+      "state": "confirmed",
+      "providerRef": "7516634642",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T12:16:54.324Z",
+      "updatedAt": "2026-12-08T12:16:55.310Z"
+    },
+    {
+      "id": "d1ea08cc-3342-45f2-952d-2f8e5d632033",
+      "pieceId": "shared-ai-assistance",
+      "kind": "post_comment",
+      "subject": "mention:review:shared-ai-assistance:1",
+      "state": "confirmed",
+      "providerRef": "7517069718",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T12:34:10.177Z",
+      "updatedAt": "2026-12-08T12:34:11.016Z"
+    },
+    {
+      "id": "37820780-18ca-4724-9198-01bb710e65f4",
+      "pieceId": "shared-ai-assistance",
+      "kind": "post_comment",
+      "subject": "mention:fix:shared-ai-assistance:1",
+      "state": "confirmed",
+      "providerRef": "7517184855",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T12:38:45.374Z",
+      "updatedAt": "2026-12-08T12:38:46.386Z"
+    },
+    {
+      "id": "a30b1fe7-3d83-4c58-a840-280c33ce9e2a",
+      "pieceId": "shared-ai-assistance",
+      "kind": "post_comment",
+      "subject": "mention:review:shared-ai-assistance:2",
+      "state": "confirmed",
+      "providerRef": "7517584738",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T12:54:30.152Z",
+      "updatedAt": "2026-12-08T12:54:31.135Z"
+    },
+    {
+      "id": "3797090f-584d-457f-8b79-e8fe06e6c2b3",
+      "pieceId": "shared-ai-assistance",
+      "kind": "post_comment",
+      "subject": "mention:fix:shared-ai-assistance:2",
+      "state": "confirmed",
+      "providerRef": "7517688047",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T12:58:37.708Z",
+      "updatedAt": "2026-12-08T12:58:38.433Z"
+    },
+    {
+      "id": "da85390b-45f9-439c-82d6-78662a93488d",
+      "pieceId": "shared-ai-assistance",
+      "kind": "post_comment",
+      "subject": "mention:review:shared-ai-assistance:3",
+      "state": "confirmed",
+      "providerRef": "7518024720",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T13:11:52.339Z",
+      "updatedAt": "2026-12-08T13:11:53.397Z"
+    },
+    {
+      "id": "7b82c31e-2879-42e0-8a02-922c0676eb43",
+      "pieceId": "issue-edit-dialog",
+      "kind": "post_comment",
+      "subject": "mention:implement:issue-edit-dialog:1",
+      "state": "confirmed",
+      "providerRef": "7518281156",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T13:21:31.153Z",
+      "updatedAt": "2026-12-08T13:21:32.045Z"
+    },
+    {
+      "id": "cfcf6059-b6f6-4e43-a109-8d5f59be30a0",
+      "pieceId": "issue-edit-dialog",
+      "kind": "post_comment",
+      "subject": "mention:implement:issue-edit-dialog:2",
+      "state": "confirmed",
+      "providerRef": "7519415051",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T14:04:00.694Z",
+      "updatedAt": "2026-12-08T14:04:01.546Z"
+    },
+    {
+      "id": "4f7bf576-a5f6-411a-ab3a-ce731043708f",
+      "pieceId": "issue-edit-dialog",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-edit-dialog:1",
+      "state": "confirmed",
+      "providerRef": "7519785870",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T14:17:27.237Z",
+      "updatedAt": "2026-12-08T14:17:28.344Z"
+    },
+    {
+      "id": "2b2e7024-a6ee-4452-825e-f7fa4e8a0b7b",
+      "pieceId": "issue-edit-dialog",
+      "kind": "post_comment",
+      "subject": "mention:fix:issue-edit-dialog:1",
+      "state": "confirmed",
+      "providerRef": "7519942065",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T14:23:06.498Z",
+      "updatedAt": "2026-12-08T14:23:07.419Z"
+    },
+    {
+      "id": "35cd3a8b-8fb3-47c8-8976-56c36a9fd407",
+      "pieceId": "issue-edit-dialog",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-edit-dialog:2",
+      "state": "confirmed",
+      "providerRef": "7545072374",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:27:24.244Z",
+      "updatedAt": "2026-12-09T08:27:25.084Z"
+    },
+    {
+      "id": "3d4e468b-96a4-40b8-ac78-fc6a739067b1",
+      "pieceId": "issue-edit-dialog",
+      "kind": "post_comment",
+      "subject": "mention:fix:issue-edit-dialog:2",
+      "state": "confirmed",
+      "providerRef": "7545164575",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:31:29.833Z",
+      "updatedAt": "2026-12-09T08:31:31.094Z"
+    },
+    {
+      "id": "f33ec1b0-e55c-46d4-860b-cd17ae28bb0d",
+      "pieceId": "issue-edit-dialog",
+      "kind": "post_comment",
+      "subject": "mention:review:issue-edit-dialog:3",
+      "state": "confirmed",
+      "providerRef": "7545427084",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:43:05.968Z",
+      "updatedAt": "2026-12-09T08:43:06.842Z"
+    },
+    {
+      "id": "612e11cd-1b0a-4655-ad26-6402bb374c1b",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:100:1:6e2afaf19ab920ee2d993e6e60bbbb69cf77e801:b1eb25359f3a724daa1c1d59bf06013d49efdee6",
+      "state": "confirmed",
+      "providerRef": "7545573022",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T08:49:20.777Z",
+      "updatedAt": "2026-12-09T08:49:21.678Z"
+    },
+    {
+      "id": "0b972ffc-488a-4c62-9791-299babde5e8f",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:100:505431e3-ad8a-487b-b2ba-1d59d57113fc",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:34:51.837Z",
+      "updatedAt": "2026-12-09T09:34:53.116Z"
+    },
+    {
+      "id": "e771fc67-934a-445a-b16b-951b3fae0b2d",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:100:6d1a89c87588dc8c47d3b24390edf98cf702c51c",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-09T09:34:53.523Z",
+      "updatedAt": "2026-12-09T09:34:56.588Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-06T22:22:57.594Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T22:28:18.429Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:52:04.175Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:54:42.173Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:54:46.212Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:26:30.917Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T10:34:28.849Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-07T10:54:28.725Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T10:54:28.726Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T11:46:28.130Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:46:32.718Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T11:55:11.831Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:01:19.851Z"
+    },
+    {
+      "pieceId": "issue-edit-backend",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:07:53.932Z"
+    },
+    {
+      "pieceId": "field-ai-backend",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:13:30.317Z"
+    },
+    {
+      "pieceId": "field-ai-backend",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T12:39:24.277Z"
+    },
+    {
+      "pieceId": "field-ai-backend",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-07T12:44:25.806Z"
+    },
+    {
+      "pieceId": "field-ai-backend",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-07T12:44:25.807Z"
+    },
+    {
+      "pieceId": "field-ai-backend",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-07T13:14:49.958Z"
+    },
+    {
+      "pieceId": "field-ai-backend",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-07T13:14:49.958Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T13:15:24.378Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-07T13:18:59.234Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-07T13:18:59.241Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "GitHub status check failed (PROVIDER_ERROR); retrying automatically",
+      "occurredAt": "2026-12-08T05:21:44.046Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-08T09:21:00.738Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-08T09:21:00.740Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-08T09:21:01.843Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.",
+      "occurredAt": "2026-12-08T09:21:01.843Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-08T12:16:36.979Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Resumed legacy plan run",
+      "occurredAt": "2026-12-08T12:16:36.979Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T12:16:55.310Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T12:34:11.016Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T12:38:46.386Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs auth",
+      "occurredAt": "2026-12-08T12:50:22.092Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-08T12:51:23.089Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T12:54:31.135Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T12:58:38.433Z"
+    },
+    {
+      "pieceId": "shared-ai-assistance",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T13:11:53.397Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T13:21:32.045Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-08T13:23:33.557Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-08T13:23:33.558Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-08T14:03:54.652Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-08T14:03:54.653Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T14:04:01.547Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T14:17:28.344Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-08T14:23:07.419Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:27:25.085Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:31:31.094Z"
+    },
+    {
+      "pieceId": "issue-edit-dialog",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:43:06.842Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-09T08:49:10.239Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-09T08:49:10.239Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-09T08:49:21.678Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-09T08:55:57.257Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-09T08:55:57.257Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-09T09:34:53.117Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-09T09:34:56.588Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-09T09:34:56.589Z"
+    }
+  ]
+}

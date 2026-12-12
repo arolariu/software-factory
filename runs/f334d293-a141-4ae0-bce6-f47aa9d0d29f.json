@@ -1,0 +1,1602 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "f334d293-a141-4ae0-bce6-f47aa9d0d29f",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T19:48:51.261Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:07.931Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-05T18:45:40.005Z",
+  "createdAt": "2026-12-04T19:48:51.261Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "66",
+    "parentIssueNumber": 66,
+    "title": "Add GitHub API Copilot review session fallback after @​​copilot mention reviews in PR runs",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/66"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 67,
+      "url": "https://github.com/arolariu/software-factory/pull/67",
+      "headSha": "628bc5ca5bdf9de2d6aba76b02383b5c59611a68",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Add a bounded, durable Copilot code review fallback inside GitHub-managed piece review. A clean @copilot review schedules one API review per head; its findings use the existing fix pass and return to @copilot review, while clean or unavailable/timeout outcomes continue through existing merge readiness with explicit warning activity. The plan isolates GitHub REST and review-observation details behind GitHubPort, persists the fallback as part of review rounds, and keeps every other runtime and automatic merging unchanged.",
+        "pieces": [
+          {
+            "id": "api-review-foundation",
+            "title": "Add typed GitHub API review access and durable round state",
+            "scope": "Extend GitHubPort, the REST adapter, types, fake ports and a forward-only migration/store path for native Copilot code review. Normalize request, pending, completed, skipped and finding results; validate API 2026-03-10 payloads; identify Copilot reviews and inline comments by pull number and head SHA; add a deterministic request_copilot_review effect kind/subject and reconciliation support. Cover the endpoint, result mapping, persistence round trip and uncertain-request reconciliation in focused tests. Leave phase sequencing and merge gating to the next piece.",
+            "acceptanceChecks": [
+              "GitHubPort can request and observe native Copilot code review without leaking REST response details to orchestration.",
+              "The request uses POST /repos/{owner}/{repo}/pulls/{pull_number}/copilot-code-review with X-GitHub-Api-Version 2026-03-10 and no review_effort override.",
+              "The adapter normalizes 201, 409, 422, 429, 503 and malformed responses; review comments are schema validated and matched to the captured head SHA.",
+              "A timestamped migration and run store persist fallback status, provider reference, timing, reason and finding count without editing a merged migration.",
+              "The ledger subject is unique per pull request and head SHA, and reconciliation plus fake-port tests cover uncertain and duplicate requests."
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "integrate-api-fallback",
+            "title": "Integrate the fallback into GitHub-managed review rounds",
+            "scope": "Extend github-managed/pieces.ts only, as soon as an @copilot mention verdict has no findings, to schedule and poll the native API review before the piece can become ready. Feed normalized findings through the existing fix mention and re-review flow, preserve the existing checks handling, return to the mention review after a head change, reuse runLimits.maxReviewRounds, stop on a bounded timeout, and fail open with safe activity warnings for unavailable, rate-limited or failed API review. Never run it for another work mode. Add sequencing, findings, clean, checks, limit, same-SHA, stale-head, timeout and API-error tests; preserve existing mark-ready and merge behavior.",
+            "acceptanceChecks": [
+              "A clean mention review schedules the API fallback, while a mention verdict with findings schedules only the existing fix pass.",
+              "API findings use the same fix pass, consume the existing round budget, and cause the new head to return to the standard mention review before another fallback.",
+              "A clean API review advances through the existing piece and run readiness path; one head SHA is never scheduled twice.",
+              "Timeout, 422/429/503 or ordinary API failure records a clear warning and ends the optional fallback without hanging or automatically merging.",
+              "The API review rounds are bounded by runLimits.maxReviewRounds and out-of-round findings remain visible.",
+              "Focused tests cover sequencing, clean and findings paths, restart/idempotency, stale heads, limits, timeout and failure; existing review and merge tests pass."
+            ],
+            "dependsOn": [
+              "api-review-foundation"
+            ]
+          },
+          {
+            "id": "document-review-fallback",
+            "title": "Document the fallback behavior and failure policy",
+            "scope": "Update the GitHub-managed ADR/spec, runtime capability overview and affected architecture diagrams or glossary entries to describe the mention-first, API-fallback sequence, bounded timeout and rounds, head-SHA idempotency, fail-open policy and owner-controlled merge gate. Reconcile older wording that presents Copilot code review as the only review mechanism. Add only directly related documentation changes and no UI redesign or behavior change.",
+            "acceptanceChecks": [
+              "The GitHub-managed runtime documentation clearly distinguishes the @copilot mention review from native Copilot code review fallback.",
+              "The sequence, same-head deduplication, shared round limit and timeout/rate-limit/unavailable policy match the implemented code and tests.",
+              "Documentation states that a skipped fallback warns and continues to existing merge readiness, while merging still requires an owner action under ADR 0026.",
+              "Updated diagrams and terminology show the step without introducing a new phase or claiming it runs on another runtime.",
+              "npm run check and npm run build remain clean after the implementation and documentation changes."
+            ],
+            "dependsOn": [
+              "integrate-api-fallback"
+            ]
+          }
+        ]
+      },
+      "headSha": "8a22dae7cac08d33da9833eff5457e8ff090d0c3",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T20:03:10.143Z",
+      "createdAt": "2026-12-04T19:56:48.711Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "api-review-foundation",
+      "ordinal": 1,
+      "title": "Add typed GitHub API review access and durable round state",
+      "scope": "Extend GitHubPort, the REST adapter, types, fake ports and a forward-only migration/store path for native Copilot code review. Normalize request, pending, completed, skipped and finding results; validate API 2026-03-10 payloads; identify Copilot reviews and inline comments by pull number and head SHA; add a deterministic request_copilot_review effect kind/subject and reconciliation support. Cover the endpoint, result mapping, persistence round trip and uncertain-request reconciliation in focused tests. Leave phase sequencing and merge gating to the next piece.",
+      "acceptanceChecks": [
+        "GitHubPort can request and observe native Copilot code review without leaking REST response details to orchestration.",
+        "The request uses POST /repos/{owner}/{repo}/pulls/{pull_number}/copilot-code-review with X-GitHub-Api-Version 2026-03-10 and no review_effort override.",
+        "The adapter normalizes 201, 409, 422, 429, 503 and malformed responses; review comments are schema validated and matched to the captured head SHA.",
+        "A timestamped migration and run store persist fallback status, provider reference, timing, reason and finding count without editing a merged migration.",
+        "The ledger subject is unique per pull request and head SHA, and reconciliation plus fake-port tests cover uncertain and duplicate requests."
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T20:40:08.194Z",
+      "attempts": 2,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T21:24:48.421Z"
+    },
+    {
+      "pieceId": "integrate-api-fallback",
+      "ordinal": 2,
+      "title": "Integrate the fallback into GitHub-managed review rounds",
+      "scope": "Extend github-managed/pieces.ts only, as soon as an @copilot mention verdict has no findings, to schedule and poll the native API review before the piece can become ready. Feed normalized findings through the existing fix mention and re-review flow, preserve the existing checks handling, return to the mention review after a head change, reuse runLimits.maxReviewRounds, stop on a bounded timeout, and fail open with safe activity warnings for unavailable, rate-limited or failed API review. Never run it for another work mode. Add sequencing, findings, clean, checks, limit, same-SHA, stale-head, timeout and API-error tests; preserve existing mark-ready and merge behavior.",
+      "acceptanceChecks": [
+        "A clean mention review schedules the API fallback, while a mention verdict with findings schedules only the existing fix pass.",
+        "API findings use the same fix pass, consume the existing round budget, and cause the new head to return to the standard mention review before another fallback.",
+        "A clean API review advances through the existing piece and run readiness path; one head SHA is never scheduled twice.",
+        "Timeout, 422/429/503 or ordinary API failure records a clear warning and ends the optional fallback without hanging or automatically merging.",
+        "The API review rounds are bounded by runLimits.maxReviewRounds and out-of-round findings remain visible.",
+        "Focused tests cover sequencing, clean and findings paths, restart/idempotency, stale heads, limits, timeout and failure; existing review and merge tests pass."
+      ],
+      "dependsOn": [
+        "api-review-foundation"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T21:25:21.146Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T22:01:47.907Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "ordinal": 3,
+      "title": "Document the fallback behavior and failure policy",
+      "scope": "Update the GitHub-managed ADR/spec, runtime capability overview and affected architecture diagrams or glossary entries to describe the mention-first, API-fallback sequence, bounded timeout and rounds, head-SHA idempotency, fail-open policy and owner-controlled merge gate. Reconcile older wording that presents Copilot code review as the only review mechanism. Add only directly related documentation changes and no UI redesign or behavior change.",
+      "acceptanceChecks": [
+        "The GitHub-managed runtime documentation clearly distinguishes the @copilot mention review from native Copilot code review fallback.",
+        "The sequence, same-head deduplication, shared round limit and timeout/rate-limit/unavailable policy match the implemented code and tests.",
+        "Documentation states that a skipped fallback warns and continues to existing merge readiness, while merging still requires an owner action under ADR 0026.",
+        "Updated diagrams and terminology show the step without introducing a new phase or claiming it runs on another runtime.",
+        "npm run check and npm run build remain clean after the implementation and documentation changes."
+      ],
+      "dependsOn": [
+        "integrate-api-fallback"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T22:02:21.470Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T23:05:07.442Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "0a696873-2064-4df5-8f54-cc8412be813e",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:56:48.063Z",
+      "readMarker": 1796413797683,
+      "turnEndedAt": "2026-12-04T19:56:48.063Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 45.318158,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:49:10.007Z",
+      "updatedAt": "2026-12-04T19:56:48.711Z"
+    },
+    {
+      "id": "26c2731e-caed-4c91-855b-176d969d7da3",
+      "pieceId": "api-review-foundation",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "8a22dae7cac08d33da9833eff5457e8ff090d0c3",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T20:03:23.900Z",
+      "updatedAt": "2026-12-04T20:13:56.262Z"
+    },
+    {
+      "id": "eccbaad1-437e-4153-81a7-1211b8e3bccb",
+      "pieceId": "api-review-foundation",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "8a22dae7cac08d33da9833eff5457e8ff090d0c3",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:58:27.604Z",
+      "readMarker": 1796416848799,
+      "turnEndedAt": "2026-12-04T20:58:27.604Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 175.175828,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:40:07.279Z",
+      "updatedAt": "2026-12-04T20:58:28.211Z"
+    },
+    {
+      "id": "6adc27a1-2773-43a8-9dba-8e0beddfdd90",
+      "pieceId": "api-review-foundation",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "e1ce030ed83a2db627abc447516c7529d346b100",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:04:33.428Z",
+      "readMarker": 1796417984815,
+      "turnEndedAt": "2026-12-04T21:04:33.428Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 231.177058,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:58:58.118Z",
+      "updatedAt": "2026-12-04T21:04:34.201Z"
+    },
+    {
+      "id": "4c56a129-6e64-48e1-b767-08348f5fa074",
+      "pieceId": "api-review-foundation",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "27f57602d8bac071c8b201a09e8dbc09297740fc",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:10:07.792Z",
+      "readMarker": 1796418345353,
+      "turnEndedAt": "2026-12-04T21:10:07.792Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 258.378838,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:05:06.017Z",
+      "updatedAt": "2026-12-04T21:10:08.314Z"
+    },
+    {
+      "id": "6461818f-0559-4b26-bb64-f648c86e2939",
+      "pieceId": "api-review-foundation",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "02ffa189814bca6d981ad7eb3abc29883de79d0b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:24:22.776Z",
+      "readMarker": 1796419211262,
+      "turnEndedAt": "2026-12-04T21:24:22.776Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 282.566198,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:10:38.346Z",
+      "updatedAt": "2026-12-04T21:24:23.564Z"
+    },
+    {
+      "id": "19b610e3-edb1-4d33-8b1f-fcc97019c38a",
+      "pieceId": "integrate-api-fallback",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "d2bfd2a4aa39cc550537e068787ba2d6ea7bb6b8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:43:35.508Z",
+      "readMarker": 1796419562108,
+      "turnEndedAt": "2026-12-04T21:43:35.508Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 350.967696,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:25:20.317Z",
+      "updatedAt": "2026-12-04T21:43:35.985Z"
+    },
+    {
+      "id": "44386d88-8e1d-4b42-88bb-002808cc51e7",
+      "pieceId": "integrate-api-fallback",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "f5ceb3a85121f53d93291ad2e0a8440aa7534976",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:49:40.447Z",
+      "readMarker": 1796420687653,
+      "turnEndedAt": "2026-12-04T21:49:40.447Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 401.453396,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:44:06.236Z",
+      "updatedAt": "2026-12-04T21:49:41.203Z"
+    },
+    {
+      "id": "f4ac5345-9574-4be5-9937-c268f445eedd",
+      "pieceId": "integrate-api-fallback",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "16cbfd02306204273e9b1364edca8a7168832b74",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T21:55:14.311Z",
+      "readMarker": 1796421051737,
+      "turnEndedAt": "2026-12-04T21:55:14.311Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 458.165136,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:50:11.593Z",
+      "updatedAt": "2026-12-04T21:55:14.878Z"
+    },
+    {
+      "id": "bdb989f1-f547-4da5-9aa6-b87bdd2b6f61",
+      "pieceId": "integrate-api-fallback",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "9f928d1bd69752d372493b0335889a441fdc0006",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:01:19.415Z",
+      "readMarker": 1796421392859,
+      "turnEndedAt": "2026-12-04T22:01:19.415Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 501.706816,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T21:55:45.304Z",
+      "updatedAt": "2026-12-04T22:01:20.247Z"
+    },
+    {
+      "id": "875d0bac-9fc4-4a6c-bfc8-7aec4aec6438",
+      "pieceId": "document-review-fallback",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "302bb90fbbdf38b0b2e634d51073455a14ab2a20",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:30:11.527Z",
+      "readMarker": 1796421768971,
+      "turnEndedAt": "2026-12-04T22:30:11.527Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 622.039272,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:02:20.607Z",
+      "updatedAt": "2026-12-04T22:30:12.045Z"
+    },
+    {
+      "id": "54a7a6d5-de45-4914-930f-c62b3374e839",
+      "pieceId": "document-review-fallback",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "9441fc48d5c4a18b373c3c3add79607ffd2f10f0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:35:46.645Z",
+      "readMarker": 1796423481234,
+      "turnEndedAt": "2026-12-04T22:35:46.645Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 670.241182,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:30:41.867Z",
+      "updatedAt": "2026-12-04T22:35:47.334Z"
+    },
+    {
+      "id": "08ab18a1-9fba-4353-8658-5d0c4cf82e73",
+      "pieceId": "document-review-fallback",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "7c4894cb4a7650baf0fa4cdc7adcb0535f448a87",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:47:55.008Z",
+      "readMarker": 1796423800391,
+      "turnEndedAt": "2026-12-04T22:47:55.008Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 744.210972,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:36:17.638Z",
+      "updatedAt": "2026-12-04T22:47:55.478Z"
+    },
+    {
+      "id": "2987ee10-6276-402e-b3b6-d503860d9344",
+      "pieceId": "document-review-fallback",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "875fb21ed35819616b60d3801ee30642251ae6fc",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:51:58.181Z",
+      "readMarker": 1796424527272,
+      "turnEndedAt": "2026-12-04T22:51:58.181Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 768.311552,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:48:25.508Z",
+      "updatedAt": "2026-12-04T22:51:58.892Z"
+    },
+    {
+      "id": "d6b60bcb-772f-4e68-8d93-6d7431fecb62",
+      "pieceId": "document-review-fallback",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "36d310e4b5399124c9365296b41125767b5f09f8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T22:59:05.151Z",
+      "readMarker": 1796424779415,
+      "turnEndedAt": "2026-12-04T22:59:05.151Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 791.358142,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:52:29.580Z",
+      "updatedAt": "2026-12-04T22:59:05.673Z"
+    },
+    {
+      "id": "e6ea72c6-ce01-40e8-be61-a74d12d2da84",
+      "pieceId": "document-review-fallback",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "sessionUrl": null,
+      "headSha": "1a87535d40c9e6e9379746997869a0bc5eda7ee7",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T23:04:38.496Z",
+      "readMarker": 1796425219699,
+      "turnEndedAt": "2026-12-04T23:04:38.496Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 814.667482,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T22:59:34.989Z",
+      "updatedAt": "2026-12-04T23:04:39.216Z"
+    },
+    {
+      "id": "0291c08e-1425-4194-b85e-25a924bb52d2",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "claude-opus-5.5",
+      "reasoningEffort": null,
+      "sessionId": "fc2327a2-1fca-4338-9d1e-dfefc06e5d74",
+      "sessionUrl": null,
+      "headSha": "6dc7b62ff7fbed24388d7c3c8bb2fb21f34b39ee",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T18:45:07.716Z",
+      "readMarker": 1796495760490,
+      "turnEndedAt": "2026-12-05T18:44:36.876Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 174.813246,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T18:35:31.760Z",
+      "updatedAt": "2026-12-05T18:45:13.846Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "api-review-foundation",
+      "attempt": 1,
+      "headSha": "e1ce030ed83a2db627abc447516c7529d346b100",
+      "reviewerSession": "6adc27a1-2773-43a8-9dba-8e0beddfdd90",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "high",
+            "path": "src/server/runs/github/github-port.ts",
+            "line": 246,
+            "summary": "Network failures and timeouts from the review POST are normalized as skipped PROVIDER_ERROR, so the effect is confirmed instead of becoming uncertain and reconciled.",
+            "suggestion": "Propagate transport and timeout PROVIDER_ERROR failures to EffectsRunner so it marks the effect uncertain. Keep a skipped PROVIDER_ERROR result only for a definitive provider response such as a handled 503."
+          },
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github/github-port.ts",
+            "line": 68,
+            "summary": "The adapter accepts any review state string and treats every state except PENDING as a completed review, which can turn an unknown or exceptional state into a clean result.",
+            "suggestion": "Validate the supported GitHub review-state enum, explicitly map terminal and exceptional states, and return MALFORMED or skipped for unsupported values. Add tests for unknown and each supported terminal state."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:58:58.898Z",
+      "updatedAt": "2026-12-04T21:05:09.998Z"
+    },
+    {
+      "pieceId": "api-review-foundation",
+      "attempt": 2,
+      "headSha": "02ffa189814bca6d981ad7eb3abc29883de79d0b",
+      "reviewerSession": "6461818f-0559-4b26-bb64-f648c86e2939",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T21:10:39.344Z",
+      "updatedAt": "2026-12-04T21:24:48.421Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "attempt": 1,
+      "headSha": "9441fc48d5c4a18b373c3c3add79607ffd2f10f0",
+      "reviewerSession": "54a7a6d5-de45-4914-930f-c62b3374e839",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 313,
+            "summary": "Observation-time RATE_LIMITED errors are not capped by the persisted fallback deadline, so the documented 30-minute timeout can be bypassed even though POST deferrals are bounded.",
+            "suggestion": "Handle backoff from observeCopilotReview in the same bounded scheduler used for request deferrals, schedule no later than the deadline, and mark the fallback TIMEOUT once that deadline is reached."
+          },
+          {
+            "severity": "medium",
+            "path": "docs/architecture/diagrams/l1-issue-to-pr-github-managed.md",
+            "line": 50,
+            "summary": "The L1 actor flow branches on review verdicts directly from the factory request node and never shows Copilot performing the mention review or committing the verdict file.",
+            "suggestion": "Add a Copilot/cloud-agent mention-review node that writes the verdict file, then branch from that node to the native API fallback or fix/check paths."
+          },
+          {
+            "severity": "medium",
+            "path": "GLOSSARY.md",
+            "line": 47,
+            "summary": "The Reviewer definition says reviewers push nothing, but the GitHub-managed mention reviewer must commit the designated review verdict file and the implementation enforces that change.",
+            "suggestion": "Define reviewers as not changing product code, with the GitHub-managed exception explicitly allowed to commit only its designated verdict file."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T22:30:42.902Z",
+      "updatedAt": "2026-12-04T22:36:18.409Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "attempt": 2,
+      "headSha": "875fb21ed35819616b60d3801ee30642251ae6fc",
+      "reviewerSession": "2987ee10-6276-402e-b3b6-d503860d9344",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/effects-runner.ts",
+            "line": 220,
+            "summary": "Reconciliation-time RATE_LIMITED errors are rethrown and scheduled by the engine without capping retryAfter to the persisted 30-minute fallback deadline, so an uncertain request can exceed the documented timeout.",
+            "suggestion": "For request_copilot_review reconciliation, cap the scheduled retry at the effect deadline or mark the request timed out once the deadline is reached, and add a focused reconciliation regression test."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T22:48:26.367Z",
+      "updatedAt": "2026-12-04T22:52:30.419Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "attempt": 3,
+      "headSha": "1a87535d40c9e6e9379746997869a0bc5eda7ee7",
+      "reviewerSession": "e6ea72c6-ce01-40e8-be61-a74d12d2da84",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "docs/superpowers/specs/2026-11-29-run-engine-design.md",
+            "line": 141,
+            "summary": "The shared effect-ledger table still defines request_copilot_review subjects as round:<r>:<head-sha>, while the implementation and GitHub-managed spec use copilot-review:<pull-number>:<head-sha>.",
+            "suggestion": "Update the run-engine effect table to copilot-review:<pull-number>:<head-sha> so reconciliation documentation matches the implemented pull and head correlation."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T22:59:35.895Z",
+      "updatedAt": "2026-12-04T23:05:07.442Z"
+    },
+    {
+      "pieceId": "integrate-api-fallback",
+      "attempt": 1,
+      "headSha": "f5ceb3a85121f53d93291ad2e0a8440aa7534976",
+      "reviewerSession": "44386d88-8e1d-4b42-88bb-002808cc51e7",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/runs/github-managed/pieces.ts",
+            "line": 298,
+            "summary": "Deferred Copilot review requests return without scheduling the retryAfter supplied by a 429 or 503 response, so retries use the normal poll cadence and can ignore GitHub's backoff.",
+            "suggestion": "Schedule deferred retries with requested.retryAfter, capped by the remaining Copilot review timeout, and add a test that verifies nextPollAt."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T21:44:07.367Z",
+      "updatedAt": "2026-12-04T21:50:12.568Z"
+    },
+    {
+      "pieceId": "integrate-api-fallback",
+      "attempt": 2,
+      "headSha": "9f928d1bd69752d372493b0335889a441fdc0006",
+      "reviewerSession": "bdb989f1-f547-4da5-9aa6-b87bdd2b6f61",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T21:55:46.169Z",
+      "updatedAt": "2026-12-04T22:01:47.907Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "0a696873-2064-4df5-8f54-cc8412be813e",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 45.318158,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 45.318158,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796414208063,
+      "createdAt": "2026-12-06T09:46:08.756Z",
+      "updatedAt": "2026-12-06T09:46:08.756Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "eccbaad1-437e-4153-81a7-1211b8e3bccb",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 129.85766999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 175.175828,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796417907604,
+      "createdAt": "2026-12-06T09:46:08.757Z",
+      "updatedAt": "2026-12-06T09:46:08.757Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "6adc27a1-2773-43a8-9dba-8e0beddfdd90",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 56.00122999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 231.177058,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796418273428,
+      "createdAt": "2026-12-06T09:46:08.757Z",
+      "updatedAt": "2026-12-06T09:46:08.757Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "4c56a129-6e64-48e1-b767-08348f5fa074",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 27.201779999999985,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 258.378838,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796418607792,
+      "createdAt": "2026-12-06T09:46:08.758Z",
+      "updatedAt": "2026-12-06T09:46:08.758Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "6461818f-0559-4b26-bb64-f648c86e2939",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 24.187360000000012,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 282.566198,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796419462776,
+      "createdAt": "2026-12-06T09:46:08.758Z",
+      "updatedAt": "2026-12-06T09:46:08.758Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "19b610e3-edb1-4d33-8b1f-fcc97019c38a",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 68.401498,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 350.967696,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796420615508,
+      "createdAt": "2026-12-06T09:46:08.758Z",
+      "updatedAt": "2026-12-06T09:46:08.758Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "44386d88-8e1d-4b42-88bb-002808cc51e7",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 50.48570000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 401.453396,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796420980447,
+      "createdAt": "2026-12-06T09:46:08.759Z",
+      "updatedAt": "2026-12-06T09:46:08.759Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "f4ac5345-9574-4be5-9937-c268f445eedd",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 56.71174000000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 458.165136,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796421314311,
+      "createdAt": "2026-12-06T09:46:08.759Z",
+      "updatedAt": "2026-12-06T09:46:08.759Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "bdb989f1-f547-4da5-9aa6-b87bdd2b6f61",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 43.541679999999985,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 501.706816,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796421679415,
+      "createdAt": "2026-12-06T09:46:08.760Z",
+      "updatedAt": "2026-12-06T09:46:08.760Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "875d0bac-9fc4-4a6c-bfc8-7aec4aec6438",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 120.33245599999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 622.039272,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796423411527,
+      "createdAt": "2026-12-06T09:46:08.760Z",
+      "updatedAt": "2026-12-06T09:46:08.760Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "54a7a6d5-de45-4914-930f-c62b3374e839",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 48.20191,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 670.241182,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796423746645,
+      "createdAt": "2026-12-06T09:46:08.760Z",
+      "updatedAt": "2026-12-06T09:46:08.760Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "08ab18a1-9fba-4353-8658-5d0c4cf82e73",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 73.96978999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 744.210972,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796424475008,
+      "createdAt": "2026-12-06T09:46:08.761Z",
+      "updatedAt": "2026-12-06T09:46:08.761Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "2987ee10-6276-402e-b3b6-d503860d9344",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 24.100580000000036,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 768.311552,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796424718181,
+      "createdAt": "2026-12-06T09:46:08.761Z",
+      "updatedAt": "2026-12-06T09:46:08.761Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d6b60bcb-772f-4e68-8d93-6d7431fecb62",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 23.046590000000037,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 791.358142,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796425145151,
+      "createdAt": "2026-12-06T09:46:08.762Z",
+      "updatedAt": "2026-12-06T09:46:08.762Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "e6ea72c6-ce01-40e8-be61-a74d12d2da84",
+      "source": "tasks_api",
+      "sourceId": "c3302bb2-7c1e-4894-b439-12db59cae570",
+      "usage": {
+        "aiCredits": 23.309339999999906,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 814.667482,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796828175092,
+      "createdAt": "2026-12-06T09:46:08.762Z",
+      "updatedAt": "2026-12-09T14:56:16.967Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "0291c08e-1425-4194-b85e-25a924bb52d2",
+      "source": "tasks_api",
+      "sourceId": "fc2327a2-1fca-4338-9d1e-dfefc06e5d74",
+      "usage": {
+        "aiCredits": 174.813246,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 174.813246,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796828178871,
+      "createdAt": "2026-12-06T09:46:12.963Z",
+      "updatedAt": "2026-12-09T14:56:19.822Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "resolved",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "f4129ba80ba0e9896d50dbf7d487e8a4879e06e8",
+    "expectedHeadSha": "628bc5ca5bdf9de2d6aba76b02383b5c59611a68",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-05T18:34:56.000Z",
+    "deadlineAt": "2026-12-05T19:04:56.000Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-05T18:45:13.846Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "6db845c2-134d-438c-997a-9ba2fe1570fe",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:49:10.337Z",
+      "updatedAt": "2026-12-04T19:49:13.272Z"
+    },
+    {
+      "id": "c34c7681-a0dd-476a-800c-f7167e1814b7",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7422760988",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:03:20.490Z",
+      "updatedAt": "2026-12-04T20:03:21.320Z"
+    },
+    {
+      "id": "870fecb7-b62d-4ddd-ba88-efaaba7d2d6b",
+      "pieceId": "api-review-foundation",
+      "kind": "post_comment",
+      "subject": "mention:implement:api-review-foundation:1",
+      "state": "confirmed",
+      "providerRef": "7422762373",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:03:23.901Z",
+      "updatedAt": "2026-12-04T20:03:24.929Z"
+    },
+    {
+      "id": "a0fac9fc-9cde-4b25-9fd6-da410f869ed7",
+      "pieceId": "api-review-foundation",
+      "kind": "post_comment",
+      "subject": "mention:implement:api-review-foundation:2",
+      "state": "confirmed",
+      "providerRef": "7423644662",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:40:07.280Z",
+      "updatedAt": "2026-12-04T20:40:08.194Z"
+    },
+    {
+      "id": "52b20d81-665b-4ea1-bf88-373e265861ba",
+      "pieceId": "api-review-foundation",
+      "kind": "post_comment",
+      "subject": "mention:review:api-review-foundation:1",
+      "state": "confirmed",
+      "providerRef": "7424072371",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:58:58.118Z",
+      "updatedAt": "2026-12-04T20:58:58.898Z"
+    },
+    {
+      "id": "2a8bbf28-0408-4d2f-8c14-419864da7a39",
+      "pieceId": "api-review-foundation",
+      "kind": "post_comment",
+      "subject": "mention:fix:api-review-foundation:1",
+      "state": "confirmed",
+      "providerRef": "7424206552",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:05:06.017Z",
+      "updatedAt": "2026-12-04T21:05:09.997Z"
+    },
+    {
+      "id": "5e1f16ef-fbaf-4b09-95f1-0169f3d76fab",
+      "pieceId": "api-review-foundation",
+      "kind": "post_comment",
+      "subject": "mention:review:api-review-foundation:2",
+      "state": "confirmed",
+      "providerRef": "7424336480",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:10:38.346Z",
+      "updatedAt": "2026-12-04T21:10:39.343Z"
+    },
+    {
+      "id": "74865af0-39f3-4f58-ba94-8a7a9f62471c",
+      "pieceId": "integrate-api-fallback",
+      "kind": "post_comment",
+      "subject": "mention:implement:integrate-api-fallback:1",
+      "state": "confirmed",
+      "providerRef": "7424659531",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:25:20.317Z",
+      "updatedAt": "2026-12-04T21:25:21.146Z"
+    },
+    {
+      "id": "cda34112-e53e-468b-b3c7-cb89728312c3",
+      "pieceId": "integrate-api-fallback",
+      "kind": "post_comment",
+      "subject": "mention:review:integrate-api-fallback:1",
+      "state": "confirmed",
+      "providerRef": "7425071392",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:44:06.236Z",
+      "updatedAt": "2026-12-04T21:44:07.366Z"
+    },
+    {
+      "id": "cfaefcc2-cfd4-4c82-aea8-d117d45e862a",
+      "pieceId": "integrate-api-fallback",
+      "kind": "post_comment",
+      "subject": "mention:fix:integrate-api-fallback:1",
+      "state": "confirmed",
+      "providerRef": "7425201132",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:50:11.593Z",
+      "updatedAt": "2026-12-04T21:50:12.567Z"
+    },
+    {
+      "id": "17e41355-1cb2-469f-8141-0fd1fa670fa8",
+      "pieceId": "integrate-api-fallback",
+      "kind": "post_comment",
+      "subject": "mention:review:integrate-api-fallback:2",
+      "state": "confirmed",
+      "providerRef": "7425314962",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T21:55:45.304Z",
+      "updatedAt": "2026-12-04T21:55:46.168Z"
+    },
+    {
+      "id": "adb7adce-97ef-4f1f-a554-9e295f23fade",
+      "pieceId": "document-review-fallback",
+      "kind": "post_comment",
+      "subject": "mention:implement:document-review-fallback:1",
+      "state": "confirmed",
+      "providerRef": "7425448176",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:02:20.607Z",
+      "updatedAt": "2026-12-04T22:02:21.470Z"
+    },
+    {
+      "id": "13451e80-d82d-4966-a6d6-ceb4a1b154c6",
+      "pieceId": "document-review-fallback",
+      "kind": "post_comment",
+      "subject": "mention:review:document-review-fallback:1",
+      "state": "confirmed",
+      "providerRef": "7426021551",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:30:41.868Z",
+      "updatedAt": "2026-12-04T22:30:42.901Z"
+    },
+    {
+      "id": "268aac47-374e-4dfe-b893-a17a83b1ea3c",
+      "pieceId": "document-review-fallback",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-review-fallback:1",
+      "state": "confirmed",
+      "providerRef": "7426130895",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:36:17.638Z",
+      "updatedAt": "2026-12-04T22:36:18.409Z"
+    },
+    {
+      "id": "f2e42ef3-6fc0-4ad6-b84e-ca74a4729883",
+      "pieceId": "document-review-fallback",
+      "kind": "post_comment",
+      "subject": "mention:review:document-review-fallback:2",
+      "state": "confirmed",
+      "providerRef": "7426360314",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:48:25.508Z",
+      "updatedAt": "2026-12-04T22:48:26.366Z"
+    },
+    {
+      "id": "7a753bdf-8804-4407-bc0d-62b9d32ed4d7",
+      "pieceId": "document-review-fallback",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-review-fallback:2",
+      "state": "confirmed",
+      "providerRef": "7426436660",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:52:29.581Z",
+      "updatedAt": "2026-12-04T22:52:30.419Z"
+    },
+    {
+      "id": "0655a69a-e332-45eb-918d-be2b5b913122",
+      "pieceId": "document-review-fallback",
+      "kind": "post_comment",
+      "subject": "mention:review:document-review-fallback:3",
+      "state": "confirmed",
+      "providerRef": "7426572028",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T22:59:34.990Z",
+      "updatedAt": "2026-12-04T22:59:35.894Z"
+    },
+    {
+      "id": "c44fb373-556b-48f0-9a63-f05d7bcdf847",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:67",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T23:05:36.442Z",
+      "updatedAt": "2026-12-04T23:05:37.835Z"
+    },
+    {
+      "id": "a91b3d14-de12-4855-a59d-2afe36fc77af",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:67:1:f4129ba80ba0e9896d50dbf7d487e8a4879e06e8:6dc7b62ff7fbed24388d7c3c8bb2fb21f34b39ee",
+      "state": "confirmed",
+      "providerRef": "7443259851",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T18:35:31.760Z",
+      "updatedAt": "2026-12-05T18:35:32.470Z"
+    },
+    {
+      "id": "9bda7123-143c-4a07-8f50-153033591c36",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:67:628bc5ca5bdf9de2d6aba76b02383b5c59611a68",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T18:45:37.128Z",
+      "updatedAt": "2026-12-05T18:45:40.004Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T19:49:13.272Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T19:56:48.712Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T20:03:10.144Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:03:21.320Z"
+    },
+    {
+      "pieceId": "api-review-foundation",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:03:24.929Z"
+    },
+    {
+      "pieceId": "api-review-foundation",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T20:13:56.262Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:13:56.263Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T20:39:57.138Z"
+    },
+    {
+      "pieceId": "api-review-foundation",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:40:08.194Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs auth",
+      "occurredAt": "2026-12-04T20:53:50.466Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T20:54:52.394Z"
+    },
+    {
+      "pieceId": "api-review-foundation",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:58:58.898Z"
+    },
+    {
+      "pieceId": "api-review-foundation",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:05:09.998Z"
+    },
+    {
+      "pieceId": "api-review-foundation",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:10:39.343Z"
+    },
+    {
+      "pieceId": "integrate-api-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:25:21.146Z"
+    },
+    {
+      "pieceId": "integrate-api-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:44:07.367Z"
+    },
+    {
+      "pieceId": "integrate-api-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:50:12.567Z"
+    },
+    {
+      "pieceId": "integrate-api-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T21:55:46.169Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:02:21.470Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:30:42.901Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:36:18.409Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:48:26.367Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:52:30.419Z"
+    },
+    {
+      "pieceId": "document-review-fallback",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T22:59:35.894Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-04T23:05:37.835Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-04T23:05:37.835Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T18:34:56.000Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-05T18:35:25.328Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T18:35:32.470Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T18:45:13.846Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-05T18:45:13.846Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-05T18:45:40.005Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-05T18:45:40.005Z"
+    }
+  ]
+}

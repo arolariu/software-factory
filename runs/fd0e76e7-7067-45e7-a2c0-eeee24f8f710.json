@@ -1,0 +1,1210 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "fd0e76e7-7067-45e7-a2c0-eeee24f8f710",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T19:02:31.089Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:07.944Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-05T19:45:51.290Z",
+  "createdAt": "2026-12-04T19:02:31.089Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "59",
+    "parentIssueNumber": 59,
+    "title": "Add tooltip converting weekly AI credits usage to estimated USD cost",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/59"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 60,
+      "url": "https://github.com/arolariu/software-factory/pull/60",
+      "headSha": "c2e96b015e32d3c1a54854ed1486126e4d03f256",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Verified that GitHub documents 1 AI credit as $0.01 USD. Add a pure, defensive USD estimate formatter first, then attach its estimate to the existing weekly credits link with one accessible, dependency-free tooltip while preserving the current label and data flow.",
+        "pieces": [
+          {
+            "id": "format-credit-estimate",
+            "title": "Add weekly credit USD estimate formatting",
+            "scope": "Add a small pure frontend helper and focused unit tests beside the existing usage-formatting code. The helper owns the single USD_PER_AI_CREDIT constant (0.01), accepts missing or invalid values defensively, and formats zero, fractional, normal, and sub-cent estimates for later UI use. Do not change APIs, credit fetching, persistence, or the existing compact credit label.",
+            "acceptanceChecks": [
+              "There is exactly one named USD-per-AI-credit constant and its value is 0.01 as confirmed by the cited GitHub documentation",
+              "The helper formats 0 as $0.00, ordinary values to exactly two USD decimals, and a positive result below $0.01 as < $0.01",
+              "Unit tests include zero, fractional credit values, a sub-cent result, and missing or invalid input",
+              "Missing or invalid input returns no display value and never produces NaN or undefined text"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "add-credit-tooltip",
+            "title": "Expose the estimate in an accessible weekly credits tooltip",
+            "scope": "Use the formatter in AppShell.svelte on the existing weekly credits link. Show the estimate on both hover and keyboard focus, expose it through aria-describedby and role=tooltip, state that it is an estimate and the conversion rate, use existing portal styles, and show no tooltip for unavailable measured credit data. Extend AppShell browser tests for visible/focused content and neutral missing-data behavior without changing navigation or weekly credit fetching.",
+            "acceptanceChecks": [
+              "Hovering or focusing the unchanged credits-this-week link shows text in the form ≈ $X.XX USD (1 credit = $0.01)",
+              "The tooltip is associated with the link through aria-describedby and has role=tooltip for assistive technology",
+              "The weekly link still navigates to Insights and keeps its existing visible credit label",
+              "No tooltip value containing NaN or undefined appears when credits are missing or loading",
+              "Focused AppShell and formatter tests pass along with npm run check and the existing coverage thresholds"
+            ],
+            "dependsOn": [
+              "format-credit-estimate"
+            ]
+          }
+        ]
+      },
+      "headSha": "6b352d384a08c4e59e1b8625beeee6b883d9b761",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-04T19:12:29.538Z",
+      "createdAt": "2026-12-04T19:06:30.321Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "format-credit-estimate",
+      "ordinal": 1,
+      "title": "Add weekly credit USD estimate formatting",
+      "scope": "Add a small pure frontend helper and focused unit tests beside the existing usage-formatting code. The helper owns the single USD_PER_AI_CREDIT constant (0.01), accepts missing or invalid values defensively, and formats zero, fractional, normal, and sub-cent estimates for later UI use. Do not change APIs, credit fetching, persistence, or the existing compact credit label.",
+      "acceptanceChecks": [
+        "There is exactly one named USD-per-AI-credit constant and its value is 0.01 as confirmed by the cited GitHub documentation",
+        "The helper formats 0 as $0.00, ordinary values to exactly two USD decimals, and a positive result below $0.01 as < $0.01",
+        "Unit tests include zero, fractional credit values, a sub-cent result, and missing or invalid input",
+        "Missing or invalid input returns no display value and never produces NaN or undefined text"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T19:12:38.797Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T19:32:14.440Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "ordinal": 2,
+      "title": "Expose the estimate in an accessible weekly credits tooltip",
+      "scope": "Use the formatter in AppShell.svelte on the existing weekly credits link. Show the estimate on both hover and keyboard focus, expose it through aria-describedby and role=tooltip, state that it is an estimate and the conversion rate, use existing portal styles, and show no tooltip for unavailable measured credit data. Extend AppShell browser tests for visible/focused content and neutral missing-data behavior without changing navigation or weekly credit fetching.",
+      "acceptanceChecks": [
+        "Hovering or focusing the unchanged credits-this-week link shows text in the form ≈ $X.XX USD (1 credit = $0.01)",
+        "The tooltip is associated with the link through aria-describedby and has role=tooltip for assistive technology",
+        "The weekly link still navigates to Insights and keeps its existing visible credit label",
+        "No tooltip value containing NaN or undefined appears when credits are missing or loading",
+        "Focused AppShell and formatter tests pass along with npm run check and the existing coverage thresholds"
+      ],
+      "dependsOn": [
+        "format-credit-estimate"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-04T19:32:54.441Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-04T20:40:42.893Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "ee00a50c-5d46-4df4-be09-5d8424a3ac92",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:06:29.653Z",
+      "readMarker": 1796410979816,
+      "turnEndedAt": "2026-12-04T19:06:29.653Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 14.244374,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:02:35.631Z",
+      "updatedAt": "2026-12-04T19:06:30.322Z"
+    },
+    {
+      "id": "25871d6f-d860-46fb-99d0-a68f7fd7151f",
+      "pieceId": "format-credit-estimate",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": "6b352d384a08c4e59e1b8625beeee6b883d9b761",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:19:41.035Z",
+      "readMarker": 1796411578594,
+      "turnEndedAt": "2026-12-04T19:19:41.035Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 30.632644,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:12:37.692Z",
+      "updatedAt": "2026-12-04T19:19:41.571Z"
+    },
+    {
+      "id": "b2c686a6-2e2a-458e-a141-2d933f4e6baa",
+      "pieceId": "format-credit-estimate",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": "0da1ea608470684fa2749b77d61d2d9fe1115c02",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:23:46.203Z",
+      "readMarker": 1796412044831,
+      "turnEndedAt": "2026-12-04T19:23:46.203Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 46.334484,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:20:25.714Z",
+      "updatedAt": "2026-12-04T19:23:46.914Z"
+    },
+    {
+      "id": "97e6aa3d-4bc8-4076-876a-42b727bdbd1d",
+      "pieceId": "format-credit-estimate",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": "ea74e97b387b88f4fdfcbca4df04e17770a6c804",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:28:23.338Z",
+      "readMarker": 1796412290477,
+      "turnEndedAt": "2026-12-04T19:28:23.338Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 54.027164,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:24:30.039Z",
+      "updatedAt": "2026-12-04T19:28:23.787Z"
+    },
+    {
+      "id": "92791720-84f4-4def-bf67-fabcb118d405",
+      "pieceId": "format-credit-estimate",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": "6324bea0fbb70056d5229658fcbcdc36c3351d76",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:31:38.613Z",
+      "readMarker": 1796412566027,
+      "turnEndedAt": "2026-12-04T19:31:38.613Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 64.112994,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:29:04.509Z",
+      "updatedAt": "2026-12-04T19:31:39.301Z"
+    },
+    {
+      "id": "b365d03f-ddf6-4b35-a47b-f261b9ec9d72",
+      "pieceId": "add-credit-tooltip",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": "c07885ed7aedc94e0c518dfc6fce22f821e8b34d",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:40:36.160Z",
+      "readMarker": 1796412801963,
+      "turnEndedAt": "2026-12-04T19:40:36.160Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 89.534316,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:32:53.566Z",
+      "updatedAt": "2026-12-04T19:40:36.647Z"
+    },
+    {
+      "id": "9031c85d-1791-46db-a04a-cb5df3b9ff7b",
+      "pieceId": "add-credit-tooltip",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "74f3e0eaab53171679e5ee3f34c7f44155068cc1",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T19:41:13.222Z",
+      "updatedAt": "2026-12-04T19:51:27.154Z"
+    },
+    {
+      "id": "f89170ff-5d40-43b1-bebd-a0be75eff4d9",
+      "pieceId": "add-credit-tooltip",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "74f3e0eaab53171679e5ee3f34c7f44155068cc1",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T19:55:05.507Z",
+      "updatedAt": "2026-12-04T20:05:40.218Z"
+    },
+    {
+      "id": "965df808-e155-43d9-a5f1-a77c5ca42c9a",
+      "pieceId": "add-credit-tooltip",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": "74f3e0eaab53171679e5ee3f34c7f44155068cc1",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:25:31.099Z",
+      "readMarker": 1796415529026,
+      "turnEndedAt": "2026-12-04T20:25:31.099Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 144.404626,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:08:40.165Z",
+      "updatedAt": "2026-12-04T20:25:31.612Z"
+    },
+    {
+      "id": "1b967af8-f8a5-4330-8b56-2d1957f6626e",
+      "pieceId": "add-credit-tooltip",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": "97eb8d7c08dc4a3e19e3d7e65bafad41f8f5ec8c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:29:04.262Z",
+      "readMarker": 1796415999968,
+      "turnEndedAt": "2026-12-04T20:29:04.262Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 154.311956,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:26:01.072Z",
+      "updatedAt": "2026-12-04T20:29:04.950Z"
+    },
+    {
+      "id": "232bd3bb-297a-4892-8efe-6c709522955b",
+      "pieceId": "add-credit-tooltip",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": "6d4b9dd3d8d52fcf5a375e6b53e3d8792714713b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:36:12.614Z",
+      "readMarker": 1796416214273,
+      "turnEndedAt": "2026-12-04T20:36:12.614Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 170.416896,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:29:35.770Z",
+      "updatedAt": "2026-12-04T20:36:13.101Z"
+    },
+    {
+      "id": "c5458767-507f-4fec-8392-1c1ec2c6a996",
+      "pieceId": "add-credit-tooltip",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "sessionUrl": null,
+      "headSha": "bb60f03abcf26a8c0255a658b397172ac27be307",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T20:40:14.472Z",
+      "readMarker": 1796416644136,
+      "turnEndedAt": "2026-12-04T20:40:14.472Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 181.777876,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T20:36:41.376Z",
+      "updatedAt": "2026-12-04T20:40:15.211Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "add-credit-tooltip",
+      "attempt": 1,
+      "headSha": "74f3e0eaab53171679e5ee3f34c7f44155068cc1",
+      "reviewerSession": "9031c85d-1791-46db-a04a-cb5df3b9ff7b",
+      "state": "failed",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:41:14.357Z",
+      "updatedAt": "2026-12-04T19:51:27.154Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "attempt": 2,
+      "headSha": "74f3e0eaab53171679e5ee3f34c7f44155068cc1",
+      "reviewerSession": "f89170ff-5d40-43b1-bebd-a0be75eff4d9",
+      "state": "failed",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:55:06.398Z",
+      "updatedAt": "2026-12-04T20:05:40.218Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "attempt": 3,
+      "headSha": "74f3e0eaab53171679e5ee3f34c7f44155068cc1",
+      "reviewerSession": "965df808-e155-43d9-a5f1-a77c5ca42c9a",
+      "state": "discarded",
+      "counted": true,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:08:41.199Z",
+      "updatedAt": "2026-12-04T20:25:31.612Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "attempt": 4,
+      "headSha": "97eb8d7c08dc4a3e19e3d7e65bafad41f8f5ec8c",
+      "reviewerSession": "1b967af8-f8a5-4330-8b56-2d1957f6626e",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/AppShell.svelte",
+            "line": 556,
+            "summary": "The tooltip uses pointer-events: none, has a gap from the trigger, and has no Escape handler, so it remains non-hoverable and non-dismissible.",
+            "suggestion": "Make the tooltip pointer-interactive across the trigger gap, keep it visible while hovered, add Escape dismissal without moving focus, and cover both interactions in AppShell browser tests."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:26:01.902Z",
+      "updatedAt": "2026-12-04T20:29:36.692Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "attempt": 5,
+      "headSha": "bb60f03abcf26a8c0255a658b397172ac27be307",
+      "reviewerSession": "c5458767-507f-4fec-8392-1c1ec2c6a996",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/AppShell.svelte",
+            "line": 456,
+            "summary": "Escape is handled only on the credits link, so a tooltip opened by hover cannot be dismissed when focus is elsewhere.",
+            "suggestion": "Handle Escape at document or window scope while the tooltip is visible, and add a browser test that dismisses a hover-opened tooltip without changing focus or pointer position."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T20:36:42.270Z",
+      "updatedAt": "2026-12-04T20:40:42.893Z"
+    },
+    {
+      "pieceId": "format-credit-estimate",
+      "attempt": 1,
+      "headSha": "0da1ea608470684fa2749b77d61d2d9fe1115c02",
+      "reviewerSession": "b2c686a6-2e2a-458e-a141-2d933f4e6baa",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/format/units.ts",
+            "line": 28,
+            "summary": "A positive credit input can underflow during conversion and be displayed as $0.00, even though every positive cost below one cent must display as < $0.01.",
+            "suggestion": "Use the original measured-credit value to distinguish positive input from zero before returning the currency string, and add a Number.MIN_VALUE boundary test."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:20:26.645Z",
+      "updatedAt": "2026-12-04T19:24:30.918Z"
+    },
+    {
+      "pieceId": "format-credit-estimate",
+      "attempt": 2,
+      "headSha": "6324bea0fbb70056d5229658fcbcdc36c3351d76",
+      "reviewerSession": "92791720-84f4-4def-bf67-fabcb118d405",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-04T19:29:05.349Z",
+      "updatedAt": "2026-12-04T19:32:14.440Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "ee00a50c-5d46-4df4-be09-5d8424a3ac92",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 14.244374,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 14.244374,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411189653,
+      "createdAt": "2026-12-06T09:46:05.808Z",
+      "updatedAt": "2026-12-06T09:46:05.808Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "25871d6f-d860-46fb-99d0-a68f7fd7151f",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 16.38827,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 30.632644,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796411981035,
+      "createdAt": "2026-12-06T09:46:05.809Z",
+      "updatedAt": "2026-12-06T09:46:05.809Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b2c686a6-2e2a-458e-a141-2d933f4e6baa",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 15.701840000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 46.334484,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412226203,
+      "createdAt": "2026-12-06T09:46:05.809Z",
+      "updatedAt": "2026-12-06T09:46:05.809Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "97e6aa3d-4bc8-4076-876a-42b727bdbd1d",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 7.692679999999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 54.027164,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412503338,
+      "createdAt": "2026-12-06T09:46:05.809Z",
+      "updatedAt": "2026-12-06T09:46:05.809Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "92791720-84f4-4def-bf67-fabcb118d405",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 10.085830000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 64.112994,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412698613,
+      "createdAt": "2026-12-06T09:46:05.809Z",
+      "updatedAt": "2026-12-06T09:46:05.809Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "b365d03f-ddf6-4b35-a47b-f261b9ec9d72",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 25.421322000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 89.534316,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796413236160,
+      "createdAt": "2026-12-06T09:46:05.810Z",
+      "updatedAt": "2026-12-06T09:46:05.810Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "965df808-e155-43d9-a5f1-a77c5ca42c9a",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 54.87031,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 144.404626,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796415931099,
+      "createdAt": "2026-12-06T09:46:05.810Z",
+      "updatedAt": "2026-12-06T09:46:05.810Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "1b967af8-f8a5-4330-8b56-2d1957f6626e",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 9.907330000000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 154.311956,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796416144262,
+      "createdAt": "2026-12-06T09:46:05.810Z",
+      "updatedAt": "2026-12-06T09:46:05.810Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "232bd3bb-297a-4892-8efe-6c709522955b",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 16.10494,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 170.416896,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796416572614,
+      "createdAt": "2026-12-06T09:46:05.810Z",
+      "updatedAt": "2026-12-06T09:46:05.810Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "c5458767-507f-4fec-8392-1c1ec2c6a996",
+      "source": "tasks_api",
+      "sourceId": "d2ccf652-29dd-415d-9cf5-e92b20219e6c",
+      "usage": {
+        "aiCredits": 12.890770000000003,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 183.307666,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796828172044,
+      "createdAt": "2026-12-06T09:46:05.810Z",
+      "updatedAt": "2026-12-09T14:56:13.624Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "skipped",
+    "attempts": 0,
+    "maxAttempts": 3,
+    "expectedBaseSha": "547ec4decc016c0c0c0a38604badf28f3e5eec95",
+    "expectedHeadSha": "c2e96b015e32d3c1a54854ed1486126e4d03f256",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-05T18:46:00.222Z",
+    "deadlineAt": "2026-12-05T19:16:00.222Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-05T18:46:21.584Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "a7dd3fbb-1ddd-43f0-828b-f395d0b44b7a",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:02:35.964Z",
+      "updatedAt": "2026-12-04T19:02:38.203Z"
+    },
+    {
+      "id": "2106e249-771b-4853-ac4c-1a46df768143",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7421539407",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:12:33.811Z",
+      "updatedAt": "2026-12-04T19:12:34.803Z"
+    },
+    {
+      "id": "c60d9f80-6295-4c33-9c86-372d735ac9da",
+      "pieceId": "format-credit-estimate",
+      "kind": "post_comment",
+      "subject": "mention:implement:format-credit-estimate:1",
+      "state": "confirmed",
+      "providerRef": "7421540848",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:12:37.693Z",
+      "updatedAt": "2026-12-04T19:12:38.797Z"
+    },
+    {
+      "id": "a1079efd-ee29-4d6e-80b6-75d0966bd9fd",
+      "pieceId": "format-credit-estimate",
+      "kind": "post_comment",
+      "subject": "mention:review:format-credit-estimate:1",
+      "state": "confirmed",
+      "providerRef": "7421729293",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:20:25.715Z",
+      "updatedAt": "2026-12-04T19:20:26.644Z"
+    },
+    {
+      "id": "109eeeb5-e3fb-46a7-856f-09c5e1dbca35",
+      "pieceId": "format-credit-estimate",
+      "kind": "post_comment",
+      "subject": "mention:fix:format-credit-estimate:1",
+      "state": "confirmed",
+      "providerRef": "7421827914",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:24:30.040Z",
+      "updatedAt": "2026-12-04T19:24:30.917Z"
+    },
+    {
+      "id": "87723372-35cd-436d-b234-3b631ce5f0cc",
+      "pieceId": "format-credit-estimate",
+      "kind": "post_comment",
+      "subject": "mention:review:format-credit-estimate:2",
+      "state": "confirmed",
+      "providerRef": "7421944211",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:29:04.509Z",
+      "updatedAt": "2026-12-04T19:29:05.349Z"
+    },
+    {
+      "id": "e30eed76-593b-4b23-ba5e-1e1a7b92882b",
+      "pieceId": "add-credit-tooltip",
+      "kind": "post_comment",
+      "subject": "mention:implement:add-credit-tooltip:1",
+      "state": "confirmed",
+      "providerRef": "7422041147",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:32:53.566Z",
+      "updatedAt": "2026-12-04T19:32:54.440Z"
+    },
+    {
+      "id": "a0318f3d-2d6b-4834-96fd-82e9ba981a19",
+      "pieceId": "add-credit-tooltip",
+      "kind": "post_comment",
+      "subject": "mention:review:add-credit-tooltip:1",
+      "state": "confirmed",
+      "providerRef": "7422243751",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:41:13.222Z",
+      "updatedAt": "2026-12-04T19:41:14.356Z"
+    },
+    {
+      "id": "0f76c592-b7f6-437f-8275-a0e31937c1ed",
+      "pieceId": "add-credit-tooltip",
+      "kind": "post_comment",
+      "subject": "mention:review:add-credit-tooltip:2",
+      "state": "confirmed",
+      "providerRef": "7422565212",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:55:05.507Z",
+      "updatedAt": "2026-12-04T19:55:06.398Z"
+    },
+    {
+      "id": "5ed89651-a2d2-432f-9848-6f2331bbfe99",
+      "pieceId": "add-credit-tooltip",
+      "kind": "post_comment",
+      "subject": "mention:review:add-credit-tooltip:3",
+      "state": "confirmed",
+      "providerRef": "7422886722",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:08:40.165Z",
+      "updatedAt": "2026-12-04T20:08:41.198Z"
+    },
+    {
+      "id": "35ea4429-5bf8-4049-8ab4-e599535033f3",
+      "pieceId": "add-credit-tooltip",
+      "kind": "post_comment",
+      "subject": "mention:review:add-credit-tooltip:4",
+      "state": "confirmed",
+      "providerRef": "7423291862",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:26:01.072Z",
+      "updatedAt": "2026-12-04T20:26:01.902Z"
+    },
+    {
+      "id": "b4832359-e4a9-478a-81ce-84d8e8c67609",
+      "pieceId": "add-credit-tooltip",
+      "kind": "post_comment",
+      "subject": "mention:fix:add-credit-tooltip:4",
+      "state": "confirmed",
+      "providerRef": "7423378309",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:29:35.770Z",
+      "updatedAt": "2026-12-04T20:29:36.692Z"
+    },
+    {
+      "id": "2ee3d933-25d0-4cf8-be45-bda48159b3e1",
+      "pieceId": "add-credit-tooltip",
+      "kind": "post_comment",
+      "subject": "mention:review:add-credit-tooltip:5",
+      "state": "confirmed",
+      "providerRef": "7423561143",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:36:41.376Z",
+      "updatedAt": "2026-12-04T20:36:42.270Z"
+    },
+    {
+      "id": "eb5e5f59-4cb8-4c40-8f05-cbd98c828c97",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:60",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:41:12.458Z",
+      "updatedAt": "2026-12-04T20:41:13.704Z"
+    },
+    {
+      "id": "ec4985aa-c4d0-4f35-8fa9-b901a0e030aa",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:60:c2e96b015e32d3c1a54854ed1486126e4d03f256",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T19:45:48.455Z",
+      "updatedAt": "2026-12-05T19:45:51.289Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T19:02:38.203Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T19:06:30.322Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T19:12:29.538Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:12:34.803Z"
+    },
+    {
+      "pieceId": "format-credit-estimate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:12:38.797Z"
+    },
+    {
+      "pieceId": "format-credit-estimate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:20:26.644Z"
+    },
+    {
+      "pieceId": "format-credit-estimate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:24:30.917Z"
+    },
+    {
+      "pieceId": "format-credit-estimate",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:29:05.349Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:32:54.441Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:41:14.357Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T19:51:27.154Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T19:51:27.155Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T19:54:38.176Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:55:06.398Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "kind": "note",
+      "label": "Copilot didn't start on the request within 10 minutes",
+      "occurredAt": "2026-12-04T20:05:40.218Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:05:40.219Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-04T20:08:34.104Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:08:41.198Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:26:01.902Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:29:36.692Z"
+    },
+    {
+      "pieceId": "add-credit-tooltip",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:36:42.270Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-04T20:41:13.704Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-04T20:41:13.705Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T18:34:56.000Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T18:35:22.791Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution skipped: no merge conflicts",
+      "occurredAt": "2026-12-05T18:35:22.791Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-05T18:46:00.222Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-05T18:46:00.222Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-05T18:46:21.585Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-05T18:46:21.585Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-05T19:45:51.289Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-05T19:45:51.290Z"
+    }
+  ]
+}

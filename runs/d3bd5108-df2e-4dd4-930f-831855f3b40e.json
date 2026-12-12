@@ -1,0 +1,1594 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "d3bd5108-df2e-4dd4-930f-831855f3b40e",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-06T15:00:29.488Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:07.842Z"
+  },
+  "snapshotVersion": 4,
+  "updatedAt": "2026-12-08T09:22:15.305Z",
+  "createdAt": "2026-12-06T15:00:29.488Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "85",
+    "parentIssueNumber": 85,
+    "title": "Add \"Archived\" tab to Issues view for issues closed as Not Planned",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/85"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 89,
+      "url": "https://github.com/arolariu/software-factory/pull/89",
+      "headSha": "23911bcb4fff4353c78ed19751a4dd87a2e40ec1",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "Add one optional platform close reason to the existing issue row, classify the binary open/closed model into Open, Closed and Archived in one shared helper, and use that helper to index synced snapshots. Treat missing legacy reasons as Closed, preserve Open for reopened items, expose state=archived through the existing endpoint, then extend the existing Issues page segmented control and its tests. No new lifecycle state or migration is introduced; a successful Sync repopulates the derived views and moves changed issues.",
+        "pieces": [
+          {
+            "id": "classify-close-reason",
+            "title": "Normalize and classify issue close reasons",
+            "scope": "Extend the existing shared issue-row schema with one optional nullable normalized close reason and add one pure helper that classifies a row as open, closed or archived. Map GitHub state_reason and Azure DevOps state categories into that field on both list and detail rows. Keep the persisted state binary; do not add routes, snapshot indexing, or UI yet. Add focused schema/helper and provider-adapter tests, including completed, not_planned, reopened and missing values.",
+            "acceptanceChecks": [
+              "The one normalized close-reason field supports completed, not_planned and reopened without duplicating provider fields",
+              "GitHub list and detail rows preserve state_reason, while missing state_reason remains accepted",
+              "Open state always classifies as open, closed not_planned as archived, and all other closed rows as closed",
+              "Azure DevOps Completed maps to completed and Removed maps to not_planned in the same shared shape",
+              "Focused tests cover every classification branch and provider normalization without introducing a migration"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "index-archived-snapshots",
+            "title": "Index issue snapshots by the three derived views",
+            "scope": "Allow archived in the existing issue query schema and use the shared classifier while saving repository rows so exactly one view_state is assigned. Preserve the existing JSON payload, cursor scopes, freshness, stale retention, paging and automatic Sync behavior. Add sync/API tests proving missing legacy reasons remain Closed, not-planned rows appear only in Archived, and a subsequent Sync moves reopened or reclassified rows. Leave rendering to the next piece.",
+            "acceptanceChecks": [
+              "GET issues accepts open, closed and archived and returns only rows indexed for the requested view",
+              "A closed not_planned row is absent from closed and present once in archived",
+              "A closed row missing its close reason remains predictably present in closed",
+              "A later Sync can move an archived issue to open when reopened or to closed when its reason changes",
+              "Existing stale, paging, cursor and provider-failure behavior remains covered"
+            ],
+            "dependsOn": [
+              "classify-close-reason"
+            ]
+          },
+          {
+            "id": "render-archived-tab",
+            "title": "Add the Archived issue view to the portal",
+            "scope": "Extend IssuesPage's existing state filter and segmented control with Archived, reusing the current loader, search, facets, sync, detail, empty, loading and error rendering. Request state=archived when selected, keep run launch restricted to open rows, and use native buttons plus aria-pressed and the existing group label for keyboard and screen-reader access. Update focused browser-mode tests only; do not redesign the page or add unrequested tab counts.",
+            "acceptanceChecks": [
+              "Open, Closed and Archived are visible together and selecting each requests its matching state query",
+              "Archived has the existing loading, error, empty, refresh, search and pagination behavior",
+              "Archived rows do not expose run launch controls and Open behavior remains unchanged",
+              "The tab control is operable by keyboard and exposes proper pressed and group labels",
+              "Portal tests cover Archived selection, its empty/error paths, and returned row display"
+            ],
+            "dependsOn": [
+              "index-archived-snapshots"
+            ]
+          },
+          {
+            "id": "document-verify-archived",
+            "title": "Document and verify the Archived issue view",
+            "scope": "Update only architecture documentation and diagrams directly changed by the three-view issue classification, including the repository sync/data-model wording and issue-specific ADR references. Record complete targeted and full verification with npm scripts under the pinned toolchain, add before/after UI screenshots to the pull request, and leave generated visual artifacts out of the commit unless an existing repository convention requires them. Do not change unrelated architecture or behavior.",
+            "acceptanceChecks": [
+              "The architecture overview or affected sync diagram shows close-reason normalization and one-of-three snapshot indexing",
+              "The data model describes the optional payload metadata and that no schema migration is required",
+              "npm run check, npm test, npm run build and npm run coverage pass",
+              "The pull request includes before/after screenshots and names issue #85 and the issue ADR",
+              "Only directly related implementation, tests and documentation are present in the pull request"
+            ],
+            "dependsOn": [
+              "render-archived-tab"
+            ]
+          }
+        ]
+      },
+      "headSha": "4701e7f6076fb611fa4a41b79ab55ce0599986f4",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-06T20:29:14.279Z",
+      "createdAt": "2026-12-06T15:05:38.166Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "classify-close-reason",
+      "ordinal": 1,
+      "title": "Normalize and classify issue close reasons",
+      "scope": "Extend the existing shared issue-row schema with one optional nullable normalized close reason and add one pure helper that classifies a row as open, closed or archived. Map GitHub state_reason and Azure DevOps state categories into that field on both list and detail rows. Keep the persisted state binary; do not add routes, snapshot indexing, or UI yet. Add focused schema/helper and provider-adapter tests, including completed, not_planned, reopened and missing values.",
+      "acceptanceChecks": [
+        "The one normalized close-reason field supports completed, not_planned and reopened without duplicating provider fields",
+        "GitHub list and detail rows preserve state_reason, while missing state_reason remains accepted",
+        "Open state always classifies as open, closed not_planned as archived, and all other closed rows as closed",
+        "Azure DevOps Completed maps to completed and Removed maps to not_planned in the same shared shape",
+        "Focused tests cover every classification branch and provider normalization without introducing a migration"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T20:29:19.470Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T21:11:55.359Z"
+    },
+    {
+      "pieceId": "index-archived-snapshots",
+      "ordinal": 2,
+      "title": "Index issue snapshots by the three derived views",
+      "scope": "Allow archived in the existing issue query schema and use the shared classifier while saving repository rows so exactly one view_state is assigned. Preserve the existing JSON payload, cursor scopes, freshness, stale retention, paging and automatic Sync behavior. Add sync/API tests proving missing legacy reasons remain Closed, not-planned rows appear only in Archived, and a subsequent Sync moves reopened or reclassified rows. Leave rendering to the next piece.",
+      "acceptanceChecks": [
+        "GET issues accepts open, closed and archived and returns only rows indexed for the requested view",
+        "A closed not_planned row is absent from closed and present once in archived",
+        "A closed row missing its close reason remains predictably present in closed",
+        "A later Sync can move an archived issue to open when reopened or to closed when its reason changes",
+        "Existing stale, paging, cursor and provider-failure behavior remains covered"
+      ],
+      "dependsOn": [
+        "classify-close-reason"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T21:12:28.413Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T21:52:30.498Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "ordinal": 3,
+      "title": "Add the Archived issue view to the portal",
+      "scope": "Extend IssuesPage's existing state filter and segmented control with Archived, reusing the current loader, search, facets, sync, detail, empty, loading and error rendering. Request state=archived when selected, keep run launch restricted to open rows, and use native buttons plus aria-pressed and the existing group label for keyboard and screen-reader access. Update focused browser-mode tests only; do not redesign the page or add unrequested tab counts.",
+      "acceptanceChecks": [
+        "Open, Closed and Archived are visible together and selecting each requests its matching state query",
+        "Archived has the existing loading, error, empty, refresh, search and pagination behavior",
+        "Archived rows do not expose run launch controls and Open behavior remains unchanged",
+        "The tab control is operable by keyboard and exposes proper pressed and group labels",
+        "Portal tests cover Archived selection, its empty/error paths, and returned row display"
+      ],
+      "dependsOn": [
+        "index-archived-snapshots"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T21:53:04.841Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T22:22:27.458Z"
+    },
+    {
+      "pieceId": "document-verify-archived",
+      "ordinal": 4,
+      "title": "Document and verify the Archived issue view",
+      "scope": "Update only architecture documentation and diagrams directly changed by the three-view issue classification, including the repository sync/data-model wording and issue-specific ADR references. Record complete targeted and full verification with npm scripts under the pinned toolchain, add before/after UI screenshots to the pull request, and leave generated visual artifacts out of the commit unless an existing repository convention requires them. Do not change unrelated architecture or behavior.",
+      "acceptanceChecks": [
+        "The architecture overview or affected sync diagram shows close-reason normalization and one-of-three snapshot indexing",
+        "The data model describes the optional payload metadata and that no schema migration is required",
+        "npm run check, npm test, npm run build and npm run coverage pass",
+        "The pull request includes before/after screenshots and names issue #85 and the issue ADR",
+        "Only directly related implementation, tests and documentation are present in the pull request"
+      ],
+      "dependsOn": [
+        "render-archived-tab"
+      ],
+      "state": "skipped",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": null,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T22:23:04.825Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-07T09:28:07.113Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "05962cee-9748-440f-b3ec-d2caf5876857",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6cf45154-cf73-4eab-b0e6-6525b2832678",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T15:05:37.547Z",
+      "readMarker": 1796569259908,
+      "turnEndedAt": "2026-12-06T15:05:37.547Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 17.606403,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T15:00:30.019Z",
+      "updatedAt": "2026-12-06T15:05:38.166Z"
+    },
+    {
+      "id": "fbc1b0a4-cd83-4b9f-825a-748e1cb41192",
+      "pieceId": "classify-close-reason",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6cf45154-cf73-4eab-b0e6-6525b2832678",
+      "sessionUrl": null,
+      "headSha": "4701e7f6076fb611fa4a41b79ab55ce0599986f4",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T20:36:23.996Z",
+      "readMarker": 1796588983881,
+      "turnEndedAt": "2026-12-06T20:36:23.996Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 38.968052,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:29:18.760Z",
+      "updatedAt": "2026-12-06T20:36:24.439Z"
+    },
+    {
+      "id": "75ffd9cd-d84c-41f2-8e9c-f433f68e78ab",
+      "pieceId": "classify-close-reason",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "6cf45154-cf73-4eab-b0e6-6525b2832678",
+      "sessionUrl": null,
+      "headSha": "ecf2094da4821e0775d9ebba0ba1c6600a220a5c",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T20:41:03.796Z",
+      "readMarker": 1796589438222,
+      "turnEndedAt": "2026-12-06T20:41:03.796Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 63.634422,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T20:36:56.939Z",
+      "updatedAt": "2026-12-06T20:41:04.419Z"
+    },
+    {
+      "id": "4acf0cb5-569e-479b-b31c-bad4d0dfde97",
+      "pieceId": "index-archived-snapshots",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "013c85cc-b098-4ab8-947f-1a0d4b54296a",
+      "sessionUrl": null,
+      "headSha": "cd5aaa8c93c84bf6c839e5d1b71fa5a8cdce6cfe",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:19:22.901Z",
+      "readMarker": 1796591570457,
+      "turnEndedAt": "2026-12-06T21:19:22.901Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 3.97052325,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:12:27.603Z",
+      "updatedAt": "2026-12-06T21:19:23.309Z"
+    },
+    {
+      "id": "5b521672-1222-477a-8d45-3e5e8b4052b5",
+      "pieceId": "index-archived-snapshots",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "013c85cc-b098-4ab8-947f-1a0d4b54296a",
+      "sessionUrl": null,
+      "headSha": "42458dfad20db02367a96d14fa634ed5f052b1a0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:21:56.146Z",
+      "readMarker": 1796592017715,
+      "turnEndedAt": "2026-12-06T21:21:56.145Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 7.33142075,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:19:54.521Z",
+      "updatedAt": "2026-12-06T21:21:56.764Z"
+    },
+    {
+      "id": "9170f0cc-ff03-4734-bcc3-58350a8e0cfc",
+      "pieceId": "render-archived-tab",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "ec851064edcb11dccafda576ef668b6bf9be4755",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T21:59:41.876Z",
+      "readMarker": 1796594003202,
+      "turnEndedAt": "2026-12-06T21:59:41.876Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 21.6427275,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T21:53:04.102Z",
+      "updatedAt": "2026-12-06T21:59:42.304Z"
+    },
+    {
+      "id": "3b365f53-70a1-470b-8532-641a9d8677ab",
+      "pieceId": "render-archived-tab",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "2b87cba5e9bf6b5f4483b40cfdb0cffc4cb62d21",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:02:12.607Z",
+      "readMarker": 1796594431760,
+      "turnEndedAt": "2026-12-06T22:02:12.607Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 48.3059675,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:00:11.708Z",
+      "updatedAt": "2026-12-06T22:02:13.279Z"
+    },
+    {
+      "id": "8380907a-b148-4ecb-92b9-205ea331f15d",
+      "pieceId": "render-archived-tab",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "02af72c7b3f85a77b871d92ec0c2a54d0a428fb6",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:10:49.935Z",
+      "readMarker": 1796594586056,
+      "turnEndedAt": "2026-12-06T22:10:49.935Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 93.5517725,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:02:44.291Z",
+      "updatedAt": "2026-12-06T22:10:50.349Z"
+    },
+    {
+      "id": "d83f308a-819c-43f8-98a4-c10be436765d",
+      "pieceId": "render-archived-tab",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "d428bb3f8dedf499ac1c898c9e26b4ce2b524874",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:13:22.624Z",
+      "readMarker": 1796595101864,
+      "turnEndedAt": "2026-12-06T22:13:22.624Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 140.3424725,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:11:21.657Z",
+      "updatedAt": "2026-12-06T22:13:23.265Z"
+    },
+    {
+      "id": "23eb1310-13b1-470f-be74-9049c315ece5",
+      "pieceId": "render-archived-tab",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "997ca35e6dc75033f7ae9388b543d8d2c39a2896",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:19:27.349Z",
+      "readMarker": 1796595255283,
+      "turnEndedAt": "2026-12-06T22:19:27.349Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 196.4483125,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:13:53.628Z",
+      "updatedAt": "2026-12-06T22:19:27.768Z"
+    },
+    {
+      "id": "ac2296f0-c09a-47a0-b296-d8f1021f9d2c",
+      "pieceId": "render-archived-tab",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "34d1f6955b34b90714ac013bdffd04f25c838b82",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:22:02.778Z",
+      "readMarker": 1796595620570,
+      "turnEndedAt": "2026-12-06T22:22:02.778Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 258.8278625,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:19:59.083Z",
+      "updatedAt": "2026-12-06T22:22:03.433Z"
+    },
+    {
+      "id": "abe3a682-1fbd-4051-a715-b5052761ac8b",
+      "pieceId": "document-verify-archived",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "ad3ff6261192298046afed222653af2e02a1ed7e",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:28:54.934Z",
+      "readMarker": 1796595805826,
+      "turnEndedAt": "2026-12-06T22:28:54.934Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 281.5762625,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:23:04.134Z",
+      "updatedAt": "2026-12-06T22:28:55.358Z"
+    },
+    {
+      "id": "0a236460-1a26-4fef-857f-8f59f84dda53",
+      "pieceId": "document-verify-archived",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "86ea36116392cc4b8248e8dfc485a1d017b0968f",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:31:27.743Z",
+      "readMarker": 1796596190988,
+      "turnEndedAt": "2026-12-06T22:31:27.743Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 306.0785725,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:29:26.010Z",
+      "updatedAt": "2026-12-06T22:31:28.425Z"
+    },
+    {
+      "id": "d5be3382-df9c-4a54-a4f3-cd164eb1a071",
+      "pieceId": "document-verify-archived",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "d8ab92329f67f7752d86b3399972c62ea66d1b56",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T22:33:27.489Z",
+      "readMarker": 1796596340709,
+      "turnEndedAt": "2026-12-06T22:33:27.489Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 325.6555475,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T22:31:58.964Z",
+      "updatedAt": "2026-12-06T22:33:27.842Z"
+    },
+    {
+      "id": "25ab5e76-08a5-4348-a21c-0c2b133408c5",
+      "pieceId": null,
+      "role": "resolver",
+      "workMode": "github_managed",
+      "model": "gpt-6.1-terra",
+      "modelSource": "provider",
+      "reasoningEffort": null,
+      "sessionId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "sessionUrl": null,
+      "headSha": "d8ab92329f67f7752d86b3399972c62ea66d1b56",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-07T09:36:59.546Z",
+      "readMarker": 1796635730667,
+      "turnEndedAt": "2026-12-07T09:36:59.546Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 386.6938075,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-07T09:28:21.949Z",
+      "updatedAt": "2026-12-07T09:37:09.509Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "classify-close-reason",
+      "attempt": 1,
+      "headSha": "ecf2094da4821e0775d9ebba0ba1c6600a220a5c",
+      "reviewerSession": "75ffd9cd-d84c-41f2-8e9c-f433f68e78ab",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "cd5aaa8c93c84bf6c839e5d1b71fa5a8cdce6cfe",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875ONc_",
+      "apiReviewRequestedAt": "2026-12-06T20:41:31.860Z",
+      "apiReviewCompletedAt": "2026-12-06T21:11:54.159Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T20:36:58.760Z",
+      "updatedAt": "2026-12-06T21:11:55.359Z"
+    },
+    {
+      "pieceId": "document-verify-archived",
+      "attempt": 1,
+      "headSha": "86ea36116392cc4b8248e8dfc485a1d017b0968f",
+      "reviewerSession": "0a236460-1a26-4fef-857f-8f59f84dda53",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "PR description",
+            "summary": "The PR description has no Before and after section or images.",
+            "suggestion": "Attach real, accessible Before and After images showing the prior and changed behavior at the same viewport and interaction state, with descriptive alt text or captions."
+          },
+          {
+            "severity": "low",
+            "path": "PR description",
+            "summary": "The description mentions an issue-specific ADR but does not identify or link the issue #85 ADR.",
+            "suggestion": "Name and link docs/plans/issue-85/adr.md in the PR description."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T22:29:26.755Z",
+      "updatedAt": "2026-12-06T22:31:59.675Z"
+    },
+    {
+      "pieceId": "index-archived-snapshots",
+      "attempt": 1,
+      "headSha": "42458dfad20db02367a96d14fa634ed5f052b1a0",
+      "reviewerSession": "5b521672-1222-477a-8d45-3e5e8b4052b5",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "ec851064edcb11dccafda576ef668b6bf9be4755",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875OcMF",
+      "apiReviewRequestedAt": "2026-12-06T21:22:22.301Z",
+      "apiReviewCompletedAt": "2026-12-06T21:52:29.547Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T21:19:55.421Z",
+      "updatedAt": "2026-12-06T21:52:30.498Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "attempt": 1,
+      "headSha": "2b87cba5e9bf6b5f4483b40cfdb0cffc4cb62d21",
+      "reviewerSession": "3b365f53-70a1-470b-8532-641a9d8677ab",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 359,
+            "summary": "Switching to Archived keeps the previous view's rows visible while loading and after a connections-read failure.",
+            "suggestion": "Associate loaded rows with their requested view and show the loading or error state rather than another view's rows when switching. Add a browser test that delays or fails the connections read after Open has loaded, and verify Open rows and run controls are not shown under Archived."
+          },
+          {
+            "severity": "medium",
+            "path": "PR description",
+            "summary": "The PR description has no Before and after section or attached images.",
+            "suggestion": "Attach real, accessible Before and After images showing the same viewport and interaction state, with descriptive labels or captions, in a Before and after section."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T22:00:12.393Z",
+      "updatedAt": "2026-12-06T22:02:45.725Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "attempt": 2,
+      "headSha": "d428bb3f8dedf499ac1c898c9e26b4ce2b524874",
+      "reviewerSession": "d83f308a-819c-43f8-98a4-c10be436765d",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/web/work/IssuesPage.svelte",
+            "line": 272,
+            "summary": "Creating a work item from Archived hides its confirmation and run-start recovery if the subsequent Open reload fails.",
+            "suggestion": "Keep the creation receipt and any pending run error and retry visible independently of the snapshot load, without displaying the previous view's rows. Add a browser test where creation succeeds, the Open connections read fails, and run start fails."
+          },
+          {
+            "severity": "medium",
+            "path": "PR description",
+            "summary": "The PR description still has no Before and after section or attached images.",
+            "suggestion": "Attach real, accessible Before and After images showing the same viewport and interaction state, with descriptive labels or captions, in a Before and after section."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T22:11:22.399Z",
+      "updatedAt": "2026-12-06T22:13:54.508Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "attempt": 3,
+      "headSha": "34d1f6955b34b90714ac013bdffd04f25c838b82",
+      "reviewerSession": "ac2296f0-c09a-47a0-b296-d8f1021f9d2c",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "PR description",
+            "summary": "The PR description has no Before and after section or images.",
+            "suggestion": "Add real, accessible Before and After images showing the prior and changed behavior at the same viewport and interaction state, with descriptive alt text or captions."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T22:19:59.746Z",
+      "updatedAt": "2026-12-06T22:22:27.458Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "05962cee-9748-440f-b3ec-d2caf5876857",
+      "source": "tasks_api",
+      "sourceId": "6cf45154-cf73-4eab-b0e6-6525b2832678",
+      "usage": {
+        "aiCredits": 17.606403,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 17.606403,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796569534813,
+      "createdAt": "2026-12-06T15:01:33.921Z",
+      "updatedAt": "2026-12-06T15:05:37.547Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "fbc1b0a4-cd83-4b9f-825a-748e1cb41192",
+      "source": "tasks_api",
+      "sourceId": "6cf45154-cf73-4eab-b0e6-6525b2832678",
+      "usage": {
+        "aiCredits": 21.361649,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 38.968052,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796589381499,
+      "createdAt": "2026-12-06T20:29:48.373Z",
+      "updatedAt": "2026-12-06T20:36:23.996Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "4acf0cb5-569e-479b-b31c-bad4d0dfde97",
+      "source": "tasks_api",
+      "sourceId": "013c85cc-b098-4ab8-947f-1a0d4b54296a",
+      "usage": {
+        "aiCredits": 3.97052325,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 3.97052325,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796591959200,
+      "createdAt": "2026-12-06T21:13:32.023Z",
+      "updatedAt": "2026-12-06T21:19:22.901Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "9170f0cc-ff03-4734-bcc3-58350a8e0cfc",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 21.6427275,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 21.6427275,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796594375338,
+      "createdAt": "2026-12-06T21:53:35.792Z",
+      "updatedAt": "2026-12-06T21:59:41.876Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "3b365f53-70a1-470b-8532-641a9d8677ab",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 26.663240000000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 48.3059675,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796594527439,
+      "createdAt": "2026-12-06T22:00:41.434Z",
+      "updatedAt": "2026-12-06T22:02:12.608Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "8380907a-b148-4ecb-92b9-205ea331f15d",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 45.245805,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 93.5517725,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595045148,
+      "createdAt": "2026-12-06T22:03:13.807Z",
+      "updatedAt": "2026-12-06T22:10:49.935Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "d83f308a-819c-43f8-98a4-c10be436765d",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 46.790700000000015,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 140.3424725,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595197431,
+      "createdAt": "2026-12-06T22:11:51.956Z",
+      "updatedAt": "2026-12-06T22:13:22.624Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "23eb1310-13b1-470f-be74-9049c315ece5",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 56.10583999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 196.4483125,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595561432,
+      "createdAt": "2026-12-06T22:14:24.006Z",
+      "updatedAt": "2026-12-06T22:19:27.350Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "ac2296f0-c09a-47a0-b296-d8f1021f9d2c",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 62.379549999999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 258.8278625,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796595716135,
+      "createdAt": "2026-12-06T22:20:30.259Z",
+      "updatedAt": "2026-12-06T22:22:02.778Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "abe3a682-1fbd-4051-a715-b5052761ac8b",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 22.748400000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 281.5762625,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796596129773,
+      "createdAt": "2026-12-06T22:23:37.257Z",
+      "updatedAt": "2026-12-06T22:28:54.934Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "0a236460-1a26-4fef-857f-8f59f84dda53",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 24.502310000000023,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 306.0785725,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796596281419,
+      "createdAt": "2026-12-06T22:29:57.696Z",
+      "updatedAt": "2026-12-06T22:31:27.743Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d5be3382-df9c-4a54-a4f3-cd164eb1a071",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 19.576975000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 325.6555475,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796596402802,
+      "createdAt": "2026-12-06T22:32:28.043Z",
+      "updatedAt": "2026-12-06T22:33:27.490Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "75ffd9cd-d84c-41f2-8e9c-f433f68e78ab",
+      "source": "tasks_api",
+      "sourceId": "6cf45154-cf73-4eab-b0e6-6525b2832678",
+      "usage": {
+        "aiCredits": 24.66637,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 63.634422,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797068195020,
+      "createdAt": "2026-12-06T20:37:28.937Z",
+      "updatedAt": "2026-12-12T09:36:36.032Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "5b521672-1222-477a-8d45-3e5e8b4052b5",
+      "source": "tasks_api",
+      "sourceId": "013c85cc-b098-4ab8-947f-1a0d4b54296a",
+      "usage": {
+        "aiCredits": 3.3608975000000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 7.33142075,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080909032,
+      "createdAt": "2026-12-06T21:20:25.313Z",
+      "updatedAt": "2026-12-12T13:08:30.170Z"
+    },
+    {
+      "stage": "merge_conflict_solving",
+      "runSessionId": "25ab5e76-08a5-4348-a21c-0c2b133408c5",
+      "source": "tasks_api",
+      "sourceId": "5bbd4750-7524-4bbe-9a87-247a334eb117",
+      "usage": {
+        "aiCredits": 62.25533999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 387.9108875,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797080915318,
+      "createdAt": "2026-12-07T09:28:44.978Z",
+      "updatedAt": "2026-12-12T13:08:36.510Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "resolved",
+    "attempts": 1,
+    "maxAttempts": 3,
+    "expectedBaseSha": "336275bdd0e2a0e0e2533f0558d619db47de3399",
+    "expectedHeadSha": "23911bcb4fff4353c78ed19751a4dd87a2e40ec1",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-07T09:28:08.047Z",
+    "deadlineAt": "2026-12-07T09:58:08.047Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-07T09:37:09.509Z"
+  },
+  "conflictAttempts": [
+    {
+      "attempt": 1,
+      "trigger": "automatic",
+      "guidance": null,
+      "mergerModel": "auto",
+      "observedModel": "gpt-6.1-terra",
+      "expectedBaseSha": "336275bdd0e2a0e0e2533f0558d619db47de3399",
+      "expectedHeadSha": "d8ab92329f67f7752d86b3399972c62ea66d1b56",
+      "state": "completed",
+      "outcome": "resolved",
+      "problemCode": null,
+      "problemNote": null,
+      "createdAt": "2026-12-07T09:28:08.641Z",
+      "updatedAt": "2026-12-07T09:37:09.508Z"
+    }
+  ],
+  "effects": [
+    {
+      "id": "2a2a3775-7de5-42dc-8931-c2cccfc175c7",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T15:00:30.365Z",
+      "updatedAt": "2026-12-06T15:00:31.777Z"
+    },
+    {
+      "id": "82519e0a-ffe6-470f-9fa3-c5561ff0c175",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:1",
+      "state": "confirmed",
+      "providerRef": "7464382705",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:29:15.532Z",
+      "updatedAt": "2026-12-06T20:29:16.394Z"
+    },
+    {
+      "id": "6fe161ed-d7db-432d-b5f8-6fbf8ea95262",
+      "pieceId": "classify-close-reason",
+      "kind": "post_comment",
+      "subject": "mention:implement:classify-close-reason:1",
+      "state": "confirmed",
+      "providerRef": "7464383626",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:29:18.760Z",
+      "updatedAt": "2026-12-06T20:29:19.470Z"
+    },
+    {
+      "id": "5488e259-9750-4759-a947-9a5f6080ff54",
+      "pieceId": "classify-close-reason",
+      "kind": "post_comment",
+      "subject": "mention:review:classify-close-reason:1",
+      "state": "confirmed",
+      "providerRef": "7464508524",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:36:56.939Z",
+      "updatedAt": "2026-12-06T20:36:58.760Z"
+    },
+    {
+      "id": "16d84fc4-4047-4140-a67b-e96044d4242c",
+      "pieceId": "classify-close-reason",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:89:cd5aaa8c93c84bf6c839e5d1b71fa5a8cdce6cfe",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875ONc_",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T20:41:31.861Z",
+      "updatedAt": "2026-12-06T20:41:32.524Z"
+    },
+    {
+      "id": "5a21977f-6335-48f9-a5ee-242cd1312b95",
+      "pieceId": "index-archived-snapshots",
+      "kind": "post_comment",
+      "subject": "mention:implement:index-archived-snapshots:1",
+      "state": "confirmed",
+      "providerRef": "7465037440",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:12:27.603Z",
+      "updatedAt": "2026-12-06T21:12:28.413Z"
+    },
+    {
+      "id": "4760171f-e481-4267-b789-1214a649beea",
+      "pieceId": "index-archived-snapshots",
+      "kind": "post_comment",
+      "subject": "mention:review:index-archived-snapshots:1",
+      "state": "confirmed",
+      "providerRef": "7465146580",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:19:54.521Z",
+      "updatedAt": "2026-12-06T21:19:55.420Z"
+    },
+    {
+      "id": "913c208b-221d-459b-afb5-8e3ff4484bd6",
+      "pieceId": "index-archived-snapshots",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:89:ec851064edcb11dccafda576ef668b6bf9be4755",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875OcMF",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:22:22.301Z",
+      "updatedAt": "2026-12-06T21:22:23.050Z"
+    },
+    {
+      "id": "852b2ea9-b35a-4094-984a-bae4dea2430c",
+      "pieceId": "render-archived-tab",
+      "kind": "post_comment",
+      "subject": "mention:implement:render-archived-tab:1",
+      "state": "confirmed",
+      "providerRef": "7465640414",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T21:53:04.103Z",
+      "updatedAt": "2026-12-06T21:53:04.841Z"
+    },
+    {
+      "id": "0ba7b705-efe4-4dfb-b351-183602b24d30",
+      "pieceId": "render-archived-tab",
+      "kind": "post_comment",
+      "subject": "mention:review:render-archived-tab:1",
+      "state": "confirmed",
+      "providerRef": "7465741880",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:00:11.709Z",
+      "updatedAt": "2026-12-06T22:00:12.392Z"
+    },
+    {
+      "id": "fd4b26a2-858f-4544-8cab-687b0701eeed",
+      "pieceId": "render-archived-tab",
+      "kind": "post_comment",
+      "subject": "mention:fix:render-archived-tab:1",
+      "state": "confirmed",
+      "providerRef": "7465779348",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:02:44.292Z",
+      "updatedAt": "2026-12-06T22:02:45.724Z"
+    },
+    {
+      "id": "700c571f-1b1d-4e00-bd4e-493ba70d69ae",
+      "pieceId": "render-archived-tab",
+      "kind": "post_comment",
+      "subject": "mention:review:render-archived-tab:2",
+      "state": "confirmed",
+      "providerRef": "7465913390",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:11:21.657Z",
+      "updatedAt": "2026-12-06T22:11:22.399Z"
+    },
+    {
+      "id": "ed453218-1aa4-4c06-9cf3-cd15f5904043",
+      "pieceId": "render-archived-tab",
+      "kind": "post_comment",
+      "subject": "mention:fix:render-archived-tab:2",
+      "state": "confirmed",
+      "providerRef": "7465952475",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:13:53.628Z",
+      "updatedAt": "2026-12-06T22:13:54.508Z"
+    },
+    {
+      "id": "a4997daa-ee74-43b8-bc46-fc0bb39276dc",
+      "pieceId": "render-archived-tab",
+      "kind": "post_comment",
+      "subject": "mention:review:render-archived-tab:3",
+      "state": "confirmed",
+      "providerRef": "7466041622",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:19:59.084Z",
+      "updatedAt": "2026-12-06T22:19:59.745Z"
+    },
+    {
+      "id": "b07d101d-898f-436a-a8ae-2bc55e73111b",
+      "pieceId": "document-verify-archived",
+      "kind": "post_comment",
+      "subject": "mention:implement:document-verify-archived:1",
+      "state": "confirmed",
+      "providerRef": "7466086921",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:23:04.134Z",
+      "updatedAt": "2026-12-06T22:23:04.825Z"
+    },
+    {
+      "id": "76411876-7889-4334-817c-362420a5af9e",
+      "pieceId": "document-verify-archived",
+      "kind": "post_comment",
+      "subject": "mention:review:document-verify-archived:1",
+      "state": "confirmed",
+      "providerRef": "7466177551",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:29:26.010Z",
+      "updatedAt": "2026-12-06T22:29:26.754Z"
+    },
+    {
+      "id": "126811f1-61a5-429b-8d4c-3f70bcb2b6b2",
+      "pieceId": "document-verify-archived",
+      "kind": "post_comment",
+      "subject": "mention:fix:document-verify-archived:1",
+      "state": "confirmed",
+      "providerRef": "7466214239",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T22:31:58.964Z",
+      "updatedAt": "2026-12-06T22:31:59.674Z"
+    },
+    {
+      "id": "7adaf118-89b0-4e1c-a26b-061b799a2739",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:resolve-conflicts:89:1:336275bdd0e2a0e0e2533f0558d619db47de3399:d8ab92329f67f7752d86b3399972c62ea66d1b56",
+      "state": "confirmed",
+      "providerRef": "7477655481",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-07T09:28:21.949Z",
+      "updatedAt": "2026-12-07T09:28:22.846Z"
+    },
+    {
+      "id": "46b997c0-8fd4-4b86-a7d2-4e8e73c50577",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:89:7b08c1c3-e705-45a3-8978-6d8e76189627",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T09:22:10.622Z",
+      "updatedAt": "2026-12-08T09:22:11.813Z"
+    },
+    {
+      "id": "6130fea9-634c-4000-ad48-732f8c8fb73b",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:89:23911bcb4fff4353c78ed19751a4dd87a2e40ec1",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-08T09:22:12.187Z",
+      "updatedAt": "2026-12-08T09:22:15.304Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-06T15:00:31.778Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-06T15:05:38.166Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-06T20:29:14.280Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:29:16.395Z"
+    },
+    {
+      "pieceId": "classify-close-reason",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:29:19.470Z"
+    },
+    {
+      "pieceId": "classify-close-reason",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T20:36:58.760Z"
+    },
+    {
+      "pieceId": "classify-close-reason",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T20:41:32.524Z"
+    },
+    {
+      "pieceId": "classify-close-reason",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T20:41:32.524Z"
+    },
+    {
+      "pieceId": "classify-close-reason",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-06T21:11:54.160Z"
+    },
+    {
+      "pieceId": "classify-close-reason",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T21:11:54.160Z"
+    },
+    {
+      "pieceId": "index-archived-snapshots",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:12:28.413Z"
+    },
+    {
+      "pieceId": "index-archived-snapshots",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:19:55.421Z"
+    },
+    {
+      "pieceId": "index-archived-snapshots",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T21:22:23.050Z"
+    },
+    {
+      "pieceId": "index-archived-snapshots",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T21:22:23.051Z"
+    },
+    {
+      "pieceId": "index-archived-snapshots",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-06T21:52:29.547Z"
+    },
+    {
+      "pieceId": "index-archived-snapshots",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T21:52:29.547Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T21:53:04.841Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:00:12.393Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:02:45.725Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:11:22.399Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:13:54.508Z"
+    },
+    {
+      "pieceId": "render-archived-tab",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:19:59.745Z"
+    },
+    {
+      "pieceId": "document-verify-archived",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:23:04.825Z"
+    },
+    {
+      "pieceId": "document-verify-archived",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:29:26.755Z"
+    },
+    {
+      "pieceId": "document-verify-archived",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T22:31:59.674Z"
+    },
+    {
+      "pieceId": "document-verify-archived",
+      "kind": "note",
+      "label": "Copilot made no changes",
+      "occurredAt": "2026-12-06T22:33:27.842Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-06T22:33:27.843Z"
+    },
+    {
+      "pieceId": "document-verify-archived",
+      "kind": "state",
+      "label": "Piece 4 skipped",
+      "occurredAt": "2026-12-07T09:28:07.113Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-07T09:28:07.113Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Conflict resolution running",
+      "occurredAt": "2026-12-07T09:28:08.641Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-07T09:28:08.641Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-07T09:28:22.846Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-07T09:37:09.509Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Merge conflicts resolved and validated",
+      "occurredAt": "2026-12-07T09:37:09.509Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-08T09:22:11.813Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-08T09:22:15.305Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-08T09:22:15.305Z"
+    }
+  ]
+}

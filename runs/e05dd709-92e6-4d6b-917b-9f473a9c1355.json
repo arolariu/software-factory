@@ -1,0 +1,2236 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "e05dd709-92e6-4d6b-917b-9f473a9c1355",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-04T19:17:38.292Z",
+    "lastHeartbeatAt": "2026-12-12T13:09:07.883Z"
+  },
+  "snapshotVersion": 3,
+  "updatedAt": "2026-12-06T08:41:04.461Z",
+  "createdAt": "2026-12-04T19:17:38.292Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "61",
+    "parentIssueNumber": 61,
+    "title": "Diagnose and harden 'Generate with AI' failures in create work item flow",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/61"
+  },
+  "config": {
+    "workMode": "github_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "implementer": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "reviewer": {
+      "model": "auto",
+      "reasoningEffort": null,
+      "sameFamily": false
+    },
+    "merger": {
+      "model": "auto",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "completed",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": {
+      "number": 62,
+      "url": "https://github.com/arolariu/software-factory/pull/62",
+      "headSha": "eb74371e0f5d5912e3dfb6888bf129c0369ea6e5",
+      "draft": false
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "summary": "The checkout has no create-work-item enhance path, so none of the reported safeguards or error classification exist. Add a narrow stateless enhancement service using a strict proposal contract, bounded retry and timeout; expose stable classified errors; then wire the create form to apply results atomically, preserve the draft on failure, and support retry.",
+        "pieces": [
+          {
+            "id": "enhance-contract",
+            "title": "Define and test the enhancement result contract",
+            "scope": "Add the narrow shared wire types, strict AI proposal parser, safe field/vocabulary validation, pure error classifier, message mapping, and retry policy helpers. Include unit tests for empty, malformed, invalid, auth, quota, timeout, network, cancellation and unknown errors. Leave the SDK call, route and UI to later pieces.",
+            "acceptanceChecks": [
+              "Malformed, empty, extra-field and vocabulary-invalid proposals are rejected with no partial value",
+              "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
+              "Tests prove only malformed output and transient network/provider failures are retry candidates",
+              "The contract permits at most three attempts within a single absolute deadline"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "enhance-service",
+            "title": "Run resilient tool-less draft enhancement",
+            "scope": "Implement the server enhancement service with the existing Copilot SDK/runtime infrastructure. Build a fenced prompt for the current editable fields, deny tools, enforce a timeout, parse and validate the complete proposal, perform bounded backoff retries, and emit sanitized diagnostics with category, raw error message class and bounded response context. Leave HTTP transport and form wiring to later pieces.",
+            "acceptanceChecks": [
+              "Mocked AI tests cover success, malformed-output repair, exhausted retry, timeout and non-retryable failures",
+              "No failed or partial response is returned as a proposal and prompts/tokens/full drafts never appear in logs",
+              "The session has no tools and existing owner text is passed only in a fence",
+              "One enhancement call has one timeout and never exceeds the configured attempt cap"
+            ],
+            "dependsOn": [
+              "enhance-contract"
+            ]
+          },
+          {
+            "id": "enhance-route",
+            "title": "Expose classified enhancement problems",
+            "scope": "Add the authenticated, origin-checked and CSRF-protected API request for the current create form. Validate the shared input, call the enhancement service, return a complete proposal on success, and map classified failures to stable problem codes and safe fields. Do not persist a draft or publish a work item; leave the portal interaction to the next piece.",
+            "acceptanceChecks": [
+              "Route tests prove successful output matches the shared schema and invalid input is rejected",
+              "Each classified service failure becomes a stable problem status/code without leaking raw response text",
+              "Enhancement never writes a platform work item and does not change existing create behavior",
+              "Server tests verify the route is authorized and unsafe-request protections remain in force"
+            ],
+            "dependsOn": [
+              "enhance-service"
+            ]
+          },
+          {
+            "id": "enhance-form",
+            "title": "Make create-form enhancement recoverable",
+            "scope": "Add Generate with AI and retry UI behavior to the existing Issues create form. Prevent duplicate requests, preserve all editable values until one complete result arrives, show category-specific trimmed messages, clear loading in finally, support cancellation, and keep the action enabled after failure. Add browser-mode tests and adjust no other create or Generate with AI flows.",
+            "acceptanceChecks": [
+              "A failed enhancement leaves title, description and labels byte-for-byte unchanged and resets loading",
+              "Double activation starts only one request and the owner can immediately try again after a failure",
+              "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
+              "A successful complete proposal is the only point at which fields are replaced"
+            ],
+            "dependsOn": [
+              "enhance-route"
+            ]
+          }
+        ]
+      },
+      "headSha": "174b7a70817cdde20f0b587c511ec4076899d843",
+      "outsideFiles": 0,
+      "decision": "request_changes",
+      "feedback": null,
+      "decidedAt": "2026-12-04T19:25:02.780Z",
+      "createdAt": "2026-12-04T19:22:08.976Z"
+    },
+    {
+      "revision": 2,
+      "plan": {
+        "summary": "Target the Issues → New work item flow (`/issues?new=1`) and its inline Create work item composer. The reported enhance path is absent from this checkout, so add a narrow stateless enhancement service with strict validation, bounded retry and timeout; expose stable classified errors; then add Generate with AI to that composer with atomic updates, draft preservation and retry.",
+        "pieces": [
+          {
+            "id": "enhance-contract",
+            "title": "Define and test the enhancement result contract",
+            "scope": "Add the narrow shared wire types for the New work item composer fields, strict AI proposal parser, safe field/vocabulary validation, pure error classifier, message mapping, and retry policy helpers. Include unit tests for empty, malformed, invalid, auth, quota, timeout, network, cancellation and unknown errors. Leave the SDK call, route and Issues composer UI to later pieces.",
+            "acceptanceChecks": [
+              "Malformed, empty, extra-field and vocabulary-invalid proposals are rejected with no partial value",
+              "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
+              "Tests prove only malformed output and transient network/provider failures are retry candidates",
+              "The contract permits at most three attempts within a single absolute deadline"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "enhance-service",
+            "title": "Run resilient tool-less draft enhancement",
+            "scope": "Implement the server enhancement service for the New work item composer with the existing Copilot SDK/runtime infrastructure. Build a fenced prompt from its current title, description and label vocabulary, deny tools, enforce a timeout, validate the complete proposal, perform bounded backoff retries, and emit sanitized diagnostics. Leave HTTP transport and Issues composer wiring to later pieces.",
+            "acceptanceChecks": [
+              "Mocked AI tests cover success, malformed-output repair, exhausted retry, timeout and non-retryable failures",
+              "No failed or partial response is returned as a proposal and prompts/tokens/full drafts never appear in logs",
+              "The session has no tools and existing owner text is passed only in a fence",
+              "One enhancement call has one timeout and never exceeds the configured attempt cap"
+            ],
+            "dependsOn": [
+              "enhance-contract"
+            ]
+          },
+          {
+            "id": "enhance-route",
+            "title": "Expose classified enhancement problems",
+            "scope": "Add the authenticated, origin-checked and CSRF-protected enhancement API for the `/issues?new=1` New work item composer. Validate its shared input, call the enhancement service, return a complete proposal on success, and map classified failures to stable problem codes. Do not persist a draft or publish a work item; leave the `IssuesPage.svelte` interaction to the next piece.",
+            "acceptanceChecks": [
+              "Route tests prove successful output matches the shared schema and invalid input is rejected",
+              "Each classified service failure becomes a stable problem status/code without leaking raw response text",
+              "Enhancement never writes a platform work item and does not change existing create behavior",
+              "Server tests verify the route is authorized and unsafe-request protections remain in force"
+            ],
+            "dependsOn": [
+              "enhance-service"
+            ]
+          },
+          {
+            "id": "enhance-form",
+            "title": "Make create-form enhancement recoverable",
+            "scope": "Add Generate with AI and retry UI behavior to the existing `/issues?new=1` inline composer in `IssuesPage.svelte`, beside its Create work item action. Prevent duplicate requests, preserve title/description/labels until one complete result arrives, show category-specific trimmed messages, clear loading in finally, support cancellation, and keep the action enabled after failure. Add browser-mode coverage for this exact route and leave Skills and other flows unchanged.",
+            "acceptanceChecks": [
+              "A failed enhancement leaves title, description and labels byte-for-byte unchanged and resets loading",
+              "Double activation starts only one request and the owner can immediately try again after a failure",
+              "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
+              "A successful complete proposal is the only point at which fields are replaced"
+            ],
+            "dependsOn": [
+              "enhance-route"
+            ]
+          }
+        ]
+      },
+      "headSha": "228068fe602841e63c47d7542df6f427932997dd",
+      "outsideFiles": 0,
+      "decision": "request_changes",
+      "feedback": null,
+      "decidedAt": "2026-12-04T19:52:21.225Z",
+      "createdAt": "2026-12-04T19:27:55.024Z"
+    },
+    {
+      "revision": 3,
+      "plan": {
+        "summary": "Harden the Generate/Enhance with AI flow introduced by PR #54 in Issues → New work item (`/issues?new=1`). Keep the existing inline composer, route and tool-less session, but stop collapsing parser, timeout, network, auth, quota and cancellation failures; add strict response validation, bounded retry, sanitized diagnostics and category-specific UI recovery while preserving the draft atomically.",
+        "pieces": [
+          {
+            "id": "draft-failures",
+            "title": "Classify draft responses and failures",
+            "scope": "Extend the existing `draftIssue` contract without changing its successful title/body/labels shape. Add strict proposal parsing that rejects extra, empty, malformed, out-of-bounds and disallowed-label output, plus small helpers for stable failure categories, retry eligibility and user-message mapping. Leave Copilot execution, API problem emission and component wiring to later pieces.",
+            "acceptanceChecks": [
+              "Malformed, empty, extra-field and vocabulary-invalid proposals fail with a precise validation reason and no partial value",
+              "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
+              "Tests prove only malformed output and transient network/provider failures are retry candidates",
+              "The existing success payload remains compatible and the policy permits no retries for auth, quota, cancellation or input errors"
+            ],
+            "dependsOn": []
+          },
+          {
+            "id": "draft-resilience",
+            "title": "Harden the tool-less draft session",
+            "scope": "Update `work-item-draft.ts` around the existing offline session. Preserve prompt fencing, no-tools permissions, neutralization and the malformed-output correction turn; add classification for SDK/start/send/timeout failures, bounded retry for transient network/provider failures, one absolute deadline and clean force-stop/disconnect. Authentication, quota/rate, cancellation and invalid input remain non-retryable. Leave problem transport and portal mapping to later pieces.",
+            "acceptanceChecks": [
+              "Mocked AI tests cover success, correction, transient retry, exhausted retry, timeout and every non-retryable category",
+              "No failed or partial response is returned and all attempts stay inside one deadline and attempt cap",
+              "The session has no tools and existing owner text is passed only in a fence",
+              "A disconnected, timed-out or aborted session is force-stopped and cannot mutate caller state"
+            ],
+            "dependsOn": [
+              "draft-failures"
+            ]
+          },
+          {
+            "id": "draft-diagnostics",
+            "title": "Expose and log classified draft failures",
+            "scope": "Keep the existing `POST /api/connections/:id/issues/draft` and its auth/CSRF checks, but map classified service failures to draft-specific stable problem codes and safe fields. Record category, sanitized source message/class, phase, attempt count and bounded redacted response excerpt at the server boundary. Do not log prompts, tokens, authorization values, full drafts or full model responses, and do not expose diagnostics in the API. Leave `IssuesPage.svelte` mapping to the next piece.",
+            "acceptanceChecks": [
+              "Route tests prove the successful payload stays compatible and every classified failure becomes a stable draft problem code",
+              "Diagnostic tests prove secrets and full draft/model text are omitted while useful category and attempt context remains",
+              "Enhancement never writes a platform work item and does not change existing create behavior",
+              "Server tests verify existing authorization and unsafe-request protections remain in force"
+            ],
+            "dependsOn": [
+              "draft-resilience"
+            ]
+          },
+          {
+            "id": "draft-form-recovery",
+            "title": "Make New work item AI recovery actionable",
+            "scope": "Update only the existing Generate/Enhance controls in `IssuesPage.svelte`. Reuse the stable problem codes and pure message mapping so invalid response, timeout, network, auth/authorization, quota/rate, cancellation and unknown failures have distinct trimmed guidance ending with the unchanged-draft sentence. Preserve the in-flight guard, loading reset and atomic draft/Undo behavior; add request-scoped cancellation and stale-response protection. Leave Skills and every other flow unchanged.",
+            "acceptanceChecks": [
+              "Every failure category leaves the idea, title, description and labels unchanged and resets loading",
+              "Double activation starts only one request and the owner can immediately try again after a failure",
+              "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
+              "A complete valid proposal is the only point at which fields and the Undo snapshot are replaced, and stale/cancelled responses do nothing"
+            ],
+            "dependsOn": [
+              "draft-diagnostics"
+            ]
+          }
+        ]
+      },
+      "headSha": "89975886cdc05a0f732343c7c8bbd67aae279bf0",
+      "outsideFiles": 0,
+      "decision": "approve",
+      "feedback": null,
+      "decidedAt": "2026-12-05T22:09:54.851Z",
+      "createdAt": "2026-12-05T19:50:42.158Z"
+    }
+  ],
+  "pieces": [
+    {
+      "pieceId": "draft-failures",
+      "ordinal": 1,
+      "title": "Classify draft responses and failures",
+      "scope": "Extend the existing `draftIssue` contract without changing its successful title/body/labels shape. Add strict proposal parsing that rejects extra, empty, malformed, out-of-bounds and disallowed-label output, plus small helpers for stable failure categories, retry eligibility and user-message mapping. Leave Copilot execution, API problem emission and component wiring to later pieces.",
+      "acceptanceChecks": [
+        "Malformed, empty, extra-field and vocabulary-invalid proposals fail with a precise validation reason and no partial value",
+        "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
+        "Tests prove only malformed output and transient network/provider failures are retry candidates",
+        "The existing success payload remains compatible and the policy permits no retries for auth, quota, cancellation or input errors"
+      ],
+      "dependsOn": [],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 1,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-05T22:10:01.407Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-05T22:53:40.582Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "ordinal": 2,
+      "title": "Harden the tool-less draft session",
+      "scope": "Update `work-item-draft.ts` around the existing offline session. Preserve prompt fencing, no-tools permissions, neutralization and the malformed-output correction turn; add classification for SDK/start/send/timeout failures, bounded retry for transient network/provider failures, one absolute deadline and clean force-stop/disconnect. Authentication, quota/rate, cancellation and invalid input remain non-retryable. Leave problem transport and portal mapping to later pieces.",
+      "acceptanceChecks": [
+        "Mocked AI tests cover success, correction, transient retry, exhausted retry, timeout and every non-retryable category",
+        "No failed or partial response is returned and all attempts stay inside one deadline and attempt cap",
+        "The session has no tools and existing owner text is passed only in a fence",
+        "A disconnected, timed-out or aborted session is force-stopped and cannot mutate caller state"
+      ],
+      "dependsOn": [
+        "draft-failures"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 2,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-05T22:54:13.724Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T00:15:14.226Z"
+    },
+    {
+      "pieceId": "draft-diagnostics",
+      "ordinal": 3,
+      "title": "Expose and log classified draft failures",
+      "scope": "Keep the existing `POST /api/connections/:id/issues/draft` and its auth/CSRF checks, but map classified service failures to draft-specific stable problem codes and safe fields. Record category, sanitized source message/class, phase, attempt count and bounded redacted response excerpt at the server boundary. Do not log prompts, tokens, authorization values, full drafts or full model responses, and do not expose diagnostics in the API. Leave `IssuesPage.svelte` mapping to the next piece.",
+      "acceptanceChecks": [
+        "Route tests prove the successful payload stays compatible and every classified failure becomes a stable draft problem code",
+        "Diagnostic tests prove secrets and full draft/model text are omitted while useful category and attempt context remains",
+        "Enhancement never writes a platform work item and does not change existing create behavior",
+        "Server tests verify existing authorization and unsafe-request protections remain in force"
+      ],
+      "dependsOn": [
+        "draft-resilience"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 1,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T00:15:47.159Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T01:09:30.712Z"
+    },
+    {
+      "pieceId": "draft-form-recovery",
+      "ordinal": 4,
+      "title": "Make New work item AI recovery actionable",
+      "scope": "Update only the existing Generate/Enhance controls in `IssuesPage.svelte`. Reuse the stable problem codes and pure message mapping so invalid response, timeout, network, auth/authorization, quota/rate, cancellation and unknown failures have distinct trimmed guidance ending with the unchanged-draft sentence. Preserve the in-flight guard, loading reset and atomic draft/Undo behavior; add request-scoped cancellation and stale-response protection. Leave Skills and every other flow unchanged.",
+      "acceptanceChecks": [
+        "Every failure category leaves the idea, title, description and labels unchanged and resets loading",
+        "Double activation starts only one request and the owner can immediately try again after a failure",
+        "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
+        "A complete valid proposal is the only point at which fields and the Undo snapshot are replaced, and stale/cancelled responses do nothing"
+      ],
+      "dependsOn": [
+        "draft-diagnostics"
+      ],
+      "state": "ready",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
+      "checksWaitStartedAt": null,
+      "assignedAt": "2026-12-06T01:10:05.402Z",
+      "attempts": 1,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-06T01:56:10.089Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "6dd0ab1e-7e9f-4c51-97c6-4367aa99d913",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": null,
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:22:08.317Z",
+      "readMarker": 1796411892221,
+      "turnEndedAt": "2026-12-04T19:22:08.317Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 21.090612,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:17:49.877Z",
+      "updatedAt": "2026-12-04T19:22:08.976Z"
+    },
+    {
+      "id": "206b3bdd-6279-4455-81f1-28e2a4af611c",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "174b7a70817cdde20f0b587c511ec4076899d843",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-04T19:27:53.788Z",
+      "readMarker": 1796412328567,
+      "turnEndedAt": "2026-12-04T19:27:53.788Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 37.814352,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-04T19:25:09.033Z",
+      "updatedAt": "2026-12-04T19:27:55.025Z"
+    },
+    {
+      "id": "e7eb1650-710d-4ffe-85bd-85b2dc1e87f1",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "228068fe602841e63c47d7542df6f427932997dd",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T19:52:41.987Z",
+      "updatedAt": "2026-12-04T20:02:52.768Z"
+    },
+    {
+      "id": "73b38c65-c277-4152-8e80-86be03e3407e",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "228068fe602841e63c47d7542df6f427932997dd",
+      "pendingTurnId": null,
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": false,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-04T20:03:36.731Z",
+      "updatedAt": "2026-12-04T20:14:05.592Z"
+    },
+    {
+      "id": "44db4e05-5387-4ebc-83bf-01bfed3e62e6",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "228068fe602841e63c47d7542df6f427932997dd",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T19:50:40.503Z",
+      "readMarker": 1796500018295,
+      "turnEndedAt": "2026-12-05T19:50:40.503Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 69.082482,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T19:46:32.740Z",
+      "updatedAt": "2026-12-05T19:50:42.159Z"
+    },
+    {
+      "id": "32894152-26b2-4b75-8088-3c6024afa9b5",
+      "pieceId": "draft-failures",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "89975886cdc05a0f732343c7c8bbd67aae279bf0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:27:19.152Z",
+      "readMarker": 1796508622631,
+      "turnEndedAt": "2026-12-05T22:27:19.152Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 110.639602,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:10:00.696Z",
+      "updatedAt": "2026-12-05T22:27:19.711Z"
+    },
+    {
+      "id": "2f4569a6-c5a3-4caf-849b-8d2573d6fb08",
+      "pieceId": "draft-failures",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "0bec0c87f19e2499b55193c92b7cf64f33ce51fd",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:32:24.521Z",
+      "readMarker": 1796509692186,
+      "turnEndedAt": "2026-12-05T22:32:24.521Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 131.044222,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:27:49.886Z",
+      "updatedAt": "2026-12-05T22:32:25.158Z"
+    },
+    {
+      "id": "20ece529-78fa-4054-945b-eb1a7598605c",
+      "pieceId": "draft-failures",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "abfe8ab5d64a3d4ed1421c2624c70b9d1f6984d1",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:38:00.128Z",
+      "readMarker": 1796509999807,
+      "turnEndedAt": "2026-12-05T22:38:00.128Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 150.980692,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:32:55.892Z",
+      "updatedAt": "2026-12-05T22:38:00.523Z"
+    },
+    {
+      "id": "7a5fc7d0-65fe-41ec-9bda-458785cb4983",
+      "pieceId": "draft-failures",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "29aa38533bf4768df68737f3e26ce90b8cc0455b",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:44:04.689Z",
+      "readMarker": 1796510335056,
+      "turnEndedAt": "2026-12-05T22:44:04.689Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 164.406402,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:38:30.930Z",
+      "updatedAt": "2026-12-05T22:44:05.374Z"
+    },
+    {
+      "id": "158ea229-71c3-4226-8737-0021d9c16e66",
+      "pieceId": "draft-failures",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "983bf1fa6a6f013f3c9bab59f93383ac6f257d9a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:48:37.494Z",
+      "readMarker": 1796510696794,
+      "turnEndedAt": "2026-12-05T22:48:37.494Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 185.413022,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:44:36.356Z",
+      "updatedAt": "2026-12-05T22:48:37.893Z"
+    },
+    {
+      "id": "700ed11a-b841-4ffc-99f7-9c5ed592e1ce",
+      "pieceId": "draft-failures",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "130108b985c346390c77807542fb50704c156b57",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T22:53:11.894Z",
+      "readMarker": 1796510970815,
+      "turnEndedAt": "2026-12-05T22:53:11.894Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 202.045172,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:49:08.422Z",
+      "updatedAt": "2026-12-05T22:53:12.563Z"
+    },
+    {
+      "id": "3101c249-5dc6-41e5-bdf7-ed2cab1e001f",
+      "pieceId": "draft-resilience",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "5a24d6c0e3a9f885eca1abf22b30062aa40d2de7",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:09:06.525Z",
+      "readMarker": 1796511287579,
+      "turnEndedAt": "2026-12-05T23:09:06.525Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 238.897592,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T22:54:12.997Z",
+      "updatedAt": "2026-12-05T23:09:06.916Z"
+    },
+    {
+      "id": "e1eede27-bcad-4c6c-9c5e-d99a03c076d9",
+      "pieceId": "draft-resilience",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "635200786a45550c129b5edd0d28aa5eb28b0f0a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:13:40.928Z",
+      "readMarker": 1796512200605,
+      "turnEndedAt": "2026-12-05T23:13:40.928Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 269.674702,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:09:37.204Z",
+      "updatedAt": "2026-12-05T23:13:41.550Z"
+    },
+    {
+      "id": "ea7b6070-8562-489a-8810-0155f8fce205",
+      "pieceId": "draft-resilience",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "364b97b893f4a205bbc28c3753e4e596eb219b11",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:23:21.158Z",
+      "readMarker": 1796512476242,
+      "turnEndedAt": "2026-12-05T23:23:21.158Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 295.432932,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:14:12.932Z",
+      "updatedAt": "2026-12-05T23:23:21.618Z"
+    },
+    {
+      "id": "09fa1403-cfb0-4090-87ee-bafd0a550476",
+      "pieceId": "draft-resilience",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "58d678091621981dc8a0f15a9b5fe54f786ebb23",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:27:24.209Z",
+      "readMarker": 1796513053210,
+      "turnEndedAt": "2026-12-05T23:27:24.209Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 311.136782,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:23:52.792Z",
+      "updatedAt": "2026-12-05T23:27:24.910Z"
+    },
+    {
+      "id": "5c5b82b7-295c-4aee-80fd-8c8bc5202d0f",
+      "pieceId": "draft-resilience",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "49a8def8cf3a80cc5babf36b5735654dd1c3d1a8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:40:03.482Z",
+      "readMarker": 1796513510661,
+      "turnEndedAt": "2026-12-05T23:40:03.482Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 330.592182,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:27:55.920Z",
+      "updatedAt": "2026-12-05T23:40:03.876Z"
+    },
+    {
+      "id": "2e2d2c7a-0ec7-4891-be5c-9ff5b0221e6f",
+      "pieceId": "draft-resilience",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sessionId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "sessionUrl": null,
+      "headSha": "f4f498a507a2adf66073c5d88ac8cd3fd1f35c3a",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-05T23:44:38.232Z",
+      "readMarker": 1796514056757,
+      "turnEndedAt": "2026-12-05T23:44:38.232Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 351.550382,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-05T23:40:34.691Z",
+      "updatedAt": "2026-12-05T23:44:38.865Z"
+    },
+    {
+      "id": "d3b166b8-e20a-4d2e-b665-31be5b3df57c",
+      "pieceId": "draft-diagnostics",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "f4f5bd5a-2719-4fec-be5b-001e8e24209b",
+      "sessionUrl": null,
+      "headSha": "d226aa72066f25f6135261a074fcb7653f899ec0",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:31:12.209Z",
+      "readMarker": 1796516166459,
+      "turnEndedAt": "2026-12-06T00:31:12.209Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 14.32636605,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:15:46.486Z",
+      "updatedAt": "2026-12-06T00:31:12.621Z"
+    },
+    {
+      "id": "7e1dc546-f887-4e87-8940-3184f7cebbde",
+      "pieceId": "draft-diagnostics",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "f4f5bd5a-2719-4fec-be5b-001e8e24209b",
+      "sessionUrl": null,
+      "headSha": "1578998c0e588abe56820414a2dfbbad5f1af378",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:33:14.003Z",
+      "readMarker": 1796517125326,
+      "turnEndedAt": "2026-12-06T00:33:14.003Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 18.70348005,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:31:41.852Z",
+      "updatedAt": "2026-12-06T00:33:14.618Z"
+    },
+    {
+      "id": "93e91c83-0b55-4035-9299-a0fd70b0887c",
+      "pieceId": "draft-diagnostics",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "f4f5bd5a-2719-4fec-be5b-001e8e24209b",
+      "sessionUrl": null,
+      "headSha": "bcb8ebeb022861ea1bdfa00f3b61384b663ef993",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:36:15.565Z",
+      "readMarker": 1796517247682,
+      "turnEndedAt": "2026-12-06T00:36:15.565Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 22.63584955,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:33:44.355Z",
+      "updatedAt": "2026-12-06T00:36:15.978Z"
+    },
+    {
+      "id": "e2f1f4af-0b22-4d98-88b6-ed621311298b",
+      "pieceId": "draft-diagnostics",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "f4f5bd5a-2719-4fec-be5b-001e8e24209b",
+      "sessionUrl": null,
+      "headSha": "813b08e6988013eda2841e24c094b641a91233a8",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T00:38:52.845Z",
+      "readMarker": 1796517431959,
+      "turnEndedAt": "2026-12-06T00:38:52.845Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 27.24085305,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T00:36:46.147Z",
+      "updatedAt": "2026-12-06T00:38:53.513Z"
+    },
+    {
+      "id": "361ca513-88f1-4254-859b-8c49cd777dad",
+      "pieceId": "draft-form-recovery",
+      "role": "implementer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "c7db23ba-613e-4300-80ac-f009d6b4f731",
+      "sessionUrl": null,
+      "headSha": "3bc2b3e326bf5478d27f61657c8346646de2c3bb",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:23:17.304Z",
+      "readMarker": 1796519430548,
+      "turnEndedAt": "2026-12-06T01:23:17.304Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 7.88698755,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:10:04.649Z",
+      "updatedAt": "2026-12-06T01:23:17.718Z"
+    },
+    {
+      "id": "e6470b40-2b3b-4d30-9d7b-e5919af73190",
+      "pieceId": "draft-form-recovery",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "gpt-6-luna",
+      "reasoningEffort": null,
+      "sessionId": "c7db23ba-613e-4300-80ac-f009d6b4f731",
+      "sessionUrl": null,
+      "headSha": "52644000079316fd2e0e39a9556d0e5548c6b865",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-06T01:25:17.522Z",
+      "readMarker": 1796520249850,
+      "turnEndedAt": "2026-12-06T01:25:17.522Z",
+      "active": false,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 11.46547505,
+        "premiumRequests": null
+      },
+      "createdAt": "2026-12-06T01:23:46.986Z",
+      "updatedAt": "2026-12-06T01:25:18.198Z"
+    }
+  ],
+  "reviewRounds": [
+    {
+      "pieceId": "draft-diagnostics",
+      "attempt": 1,
+      "headSha": "1578998c0e588abe56820414a2dfbbad5f1af378",
+      "reviewerSession": "7e1dc546-f887-4e87-8940-3184f7cebbde",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/http/routes.ts",
+            "line": 95,
+            "summary": "Short failed model responses are omitted from diagnostics because responseExcerpt is only assigned when the sanitized response exceeds 160 characters. This loses the bounded response context for short malformed-output failures.",
+            "suggestion": "Include the sanitized response excerpt whenever a response is available, truncating it only when it exceeds the configured limit."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T00:31:42.561Z",
+      "updatedAt": "2026-12-06T00:33:45.071Z"
+    },
+    {
+      "pieceId": "draft-diagnostics",
+      "attempt": 2,
+      "headSha": "813b08e6988013eda2841e24c094b641a91233a8",
+      "reviewerSession": "e2f1f4af-0b22-4d98-88b6-ed621311298b",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "3bc2b3e326bf5478d27f61657c8346646de2c3bb",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875GVCY",
+      "apiReviewRequestedAt": "2026-12-06T00:39:19.433Z",
+      "apiReviewCompletedAt": "2026-12-06T01:09:29.737Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T00:36:46.890Z",
+      "updatedAt": "2026-12-06T01:09:30.712Z"
+    },
+    {
+      "pieceId": "draft-failures",
+      "attempt": 1,
+      "headSha": "0bec0c87f19e2499b55193c92b7cf64f33ce51fd",
+      "reviewerSession": "2f4569a6-c5a3-4caf-849b-8d2573d6fb08",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/identity/work-item-draft.ts",
+            "line": 158,
+            "summary": "Zero-length title, body, and label values fail the minimum-length schema as INVALID_TYPE before the precise EMPTY_* reasons are reached.",
+            "suggestion": "Validate trimmed emptiness before Value.Check, or defer minimum-length checks until after type validation, and add parser tests for zero-length title, body, and label values."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T22:27:50.974Z",
+      "updatedAt": "2026-12-05T22:32:56.575Z"
+    },
+    {
+      "pieceId": "draft-failures",
+      "attempt": 2,
+      "headSha": "29aa38533bf4768df68737f3e26ce90b8cc0455b",
+      "reviewerSession": "7a5fc7d0-65fe-41ec-9bda-458785cb4983",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/shared/work-item-draft.ts",
+            "line": 57,
+            "summary": "Timeout DOMExceptions whose message says \"aborted due to timeout\" match cancellation before the classifier checks TimeoutError.",
+            "suggestion": "Classify explicit timeout names, statuses and timeout messages before generic abort/cancellation matching, while continuing to treat intentional AbortError values as cancellation; add the repository's timeout DOMException shape as a regression test."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T22:38:31.677Z",
+      "updatedAt": "2026-12-05T22:44:37.198Z"
+    },
+    {
+      "pieceId": "draft-failures",
+      "attempt": 3,
+      "headSha": "130108b985c346390c77807542fb50704c156b57",
+      "reviewerSession": "700ed11a-b841-4ffc-99f7-9c5ed592e1ce",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/shared/work-item-draft.ts",
+            "line": 57,
+            "summary": "Standard Node socket errors with code ETIMEDOUT are not recognized as timeout failures.",
+            "suggestion": "Recognize ETIMEDOUT explicitly (and any equivalent pinned-SDK timeout codes) before cancellation/network fallback, with a regression test using the standard Node error shape."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T22:49:09.155Z",
+      "updatedAt": "2026-12-05T22:53:40.582Z"
+    },
+    {
+      "pieceId": "draft-form-recovery",
+      "attempt": 1,
+      "headSha": "52644000079316fd2e0e39a9556d0e5548c6b865",
+      "reviewerSession": "e6470b40-2b3b-4d30-9d7b-e5919af73190",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "eb74371e0f5d5912e3dfb6888bf129c0369ea6e5",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875Gsc1",
+      "apiReviewRequestedAt": "2026-12-06T01:25:42.905Z",
+      "apiReviewCompletedAt": "2026-12-06T01:56:09.166Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-06T01:23:47.706Z",
+      "updatedAt": "2026-12-06T01:56:10.090Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "attempt": 1,
+      "headSha": "635200786a45550c129b5edd0d28aa5eb28b0f0a",
+      "reviewerSession": "e1eede27-bcad-4c6c-9c5e-d99a03c076d9",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/identity/copilot-runtime.ts",
+            "line": 40,
+            "summary": "A runtime factory that resolves after the absolute creation timeout is never force-stopped because the client variable remains undefined.",
+            "suggestion": "Retain the creation promise and clean up any client that resolves after the deadline, without starting it or invoking the read callback; add a delayed-factory regression test."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T23:09:37.912Z",
+      "updatedAt": "2026-12-05T23:14:13.713Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "attempt": 2,
+      "headSha": "58d678091621981dc8a0f15a9b5fe54f786ebb23",
+      "reviewerSession": "09fa1403-cfb0-4090-87ee-bafd0a550476",
+      "state": "followed_up",
+      "counted": true,
+      "verdict": {
+        "verdict": "changes_requested",
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/identity/copilot-runtime.ts",
+            "line": 65,
+            "summary": "The final runtime read uses remaining plus one millisecond and has no post-await wall-clock deadline check, allowing completion at or just beyond the absolute deadline.",
+            "suggestion": "Race the read with the exact remaining duration and check the absolute deadline immediately after it resolves; apply the same post-resolution check to draft turns so a boundary completion cannot return a successful proposal."
+          }
+        ]
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T23:23:53.557Z",
+      "updatedAt": "2026-12-05T23:27:56.653Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "attempt": 3,
+      "headSha": "f4f498a507a2adf66073c5d88ac8cd3fd1f35c3a",
+      "reviewerSession": "2e2d2c7a-0ec7-4891-be5c-9ff5b0221e6f",
+      "state": "concluded",
+      "counted": false,
+      "verdict": {
+        "verdict": "approve",
+        "findings": []
+      },
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": "skipped",
+      "apiReviewHeadSha": "d226aa72066f25f6135261a074fcb7653f899ec0",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y875F-Jc",
+      "apiReviewRequestedAt": "2026-12-05T23:45:05.761Z",
+      "apiReviewCompletedAt": "2026-12-06T00:15:13.206Z",
+      "apiReviewReason": "TIMEOUT",
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-05T23:40:35.402Z",
+      "updatedAt": "2026-12-06T00:15:14.226Z"
+    }
+  ],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "6dd0ab1e-7e9f-4c51-97c6-4367aa99d913",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 21.090612,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 21.090612,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412128317,
+      "createdAt": "2026-12-06T09:46:31.639Z",
+      "updatedAt": "2026-12-06T09:46:31.639Z"
+    },
+    {
+      "stage": "planning",
+      "runSessionId": "206b3bdd-6279-4455-81f1-28e2a4af611c",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 16.72374,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 37.814352,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796412473788,
+      "createdAt": "2026-12-06T09:46:31.640Z",
+      "updatedAt": "2026-12-06T09:46:31.640Z"
+    },
+    {
+      "stage": "planning",
+      "runSessionId": "44db4e05-5387-4ebc-83bf-01bfed3e62e6",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 31.26813,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 69.082482,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796500240503,
+      "createdAt": "2026-12-06T09:46:31.640Z",
+      "updatedAt": "2026-12-06T09:46:31.640Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "32894152-26b2-4b75-8088-3c6024afa9b5",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 41.55712,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 110.639602,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796509639152,
+      "createdAt": "2026-12-06T09:46:31.640Z",
+      "updatedAt": "2026-12-06T09:46:31.640Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "2f4569a6-c5a3-4caf-849b-8d2573d6fb08",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 20.404619999999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 131.044222,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796509944521,
+      "createdAt": "2026-12-06T09:46:31.641Z",
+      "updatedAt": "2026-12-06T09:46:31.641Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "20ece529-78fa-4054-945b-eb1a7598605c",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 19.936470000000014,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 150.980692,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796510280128,
+      "createdAt": "2026-12-06T09:46:31.641Z",
+      "updatedAt": "2026-12-06T09:46:31.641Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "7a5fc7d0-65fe-41ec-9bda-458785cb4983",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 13.42571000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 164.406402,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796510644689,
+      "createdAt": "2026-12-06T09:46:31.641Z",
+      "updatedAt": "2026-12-06T09:46:31.641Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "158ea229-71c3-4226-8737-0021d9c16e66",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 21.006619999999998,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 185.413022,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796510917494,
+      "createdAt": "2026-12-06T09:46:31.642Z",
+      "updatedAt": "2026-12-06T09:46:31.642Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "700ed11a-b841-4ffc-99f7-9c5ed592e1ce",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 16.632149999999996,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 202.045172,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796511191894,
+      "createdAt": "2026-12-06T09:46:31.642Z",
+      "updatedAt": "2026-12-06T09:46:31.642Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "3101c249-5dc6-41e5-bdf7-ed2cab1e001f",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 36.852419999999995,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 238.897592,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796512146525,
+      "createdAt": "2026-12-06T09:46:31.642Z",
+      "updatedAt": "2026-12-06T09:46:31.642Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "e1eede27-bcad-4c6c-9c5e-d99a03c076d9",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 30.77711000000002,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 269.674702,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796512420928,
+      "createdAt": "2026-12-06T09:46:31.642Z",
+      "updatedAt": "2026-12-06T09:46:31.642Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "ea7b6070-8562-489a-8810-0155f8fce205",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 25.75822999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 295.432932,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796513001158,
+      "createdAt": "2026-12-06T09:46:31.643Z",
+      "updatedAt": "2026-12-06T09:46:31.643Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "09fa1403-cfb0-4090-87ee-bafd0a550476",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 15.703849999999989,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 311.136782,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796513244209,
+      "createdAt": "2026-12-06T09:46:31.643Z",
+      "updatedAt": "2026-12-06T09:46:31.643Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "5c5b82b7-295c-4aee-80fd-8c8bc5202d0f",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 19.455399999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 330.592182,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796514003482,
+      "createdAt": "2026-12-06T09:46:31.643Z",
+      "updatedAt": "2026-12-06T09:46:31.643Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "d3b166b8-e20a-4d2e-b665-31be5b3df57c",
+      "source": "tasks_api",
+      "sourceId": "f4f5bd5a-2719-4fec-be5b-001e8e24209b",
+      "usage": {
+        "aiCredits": 14.32636605,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 14.32636605,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796517072209,
+      "createdAt": "2026-12-06T15:27:37.732Z",
+      "updatedAt": "2026-12-06T15:27:37.732Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "7e1dc546-f887-4e87-8940-3184f7cebbde",
+      "source": "tasks_api",
+      "sourceId": "f4f5bd5a-2719-4fec-be5b-001e8e24209b",
+      "usage": {
+        "aiCredits": 4.377113999999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 18.70348005,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796517194003,
+      "createdAt": "2026-12-06T15:27:37.733Z",
+      "updatedAt": "2026-12-06T15:27:37.733Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "93e91c83-0b55-4035-9299-a0fd70b0887c",
+      "source": "tasks_api",
+      "sourceId": "f4f5bd5a-2719-4fec-be5b-001e8e24209b",
+      "usage": {
+        "aiCredits": 3.9323695,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 22.63584955,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796517375565,
+      "createdAt": "2026-12-06T15:27:37.733Z",
+      "updatedAt": "2026-12-06T15:27:37.733Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "361ca513-88f1-4254-859b-8c49cd777dad",
+      "source": "tasks_api",
+      "sourceId": "c7db23ba-613e-4300-80ac-f009d6b4f731",
+      "usage": {
+        "aiCredits": 7.88698755,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 7.88698755,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796520197304,
+      "createdAt": "2026-12-06T15:27:40.326Z",
+      "updatedAt": "2026-12-06T15:27:40.326Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "2e2d2c7a-0ec7-4891-be5c-9ff5b0221e6f",
+      "source": "tasks_api",
+      "sourceId": "bb479bb0-f8eb-448d-9f8e-cdf7fb2a596d",
+      "usage": {
+        "aiCredits": 20.958200000000033,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 351.550382,
+        "premiumRequests": null
+      },
+      "observationMarker": 1796897526862,
+      "createdAt": "2026-12-06T09:46:31.644Z",
+      "updatedAt": "2026-12-10T10:12:08.831Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "e2f1f4af-0b22-4d98-88b6-ed621311298b",
+      "source": "tasks_api",
+      "sourceId": "f4f5bd5a-2719-4fec-be5b-001e8e24209b",
+      "usage": {
+        "aiCredits": 4.605003499999999,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 27.24085305,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797068179766,
+      "createdAt": "2026-12-06T15:27:37.733Z",
+      "updatedAt": "2026-12-12T09:36:21.046Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "e6470b40-2b3b-4d30-9d7b-e5919af73190",
+      "source": "tasks_api",
+      "sourceId": "c7db23ba-613e-4300-80ac-f009d6b4f731",
+      "usage": {
+        "aiCredits": 3.5784875000000005,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 11.46547505,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797068181050,
+      "createdAt": "2026-12-06T15:27:40.327Z",
+      "updatedAt": "2026-12-12T09:36:22.255Z"
+    }
+  ],
+  "conflictStage": {
+    "outcome": "skipped",
+    "attempts": 0,
+    "maxAttempts": 3,
+    "expectedBaseSha": null,
+    "expectedHeadSha": "eb74371e0f5d5912e3dfb6888bf129c0369ea6e5",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-06T01:56:39.356Z",
+    "deadlineAt": "2026-12-06T02:26:39.356Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-06T01:56:39.357Z"
+  },
+  "conflictAttempts": [],
+  "effects": [
+    {
+      "id": "cabc84b7-5c0e-4d3a-83a3-9b2682d47c1c",
+      "pieceId": null,
+      "kind": "assign_copilot",
+      "subject": "assign:plan:1",
+      "state": "confirmed",
+      "providerRef": "copilot",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:17:50.193Z",
+      "updatedAt": "2026-12-04T19:17:52.147Z"
+    },
+    {
+      "id": "149557ea-f70f-4a98-823d-9bc20102d0d5",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:revise:2",
+      "state": "confirmed",
+      "providerRef": "7421844372",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:25:09.033Z",
+      "updatedAt": "2026-12-04T19:25:09.902Z"
+    },
+    {
+      "id": "dd2a113a-3e7c-4f37-a295-684ad2182c40",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:revise:3",
+      "state": "confirmed",
+      "providerRef": "7422509168",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T19:52:41.987Z",
+      "updatedAt": "2026-12-04T19:52:43.018Z"
+    },
+    {
+      "id": "91145fde-513c-4b73-90ad-8b6376aa9a66",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:revise:4",
+      "state": "confirmed",
+      "providerRef": "7422767716",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-04T20:03:36.731Z",
+      "updatedAt": "2026-12-04T20:03:37.736Z"
+    },
+    {
+      "id": "c5c5c61d-12c8-4b16-80d2-92e30e4a1660",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "mention:revise:5",
+      "state": "confirmed",
+      "providerRef": "7444261840",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T19:46:32.741Z",
+      "updatedAt": "2026-12-05T19:46:33.512Z"
+    },
+    {
+      "id": "9e8a4bb6-5df1-40c7-8bd0-a723af9f3171",
+      "pieceId": null,
+      "kind": "post_comment",
+      "subject": "comment:decision:3",
+      "state": "confirmed",
+      "providerRef": "7446404770",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:09:57.835Z",
+      "updatedAt": "2026-12-05T22:09:58.525Z"
+    },
+    {
+      "id": "be089f40-ae6d-4519-bbe6-fb7c3036a4bc",
+      "pieceId": "draft-failures",
+      "kind": "post_comment",
+      "subject": "mention:implement:draft-failures:1",
+      "state": "confirmed",
+      "providerRef": "7446405677",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:10:00.697Z",
+      "updatedAt": "2026-12-05T22:10:01.407Z"
+    },
+    {
+      "id": "636b9192-c24a-4aab-b953-9d79b69408a5",
+      "pieceId": "draft-failures",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-failures:1",
+      "state": "confirmed",
+      "providerRef": "7446731081",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:27:49.886Z",
+      "updatedAt": "2026-12-05T22:27:50.973Z"
+    },
+    {
+      "id": "5455d7ec-63c3-4d75-9d2f-d47125053ad6",
+      "pieceId": "draft-failures",
+      "kind": "post_comment",
+      "subject": "mention:fix:draft-failures:1",
+      "state": "confirmed",
+      "providerRef": "7446841461",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:32:55.892Z",
+      "updatedAt": "2026-12-05T22:32:56.574Z"
+    },
+    {
+      "id": "ba505373-afd7-4c10-9f8c-8c66307450a2",
+      "pieceId": "draft-failures",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-failures:2",
+      "state": "confirmed",
+      "providerRef": "7446943355",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:38:30.930Z",
+      "updatedAt": "2026-12-05T22:38:31.676Z"
+    },
+    {
+      "id": "2513fa70-d071-4c9e-9418-d399ab7d9f4d",
+      "pieceId": "draft-failures",
+      "kind": "post_comment",
+      "subject": "mention:fix:draft-failures:2",
+      "state": "confirmed",
+      "providerRef": "7447022973",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:44:36.356Z",
+      "updatedAt": "2026-12-05T22:44:37.198Z"
+    },
+    {
+      "id": "c9b865a9-2b70-47b4-8e83-191e94cdaa29",
+      "pieceId": "draft-failures",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-failures:3",
+      "state": "confirmed",
+      "providerRef": "7447081691",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:49:08.422Z",
+      "updatedAt": "2026-12-05T22:49:09.154Z"
+    },
+    {
+      "id": "23930308-1d6c-46aa-b570-d0adc1c10bce",
+      "pieceId": "draft-resilience",
+      "kind": "post_comment",
+      "subject": "mention:implement:draft-resilience:1",
+      "state": "confirmed",
+      "providerRef": "7447147557",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T22:54:12.997Z",
+      "updatedAt": "2026-12-05T22:54:13.724Z"
+    },
+    {
+      "id": "ccfcd66f-b527-49f6-a95a-3bac08aa8be0",
+      "pieceId": "draft-resilience",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-resilience:1",
+      "state": "confirmed",
+      "providerRef": "7447352626",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:09:37.204Z",
+      "updatedAt": "2026-12-05T23:09:37.912Z"
+    },
+    {
+      "id": "b40f84b3-159f-4fa0-aad6-207801ac31dc",
+      "pieceId": "draft-resilience",
+      "kind": "post_comment",
+      "subject": "mention:fix:draft-resilience:1",
+      "state": "confirmed",
+      "providerRef": "7447416421",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:14:12.933Z",
+      "updatedAt": "2026-12-05T23:14:13.713Z"
+    },
+    {
+      "id": "48013a6a-e9aa-4aa4-936f-5fcd3bad84c3",
+      "pieceId": "draft-resilience",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-resilience:2",
+      "state": "confirmed",
+      "providerRef": "7447542121",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:23:52.792Z",
+      "updatedAt": "2026-12-05T23:23:53.556Z"
+    },
+    {
+      "id": "886bd50a-99b1-40ee-9baa-c445b4405f92",
+      "pieceId": "draft-resilience",
+      "kind": "post_comment",
+      "subject": "mention:fix:draft-resilience:2",
+      "state": "confirmed",
+      "providerRef": "7447593729",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:27:55.920Z",
+      "updatedAt": "2026-12-05T23:27:56.653Z"
+    },
+    {
+      "id": "b6d95405-e941-4fa3-82e6-6281c12a30ec",
+      "pieceId": "draft-resilience",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-resilience:3",
+      "state": "confirmed",
+      "providerRef": "7447755151",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:40:34.691Z",
+      "updatedAt": "2026-12-05T23:40:35.402Z"
+    },
+    {
+      "id": "ce894072-76f4-40ae-8ce3-6af58a22a69e",
+      "pieceId": "draft-resilience",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:62:d226aa72066f25f6135261a074fcb7653f899ec0",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875F-Jc",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-05T23:45:05.761Z",
+      "updatedAt": "2026-12-05T23:45:06.571Z"
+    },
+    {
+      "id": "1fa1bcb0-c01b-45de-af33-b7956dad8b20",
+      "pieceId": "draft-diagnostics",
+      "kind": "post_comment",
+      "subject": "mention:implement:draft-diagnostics:1",
+      "state": "confirmed",
+      "providerRef": "7448220225",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:15:46.486Z",
+      "updatedAt": "2026-12-06T00:15:47.147Z"
+    },
+    {
+      "id": "fc0761d7-370e-4f4f-8b28-a536864e6120",
+      "pieceId": "draft-diagnostics",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-diagnostics:1",
+      "state": "confirmed",
+      "providerRef": "7448438954",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:31:41.852Z",
+      "updatedAt": "2026-12-06T00:31:42.560Z"
+    },
+    {
+      "id": "f85bc3db-2110-4e67-a366-be189ef9df06",
+      "pieceId": "draft-diagnostics",
+      "kind": "post_comment",
+      "subject": "mention:fix:draft-diagnostics:1",
+      "state": "confirmed",
+      "providerRef": "7448467524",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:33:44.355Z",
+      "updatedAt": "2026-12-06T00:33:45.070Z"
+    },
+    {
+      "id": "83501a01-3dd3-499e-a8ea-4b1dd5821c0d",
+      "pieceId": "draft-diagnostics",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-diagnostics:2",
+      "state": "confirmed",
+      "providerRef": "7448508187",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:36:46.147Z",
+      "updatedAt": "2026-12-06T00:36:46.890Z"
+    },
+    {
+      "id": "8a494e55-86de-47e8-abb9-92050a308448",
+      "pieceId": "draft-diagnostics",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:62:3bc2b3e326bf5478d27f61657c8346646de2c3bb",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875GVCY",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T00:39:19.434Z",
+      "updatedAt": "2026-12-06T00:39:20.208Z"
+    },
+    {
+      "id": "9d9f2c11-0211-4ca0-a15a-86153c54622f",
+      "pieceId": "draft-form-recovery",
+      "kind": "post_comment",
+      "subject": "mention:implement:draft-form-recovery:1",
+      "state": "confirmed",
+      "providerRef": "7448955895",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:10:04.649Z",
+      "updatedAt": "2026-12-06T01:10:05.402Z"
+    },
+    {
+      "id": "3e26c014-df26-4abe-a8c2-4623c8c99b19",
+      "pieceId": "draft-form-recovery",
+      "kind": "post_comment",
+      "subject": "mention:review:draft-form-recovery:1",
+      "state": "confirmed",
+      "providerRef": "7449146167",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:23:46.986Z",
+      "updatedAt": "2026-12-06T01:23:47.705Z"
+    },
+    {
+      "id": "d1906374-b040-4eed-b83b-46af40abe1dc",
+      "pieceId": "draft-form-recovery",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:62:eb74371e0f5d5912e3dfb6888bf129c0369ea6e5",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y875Gsc1",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T01:25:42.905Z",
+      "updatedAt": "2026-12-06T01:25:43.678Z"
+    },
+    {
+      "id": "7439fbbf-0902-41ff-8a7c-216d68c76292",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:62:12fc6a34-ebd8-4be0-86a1-85a850b89771",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:40:59.593Z",
+      "updatedAt": "2026-12-06T08:41:00.627Z"
+    },
+    {
+      "id": "f787b66b-0112-40bf-8d81-525f7960f2cb",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:62:eb74371e0f5d5912e3dfb6888bf129c0369ea6e5",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-06T08:41:01.133Z",
+      "updatedAt": "2026-12-06T08:41:04.460Z"
+    }
+  ],
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Assigned Copilot",
+      "occurredAt": "2026-12-04T19:17:52.147Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T19:22:08.976Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Planning",
+      "occurredAt": "2026-12-04T19:25:02.780Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:25:09.902Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-04T19:27:55.025Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Planning",
+      "occurredAt": "2026-12-04T19:52:21.225Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T19:52:43.018Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:02:52.769Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Planning",
+      "occurredAt": "2026-12-04T20:03:18.447Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-04T20:03:37.736Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-04T20:14:05.593Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Planning",
+      "occurredAt": "2026-12-05T19:46:19.696Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T19:46:33.512Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-05T19:50:42.159Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-05T22:09:54.851Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:09:58.525Z"
+    },
+    {
+      "pieceId": "draft-failures",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:10:01.407Z"
+    },
+    {
+      "pieceId": "draft-failures",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:27:50.974Z"
+    },
+    {
+      "pieceId": "draft-failures",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:32:56.574Z"
+    },
+    {
+      "pieceId": "draft-failures",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:38:31.677Z"
+    },
+    {
+      "pieceId": "draft-failures",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:44:37.198Z"
+    },
+    {
+      "pieceId": "draft-failures",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:49:09.154Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T22:54:13.724Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:09:37.912Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:14:13.713Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:23:53.557Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:27:56.653Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-05T23:40:35.402Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-05T23:45:06.572Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-05T23:45:06.572Z"
+    },
+    {
+      "pieceId": "draft-resilience",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T00:15:13.206Z"
+    },
+    {
+      "pieceId": "draft-diagnostics",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:15:47.158Z"
+    },
+    {
+      "pieceId": "draft-diagnostics",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:31:42.561Z"
+    },
+    {
+      "pieceId": "draft-diagnostics",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:33:45.070Z"
+    },
+    {
+      "pieceId": "draft-diagnostics",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T00:36:46.890Z"
+    },
+    {
+      "pieceId": "draft-diagnostics",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T00:39:20.208Z"
+    },
+    {
+      "pieceId": "draft-diagnostics",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T00:39:20.208Z"
+    },
+    {
+      "pieceId": "draft-diagnostics",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T01:09:29.737Z"
+    },
+    {
+      "pieceId": "draft-form-recovery",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:10:05.402Z"
+    },
+    {
+      "pieceId": "draft-form-recovery",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-06T01:23:47.705Z"
+    },
+    {
+      "pieceId": "draft-form-recovery",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-06T01:25:43.678Z"
+    },
+    {
+      "pieceId": "draft-form-recovery",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-06T01:25:43.678Z"
+    },
+    {
+      "pieceId": "draft-form-recovery",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-06T01:56:09.166Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-06T01:56:39.357Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution skipped: no merge conflicts",
+      "occurredAt": "2026-12-06T01:56:39.357Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-06T08:41:00.627Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-06T08:41:04.460Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-06T08:41:04.461Z"
+    }
+  ]
+}
