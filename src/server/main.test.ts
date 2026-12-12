@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
@@ -24,6 +24,13 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(root, { recursive: true }));
+
+it('loads the telemetry bootstrap before application dependencies', () => {
+  const source = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
+  expect(source.startsWith(
+    "import { backendTelemetryReady, shutdownBackendTelemetry } from './bootstrap.js';",
+  )).toBe(true);
+});
 
 it('migrates before listening and releases the database on shutdown', async () => {
   const server = await startServer({ dataDir, artifactDir, port: 0 });
