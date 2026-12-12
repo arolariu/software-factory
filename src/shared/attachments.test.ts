@@ -40,6 +40,12 @@ function image(mime: AttachmentMimeType): Uint8Array {
   }
 }
 
+function patch(bytes: Uint8Array, changes: Array<[number, number]>): Uint8Array {
+  const result = Uint8Array.from(bytes);
+  for (const [offset, value] of changes) result[offset] = value;
+  return result;
+}
+
 it.each(['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const)('preflights %s signatures and exact MIME types', (mime) => {
   const bytes = image(mime);
   expect(detectAttachmentMimeTypePreflight(bytes)).toBe(mime);
@@ -60,6 +66,61 @@ it('rejects MIME mismatches, unsupported types and structural truncation during 
   }
 });
 
+it('rejects PNG chunk shapes before full validation', () => {
+  const base = png();
+  const cases = [
+    base.slice(0, 32),
+    patch(base, [[11, 0]]),
+    patch(base, [[12, 0x69]]),
+    patch(base, [[19, 0]]),
+    patch(base, [[23, 0]]),
+    patch(base, [[33, 0xff]]),
+    patch(base, [[37, 0x50]]),
+    Uint8Array.from([...base, 0]),
+  ];
+  for (const bytes of cases) expect(detectAttachmentMimeTypePreflight(bytes)).toBeUndefined();
+});
+
+it('rejects JPEG marker and scan shapes before full validation', () => {
+  const base = image('image/jpeg');
+  const cases = [
+    base.slice(0, 3),
+    patch(base, [[2, 0]]),
+    patch(base, [[3, 0xd9]]),
+    patch(base, [[3, 0xd0]]),
+    patch(base, [[5, 1]]),
+    patch(base, [[17, 0xff]]),
+    base.slice(0, -2),
+  ];
+  for (const bytes of cases) expect(detectAttachmentMimeTypePreflight(bytes)).toBeUndefined();
+});
+
+it('rejects GIF palette, extension, image and trailer shapes during preflight', () => {
+  const base = image('image/gif');
+  const cases = [
+    base.slice(0, 13),
+    patch(base, [[13, 0x21]]),
+    patch(base, [[13, 0x22]]),
+    patch(base, [[22, 0x80]]),
+    patch(base, [[base.length - 1, 0]]),
+    Uint8Array.from([...base, 0]),
+  ];
+  for (const bytes of cases) expect(detectAttachmentMimeTypePreflight(bytes)).toBeUndefined();
+});
+
+it('rejects WebP RIFF and chunk shapes during preflight', () => {
+  const base = image('image/webp');
+  const cases = [
+    base.slice(0, 15),
+    patch(base, [[4, 0]]),
+    patch(base, [[12, 0x58], [13, 0x58], [14, 0x58], [15, 0x58]]),
+    patch(base, [[16, 0], [17, 0], [18, 0], [19, 0]]),
+    patch(base, [[16, 0xff], [17, 0xff], [18, 0xff], [19, 0xff]]),
+    Uint8Array.from([...base, 0]),
+  ];
+  for (const bytes of cases) expect(detectAttachmentMimeTypePreflight(bytes)).toBeUndefined();
+});
+
 it('uses one byte limit, accepting the boundary and rejecting the next byte', () => {
   const boundary = new Uint8Array(ATTACHMENT_MAX_BYTES);
   boundary.set(image('image/webp'));
@@ -78,6 +139,11 @@ it('uses the shared count limit at both boundaries', () => {
   expect(() => validateAttachmentCount(ATTACHMENT_MAX_COUNT - 2, 2)).not.toThrow();
   expect(() => validateAttachmentCount(ATTACHMENT_MAX_COUNT - 2, 3)).toThrow();
   expect(() => validateAttachmentCount(-1)).toThrow();
+  expect(() => validateAttachmentCount(1.5)).toThrow();
+  expect(() => validateAttachmentCount(Number.NaN)).toThrow();
+  expect(() => validateAttachmentCount(0, -1)).toThrow();
+  expect(() => validateAttachmentCount(0, 0.5)).toThrow();
+  expect(() => validateAttachmentCount(0, 0)).not.toThrow();
 });
 
 it('sanitizes display metadata without letting it select a path or extension', () => {
@@ -107,6 +173,8 @@ it('sanitizes display metadata without letting it select a path or extension', (
   expect(createAttachmentPath(effectId, 'image/webp')).toBe(`attachments/${effectId}.webp`);
   expect(() => createAttachmentPath('../request:id', 'image/png')).toThrow('UUID');
   expect(() => createAttachmentPath(effectId, 'image/svg+xml' as AttachmentMimeType)).toThrow('MIME');
+  expect(sanitizeAttachmentDisplayName('\t  - . \u007f')).toBe('screenshot');
+  expect(sanitizeAttachmentDisplayName('Ａ：Ｂ\\ＣＤ')).toBe('A-B-CD');
 });
 
 describe('TypeBox contracts', () => {

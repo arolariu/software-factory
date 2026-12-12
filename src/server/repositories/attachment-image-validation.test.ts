@@ -45,6 +45,41 @@ function writeU32(bytes: Uint8Array, offset: number, value: number): void {
   bytes.set([(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255], offset);
 }
 
+function patch(bytes: Uint8Array, changes: Array<[number, number]>): Uint8Array {
+  const result = Uint8Array.from(bytes);
+  for (const [offset, value] of changes) result[offset] = value;
+  return result;
+}
+
+function writeChunkCrc(bytes: Uint8Array, start: number, length: number): Uint8Array {
+  const result = Uint8Array.from(bytes);
+  writeU32(result, start + 8 + length, crc32(result, start + 4, start + 8 + length));
+  return result;
+}
+
+function pngChunk(type: string, data: Uint8Array = new Uint8Array()): Uint8Array {
+  const result = new Uint8Array(12 + data.length);
+  writeU32(result, 0, data.length);
+  result.set(Buffer.from(type, 'ascii'), 4);
+  result.set(data, 8);
+  writeU32(result, 8 + data.length, crc32(result, 4, 8 + data.length));
+  return result;
+}
+
+function buildPng(chunks: Uint8Array[], ihdr = Uint8Array.from(fixtures['image/png'].subarray(16, 29))): Uint8Array {
+  const parts = [fixtures['image/png'].subarray(0, 8), pngChunk('IHDR', ihdr), ...chunks, pngChunk('IEND')];
+  const result = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+  let offset = 0;
+  for (const part of parts) { result.set(part, offset); offset += part.length; }
+  return result;
+}
+
+const invalidImage = new AttachmentValidationError('ATTACHMENT_INVALID_IMAGE');
+
+async function rejectsImage(bytes: Uint8Array, mime: AttachmentMimeType): Promise<void> {
+  await expect(validateAttachmentImage(bytes, mime)).rejects.toThrowError(invalidImage);
+}
+
 it.each(Object.keys(fixtures) as AttachmentMimeType[])('accepts a real %s fixture and returns its content digest', async (mime) => {
   const bytes = copy(mime);
   await expect(validateAttachmentImage(bytes, mime)).resolves.toEqual({
@@ -218,7 +253,132 @@ it('validates WebP RIFF chunks and rejects unsafe WebP variants', async () => {
   expect(concurrent.every((item) => item.mimeType === 'image/png')).toBe(true);
 });
 
+it.each([
+  ['short header', copy('image/png').slice(0, 44)],
+  ['IHDR length', patch(copy('image/png'), [[11, 12]])],
+  ['IHDR type', patch(copy('image/png'), [[12, 0x69]])],
+  ['zero width', patch(copy('image/png'), [[19, 0]])],
+  ['zero height', patch(copy('image/png'), [[23, 0]])],
+  ['oversized signed width', writeChunkCrc(patch(copy('image/png'), [[16, 0x80]]), 8, 13)],
+  ['oversized pixel count', writeChunkCrc(patch(copy('image/png'), [[19, 0xff], [23, 0xff]]), 8, 13)],
+  ['invalid compression', writeChunkCrc(patch(copy('image/png'), [[26, 1]]), 8, 13)],
+  ['invalid filter method', writeChunkCrc(patch(copy('image/png'), [[27, 1]]), 8, 13)],
+  ['invalid interlace', writeChunkCrc(patch(copy('image/png'), [[28, 2]]), 8, 13)],
+  ['invalid color type', writeChunkCrc(patch(copy('image/png'), [[25, 1]]), 8, 13)],
+  ['invalid bit depth', writeChunkCrc(patch(copy('image/png'), [[24, 4]]), 8, 13)],
+] as const)('rejects PNG header variant: %s', async (_name, bytes) => {
+  await rejectsImage(bytes, 'image/png');
+});
+
+it('rejects PNG chunk ordering and palette variants', async () => {
+  const ihdr = pngChunk('IHDR', fixtures['image/png'].subarray(16, 29));
+  const idat = pngChunk('IDAT', fixtures['image/png'].subarray(41, 52));
+  const png = (chunks: Uint8Array[]) => buildPng(chunks);
+  const color3Ihdr = Uint8Array.from(fixtures['image/png'].subarray(16, 29));
+  color3Ihdr[9] = 3;
+  const indexedData = deflateSync(Uint8Array.of(0, 0));
+  const cases = [
+    buildPng([ihdr, idat]),
+    png([pngChunk('ABCD'), idat]),
+    png([idat, pngChunk('tEXt', Uint8Array.of(1)), idat]),
+    png([pngChunk('PLTE'), idat]),
+    png([pngChunk('PLTE', Uint8Array.of(0, 1)), idat]),
+    buildPng([pngChunk('PLTE', Uint8Array.of(0, 0, 0)), pngChunk('PLTE', Uint8Array.of(0, 0, 0)),
+      pngChunk('IDAT', indexedData)], color3Ihdr),
+    buildPng([pngChunk('IDAT', indexedData), pngChunk('PLTE', Uint8Array.of(0, 0, 0))], color3Ihdr),
+    buildPng([pngChunk('IDAT', indexedData)], color3Ihdr),
+  ];
+  for (const bytes of cases) await rejectsImage(bytes, 'image/png');
+
+  await expect(validateAttachmentImage(
+    buildPng([pngChunk('PLTE', Uint8Array.of(0, 0, 0)), pngChunk('IDAT', indexedData)], color3Ihdr),
+    'image/png',
+  )).resolves.toMatchObject({ mimeType: 'image/png' });
+  await expect(validateAttachmentImage(png([idat, pngChunk('IDAT')]), 'image/png'))
+    .resolves.toMatchObject({ mimeType: 'image/png' });
+  const missingEnd = Uint8Array.from(fixtures['image/png'].subarray(0, -12));
+  await rejectsImage(missingEnd, 'image/png');
+  await rejectsImage(png([pngChunk('IDAT', new Uint8Array())]), 'image/png');
+});
+
+it('rejects PNG scanline stream shape violations', async () => {
+  const validIhdr = Uint8Array.from(fixtures['image/png'].subarray(16, 29));
+  const streams = [
+    deflateSync(Uint8Array.of(0)),
+    deflateSync(Uint8Array.of(0, 1, 2, 3, 4, 5, 6)),
+    deflateSync(Uint8Array.of(5, 1, 2, 3, 4)),
+    Uint8Array.of(0x78, 0x9c, 0),
+  ];
+  for (const stream of streams) await rejectsImage(buildPng([pngChunk('IDAT', stream)], validIhdr), 'image/png');
+});
+
+it('validates progressive JPEG but rejects marker and entropy variants', async () => {
+  const progressive = await sharp({
+    create: { width: 3, height: 2, channels: 3, background: { r: 5, g: 10, b: 15 } },
+  }).jpeg({ progressive: true }).toBuffer();
+  await expect(validateAttachmentImage(progressive, 'image/jpeg')).resolves.toMatchObject({ mimeType: 'image/jpeg' });
+
+  const jpeg = copy('image/jpeg');
+  const variants = [
+    jpeg.slice(0, 2),
+    jpeg.slice(0, -2),
+    Uint8Array.from([...jpeg, 0]),
+    patch(jpeg, [[2, 0]]),
+    patch(jpeg, [[3, 0]]),
+    patch(jpeg, [[71, 0]]),
+    patch(jpeg, [[75, 0]]),
+    patch(jpeg, [[80, 0]]),
+    patch(jpeg, [[83, 0x05]]),
+    patch(jpeg, [[88, 0xff]]),
+  ];
+  for (const bytes of variants) await rejectsImage(bytes, 'image/jpeg');
+});
+
+it('validates GIF87a and rejects structural and LZW variants', async () => {
+  const gif87a = patch(copy('image/gif'), [[4, 0x37]]);
+  await expect(validateAttachmentImage(gif87a, 'image/gif')).resolves.toMatchObject({ mimeType: 'image/gif' });
+  const recoloredPalette = patch(copy('image/gif'), [[13, 0x11], [14, 0xff], [15, 0xff]]);
+  await expect(validateAttachmentImage(recoloredPalette, 'image/gif'))
+    .resolves.toMatchObject({ mimeType: 'image/gif' });
+
+  const gif = copy('image/gif');
+  const variants = [
+    gif.slice(0, 13),
+    patch(gif, [[6, 0], [7, 0]]),
+    patch(gif, [[8, 0], [9, 0]]),
+    patch(gif, [[10, 0]]),
+    patch(gif, [[22, 0x80]]),
+    patch(gif, [[29, 0], [30, 0], [31, 0]]),
+    patch(gif, [[31, 0xff]]),
+    patch(gif, [[gif.length - 1, 0]]),
+  ];
+  for (const bytes of variants) await rejectsImage(bytes, 'image/gif');
+});
+
+it('rejects WebP RIFF, chunk ordering, padding and frame variants', async () => {
+  const webp = copy('image/webp');
+  const variants = [
+    webp.slice(0, 15),
+    patch(webp, [[4, webp[4]! ^ 1]]),
+    patch(webp, [[12, 0x58]]),
+    patch(webp, [[16, 0], [17, 0], [18, 0], [19, 0]]),
+    patch(webp, [[20, 0xff]]),
+    patch(webp, [[24, 0xff]]),
+  ];
+  for (const bytes of variants) await rejectsImage(bytes, 'image/webp');
+
+  const extended = await sharp({
+    create: { width: 2, height: 2, channels: 4, background: { r: 12, g: 34, b: 56, alpha: 0.5 } },
+  }).webp().toBuffer();
+  const duplicateChunk = Buffer.concat([extended.subarray(0, 30), extended.subarray(12)]);
+  const length = duplicateChunk.length - 8;
+  duplicateChunk.writeUInt32LE(length, 4);
+  await rejectsImage(duplicateChunk, 'image/webp');
+});
+
 it('rejects declared MIME mismatches, unsupported types, truncation and spoofed signatures', async () => {
+  await expect(validateAttachmentImage(new Uint8Array(), 'image/png'))
+    .rejects.toThrowError(new AttachmentValidationError('ATTACHMENT_TOO_LARGE'));
   await expect(validateAttachmentImage(copy('image/png'), 'image/jpeg')).rejects.toThrowError(
     new AttachmentValidationError('ATTACHMENT_TYPE_MISMATCH'),
   );
