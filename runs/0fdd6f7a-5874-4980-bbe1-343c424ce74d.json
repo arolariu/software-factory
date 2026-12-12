@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-12T18:16:12.713Z"
+    "lastHeartbeatAt": "2026-12-12T18:16:44.829Z"
   },
-  "snapshotVersion": 599,
-  "updatedAt": "2026-12-12T18:12:39.468Z",
+  "snapshotVersion": 604,
+  "updatedAt": "2026-12-12T18:16:43.471Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 123,
       "url": "https://github.com/arolariu/software-factory/pull/123",
-      "headSha": "585fdcccae7cfb1ff613fcad4d22a5074a3179ad",
+      "headSha": "500bb4280478ed1f66780fe7dae807b64ca314d2",
       "draft": true
     }
   },
@@ -800,19 +800,19 @@
       "sessionId": "16c30cc3-e222-4c19-b352-d1fe7962c37d",
       "sessionUrl": null,
       "headSha": "585fdcccae7cfb1ff613fcad4d22a5074a3179ad",
-      "pendingTurnId": "mention:review:backend-logging:3",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-12T18:16:12.117Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-12T18:16:42.856Z",
       "readMarker": 1797099239907,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-12T18:16:42.856Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 186.58143595,
+        "aiCredits": 187.66214495,
         "premiumRequests": null
       },
       "createdAt": "2026-12-12T18:13:08.070Z",
-      "updatedAt": "2026-12-12T18:16:12.117Z"
+      "updatedAt": "2026-12-12T18:16:43.471Z"
     }
   ],
   "reviewRounds": [
@@ -1210,9 +1210,51 @@
       "attempt": 3,
       "headSha": "585fdcccae7cfb1ff613fcad4d22a5074a3179ad",
       "reviewerSession": "c7fd5eee-5205-40e7-9847-f82cbe1f7332",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "backend-logging",
+        "round": 3,
+        "headSha": "585fdcccae7cfb1ff613fcad4d22a5074a3179ad",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Production console calls outside the shared logger are limited to intentional CLI and trial reporting."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Fastify, background and process boundaries call recordSafeFailure; in-memory tests verify safe exception codes, ERROR status and correlated logs."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The shared logger adds active trace and span identifiers; normal, draft and error log tests inspect exported records."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Logger, process, Fastify and authorization tests inspect console and in-memory telemetry for sensitive canaries."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "The shared logger writes readable local output independently of the configured OTLP exporter."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "path": "src/server/main.ts",
+            "line": 263,
+            "summary": "The startup classifier still collapses common actionable failures to SERVER_START_FAILED. For example, an occupied listening port, missing compiled assets, and an invalid container data mount become indistinguishable, whereas the previous CLI reported their causes. Operators cannot tell which recovery action to take.",
+            "suggestion": "Map trusted startup error types or bounded error codes for these operational failures to distinct safe reason codes without emitting raw error text, and test the CLI output for representative cases."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -1223,7 +1265,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T18:13:08.934Z",
-      "updatedAt": "2026-12-12T18:13:08.934Z"
+      "updatedAt": "2026-12-12T18:16:43.471Z"
     }
   ],
   "costCheckpoints": [
@@ -1437,16 +1479,16 @@
       "source": "tasks_api",
       "sourceId": "16c30cc3-e222-4c19-b352-d1fe7962c37d",
       "usage": {
-        "aiCredits": 32.629818900000004,
+        "aiCredits": 33.71052789999999,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 186.58143595,
+        "aiCredits": 187.66214495,
         "premiumRequests": null
       },
-      "observationMarker": 1797099366819,
+      "observationMarker": 1797099397153,
       "createdAt": "2026-12-12T18:13:38.050Z",
-      "updatedAt": "2026-12-12T18:16:12.118Z"
+      "updatedAt": "2026-12-12T18:16:42.857Z"
     }
   ],
   "conflictStage": null,
