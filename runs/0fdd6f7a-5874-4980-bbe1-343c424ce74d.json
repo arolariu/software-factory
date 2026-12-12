@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-12T15:39:27.565Z"
+    "lastHeartbeatAt": "2026-12-12T15:40:57.868Z"
   },
-  "snapshotVersion": 238,
-  "updatedAt": "2026-12-12T15:37:20.932Z",
+  "snapshotVersion": 247,
+  "updatedAt": "2026-12-12T15:40:57.457Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 123,
       "url": "https://github.com/arolariu/software-factory/pull/123",
-      "headSha": "0c35e3516601b2405d0b81d1efd75cc7d6316da0",
+      "headSha": "1717304d2967839deed686bc231c54014971fc22",
       "draft": true
     }
   },
@@ -600,19 +600,19 @@
       "sessionId": "21bd8880-72b9-49e0-b8e3-716c70b3af51",
       "sessionUrl": null,
       "headSha": "0c35e3516601b2405d0b81d1efd75cc7d6316da0",
-      "pendingTurnId": "mention:review:backend-foundation:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-12T15:39:25.417Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-12T15:40:56.860Z",
       "readMarker": 1797089920448,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-12T15:40:56.860Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 38.8200255,
+        "aiCredits": 46.1087895,
         "premiumRequests": null
       },
       "createdAt": "2026-12-12T15:37:51.792Z",
-      "updatedAt": "2026-12-12T15:39:25.417Z"
+      "updatedAt": "2026-12-12T15:40:57.457Z"
     }
   ],
   "reviewRounds": [
@@ -675,9 +675,43 @@
       "attempt": 2,
       "headSha": "0c35e3516601b2405d0b81d1efd75cc7d6316da0",
       "reviewerSession": "9caa2e39-519f-4c4d-960e-d3af9083e4cb",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "backend-foundation",
+        "round": 2,
+        "headSha": "0c35e3516601b2405d0b81d1efd75cc7d6316da0",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "main.ts imports bootstrap first; bootstrap starts the SDK before application modules. The container allowlist now includes bootstrap and telemetry files."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "sdk.ts constructs the resource from the configured service name, package version and deployment environment; sdk.test.ts asserts all three."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "fastify.test.ts checks a W3C server trace with a nested fetch span and bounded route, method and status-class metrics. Automatic HTTP metric streams are dropped."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "sdk.test.ts covers absent endpoints, explicit disablement and repeated shutdown. Desktop cleanup now also invokes telemetry shutdown on startup failure and normal close."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "backendSampler supports standard sampler settings and defaults to a parent-based 0.1 ratio; config.test.ts covers sampler selection and the approved plan documents the default."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -688,7 +722,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T15:37:52.535Z",
-      "updatedAt": "2026-12-12T15:37:52.535Z"
+      "updatedAt": "2026-12-12T15:40:57.457Z"
     }
   ],
   "costCheckpoints": [
@@ -766,16 +800,16 @@
       "source": "tasks_api",
       "sourceId": "21bd8880-72b9-49e0-b8e3-716c70b3af51",
       "usage": {
-        "aiCredits": 13.063833500000001,
+        "aiCredits": 20.3525975,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 38.8200255,
+        "aiCredits": 46.1087895,
         "premiumRequests": null
       },
-      "observationMarker": 1797089962277,
+      "observationMarker": 1797090053695,
       "createdAt": "2026-12-12T15:38:22.866Z",
-      "updatedAt": "2026-12-12T15:39:25.418Z"
+      "updatedAt": "2026-12-12T15:40:56.861Z"
     }
   ],
   "conflictStage": null,
