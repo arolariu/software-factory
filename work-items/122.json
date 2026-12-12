@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-work-item",
+  "provider": "github",
+  "repositoryId": "1473689443",
+  "workItemKey": "122",
+  "issueUrl": "https://github.com/arolariu/software-factory/issues/122",
+  "title": "Add OpenTelemetry traces, metrics, and logs to the Svelte frontend and Fastify backend",
+  "createdInFactory": true,
+  "origin": "composer",
+  "createdAt": "2026-12-12T14:01:03.000Z",
+  "updatedAt": "2026-12-12T14:01:04.086Z",
+  "createdBy": {
+    "ownerAlias": "arolariu",
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox"
+  },
+  "attachments": [],
+  "runs": []
+}
