@@ -203,7 +203,7 @@ it('records created work items, flushes a coalesced batch commit with v1->v2 man
   expect(metadata.getWorkItem('conn-1', '42')?.remoteBlobSha).toBe(gitBlob(capturedInputs[0]!.files[0]!.bytes));
 });
 
-it('caps metadata batch commits at 24 files when manifestVersion < 2 and 25 when >= 2, and defers when branch is degraded', async () => {
+it('reserves schema and manifest capacity in metadata batches and defers when branch is degraded', async () => {
   const branches = seedReadyBranch(1, sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
@@ -245,20 +245,20 @@ it('caps metadata batch commits at 24 files when manifestVersion < 2 and 25 when
   }
 
   await sync.flushDueOutbox();
-  expect(batchSizes).toEqual([24]);
-  expect(metadata.pendingCount('conn-1')).toBe(2);
+  expect(batchSizes).toEqual([22]);
+  expect(metadata.pendingCount('conn-1')).toBe(4);
 
   // Mark branch drifted: next flush defers without calling putMetadataBatch.
   branches.markDrifted('conn-1', { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: sha('d') });
   await sync.flushDueOutbox();
-  expect(batchSizes).toEqual([24]);
-  expect(metadata.pendingCount('conn-1')).toBe(2);
+  expect(batchSizes).toEqual([22]);
+  expect(metadata.pendingCount('conn-1')).toBe(4);
 
   // Once ready again and backoff elapses, remaining 2 flush cleanly.
   branches.markReady('conn-1', { lastFactoryCommitSha: sha('b'), observedHeadSha: sha('b') });
   clock += 600_000;
   await sync.flushDueOutbox();
-  expect(batchSizes).toEqual([24, 2]);
+  expect(batchSizes).toEqual([22, 4]);
   expect(metadata.pendingCount('conn-1')).toBe(0);
 });
 

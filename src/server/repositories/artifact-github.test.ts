@@ -4,9 +4,11 @@ import Value from 'typebox/value';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ARTIFACT_MANIFEST_PATH,
+  branchMetadataSchemaPaths,
   buildArtifactManifest,
 } from '../../shared/artifacts.js';
 import type { RunBranchSnapshot, WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
+import * as branchMetadata from '../../shared/branch-metadata.js';
 import { ArtifactBranchDriftResponse } from '../../shared/api/job-schemas.js';
 import { ATTACHMENT_MAX_BYTES } from '../../shared/attachments.js';
 import {
@@ -445,7 +447,7 @@ function createFixture(options?: {
           branch?: { repositoryNameWithOwner?: string; branchName?: string };
           expectedHeadOid?: string;
           message?: { headline?: string; body?: string };
-          fileChanges?: { additions?: Array<{ path: string; contents: string }> };
+          fileChanges?: { additions?: Array<{ path: string; contents: string }>; deletions?: Array<{ path: string }> };
         };
         const customCreate = hooks.onCreateCommitOnBranch?.(input as Record<string, unknown>);
         if (customCreate) return customCreate;
@@ -461,6 +463,7 @@ function createFixture(options?: {
           blobs.set(bSha, bytes);
           nextFiles.set(addition.path, bSha);
         }
+        for (const deletion of input.fileChanges?.deletions ?? []) nextFiles.delete(deletion.path);
         const treeSha = fakeSha(`tree:${refCounter++}`);
         trees.set(treeSha, nextFiles);
         const commitSha = fakeSha(`commit:${refCounter++}`);
@@ -3394,6 +3397,63 @@ describe('artifact-github', () => {
     };
   }
 
+  it('replaces stale schemas atomically and rejects missing or invalid required schemas before dispatch', async () => {
+    const f = createFixture();
+    const schemas = branchMetadata.getBranchMetadataSchemaArtifacts();
+    f.seedBranch(branchName, {
+      [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+      [schemas[0]!.repositoryPath]: '{}',
+      [schemas[1]!.repositoryPath]: Buffer.from(schemas[1]!.bytes),
+    });
+    await f.service.ensureBranch(alice, 'conn-1');
+    const input = {
+      files: [{ repositoryPath: 'work-items/42.json', bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('42'))) }],
+      commitMessage: 'Sync metadata',
+    };
+    const result = await f.service.putMetadataBatch(alice, 'conn-1', input);
+    expect(result.blobs.map((blob) => blob.repositoryPath)).toEqual([
+      'work-items/42.json', schemas[0]!.repositoryPath,
+    ]);
+    expect(f.blobs.get(f.commits.get(result.commitSha)!.files.get(schemas[0]!.repositoryPath)!))
+      .toEqual(Buffer.from(schemas[0]!.bytes));
+
+    const writes = f.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/graphql')).length;
+    const spy = vi.spyOn(branchMetadata, 'getBranchMetadataSchemaArtifacts');
+    try {
+      spy.mockReturnValueOnce(schemas.slice(0, 1));
+      await expect(f.service.putMetadataBatch(alice, 'conn-1', input)).rejects.toThrow('Missing required metadata schema');
+      spy.mockReturnValueOnce([{ ...schemas[0]!, bytes: Buffer.from('{}') }, schemas[1]!]);
+      await expect(f.service.putMetadataBatch(alice, 'conn-1', input)).rejects.toThrow();
+      expect(f.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/graphql'))).toHaveLength(writes);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('removes obsolete registered schema paths in the metadata commit', async () => {
+    const obsolete = 'work-items/obsolete-schema.json';
+    const managedPaths = branchMetadataSchemaPaths as unknown as string[];
+    managedPaths.push(obsolete);
+    try {
+      const f = createFixture();
+      f.seedBranch(branchName, {
+        [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+        [obsolete]: '{}',
+      });
+      await f.service.ensureBranch(alice, 'conn-1');
+      const result = await f.service.putMetadataBatch(alice, 'conn-1', {
+        files: [{ repositoryPath: 'work-items/42.json', bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('42'))) }],
+        commitMessage: 'Sync metadata',
+      });
+      const request = f.requests.filter((entry) => entry.method === 'POST' && entry.url.endsWith('/graphql')).at(-1)!;
+      const input = (request.body?.['variables'] as { input: { fileChanges: { deletions: Array<{ path: string }> } } }).input;
+      expect(input.fileChanges.deletions).toEqual([{ path: obsolete }]);
+      expect(f.commits.get(result.commitSha)!.files.has(obsolete)).toBe(false);
+    } finally {
+      managedPaths.pop();
+    }
+  });
+
   it('Task 4.1: adopts v1 manifest branch cleanly and upgrades manifest v1->v2 preserving original createdAt in one createCommitOnBranch mutation', async () => {
     const f = createFixture();
     const originalCreatedAt = '2026-12-01T08:00:00.000Z';
@@ -3433,7 +3493,9 @@ describe('artifact-github', () => {
     expect(gqlInput.branch).toEqual({ repositoryNameWithOwner: 'org/repo', branchName });
     expect(gqlInput.expectedHeadOid).toBe(v1Head);
     expect(gqlInput.message.headline).toBe('Sync work item 42');
-    expect(gqlInput.fileChanges.additions.map((a) => a.path)).toEqual([ARTIFACT_MANIFEST_PATH, 'work-items/42.json']);
+    expect(gqlInput.fileChanges.additions.map((a) => a.path)).toEqual([
+      ARTIFACT_MANIFEST_PATH, 'work-items/42.json', ...branchMetadataSchemaPaths,
+    ]);
 
     const upgradedManifest = JSON.parse(
       Buffer.from(gqlInput.fileChanges.additions[0]!.contents, 'base64').toString('utf8'),
@@ -3732,7 +3794,8 @@ describe('artifact-github', () => {
       newHeadSha: remoteHead,
       changedPaths: ['work-items/42.json'],
     }]);
-    expect(result.blobs).toEqual([{ repositoryPath: 'work-items/43.json', blobSha: gitBlobSha(item43Bytes) }]);
+    expect(result.blobs).toContainEqual({ repositoryPath: 'work-items/43.json', blobSha: gitBlobSha(item43Bytes) });
+    expect(result.blobs.map((blob) => blob.repositoryPath)).toEqual(['work-items/43.json', ...branchMetadataSchemaPaths]);
     expect(f.commits.get(result.commitSha)?.parents).toEqual([remoteHead]);
     expect(f.branches.get('conn-1')?.lastFactoryCommitSha).toBe(result.commitSha);
 
@@ -4510,9 +4573,9 @@ describe('artifact-github', () => {
     expect(f.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/graphql')).length).toBe(gqlBefore4MiB);
     expect(f.branches.get('conn-1')?.manifestVersion).toBe(1);
 
-    // 3. 24 files + upgradeManifestIfV1 on v1 branch -> 25 additions total -> succeeds and upgrades manifest to v2
+    // 3. Reserve two slots for schemas and one for the manifest.
     const okResult = await f.service.putMetadataBatch(alice, 'conn-1', {
-      files: files25.slice(0, 24),
+      files: files25.slice(0, 22),
       commitMessage: 'Fits exactly 25 additions with v1 manifest upgrade',
       upgradeManifestIfV1: true,
     });
@@ -4580,7 +4643,7 @@ describe('artifact-github', () => {
         }];
       },
     });
-    expect(sawFastForward).toEqual(['work-items/99.json']);
+    expect(sawFastForward).toEqual(['runs/schema.json', 'work-items/99.json', 'work-items/schema.json']);
     expect(retried.commitSha).not.toBe(remoteOtherHead);
     expect(f.branches.get('conn-1')?.lastFactoryCommitSha).toBe(retried.commitSha);
   });

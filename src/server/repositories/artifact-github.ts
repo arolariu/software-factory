@@ -3,6 +3,9 @@ import {
   ARTIFACT_MANIFEST_PATH,
   ARTIFACT_MANIFEST_SCHEMA_VERSION,
   artifactNamespaces,
+  branchMetadataSchemaPaths,
+  RUN_METADATA_SCHEMA_PATH,
+  WORK_ITEM_METADATA_SCHEMA_PATH,
   assertArtifactPath,
   buildArtifactManifest,
   parseArtifactManifest,
@@ -15,6 +18,8 @@ import { ATTACHMENT_MAX_BYTES, AttachmentValidationError } from '../../shared/at
 import {
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
+  getBranchMetadataSchemaArtifacts,
+  parseBranchMetadataSchemaArtifact,
   RUN_SNAPSHOT_MAX_BYTES,
   WORK_ITEM_METADATA_MAX_BYTES,
 } from '../../shared/branch-metadata.js';
@@ -1387,6 +1392,20 @@ export function createArtifactGitHubService({
       blobShaHint: string | null;
     },
   ): Promise<boolean> {
+    if (branchMetadataSchemaPaths.some((path) => path === params.filename)) {
+      if (params.fileStatus === 'removed') return true;
+      if (params.fileStatus !== 'added' && params.fileStatus !== 'modified') return false;
+      const maxBytes = params.filename.startsWith('work-items/')
+        ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
+      const bytes = await readVerifiedBlobAt(api, params.headSha, params.filename, params.blobShaHint, maxBytes);
+      if (!bytes) return false;
+      try {
+        parseBranchMetadataSchemaArtifact(params.filename, bytes);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     const classified = classifyMetadataPath(params.filename);
     if (!classified || (params.fileStatus !== 'added' && params.fileStatus !== 'modified')) {
       return false;
@@ -3464,6 +3483,14 @@ export function createArtifactGitHubService({
         throw new ApiFailure('INVALID_REQUEST');
       }
       validateMetadataFiles(input.files);
+      const schemas = getBranchMetadataSchemaArtifacts();
+      const schemaPaths = new Set(schemas.map((schema) => schema.repositoryPath));
+      if (schemaPaths.size !== schemas.length
+        || ([WORK_ITEM_METADATA_SCHEMA_PATH, RUN_METADATA_SCHEMA_PATH] as const).some((path) => !schemaPaths.has(path))
+        || schemas.some((schema) => !branchMetadataSchemaPaths.some((path) => path === schema.repositoryPath))) {
+        throw new Error('Missing required metadata schema.');
+      }
+      for (const schema of schemas) parseBranchMetadataSchemaArtifact(schema.repositoryPath, schema.bytes);
 
       return withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
         await reconcilePriorUnsettled(requester, connection, token);
@@ -3491,7 +3518,26 @@ export function createArtifactGitHubService({
           const ownerAlias = currentBranch.ownerAlias!;
           const expectedHeadOid = currentBranch.lastFactoryCommitSha!;
 
-          let additions: PutMetadataFile[] = activeFiles;
+          let additions: PutMetadataFile[] = [...activeFiles];
+          const deletions: Array<{ path: string }> = [];
+          for (const path of branchMetadataSchemaPaths) {
+            const existing = await api.pathBlob(path, expectedHeadOid);
+            if (existing?.kind === 'other') {
+              branches.markDrifted(connectionId, {
+                reasonCode: 'FOREIGN_BRANCH_CONTENT',
+                observedHeadSha: expectedHeadOid,
+                etag: currentBranch.etag,
+              });
+              throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+            }
+            const desired = schemas.find((schema) => schema.repositoryPath === path);
+            if (desired) {
+              const bytes = Buffer.from(desired.bytes);
+              if (!existing || existing.sha !== gitBlob(bytes)) additions.push({ repositoryPath: path, bytes });
+            } else if (existing) {
+              deletions.push({ path });
+            }
+          }
           let upgradedManifestVersion: number | undefined;
           if (input.upgradeManifestIfV1 && currentBranch.manifestVersion === 1) {
             let existingManifest: { blobSha: string; digest: string; manifest: ArtifactManifest } | null;
@@ -3519,13 +3565,13 @@ export function createArtifactGitHubService({
                 createdAt: existingManifest.manifest.createdAt,
               });
               const manifestBytes = Buffer.from(`${JSON.stringify(upgraded, null, 2)}\n`, 'utf8');
-              additions = [{ repositoryPath: ARTIFACT_MANIFEST_PATH, bytes: manifestBytes }, ...activeFiles];
+              additions = [{ repositoryPath: ARTIFACT_MANIFEST_PATH, bytes: manifestBytes }, ...additions];
             }
             upgradedManifestVersion = ARTIFACT_MANIFEST_SCHEMA_VERSION;
           }
 
           const totalAdditionBytes = additions.reduce((sum, file) => sum + file.bytes.length, 0);
-          if (additions.length > MAX_METADATA_BATCH_FILES || totalAdditionBytes > MAX_METADATA_BATCH_BYTES) {
+          if (additions.length + deletions.length > MAX_METADATA_BATCH_FILES || totalAdditionBytes > MAX_METADATA_BATCH_BYTES) {
             throw new ApiFailure('INVALID_REQUEST');
           }
 
@@ -3538,6 +3584,7 @@ export function createArtifactGitHubService({
                 path: file.repositoryPath,
                 contentsBase64: file.bytes.toString('base64'),
               })),
+              deletions,
             });
             let headEtag: string | null = null;
             try {
