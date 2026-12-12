@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T13:23:42.403Z",
-    "lastHeartbeatAt": "2026-12-12T13:40:08.806Z"
+    "lastHeartbeatAt": "2026-12-12T14:09:03.993Z"
   },
-  "snapshotVersion": 37,
-  "updatedAt": "2026-12-12T13:40:08.047Z",
+  "snapshotVersion": 85,
+  "updatedAt": "2026-12-12T14:09:02.408Z",
   "createdAt": "2026-12-12T13:23:42.403Z",
   "requester": {
     "login": "arolariu",
@@ -55,10 +55,10 @@
     }
   },
   "status": {
-    "state": "planning",
-    "resumeState": null,
-    "attentionCode": null,
-    "attentionNote": null,
+    "state": "needs_attention",
+    "resumeState": "planning",
+    "attentionCode": "PLAN_INVALID",
+    "attentionNote": "The pull request has no plan.md. plan.md is missing or empty.",
     "pendingFeedback": null,
     "planCorrectionUsed": true,
     "pull": null
@@ -99,19 +99,22 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": "xhigh",
-      "sessionId": null,
+      "sessionId": "9b8f5bd2-0420-4a65-87e4-8d319570cbb1",
       "sessionUrl": null,
       "headSha": "a9c0743dd267216ec2062681450a555f9b5aaab0",
-      "pendingTurnId": "planner_fix",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-12T13:40:08.048Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-12T14:08:59.748Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-12T14:08:59.748Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 57.4120205,
+        "premiumRequests": 2
+      },
       "createdAt": "2026-12-12T13:40:08.047Z",
-      "updatedAt": "2026-12-12T13:40:08.048Z"
+      "updatedAt": "2026-12-12T14:09:02.408Z"
     }
   ],
   "reviewRounds": [],
@@ -132,6 +135,23 @@
       "observationMarker": 1797082806318,
       "createdAt": "2026-12-12T13:40:06.320Z",
       "updatedAt": "2026-12-12T13:40:06.320Z"
+    },
+    {
+      "stage": "planning",
+      "runSessionId": "93316822-0f79-4336-94e7-dae4d8b08dcb",
+      "source": "sdk",
+      "sourceId": "9b8f5bd2-0420-4a65-87e4-8d319570cbb1",
+      "usage": {
+        "aiCredits": 57.4120205,
+        "premiumRequests": 2
+      },
+      "sourceCoverage": {
+        "aiCredits": 57.4120205,
+        "premiumRequests": 2
+      },
+      "observationMarker": 1797084539748,
+      "createdAt": "2026-12-12T14:08:59.749Z",
+      "updatedAt": "2026-12-12T14:08:59.749Z"
     }
   ],
   "conflictStage": null,
@@ -287,6 +307,270 @@
       "kind": "turn_ended",
       "label": "Turn ended",
       "occurredAt": "2026-12-12T13:40:06.282Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-12T13:40:11.729Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-12T13:40:19.216Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:40:19.217Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-12T13:40:38.387Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:40:45.831Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T13:40:56.191Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:41:08.905Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-12T13:43:37.549Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:44:35.757Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T13:45:05.641Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-12T13:45:23.028Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:45:27.791Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-12T13:49:21.032Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:49:36.929Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-12T13:49:59.092Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:50:16.011Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T13:51:30.578Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:51:48.723Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T13:55:16.447Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:57:38.515Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-12T13:58:07.775Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T13:58:41.862Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T13:59:10.087Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T14:00:14.160Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-12T14:01:31.625Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T14:01:47.206Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-12T14:02:45.986Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T14:02:54.517Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T14:03:02.835Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-12T14:03:29.512Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T14:03:36.009Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-12T14:03:36.010Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T14:03:39.382Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-12T14:03:41.483Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T14:03:53.716Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T14:04:09.172Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-12T14:04:12.006Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T14:04:14.949Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-12T14:07:07.877Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T14:07:48.263Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-12T14:08:12.815Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-12T14:08:17.669Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-12T14:08:47.833Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-12T14:09:02.408Z"
     }
   ]
 }
