@@ -1600,4 +1600,29 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
     expect(fGate.piece().state).toBe('ready');
     expect(fGate.current().state).toBe('working');
   });
+
+  it('passes workspacePath, promptSummary, and prepareRetry on piece passes and records post-turn validation telemetry', async () => {
+    const f = fixture();
+    await f.tick();
+    const launch = f.mockSup.launched[0]!;
+    expect(launch.prompt).toContain(launch.workspacePath);
+    expect(launch.promptSummary).toBeTruthy();
+    expect(typeof launch.prepareRetry).toBe('function');
+
+    // Calling prepareRetry resets the workspace to base HEAD
+    const resetsBefore = f.mockWs.resetCalls.length;
+    await launch.prepareRetry!();
+    expect(f.mockWs.resetCalls.length).toBe(resetsBefore + 1);
+
+    // Completing implementer with no changes records failureCategory = 'validation' while keeping status = 'completed'
+    const impl = f.store.activeSession(f.run.id, 'implementer', 'stream-rows')!;
+    f.mockWs.setCommitReturnsNull(true);
+    f.store.updateLocalTurn(impl.id, { status: 'completed', endedAt: f.clock.now });
+    await f.tick();
+    expect(f.store.localTurn(impl.id)).toMatchObject({
+      status: 'completed',
+      failureCategory: 'validation',
+    });
+    expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
+  });
 });

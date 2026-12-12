@@ -2,7 +2,7 @@ import { join, resolve } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../http/problems.js';
-import { planProblemNote, type PlanV2 } from '../../instructions/plan-v2.js';
+import { type PlanV2 } from '../../instructions/plan-v2.js';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunEffects } from '../../persistence/run-effects.js';
 import { createRunStore, type NewRun } from '../../persistence/run-store.js';
@@ -526,9 +526,8 @@ describe('factoryPlanning', () => {
     expect(current()).toMatchObject({
       state: 'needs_attention',
       attentionCode: 'PLAN_INVALID',
-      attentionNote: planProblemNote('ADR_FILE_MISSING', [
-        { code: 'ADR_FILE_MISSING', path: 'adr.md', message: 'adr.md is missing or empty.' },
-      ]),
+      attentionNote:
+        'The local planner did not produce docs/plans/issue-42/adr.md. adr.md is missing or empty.',
     });
     expect(planner()).toBeUndefined();
     expect(mockWs.resetCalls.at(-1)?.expectedSha).toBe(fakeBaseMainSha);
@@ -1066,5 +1065,88 @@ describe('factoryPlanning', () => {
     expect(store.sessions(run.id)).toHaveLength(1);
     expect(store.workspace(run.id)?.state).toBe('ready');
     expect(mockSup.supervisor.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('pre-creates docs/plans/issue-<N>/, passes workspacePath & promptSummary, attaches prepareRetry on initial but omits on planner_fix (Review Focus #5), and records post-turn validation telemetry', async () => {
+    const { existsSync, mkdirSync, mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createConsoleEventBus } = await import('./console-bus.js');
+
+    const tempRoot = mkdtempSync(join(tmpdir(), 'factory-plan-dir-'));
+    try {
+      const bus = createConsoleEventBus();
+      const published: unknown[] = [];
+      const f = fixture();
+      bus.subscribe(f.run.id, (msg) => published.push(msg));
+      const realWsPath = join(tempRoot, f.run.id);
+      mkdirSync(realWsPath, { recursive: true });
+      vi.mocked(f.mockWs.workspace.ensureWorkspace).mockResolvedValueOnce({
+        workspacePath: realWsPath,
+        relativePath: f.run.id,
+        baseSha: fakeBaseMainSha,
+        headSha: fakeBaseMainSha,
+        diverged: false,
+      });
+
+      const baseCtx = f.ctx();
+      const ctxWithRealRoot = (): LocalPhaseContext => ({
+        ...f.ctx(),
+        workspacesRoot: tempRoot,
+        consoleBus: bus,
+      });
+      expect(baseCtx).toBeDefined();
+
+      // Tick 1: planner_initial pre-creates docs/plans/issue-42/, passes workspacePath & promptSummary & prepareRetry
+      await factoryPlanning(ctxWithRealRoot());
+      expect(existsSync(join(realWsPath, 'docs', 'plans', 'issue-42'))).toBe(true);
+      const launch1 = f.mockSup.launched[0]!;
+      expect(launch1.prompt).toContain(realWsPath);
+      expect(launch1.promptSummary).toBeTruthy();
+      expect(typeof launch1.prepareRetry).toBe('function');
+
+      // Executing prepareRetry resets workspace and re-ensures docs/plans/issue-42/
+      rmSync(join(realWsPath, 'docs', 'plans', 'issue-42'), { recursive: true, force: true });
+      await launch1.prepareRetry!();
+      expect(existsSync(join(realWsPath, 'docs', 'plans', 'issue-42'))).toBe(true);
+
+      // Complete planner_initial with missing plan.md -> triggers planner_fix WITHOUT prepareRetry and records validation telemetry
+      const s1 = f.planner()!;
+      f.mockSup.liveIds.delete(s1.id);
+      f.store.updateLocalTurn(s1.id, { status: 'completed', endedAt: f.clock.now });
+      await factoryPlanning(ctxWithRealRoot());
+
+      const launch2 = f.mockSup.launched[1]!;
+      expect(launch2.passKind).toBe('planner_fix');
+      expect(launch2.prompt).toContain(realWsPath);
+      expect(launch2.prepareRetry).toBeUndefined();
+      expect(f.store.localTurn(s1.id)).toMatchObject({
+        status: 'completed',
+        failureCategory: 'validation',
+        errorCode: 'PLAN_INVALID',
+      });
+
+      // Complete planner_fix still missing plan.md -> holds PLAN_INVALID with local wording + validation telemetry + console error event
+      const s2 = f.planner()!;
+      f.mockSup.liveIds.delete(s2.id);
+      f.store.updateLocalTurn(s2.id, { status: 'completed', endedAt: f.clock.now });
+      await factoryPlanning(ctxWithRealRoot());
+
+      expect(f.current()).toMatchObject({
+        state: 'needs_attention',
+        attentionCode: 'PLAN_INVALID',
+      });
+      expect(f.current().attentionNote).toContain('The local planner did not produce docs/plans/issue-42/plan.md.');
+      expect(f.current().attentionNote).not.toContain('pull request');
+      expect(f.store.localTurn(s2.id)).toMatchObject({
+        status: 'completed',
+        failureCategory: 'validation',
+        errorCode: 'PLAN_INVALID',
+      });
+      expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
+      expect(published.length).toBeGreaterThan(0);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });
