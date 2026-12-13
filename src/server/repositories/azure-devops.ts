@@ -1,4 +1,5 @@
 import { ApiFailure } from '../http/problems.js';
+import { domainOperation } from '../telemetry/domain.js';
 import { record } from '../provider-http.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
@@ -36,7 +37,8 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
     .filter((part): part is string => part !== null).map(encoded).join('/')}`;
   const projectPath = `/${encoded(target.scope)}/${encoded(connection.scope)}/_apis`;
   const git = `${projectPath}/git/repositories/${encoded(connection.repositoryId)}`;
-  const client = createProviderClient('https://dev.azure.com', token, fetcher);
+  const client = createProviderClient('https://dev.azure.com', token, (input, init) =>
+    domainOperation('provider.azure.request', {}, () => fetcher(input, init), (response) => !response.ok));
 
   const states = new Map<string, Promise<Map<string, string>>>();
   function stateCategory(type: string, state: string) {

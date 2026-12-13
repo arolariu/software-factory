@@ -3,6 +3,7 @@ import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ApiFailure } from '../../http/problems.js';
+import { domainOperation } from '../../telemetry/domain.js';
 import type { RunStore } from '../../persistence/run-store.js';
 import { readCopilotUsage } from '../../persistence/task-usage.js';
 import { captureCost, costObservationMarker } from '../costs.js';
@@ -313,7 +314,8 @@ export function createLocalSessionSupervisor(deps: {
     running.set(input.sessionRowId, entry);
     runningByRun.set(input.runId, input.sessionRowId);
 
-    entry.done = (async () => {
+    entry.done = domainOperation('run.session', {}, async () => {
+      let failed = false;
       let ephemeralHome: ReturnType<typeof mkdtempDisposableSync> | null = null;
       let unsubscribe: (() => void) | null = null;
       let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
@@ -483,6 +485,7 @@ export function createLocalSessionSupervisor(deps: {
           });
         });
       } catch (error) {
+        failed = !entry.aborted;
         clearTimeout(timeoutTimer);
         timeoutTimer = undefined;
 
@@ -577,7 +580,8 @@ export function createLocalSessionSupervisor(deps: {
         pump();
         store.schedule(input.runId, now());
       }
-    })();
+      return failed;
+    }, (failed) => failed).then(() => undefined);
   }
 
   function pump(): void {

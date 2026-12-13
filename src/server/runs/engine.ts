@@ -37,6 +37,7 @@ import { captureCost, costObservationMarker } from './costs.js';
 import { costTaskTakenUp, progressOf, runningSession } from './github-managed/copilot-sessions.js';
 import { pickUsage } from './usage.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
+import { domainOperation } from '../telemetry/domain.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -728,7 +729,10 @@ export function createRunEngine(deps: {
         : factoryPhaseFor[run.state];
       if (!phase) return;
       if (!(await localCtx.host.issue(run.parentIssueNumber))) return endLocal(localCtx, 'failed', 'ISSUE_GONE');
-      await phase(localCtx);
+      await domainOperation('run.phase', { 'run.id': run.id, 'run.phase': run.state }, () =>
+        run.state === 'resolving_conflicts'
+          ? domainOperation('merge.resolve', {}, () => phase(localCtx), undefined, false)
+          : phase(localCtx), undefined, false);
       return;
     }
     if (run.state === 'stopping') return stop(ctx);
@@ -737,7 +741,10 @@ export function createRunEngine(deps: {
     const phase = parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state];
     if (!phase) return;
     if (!(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
-    await phase(ctx);
+    await domainOperation('run.phase', { 'run.id': run.id, 'run.phase': run.state }, () =>
+      run.state === 'resolving_conflicts'
+        ? domainOperation('merge.resolve', {}, () => phase(ctx), undefined, false)
+        : phase(ctx), undefined, false);
   }
 
   // A run whose team runs the owner no longer offers is held quietly in needs_attention, with one transition, until they are
@@ -914,7 +921,7 @@ export function createRunEngine(deps: {
     await sweepExpiredWorkspaces();
     const due = store.nextDue(now());
     if (!due) return;
-    await advanceOne(due, signal);
+    await domainOperation('run.advance', { 'run.id': due.id }, () => advanceOne(due, signal));
   }
 
   async function serialize<T>(work: () => Promise<T>): Promise<T> {
@@ -1156,11 +1163,12 @@ export function createRunEngine(deps: {
         const run = store.run(runId);
         if (!run || isTerminal(run.state) || run.syncMode === 'mirrored') return;
         store.schedule(runId, now());
-        await advanceOne(store.run(runId) as RunRecord, signal, true);
+        await domainOperation('run.advance', { 'run.id': runId },
+          () => advanceOne(store.run(runId) as RunRecord, signal, true));
       });
     },
     mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
-      return serialize(() => executeMerge(requesterId, runId, input, signal));
+      return serialize(() => domainOperation('merge.execute', {}, () => executeMerge(requesterId, runId, input, signal)));
     },
     cancelRun,
     recoverInterrupted() {

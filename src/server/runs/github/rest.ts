@@ -3,6 +3,7 @@ import type { Static, TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { sha256Hex } from '../../digest.js';
 import { ApiFailure } from '../../http/problems.js';
+import { domainOperation } from '../../telemetry/domain.js';
 import { bearerHeaders, record } from '../../provider-http.js';
 
 export type ApiVersion = '2022-11-28' | '2026-03-10';
@@ -126,7 +127,7 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
     acceptedStatuses: readonly number[] = [], accept = 'application/vnd.github+json', ifNoneMatch?: string) {
     let response: Response;
     try {
-      response = await fetcher(url.href, {
+      response = await domainOperation('provider.github.request', {}, () => fetcher(url.href, {
         method, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
         headers: {
           ...bearerHeaders(token), Accept: accept, 'X-GitHub-Api-Version': apiVersion,
@@ -134,7 +135,7 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
           ...(body !== undefined && { 'Content-Type': 'application/json' }),
         },
         ...(body !== undefined && { body: JSON.stringify(body) }),
-      });
+      }), (result) => !result.ok && !acceptedStatuses.includes(result.status));
     } catch {
       throw invalid();
     }

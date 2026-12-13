@@ -5,6 +5,7 @@ import { isVisualEvidenceSession } from '../states.js';
 import type { AgentTask, AgentTaskState, PullInfo, SessionRecord } from '../types.js';
 import { pickUsage } from '../usage.js';
 import { captureCost, costObservationMarker } from '../costs.js';
+import { domainOperation } from '../../telemetry/domain.js';
 
 export type Progress = { kind: 'waiting' } | { kind: 'working' } | { kind: 'agent_waiting'; url: string | null }
   | { kind: 'ended' } | { kind: 'failed'; note: string };
@@ -79,6 +80,11 @@ function takenUp(tasks: readonly AgentTask[], row: SessionRecord): AgentTask | n
 // request's confirmation. A task that GitHub reports finished ends the session once the session was seen working or the head
 // moved. Until then the finished state may be the previous session's, so it counts only once the take-up limit has passed.
 export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<Progress> {
+  return domainOperation('run.session', {}, () => observeProgress(ctx, row, pull),
+    (result) => result.kind === 'failed', false);
+}
+
+async function observeProgress(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<Progress> {
   const since = row.createdAt;
   const request = requestEffect(row.pendingTurnId as string);
   const requestedAt = ctx.effects.confirmedAt(ctx, request.kind, request.subject) ?? since;

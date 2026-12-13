@@ -12,6 +12,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { logEvent } from '../telemetry/logger.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
+import { domainOperation, observeScheduler } from '../telemetry/domain.js';
 import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,
@@ -239,6 +240,10 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
   const activeLocalControllers = new Map<string, AbortController>();
   const activeBackgroundRuns = new Set<string>();
   const inFlightTasks = new Set<Promise<void>>();
+  const stopObserving = observeScheduler(() => ({
+    queued: localWaiters.length,
+    inFlight: activeBackgroundRuns.size,
+  }));
   const manualIdempotency = new Map<string, ManualIdempotencyEntry>();
   const lastSyncByConnection = new Map<string, number>();
   const expiredPollFailures = new Map<string, number>();
@@ -674,7 +679,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         try {
           await acquireLocalSlot(controller.signal);
           acquired = true;
-          result = await factoryManaged.execute(
+          result = await domainOperation('job.execute', {}, () => factoryManaged.execute(
             {
               requester,
               connectionId,
@@ -684,7 +689,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
               runKey: run.runKey,
             },
             controller.signal,
-          );
+          ));
         } catch (error) {
           if (!closed && !controller.signal.aborted) {
             await failRunningRun({
@@ -1052,7 +1057,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       try {
         await checkJobRuntimeAvailability(requester, job.connectionId, job);
 
-        const claimed = await commitSlotClaim({
+        const claimed = await domainOperation('job.schedule', {}, () => commitSlotClaim({
           requester,
           connectionId: job.connectionId,
           jobId: job.jobId,
@@ -1062,7 +1067,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           baseRequestId: nextSchedulerRequestId(`claim:${runKey}:${instanceId}`),
           throwOnConflict: false,
           checkedBlobSha: job.blobSha,
-        });
+        }));
         if (!claimed) continue;
 
         dispatchClaimedRun(requester, job.connectionId, claimed.job, claimed.run, claimed.instructions);
@@ -1292,6 +1297,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
 
     async close() {
       closed = true;
+      stopObserving();
       for (const controller of activeLocalControllers.values()) {
         controller.abort();
       }
