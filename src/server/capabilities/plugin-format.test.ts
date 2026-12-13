@@ -1,0 +1,158 @@
+import { expect, it } from 'vitest';
+import { buildLoadoutPreview, computePluginTreeHash, parsePlugin, PluginInvalid } from './plugin-format.js';
+
+const validSkill = (name: string) => `---\nname: ${name}\ndescription: Skill ${name}\n---\n\n# ${name}\n`;
+
+it('parses an Agent Plugins 1.0 package, classifies parts, computes deterministic treeHash, and counts hidden chars', () => {
+  const result = parsePlugin({
+    name: 'acme-release-kit',
+    description: 'Release workflow kit',
+    files: [
+      { path: 'com.github.copilot/agents/release-planner.md', text: '---\nname: release-planner\n---\n\nCheck\u200B tags.\n' },
+      { path: 'skills/semver-bump/SKILL.md', text: validSkill('semver-bump') },
+      { path: 'com.github.copilot/rules/release-policy.md', text: '# Policy\n' },
+      { path: 'docs/rollback.md', text: '# Rollback\n' },
+      { path: 'scripts/collect.sh', text: '#!/usr/bin/env bash\necho ok\n', mode: '100755' },
+      { path: 'com.github.copilot/hooks/pre-run.json', text: '{}' },
+      { path: 'plugin.json', text: '{"name":"acme-release-kit","description":"Ignored when explicit"}' },
+    ],
+  });
+
+  expect(result.name).toBe('acme-release-kit');
+  expect(result.description).toBe('Release workflow kit');
+  expect(result.parts).toEqual({ agents: 1, skills: 1, mcpServers: 0, docs: 2, scripts: 1, unsupported: 1 });
+  expect(result.hiddenCharacters).toBe(1);
+  expect(result.treeHash).toMatch(/^[0-9a-f]{64}$/);
+  const sameHash = computePluginTreeHash(result.files);
+  expect(result.treeHash).toBe(sameHash);
+  expect(result.files.find((f) => f.path === 'scripts/collect.sh')?.mode).toBe('100755');
+  expect(result.files.find((f) => f.path === 'com.github.copilot/hooks/pre-run.json')?.partKind).toBe('unsupported');
+});
+
+it('strips literal secrets from mcp.json into ${NAME} references so no secret value enters stored files', () => {
+  const secretValue = 'sk-live-super-secret-value-9999';
+  const result = parsePlugin({
+    name: 'acme-kit',
+    files: [
+      {
+        path: 'mcp.json',
+        text: JSON.stringify({
+          mcpServers: {
+            tracker: {
+              type: 'http',
+              url: 'https://tracker.acme.example/mcp',
+              headers: {
+                Authorization: `Bearer ${secretValue}`,
+                'X-Org': '${ACME_ORG_ID}',
+              },
+            },
+          },
+        }),
+      },
+    ],
+  });
+
+  expect(result.parts.mcpServers).toBe(1);
+  expect(result.importedServers).toHaveLength(1);
+  expect(result.importedServers[0]!.definition.name).toBe('tracker');
+  expect(result.importedServers[0]!.secretValues).toEqual({ AUTHORIZATION: `Bearer ${secretValue}` });
+  expect(result.strippedSecrets).toEqual([
+    { server: 'tracker', kind: 'header', key: 'Authorization', secretName: 'AUTHORIZATION' },
+  ]);
+
+  const storedMcp = result.files.find((f) => f.path === 'mcp.json')!;
+  const storedText = new TextDecoder().decode(storedMcp.bytes);
+  expect(storedText).not.toContain(secretValue);
+  expect(storedText).toContain('${AUTHORIZATION}');
+  expect(storedText).toContain('${ACME_ORG_ID}');
+});
+
+it('normalizes legacy plugin.json description and inline mcpServers when mcp.json is absent', () => {
+  const result = parsePlugin({
+    name: 'legacy-pack',
+    files: [
+      {
+        path: 'plugin.json',
+        text: JSON.stringify({
+          name: 'legacy-pack',
+          description: 'From legacy manifest',
+          mcpServers: {
+            lint: {
+              type: 'stdio',
+              command: 'npx',
+              args: ['@acme/lint-mcp'],
+              env: { API_TOKEN: 'raw-token-123' },
+            },
+          },
+        }),
+      },
+    ],
+  });
+
+  expect(result.description).toBe('From legacy manifest');
+  expect(result.parts.mcpServers).toBe(1);
+  const mcpFile = result.files.find((f) => f.path === 'mcp.json');
+  expect(mcpFile).toBeDefined();
+  expect(new TextDecoder().decode(mcpFile!.bytes)).not.toContain('raw-token-123');
+  expect(new TextDecoder().decode(mcpFile!.bytes)).toContain('${API_TOKEN}');
+  // Legacy plugin.json itself must also not retain inline literal secrets!
+  const manifestFile = result.files.find((f) => f.path === 'plugin.json')!;
+  expect(new TextDecoder().decode(manifestFile.bytes)).not.toContain('raw-token-123');
+});
+
+it('validates embedded SKILL.md frontmatter and rejects invalid names, unsafe paths, collisions, and bad mcp.json', () => {
+  expect(() => parsePlugin({ name: 'Bad Name!', files: [{ path: 'docs/a.md', text: 'hi' }] }))
+    .toThrowError(PluginInvalid);
+
+  expect(() => parsePlugin({ name: 'ok-name', files: [] }))
+    .toThrowError(PluginInvalid);
+
+  expect(() => parsePlugin({ name: 'ok-name', files: [{ path: '../escape.md', text: 'hi' }] }))
+    .toThrowError(PluginInvalid);
+
+  expect(() => parsePlugin({
+    name: 'ok-name',
+    files: [{ path: 'docs/A.md', text: '1' }, { path: 'docs/a.md', text: '2' }],
+  })).toThrowError(PluginInvalid);
+
+  expect(() => parsePlugin({
+    name: 'ok-name',
+    files: [{ path: 'skills/broken/SKILL.md', text: 'no frontmatter at all' }],
+  })).toThrowError(PluginInvalid);
+
+  expect(() => parsePlugin({
+    name: 'ok-name',
+    files: [{ path: 'mcp.json', text: '{ invalid json' }],
+  })).toThrowError(PluginInvalid);
+});
+
+it('builds a deterministic /loadout preview with prefixed paths, gateway tools, and excluded files', () => {
+  const parsed = parsePlugin({
+    name: 'acme-kit',
+    files: [
+      { path: 'com.github.copilot/agents/planner.md', text: '# Planner' },
+      { path: 'skills/semver/SKILL.md', text: validSkill('semver') },
+      { path: 'com.github.copilot/rules/style.md', text: '# Style' },
+      { path: 'mcp.json', text: '{"mcpServers":{"tracker":{"type":"http","url":"https://tracker.example/mcp"}}}' },
+      { path: 'com.github.copilot/hooks/post.json', text: '{}' },
+      { path: 'plugin.json', text: '{"name":"acme-kit"}' },
+    ],
+  });
+
+  const preview = buildLoadoutPreview('acme-kit', 3, parsed.treeHash, parsed.files, [
+    { name: 'acme-kit-tracker', tools: ['list_milestones', 'create_release'] },
+  ]);
+
+  expect(preview.targets).toEqual(['byoc', 'factory-managed']);
+  expect(preview.deliveredFiles).toEqual([
+    { sourcePath: 'com.github.copilot/agents/planner.md', deliveredPath: '/loadout/com.github.copilot/agents/acme-kit-planner.md', partKind: 'agent' },
+    { sourcePath: 'com.github.copilot/rules/style.md', deliveredPath: '/loadout/com.github.copilot/rules/acme-kit-style.md', partKind: 'instructions' },
+    { sourcePath: 'skills/semver/SKILL.md', deliveredPath: '/loadout/skills/acme-kit-semver/SKILL.md', partKind: 'skill' },
+  ]);
+  expect(preview.gatewayTools).toEqual(['acme-kit-tracker__create_release', 'acme-kit-tracker__list_milestones']);
+  expect(preview.excludedFiles.map((e) => e.sourcePath)).toEqual([
+    'com.github.copilot/hooks/post.json',
+    'mcp.json',
+    'plugin.json',
+  ]);
+});
