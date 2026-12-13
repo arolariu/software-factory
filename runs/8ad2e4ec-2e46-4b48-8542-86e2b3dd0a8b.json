@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T11:17:51.704Z"
+    "lastHeartbeatAt": "2026-12-13T11:29:30.285Z"
   },
-  "snapshotVersion": 14,
-  "updatedAt": "2026-12-13T11:16:40.009Z",
+  "snapshotVersion": 60,
+  "updatedAt": "2026-12-13T11:29:28.660Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
     "login": "arolariu",
@@ -55,15 +55,184 @@
     }
   },
   "status": {
-    "state": "planning",
+    "state": "awaiting_approval",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
-    "pull": null
+    "pull": {
+      "number": 136,
+      "url": "https://github.com/arolariu/software-factory/pull/136",
+      "headSha": "94a1df607827a303746727a65e61a8169642358b",
+      "draft": true
+    }
   },
-  "revisions": [],
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 132,
+        "summary": "Persist one connection- and owner-scoped Issues composer snapshot in factory.sqlite, expose validated draft CRUD APIs, add serialized debounced autosave and lifecycle flushing, then provide an accessible Resume draft or Start new dialog with explicit cleanup on create or discard.",
+        "goal": "Make unfinished new work-item content survive navigation, reload, and backend restart without blocking normal issue creation when draft persistence fails.",
+        "nonGoals": [
+          "No versioned draft history, conversations, collaboration, real-time sync, cross-device sync, or multiple drafts for the same owner and connection.",
+          "No replacement of ADR 0014's proposed drafting subsystem and no changes to how GitHub issues are ultimately created."
+        ],
+        "constraints": [
+          "Use better-sqlite3 in factory.sqlite, one repositories-owned forward-only timestamped migration, and existing TypeBox/Fastify conventions.",
+          "Scope every read and write to the authenticated owner and connection; keep draft text out of logs and events.",
+          "Add no dependency or new storage service, and preserve the existing AI, label, attachment, and issue-publication paths.",
+          "Keep draft API and UI failures non-blocking; retain the live form and never report a confirmed external create as failed because cleanup failed."
+        ],
+        "risks": [
+          {
+            "risk": "Out-of-order autosaves can persist an older composer snapshot.",
+            "mitigation": "Serialize requests, queue only the latest pending snapshot, and test rapid updates and stale responses with controlled timers."
+          },
+          {
+            "risk": "Navigation or reload can occur before the debounce fires.",
+            "mitigation": "Flush on composer close and teardown, register unload hooks, and verify the flush with browser tests."
+          },
+          {
+            "risk": "Saved labels or attachments can become unavailable before resume.",
+            "mitigation": "Restore exact saved values, reuse current unavailable-choice and attachment recovery UI, and retain text for correction."
+          },
+          {
+            "risk": "Opening the resume prompt could discard the saved draft prematurely.",
+            "mitigation": "Make load, Resume, Escape, and backdrop close read-only; delete only on explicit Start new, discard, or successful create."
+          },
+          {
+            "risk": "Draft data may be mistaken for ADR 0014 versioned drafts.",
+            "mitigation": "Use an explicit issue_composer_drafts table, repositories ownership, one-row replacement semantics, and a separate data-model entry."
+          }
+        ],
+        "pieces": [
+          {
+            "id": "draft-storage",
+            "title": "Add repositories-owned composer draft persistence",
+            "scope": "Add a timestamped repositories migration and register it in the existing migrations runner. Create issue_composer_drafts with one row per owner/connection, strict foreign keys and checks, bounded text/JSON fields for title, body, labels, AI prompt and attachment references, and UTC created/updated times. Implement a narrow repositories store with owner-scoped get/upsert/delete and delete-on-empty semantics. Add migration-upgrade and store tests, including restart/durability, replacement, empty removal, isolation and foreign attachment references; document ownership and retention in the data-model reference. Do not expose routes or change the portal yet.",
+            "targetPaths": [
+              "src/server/persistence/20261213120000-repositories-issue-drafts.sql",
+              "src/server/persistence/migrations.ts",
+              "src/server/persistence/migrations.test.ts",
+              "src/server/repositories/issue-drafts.ts",
+              "src/server/repositories/issue-drafts.test.ts",
+              "docs/architecture/data-model.md"
+            ],
+            "acceptanceChecks": [
+              "A new migration applies cleanly to an existing database and readiness recognizes issue_composer_drafts",
+              "A connection/owner can have at most one snapshot and cannot read another owner's snapshot",
+              "Upsert preserves title, body, labels, prompt and attachment references exactly, updates timestamps and deletes an empty draft",
+              "A reopened database returns the same snapshot after process/store recreation",
+              "The data-model reference states repositories ownership and delete-on-submit/discard retention"
+            ],
+            "verification": [
+              "npx vitest run src/server/persistence/migrations.test.ts",
+              "npx vitest run src/server/repositories/issue-drafts.test.ts"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "draft-api",
+            "title": "Expose validated issue draft CRUD endpoints",
+            "scope": "Add strict shared TypeBox DTOs for a current composer snapshot and save input. Extend PortalModules and the configured portal with repositories-owned get/upsert/delete draft operations that resolve the authenticated owner and active connection, validate existing attachment-batch/receipt associations, and never query a provider. Register GET, PUT and DELETE /api/connections/:id/issue-draft with existing no-store, auth, origin, CSRF and problem conventions; GET returns 404 when absent, PUT returns 204 for an empty delete and a typed DTO otherwise, and DELETE is idempotent 204. Add schema, route, and portal integration tests for bounds, extra fields, auth/CSRF, isolation, 404, replacement, empty deletion and attachment-reference mismatches.",
+            "targetPaths": [
+              "src/shared/api/schemas.ts",
+              "src/shared/api/schemas.test.ts",
+              "src/server/http/portal-modules.ts",
+              "src/server/http/routes.ts",
+              "src/server/http/routes.test.ts",
+              "src/server/identity/portal.ts",
+              "src/server/identity/portal.test.ts"
+            ],
+            "acceptanceChecks": [
+              "GET returns a typed saved draft only for the requesting owner and connection and 404 when none exists",
+              "PUT validates bounds and exact fields, saves or replaces one draft, and deletes on an empty snapshot with 204",
+              "DELETE is authenticated, CSRF protected, idempotent and connection scoped",
+              "Missing or foreign attachment batch/receipt identifiers are rejected without exposing receipt data",
+              "Route and portal tests prove authorization, validation, no-store responses, replacement and persistence"
+            ],
+            "verification": [
+              "npx vitest run src/shared/api/schemas.test.ts src/server/http/routes.test.ts",
+              "npx vitest run src/server/identity/portal.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [
+              "draft-storage"
+            ],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "composer-autosave",
+            "title": "Add debounced autosave and draft cleanup",
+            "scope": "Create an isolated issue-draft client/service that normalizes empty snapshots, serializes PUTs, keeps the latest unsaved value, debounces ordinary edits, exposes non-blocking load/save/delete errors and supports explicit flush. Wire it into IssuesPage without changing issue AI or publication contracts. Capture the selected connection, title, body, labels, AI prompt and confirmed attachment batch/receipt ids; flush on Close, component teardown and browser pagehide/beforeunload; delete after explicit Cancel/discard and after confirmed issue creation. Preserve live form state and create controls after draft failures, retry cleanup without changing the issue result, and clear stale attachment/body state. Add focused client and WorkPages browser tests for debounce, rapid edits, empty deletion, navigation flush, page reload, save/load failure and create/cancel cleanup.",
+            "targetPaths": [
+              "src/web/work/issue-draft-client.ts",
+              "src/web/work/issue-draft-client.test.ts",
+              "src/web/work/IssuesPage.svelte",
+              "src/web/work/WorkPages.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Meaningful edits reach the draft API after one debounce and repeated rapid edits persist only in serialized order",
+              "Closing the composer or leaving the page flushes the latest snapshot, while an all-empty snapshot deletes the row",
+              "All persistable composer fields, including confirmed attachment references, round-trip without changing unrelated undo or preview state",
+              "Save/load/cleanup failures show a non-blocking error and leave issue creation and the in-memory form usable",
+              "Successful creation and explicit Cancel/discard request draft deletion and do not expose provider or draft text in errors"
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/work/issue-draft-client.test.ts src/web/work/WorkPages.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [
+              "draft-api"
+            ],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "resume-dialog",
+            "title": "Add accessible resume-or-start-new decision",
+            "scope": "Add IssueDraftDialog using the existing native dialog and UI styling. Change the New work item action to load the selected connection's draft before opening the composer: no draft opens blank immediately; a saved draft opens a labelled focus-trapped modal with Resume draft and Start new. Resume hydrates all persisted composer values; Start new deletes only after that choice and opens a blank form; Escape, backdrop and close return focus and keep the draft. Include optional relative last-saved text, announced loading/error status, keyboard-operable controls and no-data-loss failure behavior. Add dedicated dialog accessibility tests plus WorkPages tests for both choices, no-draft skipping, Escape, focus restoration and exact restoration across remount/reload; capture fixture-only before/after evidence for the closed composer and resume dialog, and distinguish this recovery snapshot from versioned drafting in the S4 sequence.",
+            "targetPaths": [
+              "src/web/work/IssueDraftDialog.svelte",
+              "src/web/work/IssueDraftDialog.test.ts",
+              "src/web/work/IssuesPage.svelte",
+              "src/web/work/WorkPages.test.ts",
+              "docs/architecture/diagrams/s4-draft-and-publish-a-work-item.md"
+            ],
+            "acceptanceChecks": [
+              "New work item opens blank directly only when the selected connection has no saved draft",
+              "A saved draft shows the dialog; Resume restores all persisted fields exactly and skips no-draft loading state",
+              "Start new opens a blank composer and removes the old snapshot after the explicit choice",
+              "Escape, backdrop close and keyboard dismissal preserve the draft, restore trigger focus and do not open a blank composer",
+              "The modal has accessible naming, keyboard-operable buttons, visible focus and browser-mode focus-trap tests",
+              "The S4 architecture sequence shows composer snapshot recovery separately from ADR 0014 versioned drafts",
+              "Fixture-only before/after screenshots show the prior direct-open state and the resume decision, and the implementation passes existing lint, tests and build"
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/work/IssueDraftDialog.test.ts src/web/work/WorkPages.test.ts",
+              "npm run check",
+              "npm test",
+              "npm run test:browser",
+              "npm run build"
+            ],
+            "dependsOn": [
+              "composer-autosave"
+            ],
+            "visualEvidenceRequired": true
+          }
+        ]
+      },
+      "headSha": "94a1df607827a303746727a65e61a8169642358b",
+      "outsideFiles": 0,
+      "decision": null,
+      "feedback": null,
+      "decidedAt": null,
+      "createdAt": "2026-12-13T11:29:28.659Z"
+    }
+  ],
   "pieces": [],
   "sessions": [
     {
@@ -77,23 +246,69 @@
       "sessionId": "238d9d36-d50c-4c17-828d-f3f76d9d6b86",
       "sessionUrl": null,
       "headSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
-      "pendingTurnId": "planner_initial",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T11:17:44.070Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T11:29:22.821Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T11:29:22.821Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 58.49666,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T11:16:50.110Z",
-      "updatedAt": "2026-12-13T11:17:44.070Z"
+      "updatedAt": "2026-12-13T11:29:28.660Z"
     }
   ],
   "reviewRounds": [],
-  "costCheckpoints": [],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "8725e613-64b6-4841-8432-b3da9c3fc213",
+      "source": "sdk",
+      "sourceId": "238d9d36-d50c-4c17-828d-f3f76d9d6b86",
+      "usage": {
+        "aiCredits": 58.49666,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 58.49666,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797161362821,
+      "createdAt": "2026-12-13T11:29:22.822Z",
+      "updatedAt": "2026-12-13T11:29:22.822Z"
+    }
+  ],
   "conflictStage": null,
   "conflictAttempts": [],
-  "effects": [],
+  "effects": [
+    {
+      "id": "7e5a4202-6265-47a0-b860-8081fb75fcf4",
+      "pieceId": null,
+      "kind": "push_branch",
+      "subject": "push:factory/issue-132-8ad2e4ec:94a1df607827a303746727a65e61a8169642358b",
+      "state": "confirmed",
+      "providerRef": "94a1df607827a303746727a65e61a8169642358b",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T11:29:25.198Z",
+      "updatedAt": "2026-12-13T11:29:26.774Z"
+    },
+    {
+      "id": "db85820a-68ce-4ab0-822c-2cec113d97ba",
+      "pieceId": null,
+      "kind": "create_pull",
+      "subject": "pull:factory/issue-132-8ad2e4ec",
+      "state": "confirmed",
+      "providerRef": "136",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T11:29:27.056Z",
+      "updatedAt": "2026-12-13T11:29:28.165Z"
+    }
+  ],
   "activity": [
     {
       "pieceId": null,
@@ -148,6 +363,252 @@
       "kind": "tool",
       "label": "Used a tool",
       "occurredAt": "2026-12-13T11:17:44.070Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:17:54.198Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:17:54.199Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:18:03.827Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:18:03.828Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:18:03.828Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:18:03.829Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:18:22.213Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:18:30.394Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:18:30.394Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:18:30.395Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:18:30.395Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:18:38.448Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:18:51.008Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:18:51.009Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:18:51.009Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:20:02.000Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:20:02.001Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:20:02.001Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:20:32.780Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:20:32.781Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:20:39.898Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:20:39.899Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T11:23:25.263Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:24:23.877Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:24:23.878Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:24:46.900Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:24:46.901Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:25:16.530Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T11:26:10.405Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:26:34.467Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:27:57.283Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:27:57.284Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:28:11.281Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:28:43.757Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T11:29:03.443Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:29:15.167Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:29:15.167Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T11:29:22.798Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T11:29:26.774Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Opened the pull request",
+      "occurredAt": "2026-12-13T11:29:28.165Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-13T11:29:28.660Z"
     }
   ]
 }
