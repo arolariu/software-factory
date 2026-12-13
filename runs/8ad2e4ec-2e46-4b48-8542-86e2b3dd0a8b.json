@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T12:20:44.621Z"
+    "lastHeartbeatAt": "2026-12-13T12:23:01.058Z"
   },
-  "snapshotVersion": 162,
-  "updatedAt": "2026-12-13T12:20:11.609Z",
+  "snapshotVersion": 185,
+  "updatedAt": "2026-12-13T12:22:59.759Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 136,
       "url": "https://github.com/arolariu/software-factory/pull/136",
-      "headSha": "5796624adc6c97f5196dbf7bf351b985d4b5bcdd",
+      "headSha": "127f5204a721469feb49bd7b0088201677a5ef92",
       "draft": true
     }
   },
@@ -662,19 +662,22 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": null,
-      "sessionId": null,
+      "sessionId": "5ba91608-af45-46df-be06-bbec2d198f3f",
       "sessionUrl": null,
       "headSha": "5796624adc6c97f5196dbf7bf351b985d4b5bcdd",
-      "pendingTurnId": "review_piece",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T12:20:43.815Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T12:22:48.871Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T12:22:48.871Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 4.73566,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T12:20:43.813Z",
-      "updatedAt": "2026-12-13T12:20:43.815Z"
+      "updatedAt": "2026-12-13T12:22:59.758Z"
     }
   ],
   "reviewRounds": [
@@ -683,9 +686,57 @@
       "attempt": 1,
       "headSha": "5796624adc6c97f5196dbf7bf351b985d4b5bcdd",
       "reviewerSession": "a4b54bd3-dbab-48fe-b064-0a763fbd7c57",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-storage",
+        "round": 1,
+        "headSha": "5796624adc6c97f5196dbf7bf351b985d4b5bcdd",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Migration 37 creates and readiness recognizes issue_composer_drafts; the v36 upgrade test passes, as does the migration suite."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The (user_id, connection_id) primary key enforces one row, and store reads/writes are owner and active-connection scoped."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Store tests verify exact field and receipt ordering round-trips, timestamp behavior, replacement, and empty-save removal."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "The table stores only reference fields, but receipt-only input without a batch bypasses attachment validation and is treated as an empty save."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "The durability test closes and reopens factory.sqlite, recreates the store, and reads back the same snapshot."
+          },
+          {
+            "index": 6,
+            "status": "pass",
+            "evidence": "The data-model reference states repositories ownership, reference-only attachment storage, and deletion retention."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "src/server/repositories/issue-drafts.ts",
+            "line": 232,
+            "summary": "Receipt-only invalid input is classified as empty and deletes the current draft before attachment references are validated.",
+            "suggestion": "Validate attachment references before the empty-draft cleanup path, and add a regression test asserting receipt IDs without a batch reject without changing the row or batch."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -696,7 +747,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T12:20:43.813Z",
-      "updatedAt": "2026-12-13T12:20:43.813Z"
+      "updatedAt": "2026-12-13T12:22:59.759Z"
     }
   ],
   "costCheckpoints": [
@@ -750,6 +801,23 @@
       "observationMarker": 1797164406043,
       "createdAt": "2026-12-13T12:20:06.044Z",
       "updatedAt": "2026-12-13T12:20:06.044Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a4b54bd3-dbab-48fe-b064-0a763fbd7c57",
+      "source": "sdk",
+      "sourceId": "5ba91608-af45-46df-be06-bbec2d198f3f",
+      "usage": {
+        "aiCredits": 4.73566,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 4.73566,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797164568871,
+      "createdAt": "2026-12-13T12:22:48.872Z",
+      "updatedAt": "2026-12-13T12:22:48.872Z"
     }
   ],
   "conflictStage": null,
@@ -802,111 +870,21 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T12:20:09.988Z",
       "updatedAt": "2026-12-13T12:20:11.608Z"
+    },
+    {
+      "id": "b1862b0e-b454-4de5-9a44-d247eacf9018",
+      "pieceId": "draft-storage",
+      "kind": "push_branch",
+      "subject": "push:factory/issue-132-8ad2e4ec:127f5204a721469feb49bd7b0088201677a5ef92",
+      "state": "confirmed",
+      "providerRef": "127f5204a721469feb49bd7b0088201677a5ef92",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T12:22:57.539Z",
+      "updatedAt": "2026-12-13T12:22:59.482Z"
     }
   ],
   "activity": [
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:18:30.395Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:18:30.395Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:18:38.448Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:18:51.008Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:18:51.009Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:18:51.009Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:20:02.000Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:20:02.001Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:20:02.001Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:20:32.780Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:20:32.781Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:20:39.898Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:20:39.899Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T11:23:25.263Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:24:23.877Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:24:23.878Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:24:46.900Z"
-    },
     {
       "pieceId": null,
       "kind": "tool",
@@ -1404,6 +1382,108 @@
       "kind": "effect",
       "label": "Pushed the run branch",
       "occurredAt": "2026-12-13T12:20:11.608Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T12:20:46.633Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:20:58.359Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:20:58.360Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:21:11.729Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:21:11.730Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:21:11.731Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:21:11.732Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:21:26.673Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:21:26.674Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:21:26.674Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:22:11.634Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:22:11.635Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:22:26.680Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:22:36.874Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:22:36.876Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T12:22:48.864Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T12:22:59.482Z"
     }
   ]
 }
