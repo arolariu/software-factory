@@ -69,9 +69,9 @@ it("lists the rail's entries in order", async () => {
   show('/settings');
   await expect.element(rail()).toBeVisible();
   expect(rail().getByRole('link').elements().map((link) => link.textContent?.trim()))
-    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Skills', 'MCP servers', 'Runners', 'Settings']);
+    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Skills', 'MCP servers', 'Runners', 'Settings']);
   expect(rail().element().textContent?.replace(/\s+/g, ' ').trim())
-    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Skills MCP servers Runners Settings');
+    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Agents Skills MCP servers Runners Settings');
 });
 
 it.each([
@@ -89,6 +89,7 @@ it.each([
   ['/statistics', 'Insights', 'Insights'],
   ['/setup', 'Settings', 'Settings'],
   ['/settings/copilot', 'Settings', 'Settings'],
+  ['/settings/agents', 'Agents', 'Agents'],
   ['/settings/skills', 'Skills', 'Skills'],
   ['/settings/mcp-servers', 'MCP servers', 'MCP servers'],
   ['/settings/runners', 'Runners', 'Runners'],

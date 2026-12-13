@@ -2,11 +2,13 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import {
-  AddServerVersion, AddSkillVersion, CreateServer, CreateSkill, DefaultLoadouts, DuplicateSkill, ImportResult, ImportServers,
-  GenerateSkill, GeneratedSkill, LoadoutPreview, McpServerDetail, McpServerListQuery, McpServerPage, McpServerSaved, SetSecret,
-  SkillDetail, SkillListQuery, SkillPage, SkillSaved, SkillVersionFiles, ToolListing,
+  AddAgentVersion, AddServerVersion, AddSkillVersion, AgentDetail, AgentListQuery, AgentPage, AgentSaved, AgentVersionContent,
+  CreateAgent, CreateServer, CreateSkill, DefaultLoadouts, DuplicateAgent, DuplicateSkill, GenerateAgent, GeneratedAgent,
+  GenerateSkill, GeneratedSkill, ImportResult, ImportServers, LoadoutPreview, McpServerDetail, McpServerListQuery, McpServerPage,
+  McpServerSaved, SetSecret, SkillDetail, SkillListQuery, SkillPage, SkillSaved, SkillVersionFiles, ToolListing,
 } from '../../shared/api/capability-schemas.js';
 import { ApiSchemas, strictObject } from '../../shared/api/schemas.js';
+import type { AgentGenerator } from '../capabilities/agent-generation.js';
 import { secretNamePattern } from '../capabilities/mcp-format.js';
 import type { CapabilityStores } from '../capabilities/module.js';
 import type { SkillGenerator } from '../capabilities/skill-generation.js';
@@ -79,12 +81,16 @@ const listOptions = ({ archived, cursor, limit }: SkillListQuery) => ({
   archived: archived === 'true', ...(cursor !== undefined && { cursor }), ...(limit !== undefined && { limit: Number(limit) }),
 });
 
-// The guard identifies the requester. The skill and server stores serve only the instance owner, and default loadouts belong to
+// The guard identifies the requester. The skill, agent, and server stores serve only the instance owner, and default loadouts belong to
 // the requester.
 export function registerCapabilityRoutes(
-  app: FastifyInstance, stores: CapabilityStores, guard: CapabilityGuard, generate?: SkillGenerator,
+  app: FastifyInstance,
+  stores: CapabilityStores,
+  guard: CapabilityGuard,
+  generate?: SkillGenerator,
+  generateAgent?: AgentGenerator,
 ): void {
-  const { skills, servers, loadouts } = stores;
+  const { skills, agents, servers, loadouts } = stores;
   route(app, 'GET', '/api/settings/skills', { querystring: SkillListQuery }, async (request, reply) =>
     send(reply, 200, SkillPage, skills.list(await guard.read(request), listOptions(request.query))));
   route(app, 'POST', '/api/settings/skills', { body: CreateSkill, bodyLimit: skillBodyLimit }, async (request, reply) =>
@@ -125,6 +131,49 @@ export function registerCapabilityRoutes(
   }
   route(app, 'DELETE', '/api/settings/skills/:id', byId, async (request, reply) => {
     skills.remove(await guard.write(request), request.params.id);
+    return reply.code(204).send();
+  });
+
+  route(app, 'GET', '/api/settings/agents', { querystring: AgentListQuery }, async (request, reply) =>
+    send(reply, 200, AgentPage, agents.list(await guard.read(request), {
+      ...(request.query.cursor !== undefined && { cursor: request.query.cursor }),
+      ...(request.query.limit !== undefined && { limit: Number(request.query.limit) }),
+    })));
+  route(app, 'POST', '/api/settings/agents', { body: CreateAgent, bodyLimit: smallBodyLimit }, async (request, reply) =>
+    send(reply, 201, AgentSaved, agents.create(await guard.write(request), request.body)));
+  route(app, 'POST', '/api/settings/agents/generate', { body: GenerateAgent, bodyLimit: smallBodyLimit }, async (request, reply) => {
+    const controller = new AbortController();
+    const cancel = () => {
+      if (!reply.raw.writableEnded && (reply.raw.destroyed || request.raw.aborted)) controller.abort();
+    };
+    reply.raw.once('close', cancel);
+    try {
+      cancel();
+      const requester = await guard.write(request);
+      controller.signal.throwIfAborted();
+      stores.assertOwner(requester);
+      if (!generateAgent) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return send(reply, 200, GeneratedAgent, { agentMd: await generateAgent(requester, request.body.description, controller.signal) });
+    } finally {
+      reply.raw.off('close', cancel);
+    }
+  });
+  route(app, 'GET', '/api/settings/agents/:id', byId, async (request, reply) =>
+    send(reply, 200, AgentDetail, agents.detail(await guard.read(request), request.params.id)));
+  route(app, 'GET', '/api/settings/agents/:id/versions/:version', byVersion, async (request, reply) => {
+    const requester = await guard.read(request);
+    return send(reply, 200, AgentVersionContent, agents.readVersion(requester, request.params.id, Number(request.params.version)));
+  });
+  route(app, 'POST', '/api/settings/agents/:id/versions', { ...byId, body: AddAgentVersion, bodyLimit: smallBodyLimit },
+    async (request, reply) => {
+      const saved = agents.addVersion(await guard.write(request), request.params.id, request.body);
+      return send(reply, saved.created ? 201 : 200, AgentSaved, saved);
+    });
+  route(app, 'POST', '/api/settings/agents/:id/duplicate', { ...byId, body: DuplicateAgent, bodyLimit: smallBodyLimit },
+    async (request, reply) =>
+      send(reply, 201, AgentSaved, agents.duplicate(await guard.write(request), request.params.id, request.body.name)));
+  route(app, 'DELETE', '/api/settings/agents/:id', byId, async (request, reply) => {
+    agents.remove(await guard.write(request), request.params.id);
     return reply.code(204).send();
   });
 

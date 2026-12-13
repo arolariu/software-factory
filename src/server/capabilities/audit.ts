@@ -2,6 +2,7 @@ import type SQLite from 'better-sqlite3';
 
 export type AuditAction =
   | 'SKILL_CREATED' | 'SKILL_VERSION_ADDED' | 'SKILL_DUPLICATED' | 'SKILL_ARCHIVED' | 'SKILL_RESTORED' | 'SKILL_DELETED'
+  | 'AGENT_CREATED' | 'AGENT_VERSION_ADDED' | 'AGENT_DUPLICATED' | 'AGENT_DELETED'
   | 'BUILT_IN_SEEDED'
   | 'SERVER_CREATED' | 'SERVER_VERSION_ADDED' | 'SERVER_IMPORTED' | 'SERVER_ARCHIVED' | 'SERVER_RESTORED' | 'SERVER_DELETED'
   | 'SECRET_SET' | 'SECRET_CONFIRMED' | 'SECRET_DELETED'
@@ -11,7 +12,7 @@ export type AuditAction =
 export interface AuditEntry {
   actor: string;
   action: AuditAction;
-  objectType: 'skill' | 'mcp_server' | 'default_loadouts';
+  objectType: 'skill' | 'agent' | 'mcp_server' | 'default_loadouts';
   objectId: string;
   version?: number | null;
 }

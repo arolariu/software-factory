@@ -47,6 +47,7 @@ const migrations: readonly Migration[] = [
   { version: 36, sql: readMigration('./20261211130000-runs-factory-managed-local.sql') },
   { version: 37, sql: readMigration('./20261212120000-runs-local-session-telemetry.sql') },
   { version: 38, sql: readMigration('./20261213151500-management-local-concurrency.sql') },
+  { version: 39, sql: readMigration('./20261213153000-capabilities-agents.sql') },
 ];
 
 const requiredTables = [
@@ -64,7 +65,7 @@ const requiredTables = [
   'work_item_metadata', 'synced_artifact_blobs', 'artifact_metadata_outbox',
   'job_instance_meta', 'job_branch_sync', 'job_records', 'job_versions', 'job_runs',
   'job_draft_publish_effects', 'job_github_launch_effects', 'job_pending_completions',
-  'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
+  'skills', 'skill_versions', 'skill_files', 'agents', 'agent_versions', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
   'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_artifact_publications', 'runner_artifact_snapshots', 'runner_copilot_grants',
 ];

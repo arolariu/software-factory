@@ -1,7 +1,8 @@
 import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import {
-  AddServerVersion, AddSkillVersion, CreateServer, CreateSkill, DefaultLoadouts, DuplicateSkill, ImportServers, McpServerPage,
+  AddAgentVersion, AddServerVersion, AddSkillVersion, AgentPage, AgentSaved, AgentVersionContent, CreateAgent, CreateServer,
+  CreateSkill, DefaultLoadouts, DuplicateAgent, DuplicateSkill, GenerateAgent, GeneratedAgent, ImportServers, McpServerPage,
   McpServerSaved, SetSecret, SkillFile, SkillListQuery, SkillSaved, SkillVersionFiles,
 } from './capability-schemas.js';
 
@@ -159,4 +160,36 @@ it('bounds default loadouts and refuses a repeated skill or tool', () => {
   expect(Value.Check(DefaultLoadouts, { ...defaults, version: -1 })).toBe(false);
   expect(Value.Check(DefaultLoadouts, withPlanner({ ...role, extra: [] }))).toBe(false);
   expect(Value.Check(DefaultLoadouts, { ...defaults, roles: { ...defaults.roles, owner: role } })).toBe(false);
+});
+
+it('validates agent schemas and refuses unknown phases or extra fields', () => {
+  const agentRow = {
+    id: 'agent-1', name: 'planner', origin: 'builtin', phase: 'planning', model: null, skills: ['factory-planner'],
+    tools: ['get_run_context'], latestVersion: 1, description: 'Plans a run.', sourceAgent: null, sourceRelease: 'dev',
+    hiddenCharacters: 0, gitBranch: 'software-factory/agents', gitPath: 'agents/defaults/planner.agent.md',
+    gitCommitSha: 'a'.repeat(40), updatedAt: at,
+  };
+  const agentVersion = {
+    version: 1, contentHash: 'b'.repeat(64), author: 'release', note: null, createdAt: at, sourceRelease: 'dev',
+    hiddenCharacters: 0, gitBranch: 'software-factory/agents', gitCommitSha: 'a'.repeat(40),
+  };
+  const agentSaved = { detail: { agent: agentRow, versions: [agentVersion] }, version: 1, created: true };
+  expect(Value.Check(AgentSaved, agentSaved)).toBe(true);
+  expect(Value.Check(AgentSaved, { ...agentSaved, extra: true })).toBe(false);
+  expect(Value.Check(AgentPage, { items: [agentRow], nextCursor: null })).toBe(true);
+  expect(Value.Check(AgentPage, { items: [{ ...agentRow, phase: 'unknown' }], nextCursor: null })).toBe(false);
+  expect(Value.Check(AgentVersionContent, {
+    version: 1, agentMd: '---\nname: planner\n---\nBody',
+    frontmatter: { name: 'planner', description: 'Plans a run.', phase: 'planning', model: null, skills: [], tools: [] },
+    body: 'Body', gitBranch: 'software-factory/agents', gitPath: 'agents/defaults/planner.agent.md', gitCommitSha: null,
+  })).toBe(true);
+  expect(Value.Check(CreateAgent, { agentMd: '---\nname: custom\n---\n', note: 'v1' })).toBe(true);
+  expect(Value.Check(CreateAgent, { agentMd: '' })).toBe(false);
+  expect(Value.Check(AddAgentVersion, { baseVersion: 1, agentMd: '---\nname: custom\n---\n' })).toBe(true);
+  expect(Value.Check(AddAgentVersion, { baseVersion: 0, agentMd: 'x' })).toBe(false);
+  expect(Value.Check(DuplicateAgent, { name: 'my-planner' })).toBe(true);
+  expect(Value.Check(DuplicateAgent, { name: 'Bad Name' })).toBe(false);
+  expect(Value.Check(GenerateAgent, { description: 'Create a security reviewer' })).toBe(true);
+  expect(Value.Check(GenerateAgent, { description: '   ' })).toBe(false);
+  expect(Value.Check(GeneratedAgent, { agentMd: '---\nname: x\n---\n' })).toBe(true);
 });

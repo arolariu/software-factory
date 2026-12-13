@@ -217,3 +217,108 @@ export type RolePreview = Static<typeof RolePreview>;
 
 export const LoadoutPreview = strictObject({ roles: perRole(RolePreview) });
 export type LoadoutPreview = Static<typeof LoadoutPreview>;
+
+export const AgentPhase = Type.Enum(['planning', 'implementation', 'review', 'merging', 'general']);
+export type AgentPhase = Static<typeof AgentPhase>;
+
+const agentName = skillName;
+const gitSha = Type.String({ pattern: '^[0-9a-f]{40}$' });
+
+export const AgentFrontmatter = strictObject({
+  name: agentName,
+  description: Type.String(),
+  phase: AgentPhase,
+  model: nullable(Type.String()),
+  skills: Type.Array(Type.String()),
+  tools: Type.Array(Type.String()),
+});
+export type AgentFrontmatter = Static<typeof AgentFrontmatter>;
+
+export const AgentRow = strictObject({
+  id,
+  name: agentName,
+  origin: Type.Enum(['builtin', 'owner']),
+  phase: AgentPhase,
+  model: nullable(Type.String()),
+  skills: Type.Array(Type.String()),
+  tools: Type.Array(Type.String()),
+  latestVersion: version,
+  description: Type.String(),
+  sourceAgent: nullable(Type.String()),
+  sourceRelease: nullable(Type.String()),
+  hiddenCharacters: count,
+  gitBranch: Type.String({ minLength: 1 }),
+  gitPath: Type.String({ minLength: 1 }),
+  gitCommitSha: nullable(gitSha),
+  updatedAt: at,
+});
+export type AgentRow = Static<typeof AgentRow>;
+
+export const AgentPage = page(AgentRow);
+export type AgentPage = Static<typeof AgentPage>;
+
+export const AgentListQuery = strictObject({ ...pagination });
+export type AgentListQuery = Static<typeof AgentListQuery>;
+
+export const AgentVersionSummary = strictObject({
+  version,
+  contentHash: sha256,
+  author: Type.Enum(['release', 'owner']),
+  note: nullable(Type.String()),
+  createdAt: at,
+  sourceRelease: nullable(Type.String()),
+  hiddenCharacters: count,
+  gitBranch: Type.String({ minLength: 1 }),
+  gitCommitSha: nullable(gitSha),
+});
+export type AgentVersionSummary = Static<typeof AgentVersionSummary>;
+
+export const AgentDetail = strictObject({
+  agent: AgentRow,
+  versions: Type.Array(AgentVersionSummary),
+});
+export type AgentDetail = Static<typeof AgentDetail>;
+
+export const AgentVersionContent = strictObject({
+  version,
+  agentMd: Type.String(),
+  frontmatter: AgentFrontmatter,
+  body: Type.String(),
+  gitBranch: Type.String({ minLength: 1 }),
+  gitPath: Type.String({ minLength: 1 }),
+  gitCommitSha: nullable(gitSha),
+});
+export type AgentVersionContent = Static<typeof AgentVersionContent>;
+
+export const CreateAgent = strictObject({
+  agentMd: Type.String({ minLength: 1 }),
+  note: Type.Optional(note),
+});
+export type CreateAgent = Static<typeof CreateAgent>;
+
+export const AddAgentVersion = strictObject({
+  baseVersion: version,
+  agentMd: Type.String({ minLength: 1 }),
+  note: Type.Optional(note),
+});
+export type AddAgentVersion = Static<typeof AddAgentVersion>;
+
+export const DuplicateAgent = strictObject({ name: agentName });
+export type DuplicateAgent = Static<typeof DuplicateAgent>;
+
+export const GenerateAgent = strictObject({
+  description: Type.String({ minLength: 1, maxLength: 8_000, pattern: '^[\\s\\S]*\\S[\\s\\S]*$' }),
+});
+export type GenerateAgent = Static<typeof GenerateAgent>;
+
+export const GeneratedAgent = strictObject({
+  agentMd: Type.String({ minLength: 1, maxLength: 262_144 }),
+});
+export type GeneratedAgent = Static<typeof GeneratedAgent>;
+
+export const AgentSaved = strictObject({
+  detail: AgentDetail,
+  version,
+  created: Type.Boolean(),
+});
+export type AgentSaved = Static<typeof AgentSaved>;
