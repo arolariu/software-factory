@@ -11,6 +11,7 @@ import { createLoadoutStore, type LoadoutStore } from './loadouts.js';
 import { listRemoteTools, ListingFailure, type HttpTransport, type ListingReason } from './mcp-listing.js';
 import { createMcpServerStore, type McpServerStore } from './mcp-store.js';
 import { createGuardedTransport } from './network-guard.js';
+import { createPluginStore, type PluginStore } from './plugin-store.js';
 import { createSkillStore, type SkillStore } from './skill-store.js';
 
 export interface CapabilityStores {
@@ -18,6 +19,7 @@ export interface CapabilityStores {
   skills: SkillStore;
   agents: AgentStore;
   servers: McpServerStore;
+  plugins: PluginStore;
   loadouts: LoadoutStore;
   // Lists a remote server's tools now and records the listing, unless the server moved to another target meanwhile.
   listTools(requester: Requester, serverId: string): Promise<ToolListing>;
@@ -45,6 +47,7 @@ export function createCapabilityStores(options: {
   const git = agentsGit ?? (agentsGitDir ? createAgentGitMirror(agentsGitDir) : undefined);
   const agents = createAgentStore(db, { clock, ...(git ? { git } : {}) });
   const servers = createMcpServerStore(db, vault, { clock });
+  const plugins = createPluginStore(db, vault, servers, { clock });
   const loadouts = createLoadoutStore(db, skills, servers, { clock });
   skills.seedBuiltIns(builtInSkills, release);
   agents.seedBuiltIns(builtInAgents, release);
@@ -54,6 +57,7 @@ export function createCapabilityStores(options: {
     skills,
     agents,
     servers,
+    plugins,
     loadouts,
     async listTools(requester, serverId) {
       const endpoint = servers.listingEndpoint(requester, serverId);

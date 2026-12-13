@@ -21,6 +21,7 @@ src/shared/api/**
 !src/shared/api/byoc-schemas.test.ts
 !src/shared/api/capability-schemas.ts
 !src/shared/api/capability-schemas.test.ts
+!src/shared/api/plugin-schemas.ts
 !src/shared/api/job-schemas.ts
 !src/shared/api/job-schemas.test.ts
 !src/shared/api/schemas.test.ts
@@ -107,6 +108,7 @@ src/server/persistence/**
 !src/server/persistence/20261212120000-runs-local-session-telemetry.sql
 !src/server/persistence/20261213151500-management-local-concurrency.sql
 !src/server/persistence/20261213153000-capabilities-agents.sql
+!src/server/persistence/20261213180000-capabilities-plugins.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -200,6 +202,12 @@ src/server/capabilities/**
 !src/server/capabilities/skill-store.test.ts
 !src/server/capabilities/tool-definitions.ts
 !src/server/capabilities/tool-definitions.test.ts
+!src/server/capabilities/zip-archive.ts
+!src/server/capabilities/zip-archive.test.ts
+!src/server/capabilities/plugin-format.ts
+!src/server/capabilities/plugin-format.test.ts
+!src/server/capabilities/plugin-store.ts
+!src/server/capabilities/plugin-store.test.ts
 !src/server/repositories/
 src/server/repositories/**
 !src/server/repositories/access-checks.ts
@@ -509,6 +517,11 @@ src/web/settings/**
 !src/web/settings/skills-infographic.test.ts
 !src/web/settings/McpServersPage.svelte
 !src/web/settings/McpServersPage.test.ts
+!src/web/settings/plugin-client.ts
+!src/web/settings/plugin-client.test.ts
+!src/web/settings/PluginIde.svelte
+!src/web/settings/PluginsPage.svelte
+!src/web/settings/PluginsPage.test.ts
 !src/web/settings/McpServerDetail.svelte
 !src/web/settings/McpServerEditor.svelte
 !src/web/settings/McpTelemetryRibbon.svelte

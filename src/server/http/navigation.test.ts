@@ -17,4 +17,6 @@ it('handles malformed percent-encoding, portal settings paths, and root paths sa
   expect(isApiPath('/api/%E0%A4%A')).toBe(true);
   expect(isApiPath('/auth/%E0%A4%A')).toBe(true);
   expect(isApiPath('/overview/%E0%A4%A')).toBe(false);
+  expect(isPortalPath('/settings/plugins')).toBe(true);
+  expect(isPortalPath('/plugins')).toBe(true);
 });

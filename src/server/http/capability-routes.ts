@@ -7,6 +7,10 @@ import {
   GenerateSkill, GeneratedSkill, ImportResult, ImportServers, LoadoutPreview, McpServerDetail, McpServerListQuery, McpServerPage,
   McpServerSaved, SetSecret, SkillDetail, SkillListQuery, SkillPage, SkillSaved, SkillVersionFiles, ToolListing,
 } from '../../shared/api/capability-schemas.js';
+import {
+  AddPluginVersion, CreatePlugin, ImportPluginZip, PluginDetail, PluginListQuery, PluginPage, PluginSaved,
+  PluginVersionFiles, PluginZipPreview,
+} from '../../shared/api/plugin-schemas.js';
 import { ApiSchemas, strictObject } from '../../shared/api/schemas.js';
 import type { AgentGenerator } from '../capabilities/agent-generation.js';
 import { secretNamePattern } from '../capabilities/mcp-format.js';
@@ -40,6 +44,9 @@ const bySecret = { params: strictObject({ ...ApiSchemas.byId.properties, name: T
 const byListing = { params: strictObject({ ...ApiSchemas.byId.properties, listingId: ApiSchemas.byId.properties.id }) };
 // A skill version holds up to 5 MiB, which grows by a third as base64. The skill parser enforces the real limit.
 const skillBodyLimit = 8 * 1024 * 1024;
+const pluginBodyLimit = 36 * 1024 * 1024;
+const pluginZipBodyLimit = 16 * 1024 * 1024;
+const exportQuery = strictObject({ version: Type.Optional(versionNumber) });
 // An import's JSON holds up to 1 MiB of text, which grows when it's escaped into the request. Other server and loadout bodies are
 // small.
 const importBodyLimit = 1.5 * 1024 * 1024;
@@ -90,7 +97,7 @@ export function registerCapabilityRoutes(
   generate?: SkillGenerator,
   generateAgent?: AgentGenerator,
 ): void {
-  const { skills, agents, servers, loadouts } = stores;
+  const { skills, agents, servers, plugins, loadouts } = stores;
   route(app, 'GET', '/api/settings/skills', { querystring: SkillListQuery }, async (request, reply) =>
     send(reply, 200, SkillPage, skills.list(await guard.read(request), listOptions(request.query))));
   route(app, 'POST', '/api/settings/skills', { body: CreateSkill, bodyLimit: skillBodyLimit }, async (request, reply) =>
@@ -219,6 +226,47 @@ export function registerCapabilityRoutes(
   }
   route(app, 'DELETE', '/api/settings/mcp-servers/:id', { ...byId, bodyLimit: smallBodyLimit }, async (request, reply) => {
     servers.remove(await guard.write(request), request.params.id);
+    return reply.code(204).send();
+  });
+
+  // Plugins store (owner-only)
+  route(app, 'GET', '/api/settings/plugins', { querystring: PluginListQuery }, async (request, reply) =>
+    send(reply, 200, PluginPage, plugins.list(await guard.read(request), listOptions(request.query))));
+  route(app, 'POST', '/api/settings/plugins', { body: CreatePlugin, bodyLimit: pluginBodyLimit }, async (request, reply) =>
+    send(reply, 201, PluginSaved, plugins.create(await guard.write(request), request.body)));
+  route(app, 'POST', '/api/settings/plugins/import-zip', { body: ImportPluginZip, bodyLimit: pluginZipBodyLimit },
+    async (request, reply) => {
+      const outcome = plugins.importZip(await guard.write(request), request.body);
+      if ('isUpdate' in outcome) return send(reply, 200, PluginZipPreview, outcome);
+      return send(reply, outcome.created ? 201 : 200, PluginSaved, outcome);
+    });
+  route(app, 'GET', '/api/settings/plugins/:id', byId, async (request, reply) =>
+    send(reply, 200, PluginDetail, plugins.detail(await guard.read(request), request.params.id)));
+  route(app, 'GET', '/api/settings/plugins/:id/versions/:version', byVersion, async (request, reply) => {
+    const requester = await guard.read(request);
+    return send(reply, 200, PluginVersionFiles, plugins.readVersion(requester, request.params.id, Number(request.params.version)));
+  });
+  route(app, 'POST', '/api/settings/plugins/:id/versions', { ...byId, body: AddPluginVersion, bodyLimit: pluginBodyLimit },
+    async (request, reply) => {
+      const saved = plugins.addVersion(await guard.write(request), request.params.id, request.body);
+      return send(reply, saved.created ? 201 : 200, PluginSaved, saved);
+    });
+  route(app, 'GET', '/api/settings/plugins/:id/export', { ...byId, querystring: exportQuery }, async (request, reply) => {
+    const requester = await guard.read(request);
+    const version = request.query.version === undefined ? undefined : Number(request.query.version);
+    const { filename, bytes } = plugins.exportZip(requester, request.params.id, version);
+    return reply
+      .code(200)
+      .type('application/zip')
+      .header('Content-Disposition', `attachment; filename="${filename}"`)
+      .send(Buffer.from(bytes));
+  });
+  for (const action of ['archive', 'restore'] as const) {
+    route(app, 'POST', `/api/settings/plugins/:id/${action}`, { ...byId, body: empty, bodyLimit: smallBodyLimit },
+      async (request, reply) => send(reply, 200, PluginDetail, plugins[action](await guard.write(request), request.params.id)));
+  }
+  route(app, 'DELETE', '/api/settings/plugins/:id', { ...byId, bodyLimit: smallBodyLimit }, async (request, reply) => {
+    plugins.remove(await guard.write(request), request.params.id);
     return reply.code(204).send();
   });
 

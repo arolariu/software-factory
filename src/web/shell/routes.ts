@@ -3,8 +3,8 @@ import type { IconName } from './icons.js';
 
 export type PageId =
   | 'overview' | 'runs' | 'run-detail' | 'issues' | 'pull-requests' | 'insights'
-  | 'workbench' | 'active-sessions' | 'information' | 'jobs' | 'settings' | 'agents' | 'skills' | 'mcp-servers' | 'runners' | 'not-found';
-export type RailId = 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'skills' | 'mcp-servers' | 'runners' | 'settings';
+  | 'workbench' | 'active-sessions' | 'information' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'runners' | 'not-found';
+export type RailId = 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings';
 export type WorkbenchView = 'issues' | 'pull-requests' | 'runs';
 
 export interface Route {
@@ -34,6 +34,7 @@ export const railEntries: readonly RailEntry[] = [
   { id: 'information', label: 'Information', icon: 'information', group: 'factory' },
   { id: 'jobs', label: 'Jobs', icon: 'jobs', group: 'factory' },
   { id: 'agents', label: 'Agents', icon: 'agents', group: 'factory' },
+  { id: 'plugins', label: 'Plugins', icon: 'plugins', group: 'factory' },
   { id: 'skills', label: 'Skills', icon: 'skills', group: 'factory' },
   { id: 'mcp-servers', label: 'MCP servers', icon: 'mcp-servers', group: 'factory' },
   { id: 'runners', label: 'Runners', icon: 'runners', group: 'factory' },
@@ -44,7 +45,7 @@ export const railEntries: readonly RailEntry[] = [
 export const pageTitles: Readonly<Record<Exclude<PageId, 'workbench'>, string>> = {
   overview: 'Overview', runs: 'Runs', 'run-detail': 'Run', issues: 'Issues', 'pull-requests': 'Pull requests',
   insights: 'Insights', 'active-sessions': 'Active Sessions', information: 'Information', jobs: 'Jobs', settings: 'Settings',
-  agents: 'Agents', skills: 'Skills', 'mcp-servers': 'MCP servers', runners: 'Runners', 'not-found': 'Page not found',
+  agents: 'Agents', plugins: 'Plugins', skills: 'Skills', 'mcp-servers': 'MCP servers', runners: 'Runners', 'not-found': 'Page not found',
 };
 export const viewTitles: Readonly<Record<WorkbenchView, string>> = { issues: 'Issues', 'pull-requests': 'Pull requests', runs: 'Active runs' };
 
@@ -65,6 +66,8 @@ const pages = new Map<string, Route>([
   ['/information', page('information', 'information')],
   ['/jobs', page('jobs', 'jobs')],
   ['/settings/jobs', page('jobs', 'jobs')],
+  ['/plugins', page('plugins', 'plugins')],
+  ['/settings/plugins', page('plugins', 'plugins')],
   ['/setup', settings],
   ['/settings', settings],
   ['/settings/factory', settings],
@@ -124,6 +127,7 @@ export function railHref(id: RailId, { scope }: RailTargets): string {
     case 'information': return '/information';
     case 'jobs': return '/jobs';
     case 'agents': return '/settings/agents';
+    case 'plugins': return '/settings/plugins';
     case 'skills': return '/settings/skills';
     case 'mcp-servers': return '/settings/mcp-servers';
     case 'runners': return '/settings/runners';

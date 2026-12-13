@@ -10,6 +10,7 @@ import { ListingFailure, supportedProtocolVersions, type HttpTransport } from '.
 import type { AgentGenerator } from '../capabilities/agent-generation.js';
 import { createCapabilityStores } from '../capabilities/module.js';
 import { createSkillGenerator, type SkillGenerator } from '../capabilities/skill-generation.js';
+import { readZipArchive, writeZipArchive } from '../capabilities/zip-archive.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
@@ -780,4 +781,104 @@ it('caps request bodies at 1.5 MiB on an import and at 256 KiB on every other se
     expect([over.statusCode, over.json().code], `${method} ${url}`).toEqual([400, 'INVALID_REQUEST']);
   }
   expect(db.prepare("SELECT count(*) FROM management_audit WHERE actor <> 'release'").pluck().get()).toBe(0);
+});
+
+it('serves full plugin lifecycle routes (CRUD, .zip import/export, inline secrets, PLUGIN_OWNED lock) to the owner only', async () => {
+  const pluginsUrl = '/api/settings/plugins';
+
+  expect((await inject({ method: 'GET', url: pluginsUrl })).statusCode).toBe(401);
+  expect((await inject({ method: 'GET', url: pluginsUrl, headers: { 'x-test-user': 'guest' } })).statusCode).toBe(403);
+  expect((await post(pluginsUrl, { name: 'demo', files: [{ path: 'docs/a.md', text: 'hi' }] }, { csrf: false })).statusCode).toBe(403);
+
+  const created = await post(pluginsUrl, {
+    name: 'release-kit',
+    description: 'Release workflow plugin',
+    files: [
+      { path: 'com.github.copilot/agents/planner.md', text: '# Planner\n' },
+      { path: 'skills/semver/SKILL.md', text: '---\nname: semver\ndescription: Bump semver\n---\nBody\n' },
+      {
+        path: 'mcp.json',
+        text: JSON.stringify({
+          mcpServers: {
+            tracker: { type: 'http', url: 'https://tracker.example/mcp', headers: { Authorization: 'Bearer ${TRACKER_KEY}' } },
+          },
+        }),
+      },
+    ],
+    note: 'First scaffold',
+  });
+  expect(created.statusCode).toBe(201);
+  const pluginId = created.json().detail.plugin.id as string;
+  const ownedServerId = created.json().detail.mcpServers[0].server.id as string;
+  expect(created.json().detail.plugin.needsSecret).toBe(true);
+
+  expect((await send('DELETE', `${servers}/${ownedServerId}`)).json().code).toBe('PLUGIN_OWNED');
+  expect((await put(`${servers}/${ownedServerId}/secrets/TRACKER_KEY`, { value: 'tok-999' })).statusCode).toBe(204);
+  expect((await get(`${pluginsUrl}/${pluginId}`, 'owner')).json().plugin.needsSecret).toBe(false);
+
+  expect(names((await get(pluginsUrl, 'owner')).json())).toEqual(['release-kit']);
+  const v1 = await get(`${pluginsUrl}/${pluginId}/versions/1`, 'owner');
+  expect(v1.statusCode).toBe(200);
+  expect(v1.json().files.map((f: { path: string }) => f.path)).toEqual([
+    'com.github.copilot/agents/planner.md', 'mcp.json', 'skills/semver/SKILL.md',
+  ]);
+
+  const same = await post(`${pluginsUrl}/${pluginId}/versions`, {
+    baseVersion: 1,
+    files: v1.json().files.map((f: { path: string; text: string; mode: string }) => ({ path: f.path, text: f.text, mode: f.mode })),
+  });
+  expect([same.statusCode, same.json().created]).toEqual([200, false]);
+
+  const v2 = await post(`${pluginsUrl}/${pluginId}/versions`, {
+    baseVersion: 1,
+    note: 'Add runbook',
+    files: [
+      ...v1.json().files.map((f: { path: string; text: string; mode: string }) => ({ path: f.path, text: f.text, mode: f.mode })),
+      { path: 'docs/runbook.md', text: '# Runbook\n' },
+    ],
+  });
+  expect([v2.statusCode, v2.json().version]).toEqual([201, 2]);
+  expect((await post(`${pluginsUrl}/${pluginId}/versions`, { baseVersion: 1, files: [{ path: 'docs/x.md', text: 'x' }] })).json().code)
+    .toBe('PLUGIN_CHANGED');
+
+  const exported = await get(`${pluginsUrl}/${pluginId}/export`, 'owner');
+  expect(exported.statusCode).toBe(200);
+  expect(exported.headers['content-type']).toBe('application/zip');
+  expect(exported.headers['content-disposition']).toContain('release-kit-v2.zip');
+  const entries = readZipArchive(Uint8Array.from(exported.rawPayload));
+  expect(entries.some((e) => e.path === 'docs/runbook.md')).toBe(true);
+  expect(exported.rawPayload.toString('utf8')).not.toContain('tok-999');
+
+  const zipBytes = writeZipArchive([
+    { path: 'zip-pack/docs/guide.md', bytes: new TextEncoder().encode('# Guide\n'), mode: '100644' },
+    {
+      path: 'zip-pack/mcp.json',
+      bytes: new TextEncoder().encode(JSON.stringify({
+        mcpServers: { api: { type: 'http', url: 'https://api.example/mcp', headers: { 'X-Key': 'raw-secret-777' } } },
+      })),
+      mode: '100644',
+    },
+  ]);
+  const zipBase64 = Buffer.from(zipBytes).toString('base64');
+  const preview = await post(`${pluginsUrl}/import-zip`, { name: 'zip-pack', zipBase64, dryRun: true });
+  expect(preview.statusCode).toBe(200);
+  expect(preview.json().strippedSecrets).toHaveLength(1);
+  const imported = await post(`${pluginsUrl}/import-zip`, { name: 'zip-pack', zipBase64, dryRun: false });
+  expect(imported.statusCode).toBe(201);
+  expect(received.filter((body) => body.includes('raw-secret-777'))).toEqual([]);
+
+  expect((await post(`${pluginsUrl}/${pluginId}/archive`, {})).json().plugin.archived).toBe(true);
+  expect((await post(`${pluginsUrl}/${pluginId}/restore`, {})).json().plugin.archived).toBe(false);
+  // Plugins larger than 8 MiB (up to 25 MiB unpacked) can be saved via JSON create/add-version routes
+  const bigPlugin = await post(pluginsUrl, {
+    name: 'large-docs-kit',
+    files: [
+      { path: 'docs/part1.md', text: 'a'.repeat(4_500_000) },
+      { path: 'docs/part2.md', text: 'b'.repeat(4_500_000) },
+    ],
+  });
+  expect(bigPlugin.statusCode).toBe(201);
+  const removed = await send('DELETE', `${pluginsUrl}/${pluginId}`);
+  expect([removed.statusCode, removed.body]).toEqual([204, '']);
+  expect((await get(`${pluginsUrl}/${pluginId}`, 'owner')).statusCode).toBe(404);
 });

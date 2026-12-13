@@ -25,6 +25,7 @@ interface ServerRecord {
   id: string;
   name: string;
   origin: Origin;
+  owner_plugin_id: string | null;
   archived_at: number | null;
   version: number;
   transport: Transport;
@@ -91,7 +92,7 @@ export interface ServerSnapshot {
 // Each server joined to its latest version, with the number of default loadouts (requester and role) that use it, and the first
 // version of its run: the latest consecutive versions that share the latest version's target. Listings count only within the run,
 // so a version that changes the target starts with none, even when it returns to an earlier target.
-const latest = `SELECT s.id, s.name, s.origin, s.archived_at, v.version, v.transport, v.settings_json, v.timeout_ms, v.target,
+const latest = `SELECT s.id, s.name, s.origin, s.owner_plugin_id, s.archived_at, v.version, v.transport, v.settings_json, v.timeout_ms, v.target,
     v.declared_tools_json, v.created_at AS updated_at,
     (SELECT coalesce(max(o.version), 0) + 1 FROM mcp_server_versions o WHERE o.server_id = s.id AND o.target <> v.target) AS run_start,
     (SELECT count(*) FROM (SELECT DISTINCT d.user_id, d.role FROM default_loadout_tools d WHERE d.server_id = s.id)) AS loadouts
@@ -198,8 +199,11 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
     `${latest} WHERE (s.archived_at IS NOT NULL) = ? AND s.name > ? ORDER BY s.name LIMIT ?`);
   const versionsOf = db.prepare<[string], VersionRecord>(`SELECT version, transport, settings_json, timeout_ms, target,
     declared_tools_json, author, note, created_at, source_release FROM mcp_server_versions WHERE server_id = ? ORDER BY version DESC`);
+  const byOwnerPlugin = db.prepare<[string], ServerRecord>(`${latest} WHERE s.owner_plugin_id = ? ORDER BY s.name`);
   const insertServer = db.prepare<[string, string, Origin, number]>(
     'INSERT INTO mcp_servers (id, name, origin, created_at) VALUES (?, ?, ?, ?)');
+  const insertOwnedServer = db.prepare<[string, string, Origin, number, string]>(
+    'INSERT INTO mcp_servers (id, name, origin, created_at, owner_plugin_id) VALUES (?, ?, ?, ?, ?)');
   const insertVersion = db.prepare<[string, number, Transport, string, number, string, string, Author, string | null, string | null,
     number]>(`INSERT INTO mcp_server_versions (server_id, version, transport, settings_json, timeout_ms, target, declared_tools_json,
       author, source_release, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -233,6 +237,12 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
   function editable(id: string): ServerRecord {
     const server = find(id);
     if (server.origin === 'builtin') throw new ApiFailure('BUILT_IN_READ_ONLY');
+    return server;
+  }
+
+  function directlyEditable(id: string): ServerRecord {
+    const server = editable(id);
+    if (server.owner_plugin_id !== null) throw new ApiFailure('PLUGIN_OWNED');
     return server;
   }
 
@@ -343,7 +353,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
   function setArchived(requester: Requester, id: string, action: 'SERVER_ARCHIVED' | 'SERVER_RESTORED'): McpServerDetail {
     return db.transaction(() => {
       assertInstanceOwner(db, requester);
-      const server = editable(id);
+      const server = directlyEditable(id);
       const archive = action === 'SERVER_ARCHIVED';
       if ((server.archived_at !== null) !== archive) {
         const at = clock();
@@ -387,7 +397,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
     addVersion(requester: Requester, id: string, input: AddServerVersion): McpServerSaved {
       return db.transaction(() => {
         assertInstanceOwner(db, requester);
-        const server = editable(id);
+        const server = directlyEditable(id);
         if (input.baseVersion !== server.version) throw new ApiFailure('SERVER_CHANGED');
         const content = contentOf(validated(() => validateServerDefinition({ ...input, name: server.name })));
         if (sameContent(server, content)) return { detail: detailOf(server), version: server.version, created: false };
@@ -405,7 +415,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
     remove(requester: Requester, id: string): void {
       const refs = db.transaction(() => {
         assertInstanceOwner(db, requester);
-        const server = editable(id);
+        const server = directlyEditable(id);
         if (server.loadouts > 0) throw new ApiFailure('SERVER_IN_USE');
         const stored = secretsOfServer.all(id).map((secret) => secret.vault_ref);
         deleteServer.run(id);
@@ -582,6 +592,107 @@ export function createMcpServerStore(db: SQLite.Database, vault: CredentialVault
         appendVersion(id, version, builtInContent, { author: 'release', sourceRelease: release, note: null, at });
         recordAudit(db, { actor: 'release', action: 'BUILT_IN_SEEDED', objectType: 'mcp_server', objectId: id, version }, at);
       }).immediate();
+    },
+
+    // Internal helpers for PluginStore to manage plugin-owned MCP servers inside the plugin's own transaction.
+    syncOwnedServersInTx(
+      pluginId: string,
+      pluginName: string,
+      imported: readonly ImportedServer[],
+      actor: string,
+      at: number,
+      put: (key: string, value: string) => string,
+      pluginArchivedAt: number | null = null,
+    ): string[] {
+      const owned = byOwnerPlugin.all(pluginId);
+      const ownedByLower = new Map(owned.map((s) => [s.name.toLowerCase(), s]));
+      const keepIds = new Set<string>();
+      const staleVaultRefs: string[] = [];
+
+      for (const { definition, secretValues } of imported) {
+        const prefixedName = definition.name.startsWith(`${pluginName}-`)
+          ? definition.name
+          : `${pluginName}-${definition.name}`;
+        if (prefixedName.length > 64) {
+          throw new ApiFailure('INVALID_PLUGIN', undefined, [{ field: `mcp.json:${definition.name}`, code: 'NAME_INVALID' }]);
+        }
+        const existingOwned = ownedByLower.get(prefixedName.toLowerCase());
+        const content = contentOf({ ...definition, name: prefixedName });
+        if (existingOwned) {
+          keepIds.add(existingOwned.id);
+          if (pluginArchivedAt === null && existingOwned.archived_at !== null) setArchivedAt.run(null, existingOwned.id);
+          if (pluginArchivedAt !== null && existingOwned.archived_at === null) setArchivedAt.run(pluginArchivedAt, existingOwned.id);
+          if (!sameContent(existingOwned, content)) {
+            const nextVer = existingOwned.version + 1;
+            appendVersion(existingOwned.id, nextVer, content, { author: 'owner', sourceRelease: null, note: null, at });
+            recordAudit(db, {
+              actor, action: 'SERVER_VERSION_ADDED', objectType: 'mcp_server', objectId: existingOwned.id, version: nextVer,
+            }, at);
+          }
+          // Only populate literal secrets that aren't already set by the owner.
+          const currentSecrets = secretRows(existingOwned.id);
+          for (const [secName, secVal] of Object.entries(secretValues)) {
+            if (!currentSecrets.has(secName)) {
+              upsertSecret.run(existingOwned.id, secName, put(binding(existingOwned.id, secName), secVal), content.target, at);
+            }
+          }
+        } else {
+          assertNameFree(prefixedName);
+          const id = newId();
+          keepIds.add(id);
+          insertOwnedServer.run(id, prefixedName, 'owner', at, pluginId);
+          if (pluginArchivedAt !== null) setArchivedAt.run(pluginArchivedAt, id);
+          appendVersion(id, 1, content, { author: 'owner', sourceRelease: null, note: null, at });
+          for (const [secName, secVal] of Object.entries(secretValues)) {
+            upsertSecret.run(id, secName, put(binding(id, secName), secVal), content.target, at);
+          }
+          recordAudit(db, { actor, action: 'SERVER_IMPORTED', objectType: 'mcp_server', objectId: id, version: 1 }, at);
+        }
+      }
+
+      // Prune owned servers dropped in the new version (archive if still in default loadouts, otherwise delete).
+      for (const prev of owned) {
+        if (keepIds.has(prev.id)) continue;
+        if (prev.loadouts > 0) {
+          if (prev.archived_at === null) setArchivedAt.run(at, prev.id);
+        } else {
+          for (const secret of secretsOfServer.all(prev.id)) staleVaultRefs.push(secret.vault_ref);
+          deleteServer.run(prev.id);
+          recordAudit(db, { actor, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: prev.id }, at);
+        }
+      }
+      return staleVaultRefs;
+    },
+
+    setOwnedServersArchivedInTx(
+      pluginId: string,
+      archivedAt: number | null,
+      actor: string,
+      at: number,
+      activeNames?: ReadonlySet<string>,
+    ): void {
+      const action = archivedAt === null ? 'SERVER_RESTORED' : 'SERVER_ARCHIVED';
+      for (const server of byOwnerPlugin.all(pluginId)) {
+        if (archivedAt === null && activeNames && !activeNames.has(server.name.toLowerCase())) continue;
+        if ((server.archived_at !== null) !== (archivedAt !== null)) {
+          setArchivedAt.run(archivedAt, server.id);
+          recordAudit(db, { actor, action, objectType: 'mcp_server', objectId: server.id }, at);
+        }
+      }
+    },
+
+    listOwnedServerDetails(pluginId: string, activeNames?: ReadonlySet<string>): McpServerDetail[] {
+      return byOwnerPlugin.all(pluginId)
+        .filter((server) => !activeNames || activeNames.has(server.name.toLowerCase()))
+        .map((server) => detailOf(server));
+    },
+
+    ownedServerLoadoutCount(pluginId: string): number {
+      return byOwnerPlugin.all(pluginId).reduce((sum, server) => sum + server.loadouts, 0);
+    },
+
+    collectOwnedServerVaultRefs(pluginId: string): string[] {
+      return byOwnerPlugin.all(pluginId).flatMap((server) => secretsOfServer.all(server.id).map((s) => s.vault_ref));
     },
 
     // What loadouts need to resolve and choose each server's tools, archived servers included.

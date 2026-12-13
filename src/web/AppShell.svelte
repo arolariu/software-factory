@@ -61,6 +61,8 @@
   let runsSummary = $state<RunsOverview['summary'] | null>(null);
   let runsUnchecked = $state(0);
   let agentsCount = $state<number | null>(null);
+  let pluginsCount = $state<number | null>(null);
+  let pluginsNeedsSecret = $state(0);
   let skillsCount = $state<number | null>(null);
   let mcpCount = $state<number | null>(null);
   let runnersOnline = $state<number | null>(null);
@@ -78,6 +80,7 @@
   let InsightsPage = $state<typeof import('./insights/InsightsPage.svelte').default | null>(null);
   let InformationPage = $state<typeof import('./information/InformationPage.svelte').default | null>(null);
   let JobsPage = $state<typeof import('./jobs/JobsPage.svelte').default | null>(null);
+  let PluginsPage = $state<typeof import('./settings/PluginsPage.svelte').default | null>(null);
   let ManagementPage = $state<typeof import('./settings/Management.svelte').default | null>(null);
   let AgentsPage = $state<typeof import('./settings/AgentsPage.svelte').default | null>(null);
   let SkillsPage = $state<typeof import('./settings/SkillsPage.svelte').default | null>(null);
@@ -108,6 +111,11 @@
       next.runs = { text: String(runsSummary.runsInFlight), label: 'in flight', tone: 'muted' };
     }
     if (agentsCount !== null && agentsCount > 0) next.agents = { text: String(agentsCount), tone: 'muted' };
+    if (pluginsNeedsSecret > 0) {
+      next.plugins = { text: String(pluginsNeedsSecret), label: 'needing secret', tone: 'decision' };
+    } else if (pluginsCount !== null && pluginsCount > 0) {
+      next.plugins = { text: String(pluginsCount), tone: 'muted' };
+    }
     if (skillsCount !== null && skillsCount > 0) next.skills = { text: String(skillsCount), tone: 'muted' };
     if (mcpCount !== null && mcpCount > 0) next['mcp-servers'] = { text: String(mcpCount), tone: 'muted' };
     if (runnersOnline !== null && runnersOnline > 0) next.runners = { text: String(runnersOnline), tone: 'muted' };
@@ -250,6 +258,8 @@
             runsSummary = null;
             runsUnchecked = 0;
             agentsCount = null;
+            pluginsCount = null;
+            pluginsNeedsSecret = 0;
             skillsCount = null;
             mcpCount = null;
             runnersOnline = null;
@@ -269,6 +279,15 @@
             .then(async (res) => {
               const body = res.ok ? await res.json() as { items?: unknown[] } : null;
               if (!signal.aborted && Array.isArray(body?.items)) agentsCount = body.items.length;
+            })
+            .catch(() => {});
+          fetch('/api/settings/plugins?archived=false', { signal })
+            .then(async (res) => {
+              const body = res.ok ? await res.json() as { items?: { needsSecret?: boolean }[] } : null;
+              if (!signal.aborted && Array.isArray(body?.items)) {
+                pluginsCount = body.items.length;
+                pluginsNeedsSecret = body.items.filter((item) => item.needsSecret === true).length;
+              }
             })
             .catch(() => {});
           fetch('/api/skills', { signal })
@@ -360,6 +379,8 @@
       runsSummary = null;
       runsUnchecked = 0;
       agentsCount = null;
+      pluginsCount = null;
+      pluginsNeedsSecret = 0;
       skillsCount = null;
       mcpCount = null;
       runnersOnline = null;
@@ -467,6 +488,7 @@
     if (route.page === 'insights' && !InsightsPage) void import('./insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
     if (route.page === 'information' && !InformationPage) void import('./information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
     if (route.page === 'jobs' && !JobsPage) void import('./jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
+    if (route.page === 'plugins' && !PluginsPage) void import('./settings/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
     if (route.page === 'settings' && !ManagementPage) void import('./settings/Management.svelte').then((mod) => { ManagementPage = mod.default; });
     if (route.page === 'agents' && !AgentsPage) void import('./settings/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
     if (route.page === 'skills' && !SkillsPage) void import('./settings/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
@@ -610,6 +632,8 @@
         {#if InformationPage}<InformationPage />{/if}
       {:else if route.page === 'jobs'}
         {#if JobsPage}<JobsPage />{/if}
+      {:else if route.page === 'plugins'}
+        {#if PluginsPage}<PluginsPage />{/if}
       {:else if route.page === 'settings'}
         {#if ManagementPage}<ManagementPage />{/if}
       {:else if route.page === 'agents'}

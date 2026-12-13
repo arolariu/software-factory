@@ -21,6 +21,7 @@ const pageKeywords: Partial<Record<RailId, string>> = {
   insights: 'statistics',
   jobs: 'scheduled cron recurring sessions',
   agents: 'planner implementer reviewer merger custom agent definitions',
+  plugins: 'packages zip agents skills mcp',
   runners: 'byoc pairing gateway',
   settings: 'setup connections copilot account',
 };
