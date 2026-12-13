@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T11:33:05.124Z"
+    "lastHeartbeatAt": "2026-12-13T11:33:07.138Z"
   },
-  "snapshotVersion": 23,
-  "updatedAt": "2026-12-13T11:28:28.907Z",
+  "snapshotVersion": 27,
+  "updatedAt": "2026-12-13T11:33:05.480Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "planning",
+    "state": "awaiting_approval",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -64,11 +64,138 @@
     "pull": {
       "number": 134,
       "url": "https://github.com/arolariu/software-factory/pull/134",
-      "headSha": "69e30f00080fa6e43692b0730ca07e1c1f953186",
+      "headSha": "9eb60650b04536ad33634ff96c0a8a6f51c66c5a",
       "draft": true
     }
   },
-  "revisions": [],
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 133,
+        "summary": "Consolidate the three release-provided factory role skills through shared authoring, add a self-contained factory-merger built-in, and update focused validation and skill enumerations without changing run orchestration.",
+        "goal": "Ship four concise, robust, independently usable factory skills with shared source guidance and complete merge safety instructions.",
+        "nonGoals": [
+          "No new runtime, orchestration phase, database table or automatic merge.",
+          "No fourth persisted loadout role and no rename of the internal resolver session role.",
+          "No changes to the run state machine, effect ledger or owner-controlled merge boundary.",
+          "No unrelated UI or skill-store feature work."
+        ],
+        "constraints": [
+          "Keep Agent Skills self-contained in existing SKILL.md frontmatter and section conventions.",
+          "Skills remain stored, versioned and delivered only through the existing capability/loadout path.",
+          "Preserve untrusted-input fencing, scope limits, read-only planner/reviewer rules and exact factory tool names.",
+          "Do not add an external dependency; use the existing Vitest and type-check commands."
+        ],
+        "risks": [
+          {
+            "risk": "Consolidation removes a role-specific safety or completion requirement.",
+            "mitigation": "Render and test each complete SKILL.md body for its preserved format, tool, trust, scope and completion invariants."
+          },
+          {
+            "risk": "factory-merger is interpreted as authorization to merge automatically.",
+            "mitigation": "Require normal approval, checks and repository merge strategy, and leave final merge ownership and effects unchanged under ADR 0026."
+          },
+          {
+            "risk": "The skill is added to the store but cannot be found in the normal settings/loadout path.",
+            "mitigation": "Add it to the release built-in list and assert it is parsed, listed, versioned and selectable through focused store/module tests."
+          },
+          {
+            "risk": "A vague conflict or undocumented merge strategy causes destructive guessing.",
+            "mitigation": "Require both-side semantic analysis and explicit stop/escalation on ambiguity, failed checks or missing strategy."
+          }
+        ],
+        "pieces": [
+          {
+            "id": "consolidate-role-skills",
+            "title": "Consolidate the existing role skills",
+            "scope": "Refactor src/server/capabilities/builtins.ts to define common skill authoring guidance once while rendering self-contained planner, implementer and reviewer SKILL.md bodies. Make inputs, outputs, completion, tool failures and escalation concise and explicit; preserve the existing frontmatter, tool names, format fields, scope controls and read-only rules. Update the built-in skill validation to assert the required sections and role-specific invariants and to prove the combined three bodies are smaller than the pre-change audited baseline.",
+            "targetPaths": [
+              "src/server/capabilities/builtins.ts",
+              "src/server/capabilities/skill-store.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Planner, implementer and reviewer retain valid, independently usable SKILL.md content and their required factory tool names.",
+              "Common trust, tool and stop guidance has one authoring definition rather than three hand-maintained copies.",
+              "Each role names its input, expected output, completion criterion and missing-context/failure behavior.",
+              "The combined rendered role-skill body size is measurably below a recorded pre-change baseline, with safety assertions still passing."
+            ],
+            "verification": [
+              "npx vitest run src/server/capabilities/skill-store.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "add-factory-merger",
+            "title": "Add and register factory-merger",
+            "scope": "Add a release-built-in factory-merger skill beside the three role skills, with the same SKILL.md frontmatter and section conventions. Require reviewed/non-draft/green-check preconditions, base synchronization using repository convention, two-sided conflict analysis, build/lint/test revalidation, explicit escalation on ambiguity or tool/check failure, repository-approved final merge verification, and bans on force-push, check bypass and discarded changes. Register it in the existing built-in seed list and update capability-store, module and loadout focused tests so it is parsed, versioned, listed and selectable without adding a fourth persisted role or changing merge orchestration.",
+            "targetPaths": [
+              "src/server/capabilities/builtins.ts",
+              "src/server/capabilities/skill-store.test.ts",
+              "src/server/capabilities/module.test.ts",
+              "src/server/capabilities/loadouts.test.ts",
+              "src/server/http/capability-routes.test.ts",
+              "src/server/http/management-routes.test.ts"
+            ],
+            "acceptanceChecks": [
+              "A valid factory-merger built-in is seeded with the release and appears through existing skill APIs and Settings data.",
+              "The merger skill covers preconditions, sync, semantic conflict resolution, revalidation, escalation and final merge verification.",
+              "The skill explicitly forbids force-pushing the base, bypassing checks and discarding others' changes.",
+              "No role schema, database constraint, run transition or provider write path is changed; the skill remains selectable through existing loadouts."
+            ],
+            "verification": [
+              "npx vitest run src/server/capabilities/skill-store.test.ts src/server/capabilities/module.test.ts src/server/capabilities/loadouts.test.ts",
+              "npx vitest run src/server/http/capability-routes.test.ts src/server/http/management-routes.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [
+              "consolidate-role-skills"
+            ],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "document-skill-set",
+            "title": "Align shipped-skill documentation and fixtures",
+            "scope": "Update directly relevant current documentation and fixtures that enumerate release-provided skills, including README, the skill-store architecture/design material and the editable architecture diagram source when it names the built-ins. State that merger is a selectable BYOC skill for the resolver phase, not a new runtime role or automatic owner merge. Adjust only expectations that intentionally reflect the fourth built-in and preserve historical plan/review examples where they are records rather than current manifests.",
+            "targetPaths": [
+              "README.md",
+              "docs/architecture/skill-and-mcp-stores/README.md",
+              "docs/architecture/skill-and-mcp-stores/skill-and-mcp-stores-c4.excalidraw",
+              "docs/superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md",
+              "docs/superpowers/specs/2026-11-28-portal-control-room-design.md",
+              "src/web/settings/SkillsPage.test.ts",
+              "src/web/settings/DefaultLoadouts.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Current user and architecture documentation lists all four release skills and preserves the BYOC-only customization rule.",
+              "Documentation distinguishes the merger skill, resolver session phase and owner-controlled final merge.",
+              "Affected UI fixtures continue to represent the four built-ins without unrelated visual changes.",
+              "No historical plan, unrelated skill, runtime prompt or merge implementation is changed."
+            ],
+            "verification": [
+              "npx vitest run src/web/settings/SkillsPage.test.ts src/web/settings/DefaultLoadouts.test.ts",
+              "npm test",
+              "npm run coverage",
+              "npm run build"
+            ],
+            "dependsOn": [
+              "add-factory-merger"
+            ],
+            "visualEvidenceRequired": false
+          }
+        ]
+      },
+      "headSha": "9eb60650b04536ad33634ff96c0a8a6f51c66c5a",
+      "outsideFiles": 0,
+      "decision": null,
+      "feedback": null,
+      "decidedAt": null,
+      "createdAt": "2026-12-13T11:33:05.479Z"
+    }
+  ],
   "pieces": [],
   "sessions": [
     {
@@ -81,19 +208,19 @@
       "sessionId": "014d8825-4843-44c3-9d92-b3ad02a6ce19",
       "sessionUrl": null,
       "headSha": null,
-      "pendingTurnId": "assign:plan:1",
+      "pendingTurnId": null,
       "providerState": "completed",
       "observedAt": "2026-12-13T11:33:04.912Z",
       "readMarker": 1797161319241,
       "turnEndedAt": "2026-12-13T11:33:04.912Z",
-      "active": true,
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 19.3452045,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T11:27:56.001Z",
-      "updatedAt": "2026-12-13T11:33:04.913Z"
+      "updatedAt": "2026-12-13T11:33:05.479Z"
     }
   ],
   "reviewRounds": [],
@@ -138,6 +265,12 @@
       "kind": "effect",
       "label": "Assigned Copilot",
       "occurredAt": "2026-12-13T11:27:57.347Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-13T11:33:05.480Z"
     }
   ]
 }
