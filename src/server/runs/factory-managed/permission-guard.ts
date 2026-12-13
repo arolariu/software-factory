@@ -78,9 +78,88 @@ const SHELL_WRAPPERS = new Set([
   'pwsh.exe',
 ]);
 
+const REDIRECT_TOKENS = new Set(['>', '>>', '>|', '>&']);
+
+const COMMAND_PREFIX_WRAPPERS = new Set(['sudo', 'env', 'command', 'nohup', 'time']);
+
+const MUTATING_SHELL_COMMANDS = new Set([
+  'tee',
+  'rm',
+  'mv',
+  'cp',
+  'chmod',
+  'chown',
+  'touch',
+  'mkdir',
+  'rmdir',
+  'del',
+  'erase',
+  'set-content',
+  'add-content',
+  'clear-content',
+  'out-file',
+  'remove-item',
+  'move-item',
+  'copy-item',
+  'new-item',
+  'rename-item',
+]);
+
+interface AllowedReadRoots {
+  canonical: readonly string[];
+  normalizedPrefixes: readonly string[];
+}
+
+function normalizePathForPrefixMatch(p: string): string {
+  const slashed = p.replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+}
+
+function canonicalizeAllowedReadRoots(
+  roots: readonly string[] | undefined,
+  canonicalWorkspaceRoot: string,
+): AllowedReadRoots {
+  if (!roots || roots.length === 0) {
+    return { canonical: [], normalizedPrefixes: [] };
+  }
+  const seenCanonical = new Set<string>([normalizePathForPrefixMatch(canonicalWorkspaceRoot)]);
+  const seenPrefixes = new Set<string>();
+  const canonical: string[] = [];
+  const normalizedPrefixes: string[] = [];
+
+  for (const root of roots) {
+    if (typeof root !== 'string' || root.trim().length === 0 || root.includes('\0')) continue;
+    const resolved = resolve(root);
+    let real: string;
+    try {
+      real = realpathSync(resolved);
+    } catch {
+      continue;
+    }
+    const canonicalKey = normalizePathForPrefixMatch(real);
+    if (seenCanonical.has(canonicalKey)) continue;
+    seenCanonical.add(canonicalKey);
+    canonical.push(real);
+
+    for (const prefix of [canonicalKey, normalizePathForPrefixMatch(resolved)]) {
+      if (!seenPrefixes.has(prefix)) {
+        seenPrefixes.add(prefix);
+        normalizedPrefixes.push(prefix);
+      }
+    }
+  }
+
+  return { canonical, normalizedPrefixes };
+}
+
 function executableName(token: string): string {
   const lastSep = Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\'));
   return (lastSep >= 0 ? token.slice(lastSep + 1) : token).toLowerCase();
+}
+
+function normalizedCommandName(token: string): string {
+  const name = executableName(token);
+  return name.endsWith('.exe') ? name.slice(0, -4) : name;
 }
 
 function tokenizeShellSegments(text: string): string[][] {
@@ -126,6 +205,19 @@ function tokenizeShellSegments(text: string): string[][] {
     if (ch === '"' || ch === "'") {
       quote = ch;
       hasToken = true;
+      continue;
+    }
+    if (ch === '>') {
+      pushToken();
+      let op = '>';
+      if (i + 1 < text.length) {
+        const next = text[i + 1]!;
+        if (next === '>' || next === '|' || next === '&') {
+          op += next;
+          i += 1;
+        }
+      }
+      currentSegment.push(op);
       continue;
     }
     if (ch === ';' || ch === '|' || ch === '&' || ch === '\n' || ch === '\r' || ch === '(' || ch === ')' || ch === '`') {
@@ -266,17 +358,120 @@ function extractFilePaths(request: GuardPermissionRequest): unknown[] | null {
   return paths.length > 0 ? paths : null;
 }
 
-function isAllowedShellPath(candidate: unknown, canonicalRoot: string, baseDir = canonicalRoot): boolean {
+function matchAllowedReadRoot(canonicalTarget: string, readRoots: AllowedReadRoots): string[] | null {
+  for (const root of readRoots.canonical) {
+    const segments = relativeSegments(root, canonicalTarget);
+    if (segments !== null) return segments;
+  }
+  return null;
+}
+
+function candidateTargetsReadRoot(raw: string, readRoots: AllowedReadRoots, shellBaseDir: string): boolean {
+  if (raw.trim().length === 0 || raw.includes('\0')) return false;
+  const lexicalNormalized = normalizePathForPrefixMatch(resolve(shellBaseDir, raw));
+  for (const prefix of readRoots.normalizedPrefixes) {
+    if (lexicalNormalized === prefix || lexicalNormalized.startsWith(`${prefix}/`)) {
+      return true;
+    }
+  }
+  const canonical = resolveCanonicalTarget(raw, shellBaseDir);
+  return canonical !== null && matchAllowedReadRoot(canonical, readRoots) !== null;
+}
+
+function tokenTargetsReadRoot(token: string, readRoots: AllowedReadRoots, shellBaseDir: string): boolean {
+  if (candidateTargetsReadRoot(token, readRoots, shellBaseDir)) return true;
+  if (token.startsWith('-')) {
+    const sep = token.search(/[=:]/);
+    if (sep > 1 && candidateTargetsReadRoot(token.slice(sep + 1), readRoots, shellBaseDir)) {
+      return true;
+    }
+  }
+  const providerSep = token.indexOf('::');
+  if (providerSep >= 0 && candidateTargetsReadRoot(token.slice(providerSep + 2), readRoots, shellBaseDir)) {
+    return true;
+  }
+  return false;
+}
+
+function findCommandIndex(segment: readonly string[]): number {
+  let idx = 0;
+  while (idx < segment.length) {
+    const token = segment[idx]!;
+    if (REDIRECT_TOKENS.has(token)) {
+      idx += 2;
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || COMMAND_PREFIX_WRAPPERS.has(normalizedCommandName(token))) {
+      idx += 1;
+      continue;
+    }
+    return idx;
+  }
+  return -1;
+}
+
+function hasMutatingReadRootCommand(
+  text: string,
+  readRoots: AllowedReadRoots,
+  shellBaseDir: string,
+  depth = 0,
+): boolean {
+  if (readRoots.canonical.length === 0) return false;
+  for (const segment of tokenizeShellSegments(text)) {
+    for (let i = 0; i < segment.length; i += 1) {
+      if (REDIRECT_TOKENS.has(segment[i]!)) {
+        const target = segment[i + 1];
+        if (target !== undefined && tokenTargetsReadRoot(target, readRoots, shellBaseDir)) {
+          return true;
+        }
+      }
+    }
+
+    const cmdIdx = findCommandIndex(segment);
+    if (cmdIdx < 0) continue;
+    const rawExe = executableName(segment[cmdIdx]!);
+    const cmdName = normalizedCommandName(segment[cmdIdx]!);
+
+    if (MUTATING_SHELL_COMMANDS.has(cmdName)) {
+      for (let k = cmdIdx + 1; k < segment.length; k += 1) {
+        if (tokenTargetsReadRoot(segment[k]!, readRoots, shellBaseDir)) {
+          return true;
+        }
+      }
+    }
+
+    if (depth < 2 && SHELL_WRAPPERS.has(rawExe)) {
+      for (let k = cmdIdx + 1; k < segment.length; k += 1) {
+        if (hasMutatingReadRootCommand(segment[k]!, readRoots, shellBaseDir, depth + 1)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function isAllowedShellPath(
+  candidate: unknown,
+  canonicalRoot: string,
+  readRoots: AllowedReadRoots,
+  baseDir = canonicalRoot,
+): boolean {
   const canonical = resolveCanonicalTarget(candidate, baseDir);
   if (canonical === null) return false;
-  const segments = relativeSegments(canonicalRoot, canonical);
-  return segments !== null && !isGitPath(segments) && !isWorkflowsPath(segments);
+  const workspaceSegments = relativeSegments(canonicalRoot, canonical);
+  if (workspaceSegments !== null) {
+    return !isGitPath(workspaceSegments) && !isWorkflowsPath(workspaceSegments);
+  }
+  const readRootSegments = matchAllowedReadRoot(canonical, readRoots);
+  return readRootSegments !== null && !isGitPath(readRootSegments);
 }
 
 function checkFileRequest(
   kind: 'read' | 'write',
   request: GuardPermissionRequest,
   canonicalRoot: string,
+  readRoots: AllowedReadRoots,
 ): GuardPermissionResult {
   const paths = extractFilePaths(request);
   if (paths === null) return DENY_OUTSIDE_WORKSPACE;
@@ -284,17 +479,31 @@ function checkFileRequest(
   for (const candidate of paths) {
     const canonical = resolveCanonicalTarget(candidate, canonicalRoot);
     if (canonical === null) return DENY_OUTSIDE_WORKSPACE;
-    const segments = relativeSegments(canonicalRoot, canonical);
-    if (segments === null) return DENY_OUTSIDE_WORKSPACE;
-    if (kind === 'write' && segments.length === 0) return DENY_OUTSIDE_WORKSPACE;
-    if (isGitPath(segments)) return DENY_PROTECTED_PATH;
-    if (kind === 'write' && isWorkflowsPath(segments)) return DENY_PROTECTED_PATH;
+    const workspaceSegments = relativeSegments(canonicalRoot, canonical);
+    if (workspaceSegments !== null) {
+      if (kind === 'write' && workspaceSegments.length === 0) return DENY_OUTSIDE_WORKSPACE;
+      if (isGitPath(workspaceSegments)) return DENY_PROTECTED_PATH;
+      if (kind === 'write' && isWorkflowsPath(workspaceSegments)) return DENY_PROTECTED_PATH;
+      continue;
+    }
+    if (kind === 'read') {
+      const readRootSegments = matchAllowedReadRoot(canonical, readRoots);
+      if (readRootSegments !== null) {
+        if (isGitPath(readRootSegments)) return DENY_PROTECTED_PATH;
+        continue;
+      }
+    }
+    return DENY_OUTSIDE_WORKSPACE;
   }
 
   return APPROVED;
 }
 
-function checkShellRequest(request: GuardPermissionRequest, canonicalRoot: string): GuardPermissionResult {
+function checkShellRequest(
+  request: GuardPermissionRequest,
+  canonicalRoot: string,
+  readRoots: AllowedReadRoots,
+): GuardPermissionResult {
   let shellBaseDir = canonicalRoot;
   if (request.resolvedWorkingDirectory !== undefined) {
     const canonicalCwd = resolveCanonicalTarget(request.resolvedWorkingDirectory, canonicalRoot);
@@ -307,7 +516,7 @@ function checkShellRequest(request: GuardPermissionRequest, canonicalRoot: strin
   if (request.possiblePaths !== undefined) {
     if (!Array.isArray(request.possiblePaths)) return DENY_SHELL_POLICY;
     for (const candidate of request.possiblePaths) {
-      if (!isAllowedShellPath(candidate, canonicalRoot, shellBaseDir)) return DENY_SHELL_POLICY;
+      if (!isAllowedShellPath(candidate, canonicalRoot, readRoots, shellBaseDir)) return DENY_SHELL_POLICY;
     }
   }
 
@@ -315,12 +524,12 @@ function checkShellRequest(request: GuardPermissionRequest, canonicalRoot: strin
     if (request.resolvedPaths === null || typeof request.resolvedPaths !== 'object') return DENY_SHELL_POLICY;
     if (Array.isArray(request.resolvedPaths)) {
       for (const candidate of request.resolvedPaths) {
-        if (!isAllowedShellPath(candidate, canonicalRoot)) return DENY_SHELL_POLICY;
+        if (!isAllowedShellPath(candidate, canonicalRoot, readRoots)) return DENY_SHELL_POLICY;
       }
     } else {
       for (const [key, value] of Object.entries(request.resolvedPaths)) {
         const candidate: unknown = value === undefined ? key : value;
-        if (!isAllowedShellPath(candidate, canonicalRoot)) return DENY_SHELL_POLICY;
+        if (!isAllowedShellPath(candidate, canonicalRoot, readRoots)) return DENY_SHELL_POLICY;
       }
     }
   }
@@ -352,6 +561,7 @@ function checkShellRequest(request: GuardPermissionRequest, canonicalRoot: strin
   for (const text of commandTexts) {
     if (DENIED_SHELL_PATTERNS.some((pattern) => pattern.test(text))) return DENY_SHELL_POLICY;
     if (hasDeniedGitCommand(text)) return DENY_SHELL_POLICY;
+    if (hasMutatingReadRootCommand(text, readRoots, shellBaseDir)) return DENY_SHELL_POLICY;
   }
 
   return APPROVED;
@@ -367,18 +577,22 @@ function summarizeTarget(request: GuardPermissionRequest): string | undefined {
 
 export function createPermissionGuard(
   workspaceRoot: string,
-  options?: { onDecision?: (event: PermissionDecisionEvent) => void },
+  options?: {
+    onDecision?: (event: PermissionDecisionEvent) => void;
+    allowedReadRoots?: readonly string[];
+  },
 ): (request: GuardPermissionRequest) => GuardPermissionResult {
   const canonicalRoot = realpathSync(resolve(workspaceRoot));
+  const allowedReadRoots = canonicalizeAllowedReadRoots(options?.allowedReadRoots, canonicalRoot);
 
   const evaluatePolicy = (request: GuardPermissionRequest): GuardPermissionResult => {
     if (request.requestSandboxBypass) return DENY_SANDBOX_BYPASS;
     switch (request.kind) {
       case 'read':
       case 'write':
-        return checkFileRequest(request.kind, request, canonicalRoot);
+        return checkFileRequest(request.kind, request, canonicalRoot, allowedReadRoots);
       case 'shell':
-        return checkShellRequest(request, canonicalRoot);
+        return checkShellRequest(request, canonicalRoot, allowedReadRoots);
       case 'mcp':
       case 'url':
       default:
