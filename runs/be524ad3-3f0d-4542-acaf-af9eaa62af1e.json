@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T18:18:50.306Z"
+    "lastHeartbeatAt": "2026-12-13T18:28:00.381Z"
   },
-  "snapshotVersion": 112,
-  "updatedAt": "2026-12-13T18:18:18.300Z",
+  "snapshotVersion": 140,
+  "updatedAt": "2026-12-13T18:27:58.618Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 141,
       "url": "https://github.com/arolariu/software-factory/pull/141",
-      "headSha": "1cbb5b72c1e7d01253c5438e186ca263af3eb549",
+      "headSha": "a35b9124f07e0046929b0f570b3f415d09b724f0",
       "draft": true
     }
   },
@@ -451,19 +451,22 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": null,
-      "sessionId": null,
+      "sessionId": "408131c4-755c-46dd-bae3-bd2b80ebf794",
       "sessionUrl": null,
       "headSha": "1cbb5b72c1e7d01253c5438e186ca263af3eb549",
-      "pendingTurnId": "review_piece",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T18:18:49.918Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T18:27:53.932Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T18:27:53.932Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 5.26991,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T18:18:49.915Z",
-      "updatedAt": "2026-12-13T18:18:49.919Z"
+      "updatedAt": "2026-12-13T18:27:58.618Z"
     }
   ],
   "reviewRounds": [
@@ -472,9 +475,52 @@
       "attempt": 1,
       "headSha": "1cbb5b72c1e7d01253c5438e186ca263af3eb549",
       "reviewerSession": "a3b7f75c-a17e-412a-b741-28bc3fd46212",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "define-url-state",
+        "round": 1,
+        "headSha": "1cbb5b72c1e7d01253c5438e186ca263af3eb549",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "InsightsUrlState and the owned-key list cover range, metric, Unknown exclusion, all filters, and inspected run."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "Sub-millisecond inverted from/to pairs compare equal via Date.parse and survive parsing/serialization instead of falling back."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Tests round-trip all dimensions together, including model text and millisecond-bearing paired ISO timestamps."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Parsing ignores unknown keys, while serialization clones the URL and only deletes the explicit owned-key set."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Owned keys exclude sort, cursor, chart, and lens, and code/test comments identify run as the only ordering state."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/insights/insights-url.ts",
+            "line": 118,
+            "summary": "Timestamp ordering loses RFC 3339 precision: JavaScript Date.parse truncates fractions beyond milliseconds, so an inverted pair such as .0009Z to .0001Z is accepted as equal and serialized unchanged.",
+            "suggestion": "Compare validated timestamps at their full accepted precision (or canonicalize them first to a precision-preserving representation) and reject from > to; add a regression test for inverted sub-millisecond fractions."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -485,7 +531,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T18:18:49.916Z",
-      "updatedAt": "2026-12-13T18:18:49.916Z"
+      "updatedAt": "2026-12-13T18:27:58.618Z"
     }
   ],
   "costCheckpoints": [
@@ -522,6 +568,23 @@
       "observationMarker": 1797185893509,
       "createdAt": "2026-12-13T18:18:13.510Z",
       "updatedAt": "2026-12-13T18:18:13.510Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a3b7f75c-a17e-412a-b741-28bc3fd46212",
+      "source": "sdk",
+      "sourceId": "408131c4-755c-46dd-bae3-bd2b80ebf794",
+      "usage": {
+        "aiCredits": 5.26991,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 5.26991,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797186473932,
+      "createdAt": "2026-12-13T18:27:53.932Z",
+      "updatedAt": "2026-12-13T18:27:53.932Z"
     }
   ],
   "conflictStage": null,
@@ -562,21 +625,21 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T18:18:16.526Z",
       "updatedAt": "2026-12-13T18:18:18.299Z"
+    },
+    {
+      "id": "169d1dbd-1dee-490d-8ad8-2f5fbda21e84",
+      "pieceId": "define-url-state",
+      "kind": "push_branch",
+      "subject": "push:factory/issue-138-be524ad3:a35b9124f07e0046929b0f570b3f415d09b724f0",
+      "state": "confirmed",
+      "providerRef": "a35b9124f07e0046929b0f570b3f415d09b724f0",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T18:27:56.144Z",
+      "updatedAt": "2026-12-13T18:27:58.514Z"
     }
   ],
   "activity": [
-    {
-      "pieceId": null,
-      "kind": "turn_started",
-      "label": "Turn started",
-      "occurredAt": "2026-12-13T13:20:12.763Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T13:20:22.920Z"
-    },
     {
       "pieceId": null,
       "kind": "tool",
@@ -1050,6 +1113,132 @@
       "kind": "effect",
       "label": "Pushed the run branch",
       "occurredAt": "2026-12-13T18:18:18.299Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T18:18:52.956Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T18:24:01.226Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:24:10.804Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:24:10.805Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:24:27.290Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:24:27.290Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:24:27.291Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:24:27.292Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:24:38.378Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:24:38.379Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:24:38.380Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:26:50.184Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:26:50.184Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:26:50.185Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:26:55.588Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:27:17.063Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T18:27:37.105Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:27:48.934Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:27:48.942Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T18:27:53.925Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T18:27:58.514Z"
     }
   ]
 }
