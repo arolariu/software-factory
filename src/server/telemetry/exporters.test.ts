@@ -1,6 +1,37 @@
-import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
-import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
-import { afterEach, expect, it, vi } from 'vitest';
+import {
+  context,
+  logs,
+  metrics,
+  propagation,
+  SeverityNumber,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+  ValueType,
+} from '@opentelemetry/api';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import {
+  InMemoryLogRecordExporter,
+  LoggerProvider,
+  SimpleLogRecordProcessor,
+  type LogRecordExporter,
+  type ReadableLogRecord,
+} from '@opentelemetry/sdk-logs';
+import {
+  AggregationTemporality,
+  DataPointType,
+  type PushMetricExporter,
+  type ResourceMetrics,
+} from '@opentelemetry/sdk-metrics';
+import {
+  SimpleSpanProcessor,
+  StackContextManager,
+  TracerProvider,
+  type ReadableSpan,
+  type SpanExporter,
+} from '@opentelemetry/sdk-trace';
+import { Value } from 'typebox/value';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const calls = vi.hoisted(() => [] as { type: string; url: string }[]);
 const exporter = vi.hoisted(() => (type: string) => class {
@@ -18,7 +49,21 @@ vi.mock('@opentelemetry/exporter-metrics-otlp-grpc', () => ({ OTLPMetricExporter
 vi.mock('@opentelemetry/exporter-metrics-otlp-http', () => ({ OTLPMetricExporter: exporter('metric-json') }));
 vi.mock('@opentelemetry/exporter-metrics-otlp-proto', () => ({ OTLPMetricExporter: exporter('metric-proto') }));
 
+import {
+  TelemetryRecordSchema,
+  type BrowserIngestRecord,
+} from '../../shared/api/telemetry-schemas.js';
+import { recordSafeFailure } from './errors.js';
+import {
+  forwardBrowserRecordsToOtlp,
+  NdjsonLogRecordExporter,
+  NdjsonMetricExporter,
+  NdjsonSpanExporter,
+  sanitizeBrowserIngestRecord,
+} from './exporters.js';
+import { logEvent } from './logger.js';
 import { startBackendTelemetry } from './sdk.js';
+import { createTelemetrySink } from './sink.js';
 
 afterEach(() => {
   calls.length = 0;
@@ -99,4 +144,851 @@ it('disables invalid endpoints without revealing their values or failing startup
     await provider.shutdown();
     diagnostic.mockRestore();
   }
+});
+
+describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
+  it('NdjsonSpanExporter writes sanitized TraceTelemetryRecord preserving ids, events, and SafeErrorInfo', async () => {
+    const sink = createTelemetrySink();
+    const spanExporter = new NdjsonSpanExporter(sink);
+    const provider = new TracerProvider({
+      resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
+    });
+    context.setGlobalContextManager(new StackContextManager().enable());
+    trace.setGlobalTracerProvider(provider);
+
+    try {
+      const tracer = trace.getTracer('software-factory');
+      tracer.startActiveSpan('POST /api/connections/:id/runs', { kind: SpanKind.SERVER }, (parentSpan) => {
+        parentSpan.setAttribute('http.request.method', 'POST');
+        parentSpan.setAttribute('http.route', '/api/connections/:id/runs');
+        parentSpan.setAttribute('run.id', 'run-42');
+        parentSpan.setAttribute('authorization', 'Bearer super-secret-token');
+        parentSpan.setAttribute('unknown.attr', 'dropped');
+        parentSpan.addEvent('attempt.start', {
+          'session.attempt': 1,
+          token: 'ghp_1234567890abcdefghij',
+        });
+
+        tracer.startActiveSpan('sqlite.insert.runs', { kind: SpanKind.INTERNAL }, (childSpan) => {
+          childSpan.setAttribute('db.system', 'sqlite');
+          childSpan.setAttribute('db.table', 'runs');
+          const failure = Object.assign(new Error('secret db password in raw msg'), { code: 'SQLITE_BUSY' });
+          recordSafeFailure(failure, 'error', { 'run.id': 'run-42' });
+          childSpan.end();
+        });
+
+        parentSpan.setStatus({ code: SpanStatusCode.OK });
+        parentSpan.end();
+      });
+
+      await spanExporter.forceFlush();
+      await spanExporter.shutdown();
+    } finally {
+      await provider.shutdown();
+    }
+
+    const records = sink.query({ signal: 'trace' });
+    expect(records).toHaveLength(2);
+    expect(records.every((r) => Value.Check(TelemetryRecordSchema, r))).toBe(true);
+
+    const child = records[0]!;
+    const parent = records[1]!;
+    expect(child.signal).toBe('trace');
+    expect(parent.signal).toBe('trace');
+    if (child.signal !== 'trace' || parent.signal !== 'trace') throw new Error('expected traces');
+
+    expect(child.traceId).toBe(parent.traceId);
+    expect(child.parentSpanId).toBe(parent.spanId);
+    expect(child.name).toBe('sqlite.insert.runs');
+    expect(child.kind).toBe('internal');
+    expect(child.status).toBe('error');
+    expect(child.error?.code).toBe('SQLITE_BUSY');
+    expect(JSON.stringify(child)).not.toContain('secret db password');
+
+    expect(parent.name).toBe('POST /api/connections/:id/runs');
+    expect(parent.kind).toBe('server');
+    expect(parent.status).toBe('ok');
+    expect(parent.attrs).toEqual({
+      'http.request.method': 'POST',
+      'http.route': '/api/connections/:id/runs',
+      'run.id': 'run-42',
+    });
+    expect(parent.events).toHaveLength(1);
+    expect(parent.events![0]!.name).toBe('attempt.start');
+    expect(parent.events![0]!.attrs).toEqual({ 'session.attempt': 1 });
+    expect(JSON.stringify(parent)).not.toContain('super-secret-token');
+    expect(JSON.stringify(parent)).not.toContain('ghp_1234567890');
+  });
+
+  it('NdjsonSpanExporter maps client/producer/consumer kinds, unsafe span names, and fallback errors', () => {
+    const sink = createTelemetrySink();
+    const spanExporter = new NdjsonSpanExporter(sink);
+    const resource = resourceFromAttributes({});
+
+    const makeSpan = (
+      kind: SpanKind,
+      name: string,
+      statusCode: SpanStatusCode,
+      events: ReadableSpan['events'] = [],
+      attrs: ReadableSpan['attributes'] = {},
+    ): ReadableSpan => ({
+      name,
+      kind,
+      spanContext: () => ({ traceId: '1'.repeat(32), spanId: '2'.repeat(16), traceFlags: 1 }),
+      startTime: [1_700_000_000, 0],
+      endTime: [1_700_000_000, 5_000_000],
+      duration: [0, 5_000_000],
+      status: { code: statusCode },
+      attributes: attrs,
+      links: [],
+      events,
+      ended: true,
+      resource,
+      instrumentationScope: { name: 'test' },
+      droppedAttributesCount: 0,
+      droppedEventsCount: 0,
+      droppedLinksCount: 0,
+    });
+
+    const results: number[] = [];
+    spanExporter.export(
+      [
+        makeSpan(SpanKind.CLIENT, 'https://api.github.com?token=ghp_1234567890abc', SpanStatusCode.ERROR, [
+          {
+            name: 'exception',
+            time: [1_700_000_000, 2_000_000],
+            attributes: { 'exception.type': 'TypeError', 'exception.message': 'RATE_LIMITED' },
+          },
+        ]),
+        makeSpan(SpanKind.PRODUCER, 'run.advance', SpanStatusCode.UNSET),
+        makeSpan(SpanKind.CONSUMER, 'job.execute', SpanStatusCode.ERROR, [], { 'error.code': 'JOB_TIMEOUT' }),
+      ],
+      (res) => results.push(res.code),
+    );
+
+    expect(results).toEqual([0]);
+    const traces = sink.query({ signal: 'trace' });
+    expect(traces).toHaveLength(3);
+    expect(traces.every((r) => Value.Check(TelemetryRecordSchema, r))).toBe(true);
+
+    const [client, producer, consumer] = traces;
+    if (client?.signal !== 'trace' || producer?.signal !== 'trace' || consumer?.signal !== 'trace') {
+      throw new Error('expected traces');
+    }
+    expect(client.kind).toBe('client');
+    expect(client.name).toBe('http.client.request');
+    expect(client.error).toEqual({ type: 'TypeError', code: 'RATE_LIMITED' });
+    expect(producer.kind).toBe('producer');
+    expect(producer.status).toBe('unset');
+    expect(consumer.kind).toBe('consumer');
+    expect(consumer.error).toEqual({ type: 'Error', code: 'JOB_TIMEOUT' });
+  });
+
+  it('NdjsonMetricExporter emits counter, up_down_counter, gauge, and histogram while stripping correlation IDs', async () => {
+    const sink = createTelemetrySink();
+    const metricExporter = new NdjsonMetricExporter(sink);
+    expect(metricExporter.selectAggregationTemporality()).toBe(AggregationTemporality.CUMULATIVE);
+
+    const resourceMetrics: ResourceMetrics = {
+      resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
+      scopeMetrics: [
+        {
+          scope: { name: 'software-factory' },
+          metrics: [
+            {
+              descriptor: { name: 'factory.run.started', description: '', unit: '1', valueType: ValueType.INT },
+              aggregationTemporality: AggregationTemporality.CUMULATIVE,
+              dataPointType: DataPointType.SUM,
+              isMonotonic: true,
+              dataPoints: [
+                {
+                  startTime: [1_700_000_000, 0],
+                  endTime: [1_700_000_010, 0],
+                  attributes: { 'run.mode': 'factory_managed', 'run.id': 'run-999', secret: 'nope' },
+                  value: 3,
+                },
+              ],
+            },
+            {
+              descriptor: { name: 'http.server.request.active', description: '', unit: '', valueType: ValueType.INT },
+              aggregationTemporality: AggregationTemporality.CUMULATIVE,
+              dataPointType: DataPointType.SUM,
+              isMonotonic: false,
+              dataPoints: [
+                {
+                  startTime: [1_700_000_000, 0],
+                  endTime: [1_700_000_010, 0],
+                  attributes: { 'http.route': '/api/runs', 'request.id': 'req-1' },
+                  value: 2,
+                },
+              ],
+            },
+            {
+              descriptor: { name: 'factory.byoc.runners.connected', description: '', unit: '1', valueType: ValueType.INT },
+              aggregationTemporality: AggregationTemporality.CUMULATIVE,
+              dataPointType: DataPointType.GAUGE,
+              dataPoints: [
+                {
+                  startTime: [1_700_000_000, 0],
+                  endTime: [1_700_000_010, 0],
+                  attributes: { 'runner.id': 'runner-7', 'byoc.state': 'connected' },
+                  value: 1,
+                },
+              ],
+            },
+            {
+              descriptor: { name: 'http.server.request.duration', description: '', unit: 'ms', valueType: ValueType.DOUBLE },
+              aggregationTemporality: AggregationTemporality.CUMULATIVE,
+              dataPointType: DataPointType.HISTOGRAM,
+              dataPoints: [
+                {
+                  startTime: [1_700_000_000, 0],
+                  endTime: [1_700_000_010, 0],
+                  attributes: { 'http.route': '/api/runs', 'session.id': 'sess-1' },
+                  value: {
+                    buckets: { boundaries: [10, 50], counts: [1, 2, 0] },
+                    count: 3,
+                    sum: 75,
+                    min: 5,
+                    max: 45,
+                  },
+                },
+              ],
+            },
+            {
+              descriptor: { name: 'factory.db.query.duration', description: '', unit: 'ms', valueType: ValueType.DOUBLE },
+              aggregationTemporality: AggregationTemporality.CUMULATIVE,
+              dataPointType: DataPointType.EXPONENTIAL_HISTOGRAM,
+              dataPoints: [
+                {
+                  startTime: [1_700_000_000, 0],
+                  endTime: [1_700_000_010, 0],
+                  attributes: { 'db.operation': 'select', 'connection.id': 'conn-1' },
+                  value: {
+                    count: 2,
+                    sum: 14,
+                    scale: 1,
+                    zeroCount: 0,
+                    positive: { offset: 0, bucketCounts: [2] },
+                    negative: { offset: 0, bucketCounts: [] },
+                    min: 4,
+                    max: 10,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const codes: number[] = [];
+    metricExporter.export(resourceMetrics, (res) => codes.push(res.code));
+    await metricExporter.forceFlush();
+    await metricExporter.shutdown();
+
+    expect(codes).toEqual([0]);
+    const records = sink.query({ signal: 'metric' });
+    expect(records).toHaveLength(5);
+    expect(records.every((r) => Value.Check(TelemetryRecordSchema, r))).toBe(true);
+
+    const byName = new Map(records.map((r) => [r.signal === 'metric' ? r.name : '', r]));
+    const counter = byName.get('factory.run.started');
+    const upDown = byName.get('http.server.request.active');
+    const gauge = byName.get('factory.byoc.runners.connected');
+    const hist = byName.get('http.server.request.duration');
+    const expHist = byName.get('factory.db.query.duration');
+
+    if (
+      counter?.signal !== 'metric'
+      || upDown?.signal !== 'metric'
+      || gauge?.signal !== 'metric'
+      || hist?.signal !== 'metric'
+      || expHist?.signal !== 'metric'
+    ) {
+      throw new Error('expected metrics');
+    }
+
+    expect(counter.kind).toBe('counter');
+    expect(counter.value).toBe(3);
+    expect(counter.attrs).toEqual({ 'run.mode': 'factory_managed' });
+
+    expect(upDown.kind).toBe('up_down_counter');
+    expect(upDown.value).toBe(2);
+    expect(upDown.attrs).toEqual({ 'http.route': '/api/runs' });
+
+    expect(gauge.kind).toBe('gauge');
+    expect(gauge.value).toBe(1);
+    expect(gauge.attrs).toEqual({ 'byoc.state': 'connected' });
+
+    expect(hist.kind).toBe('histogram');
+    expect(hist.unit).toBe('ms');
+    expect(hist.count).toBe(3);
+    expect(hist.sum).toBe(75);
+    expect(hist.min).toBe(5);
+    expect(hist.max).toBe(45);
+    expect(hist.attrs).toEqual({ 'http.route': '/api/runs' });
+
+    expect(expHist.kind).toBe('histogram');
+    expect(expHist.count).toBe(2);
+    expect(expHist.attrs).toEqual({ 'db.operation': 'select' });
+  });
+
+  it('NdjsonLogRecordExporter writes sanitized LogTelemetryRecord with trace correlation and SafeErrorInfo', async () => {
+    const sink = createTelemetrySink();
+    const logExporter = new NdjsonLogRecordExporter(sink);
+    const loggerProvider = new LoggerProvider({
+      resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
+      processors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+    });
+    logs.setGlobalLoggerProvider(loggerProvider);
+
+    const tracerProvider = new TracerProvider();
+    context.setGlobalContextManager(new StackContextManager().enable());
+    trace.setGlobalTracerProvider(tracerProvider);
+
+    try {
+      trace.getTracer('test').startActiveSpan('run.phase', (span) => {
+        const err = Object.assign(new Error('contains ghp_secret1234567890abcdef'), { code: 'RATE_LIMITED' });
+        err.stack = [
+          'Error: contains ghp_secret1234567890abcdef',
+          '    at run (C:\\Users\\alice\\repo\\src\\server\\runs\\engine.ts:412:5)',
+        ].join('\n');
+        logEvent('error', 'PROVIDER_RATE_LIMITED', { 'run.id': 'run-77', password: 'secret' }, err);
+        logEvent('debug', 'DEBUG_TICK', { count: 1 });
+        logEvent('warn', 'DB_SLOW_QUERY', { 'db.table': 'runs', duration_ms: 82 });
+        span.end();
+      });
+
+      // Also test direct export with severityText fallback and unsafe body/frames
+      const rawRecord: ReadableLogRecord = {
+        hrTime: [1_700_000_000, 0],
+        hrTimeObserved: [1_700_000_000, 0],
+        severityText: 'INFO',
+        body: 'bad event with Bearer secret123',
+        resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
+        instrumentationScope: { name: 'test' },
+        attributes: {
+          'error.type': 'ApiFailure',
+          'error.code': 'HTTP_502',
+          'error.frames': ['src/server/http/routes.ts:12', '/etc/passwd:1', 'src/a.ts:1?token=ghp_1234567890abcdef'],
+        },
+        droppedAttributesCount: 0,
+      };
+      const codes: number[] = [];
+      logExporter.export([rawRecord], (res) => codes.push(res.code));
+      expect(codes).toEqual([0]);
+
+      await logExporter.forceFlush();
+      await logExporter.shutdown();
+    } finally {
+      await loggerProvider.shutdown();
+      await tracerProvider.shutdown();
+    }
+
+    const records = sink.query({ signal: 'log' });
+    expect(records).toHaveLength(4);
+    expect(records.every((r) => Value.Check(TelemetryRecordSchema, r))).toBe(true);
+
+    const [errLog, debugLog, warnLog, rawLog] = records;
+    if (
+      errLog?.signal !== 'log'
+      || debugLog?.signal !== 'log'
+      || warnLog?.signal !== 'log'
+      || rawLog?.signal !== 'log'
+    ) {
+      throw new Error('expected logs');
+    }
+
+    expect(errLog.level).toBe('error');
+    expect(errLog.event).toBe('PROVIDER_RATE_LIMITED');
+    expect(errLog.traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(errLog.spanId).toMatch(/^[0-9a-f]{16}$/);
+    expect(errLog.attrs).toEqual({
+      'run.id': 'run-77',
+      'error.type': 'Error',
+      'error.code': 'RATE_LIMITED',
+    });
+    expect(errLog.error).toEqual({
+      type: 'Error',
+      code: 'RATE_LIMITED',
+      frames: ['src/server/runs/engine.ts:412'],
+    });
+    expect(JSON.stringify(errLog)).not.toContain('ghp_secret');
+    expect(JSON.stringify(errLog)).not.toContain('password');
+
+    expect(debugLog.level).toBe('debug');
+    expect(warnLog.level).toBe('warn');
+    expect(rawLog.level).toBe('info');
+    expect(rawLog.event).toBe('UNSAFE_LOG_EVENT');
+    expect(rawLog.error).toEqual({
+      type: 'ApiFailure',
+      code: 'HTTP_502',
+      frames: ['src/server/http/routes.ts:12'],
+    });
+  });
+
+  it('forwardBrowserRecordsToOtlp preserves browser trace/span/parent ids, timestamps, service.name, and sanitizes untrusted inputs', () => {
+    const exportedSpans: ReadableSpan[] = [];
+    const exportedMetrics: ResourceMetrics[] = [];
+    const exportedLogs: ReadableLogRecord[] = [];
+
+    const mockTraceExporter: SpanExporter = {
+      export: vi.fn((spans, cb) => {
+        exportedSpans.push(...spans);
+        cb({ code: 0 });
+      }),
+      shutdown: vi.fn(async () => undefined),
+    };
+    const mockMetricExporter: PushMetricExporter = {
+      export: vi.fn((rm, cb) => {
+        exportedMetrics.push(rm);
+        cb({ code: 0 });
+      }),
+      forceFlush: vi.fn(async () => undefined),
+      shutdown: vi.fn(async () => undefined),
+    };
+    const mockLogExporter: LogRecordExporter = {
+      export: vi.fn((logRecords, cb) => {
+        exportedLogs.push(...logRecords);
+        cb({ code: 0 });
+      }),
+      forceFlush: vi.fn(async () => undefined),
+      shutdown: vi.fn(async () => undefined),
+    };
+
+    const traceId = '0123456789abcdef0123456789abcdef';
+    const parentSpanId = '1111222233334444';
+    const spanId = '5555666677778888';
+
+    const browserRecords: BrowserIngestRecord[] = [
+      {
+        signal: 'trace',
+        startTimeUnixNano: '1700000000123000000',
+        endTimeUnixNano: '1700000000623500000',
+        traceId,
+        spanId,
+        parentSpanId,
+        name: 'ui.action.run_launch',
+        kind: 'client',
+        status: 'error',
+        durationMs: 500.5,
+        attrs: {
+          'ui.route': '/runs?token=ghp_1234567890abcdef',
+          'ui.action': 'run_launch',
+          'run.id': 'run-55',
+          authorization: 'Bearer secret-browser-token',
+          'unknown.key': 'drop-me',
+        },
+        events: [
+          {
+            ts: '2026-12-13T12:00:00.200Z',
+            name: 'ui.retry Bearer secret-event',
+            attrs: { 'ui.component': 'LaunchModal', cookie: 'sid=123' },
+          },
+        ],
+        error: {
+          type: 'PortalReadError',
+          code: 'HTTP_502',
+          frames: [
+            'assets/index-abc123.js:14:9',
+            'https://host/assets/a.js?token=ghp_1234567890abcdef:1:1',
+            'C:\\Users\\alice\\secret.ts:99',
+          ],
+        },
+      },
+      {
+        signal: 'trace',
+        startTimeUnixNano: '1700000001000000000',
+        endTimeUnixNano: '1700000001100000000',
+        traceId,
+        spanId: '9999aaaabbbbcccc',
+        name: 'GET /api/runs?secret=ghp_1234567890abcdef',
+        kind: 'client',
+        status: 'ok',
+        durationMs: 100,
+        attrs: { 'ui.action': 'fetch' },
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000002000000000',
+        name: 'ui.http.request.duration',
+        kind: 'histogram',
+        unit: 'ms',
+        attrs: { 'ui.route': '/runs', 'run.id': 'run-55', secret: 'nope' },
+        count: 1,
+        sum: 42,
+        min: 42,
+        max: 42,
+      },
+      {
+        signal: 'metric',
+        ts: '2026-12-13T12:00:03.000Z',
+        name: 'ui.navigation.count',
+        kind: 'counter',
+        unit: '1',
+        attrs: { 'ui.route.to': '/runs' },
+        value: 1,
+      },
+      {
+        signal: 'metric',
+        ts: '2026-12-13T12:00:03.500Z',
+        name: 'ui.sse.active',
+        kind: 'up_down_counter',
+        attrs: { 'ui.sse.state': 'live' },
+        value: 1,
+      },
+      {
+        signal: 'metric',
+        ts: '2026-12-13T12:00:04.000Z',
+        name: 'ui.sse.reconnects',
+        kind: 'gauge',
+        attrs: { 'ui.sse.state': 'reconnecting' },
+        value: 2,
+      },
+      {
+        signal: 'log',
+        timeUnixNano: '1700000005000000000',
+        traceId,
+        spanId,
+        level: 'error',
+        event: 'UI_UNHANDLED_REJECTION',
+        attrs: {
+          'ui.route': '/runs',
+          'run.id': 'run-55',
+          token: 'ghp_1234567890abcdef',
+        },
+        error: {
+          type: 'TypeError',
+          code: 'UI_RENDER_FAILED',
+          frames: ['src/web/runs/Launch.svelte:42:7', '/home/user/private.ts:5'],
+        },
+      },
+    ];
+
+    forwardBrowserRecordsToOtlp(
+      browserRecords,
+      {
+        serviceName: 'software-factory',
+        serviceVersion: '0.1.0',
+        deploymentEnvironment: 'production',
+      },
+      {
+        trace: mockTraceExporter,
+        metric: mockMetricExporter,
+        log: mockLogExporter,
+      },
+    );
+
+    // Traces
+    expect(exportedSpans).toHaveLength(2);
+    const firstSpan = exportedSpans[0]!;
+    expect(firstSpan.resource.attributes['service.name']).toBe('software-factory-web');
+    expect(firstSpan.resource.attributes['service.version']).toBe('0.1.0');
+    expect(firstSpan.resource.attributes['deployment.environment']).toBe('production');
+    expect(firstSpan.spanContext().traceId).toBe(traceId);
+    expect(firstSpan.spanContext().spanId).toBe(spanId);
+    expect(firstSpan.parentSpanContext?.spanId).toBe(parentSpanId);
+    expect(firstSpan.startTime).toEqual([1_700_000_000, 123_000_000]);
+    expect(firstSpan.endTime).toEqual([1_700_000_000, 623_500_000]);
+    expect(firstSpan.duration).toEqual([0, 500_500_000]);
+    expect(firstSpan.name).toBe('ui.action.run_launch');
+    expect(firstSpan.attributes).toEqual({
+      'ui.route': '[REDACTED]',
+      'ui.action': 'run_launch',
+      'run.id': 'run-55',
+    });
+    expect(firstSpan.events[0]!.name).toBe('[REDACTED]');
+    expect(firstSpan.events[0]!.attributes).toEqual({ 'ui.component': 'LaunchModal' });
+    const exceptionEvent = firstSpan.events.find((e) => e.name === 'exception');
+    expect(exceptionEvent?.attributes).toEqual({
+      'exception.type': 'PortalReadError',
+      'exception.message': 'HTTP_502',
+      'exception.stacktrace': 'assets/index-abc123.js:14:9',
+    });
+    expect(JSON.stringify(exportedSpans)).not.toContain('ghp_1234567890');
+    expect(JSON.stringify(exportedSpans)).not.toContain('secret-browser-token');
+    expect(JSON.stringify(exportedSpans)).not.toContain('Users\\alice');
+    expect(exportedSpans[1]!.name).toBe('http.client.request');
+
+    // Metrics
+    expect(exportedMetrics).toHaveLength(1);
+    const rm = exportedMetrics[0]!;
+    expect(rm.resource.attributes['service.name']).toBe('software-factory-web');
+    expect(rm.scopeMetrics[0]!.metrics).toHaveLength(4);
+    const histMetric = rm.scopeMetrics[0]!.metrics[0]!;
+    expect(histMetric.dataPointType).toBe(DataPointType.HISTOGRAM);
+    expect(histMetric.dataPoints[0]!.endTime).toEqual([1_700_000_002, 0]);
+    expect(histMetric.dataPoints[0]!.attributes).toEqual({ 'ui.route': '/runs' });
+    expect(JSON.stringify(rm)).not.toContain('run-55');
+
+    // Logs
+    expect(exportedLogs).toHaveLength(1);
+    const logRec = exportedLogs[0]!;
+    expect(logRec.resource.attributes['service.name']).toBe('software-factory-web');
+    expect(logRec.hrTime).toEqual([1_700_000_005, 0]);
+    expect(logRec.spanContext?.traceId).toBe(traceId);
+    expect(logRec.spanContext?.spanId).toBe(spanId);
+    expect(logRec.severityNumber).toBe(SeverityNumber.ERROR);
+    expect(logRec.body).toBe('UI_UNHANDLED_REJECTION');
+    expect(logRec.attributes).toEqual({
+      'ui.route': '/runs',
+      'run.id': 'run-55',
+      'error.type': 'TypeError',
+      'error.code': 'UI_RENDER_FAILED',
+      'error.frames': ['src/web/runs/Launch.svelte:42:7'],
+    });
+    expect(JSON.stringify(logRec)).not.toContain('ghp_1234567890');
+    expect(JSON.stringify(logRec)).not.toContain('/home/user/private.ts');
+
+    // Also verify sanitizeBrowserIngestRecord produces valid TelemetryRecords for sink
+    const sink = createTelemetrySink();
+    for (const rec of browserRecords) {
+      const sanitized = sanitizeBrowserIngestRecord(rec, 'software-factory-web');
+      const written = sink.write(sanitized);
+      expect(written.source).toBe('browser');
+      expect(written.service).toBe('software-factory-web');
+      expect(Value.Check(TelemetryRecordSchema, written)).toBe(true);
+    }
+
+    // Throwing exporters must not throw out of forwardBrowserRecordsToOtlp
+    expect(() => {
+      forwardBrowserRecordsToOtlp(
+        browserRecords,
+        { serviceName: 'software-factory-web', serviceVersion: '0.1.0', deploymentEnvironment: 'test' },
+        {
+          trace: {
+            export: () => { throw new Error('otlp trace fail'); },
+            shutdown: async () => undefined,
+          },
+          metric: {
+            export: () => { throw new Error('otlp metric fail'); },
+            forceFlush: async () => undefined,
+            shutdown: async () => undefined,
+          },
+          log: {
+            export: () => { throw new Error('otlp log fail'); },
+            forceFlush: async () => undefined,
+            shutdown: async () => undefined,
+          },
+        },
+      );
+    }).not.toThrow();
+  });
+
+  it('handles edge cases in timestamps, empty optional fields, frame capping, and fallbacks', () => {
+    const sink = createTelemetrySink();
+    const spanExporter = new NdjsonSpanExporter(sink);
+    const metricExporter = new NdjsonMetricExporter(sink);
+    const logExporter = new NdjsonLogRecordExporter(sink);
+
+    // Span with zero duration, event without attrs, and error status without error.code
+    spanExporter.export([
+      {
+        name: 'run.advance',
+        kind: SpanKind.INTERNAL,
+        spanContext: () => ({ traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: 1 }),
+        startTime: [1_700_000_000, 0],
+        endTime: [1_700_000_000, 0],
+        duration: [0, 0],
+        status: { code: SpanStatusCode.ERROR },
+        attributes: {},
+        links: [],
+        events: [
+          { name: '   ', time: [1_700_000_000, 0] },
+          ...Array.from({ length: 70 }, (_, i) => ({
+            name: `ev.${i}`,
+            time: [1_700_000_000, i * 1_000_000] as [number, number],
+          })),
+        ],
+        ended: true,
+        resource: resourceFromAttributes({}),
+        instrumentationScope: { name: 'test' },
+        droppedAttributesCount: 0,
+        droppedEventsCount: 0,
+        droppedLinksCount: 0,
+      },
+    ], () => undefined);
+
+    const traceRec = sink.query({ signal: 'trace' })[0]!;
+    if (traceRec.signal !== 'trace') throw new Error('expected trace');
+    expect(traceRec.durationMs).toBe(0);
+    expect(traceRec.events).toHaveLength(64);
+    expect(traceRec.events![0]!.name).toBe('event');
+    expect(traceRec.error).toEqual({ type: 'Error', code: 'INTERNAL_ERROR' });
+
+    // Metric histogram without optional sum/min/max and empty name/unit
+    metricExporter.export({
+      resource: resourceFromAttributes({}),
+      scopeMetrics: [{
+        scope: { name: 'test' },
+        metrics: [{
+          descriptor: { name: '   ', description: '', unit: '   ', valueType: ValueType.INT },
+          aggregationTemporality: AggregationTemporality.CUMULATIVE,
+          dataPointType: DataPointType.HISTOGRAM,
+          dataPoints: [{
+            startTime: [1_700_000_000, 0],
+            endTime: [1_700_000_000, 0],
+            attributes: {},
+            value: { buckets: { boundaries: [], counts: [1] }, count: 1 },
+          }],
+        }],
+      }],
+    }, () => undefined);
+
+    const metricRec = sink.query({ signal: 'metric' })[0]!;
+    if (metricRec.signal !== 'metric') throw new Error('expected metric');
+    expect(metricRec.name).toBe('metric');
+    expect(metricRec.unit).toBeUndefined();
+    expect(metricRec.sum).toBeUndefined();
+
+    // Log with spanContext, INFO severityNumber, unknown severityText, eventName fallback, >6 frames & non-string/invalid frames
+    logExporter.export([
+      {
+        hrTime: [1_700_000_000, 0],
+        hrTimeObserved: [1_700_000_000, 0],
+        spanContext: { traceId: 'c'.repeat(32), spanId: 'd'.repeat(16), traceFlags: 1 },
+        severityNumber: SeverityNumber.INFO,
+        eventName: 'FALLBACK_EVENT',
+        resource: resourceFromAttributes({}),
+        instrumentationScope: { name: 'test' },
+        attributes: {
+          'error.type': 'bad type!',
+          'error.code': 'bad code!',
+          'error.frames': [
+            123,
+            'src/../secret.ts:1',
+            'src/a.ts:1',
+            'src/b.ts:2',
+            'src/c.ts:3',
+            'src/d.ts:4',
+            'src/e.ts:5',
+            'src/f.ts:6',
+            'src/g.ts:7',
+          ],
+        },
+        droppedAttributesCount: 0,
+      },
+      {
+        hrTime: [1_700_000_001, 0],
+        hrTimeObserved: [1_700_000_001, 0],
+        severityText: 'CUSTOM_UNKNOWN',
+        body: 'UNKNOWN_SEV_EVENT',
+        resource: resourceFromAttributes({}),
+        instrumentationScope: { name: 'test' },
+        attributes: {},
+        droppedAttributesCount: 0,
+      },
+    ], () => undefined);
+
+    const logRecs = sink.query({ signal: 'log' });
+    expect(logRecs).toHaveLength(2);
+    if (logRecs[0]?.signal !== 'log' || logRecs[1]?.signal !== 'log') throw new Error('expected logs');
+    expect(logRecs[0].traceId).toBe('c'.repeat(32));
+    expect(logRecs[0].event).toBe('FALLBACK_EVENT');
+    expect(logRecs[0].error).toEqual({
+      type: 'Error',
+      code: 'INTERNAL_ERROR',
+      frames: ['src/a.ts:1', 'src/b.ts:2', 'src/c.ts:3', 'src/d.ts:4', 'src/e.ts:5', 'src/f.ts:6'],
+    });
+    expect(logRecs[1].level).toBe('info');
+
+    // Browser OTLP forwarding edge cases: nano borrow, negative duration clamp, missing optional fields & no exporters
+    const capturedSpans: ReadableSpan[] = [];
+    const capturedMetrics: ResourceMetrics[] = [];
+    const capturedLogs: ReadableLogRecord[] = [];
+    const edgeRecords: BrowserIngestRecord[] = [
+      {
+        signal: 'trace',
+        startTimeUnixNano: '1700000000900000000',
+        endTimeUnixNano: '1700000001100000000',
+        traceId: 'a'.repeat(32),
+        spanId: 'b'.repeat(16),
+        name: 'ui.navigate',
+        kind: 'internal',
+        status: 'unset',
+        durationMs: 200,
+        attrs: {},
+        events: [{ ts: '2026-12-13T12:00:00.000Z', name: '   ' }],
+      },
+      {
+        signal: 'trace',
+        startTimeUnixNano: '1700000002000000000',
+        endTimeUnixNano: '1700000001000000000',
+        traceId: 'a'.repeat(32),
+        spanId: 'c'.repeat(16),
+        name: 'ui.document.load',
+        kind: 'internal',
+        status: 'error',
+        durationMs: 0,
+        attrs: {},
+        error: { type: 'Error', code: 'LOAD_FAIL' },
+      },
+      {
+        signal: 'metric',
+        traceId: 'a'.repeat(32),
+        spanId: 'b'.repeat(16),
+        name: '   ',
+        kind: 'histogram',
+        attrs: {},
+      },
+      {
+        signal: 'metric',
+        name: 'ui.empty.gauge',
+        kind: 'gauge',
+        attrs: {},
+      },
+      {
+        signal: 'metric',
+        name: 'ui.empty.counter',
+        kind: 'counter',
+        attrs: {},
+      },
+      {
+        signal: 'log',
+        level: 'info',
+        event: 'UI_BOOT',
+        attrs: {},
+      },
+      {
+        signal: 'log',
+        level: 'warn',
+        event: 'UI_WARN_NO_FRAMES',
+        attrs: {},
+        error: { type: 'Error', code: 'WARN_CODE' },
+      },
+    ];
+
+    forwardBrowserRecordsToOtlp(
+      edgeRecords,
+      { serviceName: '   ', serviceVersion: '0.1.0', deploymentEnvironment: 'test' },
+      {
+        trace: { export: (s, cb) => { capturedSpans.push(...s); cb({ code: 0 }); }, shutdown: async () => undefined },
+        metric: { export: (m, cb) => { capturedMetrics.push(m); cb({ code: 0 }); }, forceFlush: async () => undefined, shutdown: async () => undefined },
+        log: { export: (l, cb) => { capturedLogs.push(...l); cb({ code: 0 }); }, forceFlush: async () => undefined, shutdown: async () => undefined },
+      },
+    );
+    // Also verify no-op when exporters object is empty
+    forwardBrowserRecordsToOtlp(
+      edgeRecords,
+      { serviceName: 'software-factory', serviceVersion: '0.1.0', deploymentEnvironment: 'test' },
+      {},
+    );
+
+    expect(capturedSpans[0]!.duration).toEqual([0, 200_000_000]);
+    expect(capturedSpans[0]!.events[0]!.name).toBe('event');
+    expect(capturedSpans[1]!.duration).toEqual([0, 0]);
+    expect(capturedSpans[1]!.resource.attributes['service.name']).toBe('software-factory-web');
+    expect(capturedMetrics[0]!.scopeMetrics[0]!.metrics[0]!.descriptor.name).toBe('metric');
+    expect(capturedLogs[0]!.spanContext).toBeUndefined();
+    expect(capturedLogs[1]!.attributes['error.frames']).toBeUndefined();
+
+    // Verify sanitizeBrowserIngestRecord on edgeRecords
+    for (const rec of edgeRecords) {
+      const sanitized = sanitizeBrowserIngestRecord(rec);
+      const written = sink.write(sanitized);
+      expect(Value.Check(TelemetryRecordSchema, written)).toBe(true);
+    }
+  });
 });

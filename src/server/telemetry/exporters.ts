@@ -1,0 +1,654 @@
+import {
+  SeverityNumber,
+  SpanKind,
+  SpanStatusCode,
+  TraceFlags,
+  ValueType,
+  type Attributes,
+  type HrTime,
+} from '@opentelemetry/api';
+import { resourceFromAttributes, type Resource } from '@opentelemetry/resources';
+import type { LogRecordExporter, ReadableLogRecord } from '@opentelemetry/sdk-logs';
+import {
+  AggregationTemporality,
+  DataPointType,
+  type MetricData,
+  type PushMetricExporter,
+  type ResourceMetrics,
+} from '@opentelemetry/sdk-metrics';
+import type { ReadableSpan, SpanExporter, TimedEvent } from '@opentelemetry/sdk-trace';
+import type {
+  BrowserIngestRecord,
+  LogTelemetryRecord,
+  SafeErrorInfo,
+  TraceTelemetryRecord,
+} from '../../shared/api/telemetry-schemas.js';
+import { getRecordedErrorInfo } from './errors.js';
+import {
+  matchesSecretPattern,
+  normalizeError,
+  redactString,
+  sanitizeAttributes,
+  sanitizeSpanName,
+} from './sanitize.js';
+import type { TelemetryRecordInput, TelemetrySink } from './sink.js';
+
+type SpanExportCallback = Parameters<SpanExporter['export']>[1];
+type MetricExportCallback = Parameters<PushMetricExporter['export']>[1];
+type LogExportCallback = Parameters<LogRecordExporter['export']>[1];
+
+const EXPORT_SUCCESS = { code: 0 } as const;
+const MAX_EVENTS = 64;
+const MAX_ERROR_FRAMES = 6;
+const SAFE_EVENT_CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/;
+const SAFE_ERROR_TYPE_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
+const SAFE_ERROR_CODE_PATTERN = /^[A-Z0-9_:-]{1,64}$/;
+const SAFE_FRAME_PATTERN = /^(?:node:[A-Za-z0-9_./-]+|(?:assets|src|dist)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+):\d+(?::\d+)?$/;
+const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
+const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
+
+const SPAN_KIND_TO_WIRE: Record<SpanKind, TraceTelemetryRecord['kind']> = {
+  [SpanKind.INTERNAL]: 'internal',
+  [SpanKind.SERVER]: 'server',
+  [SpanKind.CLIENT]: 'client',
+  [SpanKind.PRODUCER]: 'producer',
+  [SpanKind.CONSUMER]: 'consumer',
+};
+
+const WIRE_KIND_TO_SPAN_KIND: Record<TraceTelemetryRecord['kind'], SpanKind> = {
+  internal: SpanKind.INTERNAL,
+  server: SpanKind.SERVER,
+  client: SpanKind.CLIENT,
+  producer: SpanKind.PRODUCER,
+  consumer: SpanKind.CONSUMER,
+};
+
+const SPAN_STATUS_TO_WIRE: Record<SpanStatusCode, TraceTelemetryRecord['status']> = {
+  [SpanStatusCode.UNSET]: 'unset',
+  [SpanStatusCode.OK]: 'ok',
+  [SpanStatusCode.ERROR]: 'error',
+};
+
+const WIRE_STATUS_TO_SPAN_STATUS: Record<TraceTelemetryRecord['status'], SpanStatusCode> = {
+  unset: SpanStatusCode.UNSET,
+  ok: SpanStatusCode.OK,
+  error: SpanStatusCode.ERROR,
+};
+
+const LEVEL_TO_SEVERITY: Record<LogTelemetryRecord['level'], SeverityNumber> = {
+  debug: SeverityNumber.DEBUG,
+  info: SeverityNumber.INFO,
+  warn: SeverityNumber.WARN,
+  error: SeverityNumber.ERROR,
+};
+
+function hrTimeToIso(hrTime: HrTime): string {
+  const ms = hrTime[0] * 1_000 + Math.floor(hrTime[1] / 1_000_000);
+  return new Date(ms).toISOString();
+}
+
+function hrTimeToMs(hrTime: HrTime): number {
+  const ms = hrTime[0] * 1_000 + hrTime[1] / 1_000_000;
+  return ms > 0 ? Math.round(ms * 1_000) / 1_000 : 0;
+}
+
+function unixNanoToHrTime(unixNano: string): HrTime {
+  const ns = BigInt(unixNano);
+  return [Number(ns / 1_000_000_000n), Number(ns % 1_000_000_000n)];
+}
+
+function isoToHrTime(iso?: string): HrTime {
+  const ms = iso ? Date.parse(iso) : Date.now();
+  const seconds = Math.floor(ms / 1_000);
+  const nanos = Math.round((ms - seconds * 1_000) * 1_000_000);
+  return [seconds, nanos];
+}
+
+function durationHrTime(start: HrTime, end: HrTime): HrTime {
+  let seconds = end[0] - start[0];
+  let nanos = end[1] - start[1];
+  if (nanos < 0) {
+    seconds -= 1;
+    nanos += 1_000_000_000;
+  }
+  return seconds < 0 ? [0, 0] : [seconds, nanos];
+}
+
+function serviceNameFromResource(resource: Resource, fallback: string): string {
+  const raw = resource.attributes['service.name'];
+  return typeof raw === 'string' && raw.trim().length > 0 ? redactString(raw) : fallback;
+}
+
+function mapSeverityToLevel(
+  severityNumber?: SeverityNumber,
+  severityText?: string,
+): LogTelemetryRecord['level'] {
+  if (severityNumber !== undefined && severityNumber !== SeverityNumber.UNSPECIFIED) {
+    if (severityNumber >= SeverityNumber.ERROR) return 'error';
+    if (severityNumber >= SeverityNumber.WARN) return 'warn';
+    if (severityNumber >= SeverityNumber.INFO) return 'info';
+    return 'debug';
+  }
+  const lower = severityText?.toLowerCase();
+  if (lower === 'debug' || lower === 'info' || lower === 'warn' || lower === 'error') {
+    return lower;
+  }
+  return 'info';
+}
+
+function sanitizeEventName(raw: unknown): string {
+  if (typeof raw === 'string' && SAFE_EVENT_CODE.test(raw) && !matchesSecretPattern(raw)) {
+    return raw;
+  }
+  return 'UNSAFE_LOG_EVENT';
+}
+
+function sanitizeUnit(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = redactString(raw).slice(0, 32);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizeFrames(rawFrames: unknown): string[] | undefined {
+  if (!Array.isArray(rawFrames)) return undefined;
+  const safe: string[] = [];
+  for (const frame of rawFrames) {
+    if (safe.length >= MAX_ERROR_FRAMES) break;
+    if (typeof frame !== 'string') continue;
+    const normalized = frame.replaceAll('\\', '/').trim();
+    if (
+      normalized.length <= 200
+      && !normalized.includes('..')
+      && !matchesSecretPattern(frame)
+      && SAFE_FRAME_PATTERN.test(normalized)
+    ) {
+      safe.push(normalized);
+    }
+  }
+  return safe.length > 0 ? safe : undefined;
+}
+
+function sanitizeSafeErrorInfo(raw: {
+  type?: unknown;
+  code?: unknown;
+  frames?: unknown;
+}): SafeErrorInfo | undefined {
+  if (raw.type === undefined && raw.code === undefined) return undefined;
+  const type = typeof raw.type === 'string' && SAFE_ERROR_TYPE_PATTERN.test(raw.type)
+    ? raw.type
+    : 'Error';
+  const code = typeof raw.code === 'string'
+    && SAFE_ERROR_CODE_PATTERN.test(raw.code)
+    && !matchesSecretPattern(raw.code)
+    ? raw.code
+    : 'INTERNAL_ERROR';
+  const frames = sanitizeFrames(raw.frames);
+  return frames ? { type, code, frames } : { type, code };
+}
+
+function extractSpanError(span: ReadableSpan, safeAttrs: Record<string, string | number | boolean>): SafeErrorInfo | undefined {
+  const recorded = getRecordedErrorInfo(span);
+  if (recorded) return recorded;
+
+  const exceptionEvent = span.events.find((event) => event.name === 'exception');
+  if (exceptionEvent) {
+    return sanitizeSafeErrorInfo({
+      type: exceptionEvent.attributes?.['exception.type'],
+      code: exceptionEvent.attributes?.['exception.message'],
+    });
+  }
+
+  if (span.status.code === SpanStatusCode.ERROR) {
+    const codeCandidate = span.status.message ?? safeAttrs['error.code'];
+    return normalizeError(typeof codeCandidate === 'string' ? codeCandidate : 'INTERNAL_ERROR');
+  }
+  return undefined;
+}
+
+function sanitizeSpanEvents(events: readonly TimedEvent[]): NonNullable<TraceTelemetryRecord['events']> {
+  const out: NonNullable<TraceTelemetryRecord['events']> = [];
+  for (const event of events) {
+    if (out.length >= MAX_EVENTS) break;
+    if (event.name === 'exception') continue;
+    const name = redactString(event.name).slice(0, 120) || 'event';
+    const attrs = event.attributes
+      ? sanitizeAttributes(event.attributes as Record<string, unknown>)
+      : {};
+    out.push(
+      Object.keys(attrs).length > 0
+        ? { ts: hrTimeToIso(event.time), name, attrs }
+        : { ts: hrTimeToIso(event.time), name },
+    );
+  }
+  return out;
+}
+
+export class NdjsonSpanExporter implements SpanExporter {
+  readonly #sink: TelemetrySink;
+  readonly #defaultService: string;
+
+  constructor(sink: TelemetrySink, defaultService = 'software-factory') {
+    this.#sink = sink;
+    this.#defaultService = defaultService;
+  }
+
+  export(spans: ReadableSpan[], resultCallback: SpanExportCallback): void {
+    for (const span of spans) {
+      const spanContext = span.spanContext();
+      const parentSpanId = span.parentSpanContext?.spanId;
+      const attrs = sanitizeAttributes(span.attributes as Record<string, unknown>);
+      const events = sanitizeSpanEvents(span.events);
+      const error = extractSpanError(span, attrs);
+
+      this.#sink.write({
+        signal: 'trace',
+        ts: hrTimeToIso(span.startTime),
+        source: 'server',
+        service: serviceNameFromResource(span.resource, this.#defaultService),
+        traceId: spanContext.traceId,
+        spanId: spanContext.spanId,
+        ...(parentSpanId ? { parentSpanId } : {}),
+        name: sanitizeSpanName(span.name, span.kind),
+        kind: SPAN_KIND_TO_WIRE[span.kind],
+        status: SPAN_STATUS_TO_WIRE[span.status.code],
+        durationMs: hrTimeToMs(span.duration),
+        attrs,
+        ...(events.length > 0 ? { events } : {}),
+        ...(error ? { error } : {}),
+      });
+    }
+    resultCallback(EXPORT_SUCCESS);
+  }
+
+  forceFlush(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  shutdown(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+export class NdjsonMetricExporter implements PushMetricExporter {
+  readonly #sink: TelemetrySink;
+  readonly #defaultService: string;
+
+  constructor(sink: TelemetrySink, defaultService = 'software-factory') {
+    this.#sink = sink;
+    this.#defaultService = defaultService;
+  }
+
+  selectAggregationTemporality(): AggregationTemporality {
+    return AggregationTemporality.CUMULATIVE;
+  }
+
+  export(metrics: ResourceMetrics, resultCallback: MetricExportCallback): void {
+    const service = serviceNameFromResource(metrics.resource, this.#defaultService);
+
+    for (const scopeMetrics of metrics.scopeMetrics) {
+      for (const metricData of scopeMetrics.metrics) {
+        const name = redactString(metricData.descriptor.name) || 'metric';
+        const unit = sanitizeUnit(metricData.descriptor.unit);
+
+        if (metricData.dataPointType === DataPointType.SUM || metricData.dataPointType === DataPointType.GAUGE) {
+          const kind = metricData.dataPointType === DataPointType.GAUGE
+            ? 'gauge'
+            : metricData.isMonotonic
+            ? 'counter'
+            : 'up_down_counter';
+          for (const dp of metricData.dataPoints) {
+            this.#sink.write({
+              signal: 'metric',
+              ts: hrTimeToIso(dp.endTime),
+              source: 'server',
+              service,
+              name,
+              kind,
+              ...(unit ? { unit } : {}),
+              attrs: sanitizeAttributes(dp.attributes as Record<string, unknown>, { forMetric: true }),
+              value: dp.value,
+            });
+          }
+        } else {
+          for (const dp of metricData.dataPoints) {
+            this.#sink.write({
+              signal: 'metric',
+              ts: hrTimeToIso(dp.endTime),
+              source: 'server',
+              service,
+              name,
+              kind: 'histogram',
+              ...(unit ? { unit } : {}),
+              attrs: sanitizeAttributes(dp.attributes as Record<string, unknown>, { forMetric: true }),
+              count: dp.value.count,
+              ...(dp.value.sum !== undefined ? { sum: dp.value.sum } : {}),
+              ...(dp.value.min !== undefined ? { min: dp.value.min } : {}),
+              ...(dp.value.max !== undefined ? { max: dp.value.max } : {}),
+            });
+          }
+        }
+      }
+    }
+
+    resultCallback(EXPORT_SUCCESS);
+  }
+
+  forceFlush(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  shutdown(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+export class NdjsonLogRecordExporter implements LogRecordExporter {
+  readonly #sink: TelemetrySink;
+  readonly #defaultService: string;
+
+  constructor(sink: TelemetrySink, defaultService = 'software-factory') {
+    this.#sink = sink;
+    this.#defaultService = defaultService;
+  }
+
+  export(records: ReadableLogRecord[], resultCallback: LogExportCallback): void {
+    for (const record of records) {
+      const rawAttrs = record.attributes as Record<string, unknown>;
+      const attrs = sanitizeAttributes(rawAttrs);
+      const rawTraceId = record.spanContext?.traceId ?? rawAttrs['trace_id'];
+      const rawSpanId = record.spanContext?.spanId ?? rawAttrs['span_id'];
+      const traceId = typeof rawTraceId === 'string' && TRACE_ID_PATTERN.test(rawTraceId) ? rawTraceId : undefined;
+      const spanId = typeof rawSpanId === 'string' && SPAN_ID_PATTERN.test(rawSpanId) ? rawSpanId : undefined;
+      const error = sanitizeSafeErrorInfo({
+        type: rawAttrs['error.type'],
+        code: rawAttrs['error.code'],
+        frames: rawAttrs['error.frames'],
+      });
+
+      this.#sink.write({
+        signal: 'log',
+        ts: hrTimeToIso(record.hrTime),
+        source: 'server',
+        service: serviceNameFromResource(record.resource, this.#defaultService),
+        ...(traceId ? { traceId } : {}),
+        ...(spanId ? { spanId } : {}),
+        level: mapSeverityToLevel(record.severityNumber, record.severityText),
+        event: sanitizeEventName(record.body ?? record.eventName),
+        attrs,
+        ...(error ? { error } : {}),
+      });
+    }
+    resultCallback(EXPORT_SUCCESS);
+  }
+
+  forceFlush(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  shutdown(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+function browserServiceName(serviceName: string): string {
+  const safe = redactString(serviceName) || 'software-factory';
+  return safe.endsWith('-web') ? safe : `${safe}-web`;
+}
+
+function resolveBrowserTimestamp(ts?: string, timeUnixNano?: string): { ts: string; hrTime: HrTime } {
+  if (timeUnixNano) {
+    const hrTime = unixNanoToHrTime(timeUnixNano);
+    return { ts: ts ?? hrTimeToIso(hrTime), hrTime };
+  }
+  const hrTime = isoToHrTime(ts);
+  return { ts: ts ?? hrTimeToIso(hrTime), hrTime };
+}
+
+export function sanitizeBrowserIngestRecord(
+  record: BrowserIngestRecord,
+  serviceName = 'software-factory',
+): TelemetryRecordInput {
+  const service = browserServiceName(serviceName);
+
+  if (record.signal === 'trace') {
+    const spanKind = WIRE_KIND_TO_SPAN_KIND[record.kind];
+    const startTime = unixNanoToHrTime(record.startTimeUnixNano);
+    const error = record.error ? sanitizeSafeErrorInfo(record.error) : undefined;
+    const events = (record.events ?? []).slice(0, MAX_EVENTS).map((event) => {
+      const name = redactString(event.name).slice(0, 120) || 'event';
+      const attrs = event.attrs ? sanitizeAttributes(event.attrs) : {};
+      return Object.keys(attrs).length > 0
+        ? { ts: event.ts, name, attrs }
+        : { ts: event.ts, name };
+    });
+
+    return {
+      signal: 'trace',
+      ts: record.ts ?? hrTimeToIso(startTime),
+      source: 'browser',
+      service,
+      traceId: record.traceId,
+      spanId: record.spanId,
+      ...(record.parentSpanId ? { parentSpanId: record.parentSpanId } : {}),
+      name: sanitizeSpanName(record.name, spanKind),
+      kind: record.kind,
+      status: record.status,
+      durationMs: Math.max(0, record.durationMs),
+      attrs: sanitizeAttributes(record.attrs),
+      ...(events.length > 0 ? { events } : {}),
+      ...(error ? { error } : {}),
+    };
+  }
+
+  const { ts } = resolveBrowserTimestamp(record.ts, record.timeUnixNano);
+
+  if (record.signal === 'metric') {
+    const unit = sanitizeUnit(record.unit);
+    return {
+      signal: 'metric',
+      ts,
+      source: 'browser',
+      service,
+      ...(record.traceId ? { traceId: record.traceId } : {}),
+      ...(record.spanId ? { spanId: record.spanId } : {}),
+      name: redactString(record.name) || 'metric',
+      kind: record.kind,
+      ...(unit ? { unit } : {}),
+      attrs: sanitizeAttributes(record.attrs, { forMetric: true }),
+      ...(record.value !== undefined ? { value: record.value } : {}),
+      ...(record.count !== undefined ? { count: record.count } : {}),
+      ...(record.sum !== undefined ? { sum: record.sum } : {}),
+      ...(record.min !== undefined ? { min: record.min } : {}),
+      ...(record.max !== undefined ? { max: record.max } : {}),
+    };
+  }
+
+  const error = record.error ? sanitizeSafeErrorInfo(record.error) : undefined;
+  return {
+    signal: 'log',
+    ts,
+    source: 'browser',
+    service,
+    ...(record.traceId ? { traceId: record.traceId } : {}),
+    ...(record.spanId ? { spanId: record.spanId } : {}),
+    level: record.level,
+    event: sanitizeEventName(record.event),
+    attrs: sanitizeAttributes(record.attrs),
+    ...(error ? { error } : {}),
+  };
+}
+
+export interface BrowserOtlpServiceConfig {
+  serviceName: string;
+  serviceVersion: string;
+  deploymentEnvironment: string;
+}
+
+export interface BrowserOtlpExporters {
+  trace?: SpanExporter | undefined;
+  metric?: PushMetricExporter | undefined;
+  log?: LogRecordExporter | undefined;
+}
+
+export function forwardBrowserRecordsToOtlp(
+  records: readonly BrowserIngestRecord[],
+  serviceConfig: BrowserOtlpServiceConfig,
+  exporters: BrowserOtlpExporters,
+): void {
+  const webServiceName = browserServiceName(serviceConfig.serviceName);
+  const resource = resourceFromAttributes({
+    'service.name': webServiceName,
+    'service.version': serviceConfig.serviceVersion,
+    'deployment.environment': serviceConfig.deploymentEnvironment,
+  });
+  const scope = { name: webServiceName, version: serviceConfig.serviceVersion };
+
+  const spans: ReadableSpan[] = [];
+  const metricList: MetricData[] = [];
+  const logRecords: ReadableLogRecord[] = [];
+
+  for (const record of records) {
+    if (record.signal === 'trace' && exporters.trace) {
+      const kind = WIRE_KIND_TO_SPAN_KIND[record.kind];
+      const startTime = unixNanoToHrTime(record.startTimeUnixNano);
+      const endTime = unixNanoToHrTime(record.endTimeUnixNano);
+      const safeError = record.error ? sanitizeSafeErrorInfo(record.error) : undefined;
+      const events: TimedEvent[] = (record.events ?? []).slice(0, MAX_EVENTS).map((event) => ({
+        name: redactString(event.name).slice(0, 120) || 'event',
+        time: isoToHrTime(event.ts),
+        attributes: event.attrs ? sanitizeAttributes(event.attrs) : {},
+      }));
+      if (safeError) {
+        const exceptionAttrs: Attributes = {
+          'exception.type': safeError.type,
+          'exception.message': safeError.code,
+          ...(safeError.frames ? { 'exception.stacktrace': safeError.frames.join('\n') } : {}),
+        };
+        events.push({ name: 'exception', time: endTime, attributes: exceptionAttrs });
+      }
+      const spanContext = { traceId: record.traceId, spanId: record.spanId, traceFlags: TraceFlags.SAMPLED };
+      const parentSpanContext = record.parentSpanId
+        ? { traceId: record.traceId, spanId: record.parentSpanId, traceFlags: TraceFlags.SAMPLED }
+        : undefined;
+
+      spans.push({
+        name: sanitizeSpanName(record.name, kind),
+        kind,
+        spanContext: () => spanContext,
+        ...(parentSpanContext ? { parentSpanContext } : {}),
+        startTime,
+        endTime,
+        duration: durationHrTime(startTime, endTime),
+        status: {
+          code: WIRE_STATUS_TO_SPAN_STATUS[record.status],
+          ...(safeError ? { message: safeError.code } : {}),
+        },
+        attributes: sanitizeAttributes(record.attrs),
+        links: [],
+        events,
+        ended: true,
+        resource,
+        instrumentationScope: scope,
+        droppedAttributesCount: 0,
+        droppedEventsCount: 0,
+        droppedLinksCount: 0,
+      });
+    } else if (record.signal === 'metric' && exporters.metric) {
+      const { hrTime: endTime } = resolveBrowserTimestamp(record.ts, record.timeUnixNano);
+      const descriptor = {
+        name: redactString(record.name) || 'metric',
+        description: '',
+        unit: sanitizeUnit(record.unit) ?? '',
+        valueType: ValueType.DOUBLE,
+      };
+      const attributes = sanitizeAttributes(record.attrs, { forMetric: true });
+
+      if (record.kind === 'histogram') {
+        const count = record.count ?? 0;
+        metricList.push({
+          descriptor,
+          aggregationTemporality: AggregationTemporality.CUMULATIVE,
+          dataPointType: DataPointType.HISTOGRAM,
+          dataPoints: [{
+            startTime: endTime,
+            endTime,
+            attributes,
+            value: {
+              buckets: { boundaries: [], counts: [count] },
+              count,
+              ...(record.sum !== undefined ? { sum: record.sum } : {}),
+              ...(record.min !== undefined ? { min: record.min } : {}),
+              ...(record.max !== undefined ? { max: record.max } : {}),
+            },
+          }],
+        });
+      } else if (record.kind === 'gauge') {
+        metricList.push({
+          descriptor,
+          aggregationTemporality: AggregationTemporality.CUMULATIVE,
+          dataPointType: DataPointType.GAUGE,
+          dataPoints: [{ startTime: endTime, endTime, attributes, value: record.value ?? 0 }],
+        });
+      } else {
+        metricList.push({
+          descriptor,
+          aggregationTemporality: AggregationTemporality.CUMULATIVE,
+          dataPointType: DataPointType.SUM,
+          isMonotonic: record.kind === 'counter',
+          dataPoints: [{ startTime: endTime, endTime, attributes, value: record.value ?? 0 }],
+        });
+      }
+    } else if (record.signal === 'log' && exporters.log) {
+      const { hrTime } = resolveBrowserTimestamp(record.ts, record.timeUnixNano);
+      const safeError = record.error ? sanitizeSafeErrorInfo(record.error) : undefined;
+      const attributes: Attributes = {
+        ...sanitizeAttributes(record.attrs),
+        ...(safeError
+          ? {
+              'error.type': safeError.type,
+              'error.code': safeError.code,
+              ...(safeError.frames ? { 'error.frames': safeError.frames } : {}),
+            }
+          : {}),
+      };
+      const spanContext = record.traceId && record.spanId
+        ? { traceId: record.traceId, spanId: record.spanId, traceFlags: TraceFlags.SAMPLED }
+        : undefined;
+
+      logRecords.push({
+        hrTime,
+        hrTimeObserved: hrTime,
+        ...(spanContext ? { spanContext } : {}),
+        severityNumber: LEVEL_TO_SEVERITY[record.level],
+        severityText: record.level.toUpperCase(),
+        body: sanitizeEventName(record.event),
+        resource,
+        instrumentationScope: scope,
+        attributes,
+        droppedAttributesCount: 0,
+      });
+    }
+  }
+
+  if (spans.length > 0 && exporters.trace) {
+    try {
+      exporters.trace.export(spans, () => undefined);
+    } catch {
+      // Best-effort OTLP fan-out must never fail browser ingest.
+    }
+  }
+  if (metricList.length > 0 && exporters.metric) {
+    try {
+      exporters.metric.export({ resource, scopeMetrics: [{ scope, metrics: metricList }] }, () => undefined);
+    } catch {
+      // Best-effort OTLP fan-out must never fail browser ingest.
+    }
+  }
+  if (logRecords.length > 0 && exporters.log) {
+    try {
+      exporters.log.export(logRecords, () => undefined);
+    } catch {
+      // Best-effort OTLP fan-out must never fail browser ingest.
+    }
+  }
+}
