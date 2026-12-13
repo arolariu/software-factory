@@ -8,6 +8,7 @@ import { progressOf, runningSession } from './copilot-sessions.js';
 import { conflictFailureGuidance, renderGitHubInstruction } from './instructions.js';
 import { mention, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
+import { recordConflictAttempt } from '../../telemetry/domain.js';
 
 const codes = {
   unavailable: 'CONFLICT_RESOLUTION_UNAVAILABLE',
@@ -54,13 +55,21 @@ function concludeAttempt(ctx: PhaseContext, outcome: 'resolved' | 'failed', prob
   ctx.store.updateConflictAttempt(ctx.run.id, attempt.attempt, {
     state: 'completed', outcome, problemCode, problemNote,
   });
+  const duration = Math.max(0, (ctx.now() - attempt.createdAt) / 1000);
+  queueMicrotask(() => {
+    const persisted = ctx.store.conflictAttempts(ctx.run.id)
+      .find(({ attempt: number }) => number === attempt.attempt);
+    if (persisted?.state === 'completed' && persisted.outcome === outcome) {
+      recordConflictAttempt(outcome, attempt.trigger, duration);
+    }
+  });
 }
 
-function fail(ctx: PhaseContext, pull: PullInfo, code: string, note: string): void {
+function fail(ctx: PhaseContext, pull: PullInfo, code: string, note: string, observedFailure = false): void {
   ctx.store.atomic(() => {
     concludeAttempt(ctx, 'failed', code, note);
     const resolver = ctx.store.activeSession(ctx.run.id, 'resolver', null);
-    if (resolver) retire(ctx, resolver);
+    if (resolver) retire(ctx, resolver, observedFailure ? 'failure' : undefined);
     const stage = ctx.store.startConflictStage(ctx.run.id, pull.headSha);
     ctx.store.updateConflictStage(ctx.run.id, {
       outcome: 'failed', problemCode: code, expectedHeadSha: stage.attempts > 0 ? stage.expectedHeadSha : pull.headSha,
@@ -568,10 +577,10 @@ async function followResolution(ctx: PhaseContext, pull: PullInfo, row: SessionR
   }
   if (progress.kind === 'failed') {
     if (current.sessionId !== null && !providerEnded(current)) {
-      fail(ctx, pull, codes.failed, `${progress.note}`);
+      fail(ctx, pull, codes.failed, `${progress.note}`, true);
       return;
     }
-    retire(ctx, current);
+    retire(ctx, current, 'failure');
     ctx.store.addActivity(ctx.run.id, 'note', 'Conflict resolver session failed');
     if (stageOf(ctx).outcome === 'running') {
       retryOrFail(ctx, pull, codes.failed, 'The conflict resolver session failed. Automatic resolution will retry within the limit.');

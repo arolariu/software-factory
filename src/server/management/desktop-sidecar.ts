@@ -1,5 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { shutdownBackendTelemetry } from '../bootstrap.js';
 import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
 import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../main.js';
 import { InstanceLockError } from '../persistence/instance-lock.js';
@@ -96,13 +97,20 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
     clearTimeout(timeout);
     frame.fill(0);
     control.destroy();
-    await server?.close();
+    try {
+      await server?.close();
+    } finally {
+      await shutdownBackendTelemetry();
+    }
   }
 }
 
 if (import.meta.main) {
   const [, , dataDir, githubClientId] = process.argv;
-  if (!dataDir) process.exitCode = 1;
+  if (!dataDir) {
+    process.exitCode = 1;
+    await shutdownBackendTelemetry();
+  }
   else {
     const controller = new AbortController();
     // Handle SIGTERM (including Linux PR_SET_PDEATHSIG) via the same graceful shutdown path as stdin EOF.

@@ -298,9 +298,7 @@ it('deduplicates automatic recovery while queued or running and honors the coold
     await Promise.resolve();
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
     await api.runNextOperation();
-    expect(logged).toHaveBeenCalledWith('Automatic repository Sync failed.', expect.objectContaining({
-      connectionId: 'conn', reason: 'unavailable', reasonCode: 'PROVIDER_ERROR',
-    }));
+    expect(logged).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"AUTOMATIC_REPOSITORY_SYNC_FAILED"}');
     api.issues(requester, 'conn', { state: 'open' });
     await Promise.resolve();
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 1 });
@@ -343,9 +341,7 @@ it('catches an automatic queue failure without changing the unavailable report',
     expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('unavailable');
     current = { ...current, id: 'changed' };
     await Promise.resolve();
-    expect(logged).toHaveBeenCalledWith('Automatic repository Sync could not be queued.', {
-      connectionId: 'conn', reason: 'unavailable',
-    });
+    expect(logged).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED"}');
     expect(db.prepare('SELECT count(*) AS count FROM repository_sync').get()).toEqual({ count: 0 });
   } finally {
     logged.mockRestore();

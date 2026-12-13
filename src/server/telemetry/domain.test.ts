@@ -1,0 +1,198 @@
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createGitHubRest } from '../runs/github/rest.js';
+import {
+  domainOperation,
+  markActiveDomainFailure,
+  observeScheduler,
+  recordConflictAttempt,
+  recordJobFinished,
+  recordJobStarted,
+  recordRunStarted,
+  recordRunTerminal,
+  recordSessionFinished,
+  recordSessionStarted,
+} from './domain.js';
+import { startBackendTelemetry } from './sdk.js';
+
+afterEach(() => {
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
+  vi.restoreAllMocks();
+});
+
+it('records operation metrics and observes live scheduler state without leaking attributes', async () => {
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    metricReaders: [reader], instrumentations: [],
+  });
+  const stop = observeScheduler(() => ({ queued: 2, inFlight: 3 }));
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    recordRunStarted('github_managed');
+    recordRunTerminal('completed', 'github_managed');
+    recordSessionStarted('planner', 'github_managed');
+    recordSessionFinished('planner', 'success', 'github_managed');
+    recordJobStarted('factory_managed');
+    recordJobFinished('failed', 'factory_managed', 12);
+    recordConflictAttempt('failed', 'automatic', 3);
+    await domainOperation('provider.github.request', {
+      url: 'secret-canary', 'run.id': '00000000-0000-4000-8000-000000000001',
+    }, async () => ({ ok: false }), (r) => !r.ok);
+    const collected = await reader.collect();
+    const payload = JSON.stringify(collected);
+    expect(payload).toContain('factory.domain.duration');
+    expect(payload).toContain('factory.domain.operations');
+    expect(payload).toContain('factory.run.started');
+    expect(payload).toContain('factory.run.succeeded');
+    expect(payload).toContain('factory.run.session.started');
+    expect(payload).toContain('factory.run.session.finished');
+    expect(payload).toContain('factory.job.started');
+    expect(payload).toContain('factory.job.executions');
+    expect(payload).toContain('factory.job.execution.duration');
+    expect(payload).toContain('factory.merge.conflict.attempts');
+    expect(payload).toContain('factory.merge.conflict.duration');
+    expect(payload).toContain('factory.provider.request.duration');
+    expect(payload).toContain('factory.job.queue.depth');
+    expect(payload).toContain('factory.job.in_flight');
+    expect(payload).toContain('failure');
+    expect(payload).not.toContain('secret-canary');
+    expect(payload).not.toContain('00000000-0000-4000-8000-000000000001');
+  } finally {
+    stop();
+    await telemetry.shutdown();
+  }
+});
+
+it('exports bounded nested domain operations and correlated safe failures', async () => {
+  const spans = new InMemorySpanExporter();
+  const logs = new InMemoryLogRecordExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logs })],
+    instrumentations: [],
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    await expect(domainOperation('run.advance', { 'run.id': '00000000-0000-4000-8000-000000000001' }, () =>
+      domainOperation('run.phase', { 'run.phase': 'planning', prompt: 'prompt-canary' }, () =>
+        domainOperation('run.session', {}, async () => { throw new Error('secret-canary'); }),
+      ),
+    )).rejects.toThrow('secret-canary');
+    const exported = spans.getFinishedSpans();
+    expect(exported.map((span) => span.name)).toEqual(['run.session', 'run.phase', 'run.advance']);
+    expect(exported[0]?.parentSpanContext?.spanId).toBe(exported[1]?.spanContext().spanId);
+    expect(exported[1]?.attributes['run.phase']).toBe('planning');
+    expect(exported[2]?.attributes['run.id']).toBe('00000000-0000-4000-8000-000000000001');
+    expect(exported[2]?.attributes['operation.outcome']).toBe('failure');
+    expect(exported.every((span) => span.status.code === 2)).toBe(true);
+    expect(logs.getFinishedLogRecords().some((log) =>
+      log.attributes['span_id'] === exported[0]?.spanContext().spanId)).toBe(true);
+    expect(JSON.stringify([exported, logs.getFinishedLogRecords()])).not.toMatch(/prompt-canary|secret-canary/);
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('marks a recovered failure on its active run span', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    instrumentations: [],
+  });
+  try {
+    await domainOperation('run.advance', {}, async () => {
+      markActiveDomainFailure();
+    });
+    expect(spans.getFinishedSpans()[0]?.status.code).toBe(2);
+    expect(spans.getFinishedSpans()[0]?.attributes['operation.outcome']).toBe('failure');
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('keeps uncertain merge outcomes distinct from operation failures', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    instrumentations: [],
+  });
+  try {
+    await domainOperation('merge.execute', {}, async () => ({ status: 'uncertain' as const }),
+      (result) => result.status === 'uncertain' ? 'uncertain' : false);
+    expect(spans.getFinishedSpans()[0]?.status.code).toBe(0);
+    expect(spans.getFinishedSpans()[0]?.attributes['operation.outcome']).toBe('uncertain');
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('exports GitHub job completion once with its terminal outcome and elapsed duration', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })], instrumentations: [],
+  });
+  try {
+    recordJobFinished('failed', 'github_managed', 12);
+    const [span] = spans.getFinishedSpans();
+    expect(span?.name).toBe('job.execute');
+    expect(span?.status.code).toBe(2);
+    expect(span?.attributes).toMatchObject({ 'job.runtime': 'github_managed', 'operation.outcome': 'failure' });
+    expect(span?.duration[0]).toBe(12);
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('marks a malformed provider response as a failed span without exporting its body', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })], instrumentations: [],
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const rest = createGitHubRest({ token: 'test-token', fetcher: vi.fn(async () => new Response('body-canary')) });
+  try {
+    await expect(rest.request('GET', '/test')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(spans.getFinishedSpans()[0]?.status.code).toBe(2);
+    expect(JSON.stringify(spans.getFinishedSpans())).not.toContain('body-canary');
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('marks accepted GitHub rate-limit responses as provider failures without exporting request secrets', async () => {
+  const spans = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    instrumentations: [],
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const rest = createGitHubRest({
+    token: 'ghu_secret_canary',
+    fetcher: vi.fn(async () => new Response('', {
+      status: 403,
+      headers: { 'retry-after': '9', 'x-ratelimit-remaining': '4999' },
+    })),
+    now: () => 1_800_000_000_000,
+    sleep: async () => {},
+  });
+  try {
+    await expect(rest.request('POST', '/repos/org/repo/pulls/1/merge', { acceptedStatuses: [403] }))
+      .rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    const exported = spans.getFinishedSpans();
+    expect(exported).toHaveLength(1);
+    expect(exported[0]?.status.code).toBe(2);
+    expect(JSON.stringify(exported)).not.toMatch(/ghu_secret_canary|api\.github\.com|org\/repo/);
+  } finally {
+    await telemetry.shutdown();
+  }
+});

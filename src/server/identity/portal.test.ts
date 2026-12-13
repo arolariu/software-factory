@@ -571,10 +571,9 @@ it('sends selected ADR context to the offline turn and falls back when documenta
     expect(groundedPrompt).toContain('Use the outbox for webhook delivery.');
     expect(documentation.index).toHaveBeenCalledWith(
       { connectionId: world.connection.id, repositoryId: '91', host: 'github.com' }, expect.any(String), expect.any(AbortSignal));
-    expect(info).toHaveBeenCalledWith({
-      connectionId: world.connection.id, cache: 'miss', paths: ['docs/adr/webhook.md'],
-      characters: text.length, durationMs: expect.any(Number),
-    }, 'Repository documentation retrieval');
+    expect(info).toHaveBeenCalledWith(expect.stringContaining(
+      `[INFO] REPOSITORY_DOCUMENTATION_RETRIEVED {"cache":"miss","characters":${text.length},"durationMs":`,
+    ));
 
     missing = true;
     expect((await send()).statusCode).toBe(200);
@@ -586,9 +585,9 @@ it('sends selected ADR context to the offline turn and falls back when documenta
     expect((await send()).statusCode).toBe(200);
     expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
     expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
-    expect(info).toHaveBeenLastCalledWith({
-      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0, durationMs: expect.any(Number),
-    }, 'Repository documentation retrieval');
+    expect(info).toHaveBeenLastCalledWith(expect.stringContaining(
+      '[INFO] REPOSITORY_DOCUMENTATION_RETRIEVED {"cache":"unavailable","characters":0,"durationMs":',
+    ));
     expect(JSON.stringify(info.mock.calls)).not.toContain('Add a webhook');
     expect(JSON.stringify(info.mock.calls)).not.toContain('Use the outbox for webhook delivery.');
   } finally {
@@ -669,10 +668,9 @@ it('measures retrieval latency and drafts without documents when retrieval is un
     });
     expect(response.statusCode, JSON.stringify(response.json())).toBe(200);
     expect(draft.mock.calls[0]![1].repositoryDocuments).toEqual([]);
-    expect(info.mock.calls[0]![0]).toMatchObject({
-      connectionId: world.connection.id, cache: 'unavailable', paths: [], characters: 0,
-    });
-    expect(info.mock.calls[0]![0].durationMs).toBeGreaterThanOrEqual(20);
+    const record = JSON.parse(String(info.mock.calls[0]![0]).split('RETRIEVED ')[1]!);
+    expect(record).toMatchObject({ cache: 'unavailable', characters: 0 });
+    expect(record.durationMs).toBeGreaterThanOrEqual(20);
     expect(JSON.stringify(info.mock.calls)).not.toContain('A private idea');
   } finally {
     await world.close();
@@ -806,7 +804,7 @@ it('advances team runs on the worker loop', async () => {
     expect(signal?.aborted).toBe(false);
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     data.close();
-    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('Team run worker failed.'), { timeout: 3000 });
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"TEAM_RUN_WORKER_FAILED"}'), { timeout: 3000 });
     expect(errors.mock.calls.every((call) => call.length === 1)).toBe(true);
     auth.stop();
     // The worker's abort signal reached the run's GitHub read.
@@ -1581,7 +1579,7 @@ it('returns null cloud status when the Copilot token cannot be read, and skips o
     await vi.advanceTimersByTimeAsync(0);
     data.close();
     await vi.advanceTimersByTimeAsync(500);
-    expect(errors).toHaveBeenCalledWith('Supervised task worker failed.');
+    expect(errors).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"SUPERVISED_TASK_WORKER_FAILED"}');
   } finally {
     vi.useRealTimers();
     errors.mockRestore();
@@ -1684,8 +1682,7 @@ it('hydrates run session costs inside the worker signal scope and logs hydration
     });
     world.auth.start();
     await vi.waitFor(() => expect(info).toHaveBeenCalledWith(
-      'Cost hydration completed.',
-      expect.objectContaining({ selected: 1 }),
+      expect.stringContaining('[INFO] COST_HYDRATION_COMPLETED {"selected":1,'),
     ), { timeout: 3000 });
   } finally {
     await world.close();
@@ -1696,8 +1693,7 @@ it('hydrates run session costs inside the worker signal scope and logs hydration
     failing.auth.start();
     failing.data.close();
     await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(
-      'Cost hydration failed.',
-      { code: 'HYDRATION_FAILED' },
+      '[ERROR] OPERATION_FAILED {"reasonCode":"HYDRATION_FAILED"}',
     ), { timeout: 3000 });
   } finally {
     info.mockRestore();
@@ -3054,10 +3050,7 @@ it('still returns 201 from createIssue when recordCreatedWorkItem throws, withou
     });
     expect(created.statusCode).toBe(201);
     expect(created.json().issue).toMatchObject({ key: '101', title: 'Sensitive Issue Title', createdInFactory: true });
-    expect(errorSpy).toHaveBeenCalledWith('Work-item provenance capture failed.', {
-      connectionId: connection.id,
-      workItemKey: '101',
-    });
+    expect(errorSpy).toHaveBeenCalledWith('[ERROR] OPERATION_FAILED {"reasonCode":"WORK_ITEM_PROVENANCE_CAPTURE_FAILED"}');
     const serializedLogs = JSON.stringify(errorSpy.mock.calls);
     expect(serializedLogs).not.toContain('Sensitive Issue');
     expect(serializedLogs).not.toContain('ghu_');

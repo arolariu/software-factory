@@ -40,6 +40,7 @@ import { serializeRunSnapshot } from './snapshot-codec.js';
 import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
 import { RunAccessLost, type AccessLostCode, type RunRecord, type RunState, type RunSyncMode } from './types.js';
+import { recordRunStarted, recordRunTerminal } from '../telemetry/domain.js';
 
 export interface RunsOptions { settings(): TeamRunSettings; workspacesRoot?: string }
 export type RunMetadataSync = Pick<
@@ -129,6 +130,8 @@ export function createRuns(deps: {
       consoleBus.notifyDone(runId, run.state);
     }
     if (!run || run.syncMode !== 'owned') return;
+    if (change.initial) recordRunStarted(run.workMode);
+    else if (change.stateChanged && isTerminal(run.state)) recordRunTerminal(run.state, run.workMode);
     const needsBump = !change.initial
       && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
     const version = needsBump ? store.bumpSnapshotVersion(runId) : run.snapshotVersion;

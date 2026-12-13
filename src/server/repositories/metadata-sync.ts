@@ -37,6 +37,8 @@ import type {
   WorkItemMetadataRecord,
 } from './metadata-store.js';
 import type { RepositoryAccess } from './provider.js';
+import { logEvent } from '../telemetry/logger.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
 
 export interface RecordCreatedWorkItemInput {
   workItemKey: string;
@@ -386,20 +388,14 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       const maxBytes = isWorkItem ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
       if (entry.size > maxBytes) {
         skippedInvalid += 1;
-        console.warn('Skipped oversized artifact metadata blob.', {
-          connectionId,
-          repositoryPath: entry.repositoryPath,
-        });
+        logEvent('warn', 'ARTIFACT_METADATA_BLOB_OVERSIZED');
         return;
       }
 
       const bytes = await artifacts.readBlobBySha(requester, connectionId, entry.blobSha, maxBytes);
       if (!bytes) {
         skippedInvalid += 1;
-        console.warn('Skipped unreadable artifact metadata blob.', {
-          connectionId,
-          repositoryPath: entry.repositoryPath,
-        });
+        logEvent('warn', 'ARTIFACT_METADATA_BLOB_UNREADABLE');
         return;
       }
 
@@ -418,10 +414,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         });
         if (!parsed) {
           skippedInvalid += 1;
-          console.warn('Skipped invalid work-item metadata blob.', {
-            connectionId,
-            repositoryPath: entry.repositoryPath,
-          });
+          logEvent('warn', 'WORK_ITEM_METADATA_BLOB_INVALID');
           return;
         }
         const createdAt = Date.parse(parsed.createdAt);
@@ -456,10 +449,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       });
       if (!parsed) {
         skippedInvalid += 1;
-        console.warn('Skipped invalid run snapshot blob.', {
-          connectionId,
-          repositoryPath: entry.repositoryPath,
-        });
+        logEvent('warn', 'RUN_SNAPSHOT_BLOB_INVALID');
         return;
       }
       const outcome = await runHydrator!(requester, connection!, parsed, entry.blobSha, headSha);
@@ -470,19 +460,12 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           reasonCode: 'EXTERNAL_COMMITS_DETECTED',
           observedHeadSha: headSha,
         });
-        console.warn('Rejected untrusted run ownership change from artifact branch.', {
-          connectionId,
-          repositoryPath: entry.repositoryPath,
-          headSha,
-        });
+        logEvent('warn', 'UNTRUSTED_RUN_OWNERSHIP_CHANGE_REJECTED');
         return;
       }
       if (outcome === 'invalid') {
         skippedInvalid += 1;
-        console.warn('Skipped invalid run snapshot blob.', {
-          connectionId,
-          repositoryPath: entry.repositoryPath,
-        });
+        logEvent('warn', 'RUN_SNAPSHOT_BLOB_INVALID');
         return;
       }
       syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
@@ -500,10 +483,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           } catch (error) {
             hadTransientFailure = true;
             if (firstTransientError === undefined) firstTransientError = error;
-            console.warn('Transient error hydrating artifact metadata blob.', {
-              connectionId,
-              repositoryPath: next.repositoryPath,
-            });
+            recordSafeFailure('ARTIFACT_METADATA_BLOB_HYDRATION_FAILED', 'warn');
           }
         }
       }),
@@ -624,11 +604,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           try {
             bytes = serializeWorkItem(connection, ownerAlias, record);
           } catch {
-            console.warn('Artifact metadata serialization failed; deferring item.', {
-              connectionId: group.connectionId,
-              entityKind: item.entityKind,
-              entityKey: item.entityKey,
-            });
+            recordSafeFailure('ARTIFACT_METADATA_SERIALIZATION_FAILED', 'warn');
             metadata.deferOutbox(
               group.connectionId,
               [{ entityKind: item.entityKind, entityKey: item.entityKey }],
@@ -683,11 +659,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
           }
           bytes = serializeJsonBytes(snapshot);
         } catch {
-          console.warn('Artifact metadata serialization failed; deferring item.', {
-            connectionId: group.connectionId,
-            entityKind: item.entityKind,
-            entityKey: item.entityKey,
-          });
+          recordSafeFailure('ARTIFACT_METADATA_SERIALIZATION_FAILED', 'warn');
           metadata.deferOutbox(
             group.connectionId,
             [{ entityKind: item.entityKind, entityKey: item.entityKey }],
@@ -865,7 +837,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       }
       polling = runWithSignal(activeSignal, () => pollBranches(activeSignal))
         .catch(() => {
-          console.error('Artifact branch metadata poller failed.');
+          recordSafeFailure('ARTIFACT_BRANCH_METADATA_POLLER_FAILED');
         })
         .finally(() => {
           polling = undefined;
@@ -1009,7 +981,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         if (!started || activeSignal.aborted || flushing) return;
         flushing = runWithSignal(activeSignal, () => flushDueOutbox(activeSignal))
           .catch(() => {
-            console.error('Artifact metadata outbox flusher failed.');
+            recordSafeFailure('ARTIFACT_METADATA_OUTBOX_FLUSHER_FAILED');
           })
           .finally(() => {
             flushing = undefined;

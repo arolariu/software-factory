@@ -37,6 +37,8 @@ import { verifiedSessionUrl } from './session-url.js';
 import { captureCost, costObservationMarker } from './costs.js';
 import { costTaskTakenUp, progressOf, runningSession } from './github-managed/copilot-sessions.js';
 import { pickUsage } from './usage.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
+import { domainOperation, markActiveDomainFailure, recordConflictAttempt, recordSessionFinished } from '../telemetry/domain.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -366,10 +368,29 @@ export function createRunEngine(deps: {
 
   function detachRemediation(run: RunRecord, session: SessionRecord) {
     const remediation = remediationRound(run, session);
-    store.updateSession(session.id, { active: false, ...(remediation && { pendingTurnId: null }) });
+    retireSession(run.id, session, { ...(remediation && { pendingTurnId: null }) });
     if (remediation) {
       store.updateRound(run.id, remediation.piece.pieceId, remediation.round.attempt, { state: 'discarded' });
       store.addActivity(run.id, 'note', 'Copilot remediation: detached', remediation.piece.pieceId);
+    }
+  }
+
+  function retireSession(runId: string, session: SessionRecord, patch: Partial<SessionRecord> = {}): void {
+    const current = store.sessions(runId).find(({ id }) => id === session.id);
+    if (!current) return;
+    const mode = store.run(runId)?.workMode ?? current.workMode;
+    store.updateSession(session.id, { active: false, ...patch });
+    const providerState = current.providerState;
+    const outcome = current.turnEndedAt !== null || providerState === 'completed' || providerState === 'idle'
+      ? 'success'
+      : providerState === 'failed' || providerState === 'timed_out' ? 'failure' : 'cancelled';
+    if (mode === 'github_managed' && current.active) {
+      queueMicrotask(() => {
+        const persisted = store.sessions(runId).find(({ id }) => id === session.id);
+        if (persisted && !persisted.active) {
+          recordSessionFinished(session.role, outcome, mode);
+        }
+      });
     }
   }
 
@@ -608,7 +629,7 @@ export function createRunEngine(deps: {
           resumeVerified();
           return;
         }
-        retire(ctx, activeVisual);
+        retire(ctx, activeVisual, progress.kind === 'failed' ? 'failure' : undefined);
         if (progress.kind === 'agent_waiting') {
           holdVisualEvidence(ctx, 'Copilot is waiting for input while adding before/after screenshots. Continue on GitHub, then recheck or retry.');
           return;
@@ -688,7 +709,7 @@ export function createRunEngine(deps: {
       if (task && busyTasks.has(task.state)) continue;
       const remediation = remediationRound(run, session);
       if (!remediation) {
-        store.updateSession(session.id, { active: false });
+        retireSession(run.id, session);
         continue;
       }
       const { piece, round } = remediation;
@@ -716,7 +737,7 @@ export function createRunEngine(deps: {
         }
       }
       store.atomic(() => {
-        store.updateSession(session.id, { active: false, pendingTurnId: null });
+        retireSession(run.id, session, { pendingTurnId: null });
         store.updateRound(run.id, piece.pieceId, round.attempt, {
           state: outcome === 'succeeded' ? 'concluded' : outcome === 'failed' ? 'failed' : 'discarded',
         });
@@ -741,7 +762,8 @@ export function createRunEngine(deps: {
         : factoryPhaseFor[run.state];
       if (!phase) return;
       if (!(await localCtx.host.issue(run.parentIssueNumber))) return endLocal(localCtx, 'failed', 'ISSUE_GONE');
-      await phase(localCtx);
+      await domainOperation('run.phase', { 'run.id': run.id, 'run.phase': run.state }, () =>
+        phase(localCtx), undefined, false);
       return;
     }
     if (run.state === 'stopping') return stop(ctx);
@@ -750,7 +772,8 @@ export function createRunEngine(deps: {
     const phase = parked(run) ? phases.githubPieces : plannerWaiting(run) ? phases.githubPlanning : githubPhaseFor[run.state];
     if (!phase) return;
     if (!(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
-    await phase(ctx);
+    await domainOperation('run.phase', { 'run.id': run.id, 'run.phase': run.state }, () =>
+      phase(ctx), undefined, false);
   }
 
   // A run whose team runs the owner no longer offers is held quietly in needs_attention, with one transition, until they are
@@ -779,7 +802,8 @@ export function createRunEngine(deps: {
       return schedule(runId, now() + retryAfterSeconds(error) * 1_000);
     }
     if (signal?.aborted) return;
-    console.error('Team run worker failed.');
+    markActiveDomainFailure();
+    recordSafeFailure('TEAM_RUN_WORKER_FAILED');
     const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
     const note = `GitHub status check failed (${code}); retrying automatically`;
     if (store.activity(runId, 1)[0]?.label !== note) store.addActivity(runId, 'note', note);
@@ -799,7 +823,7 @@ export function createRunEngine(deps: {
     if (run.workMode === 'factory_managed' && local) {
       await local.supervisor.abortForRun(runId);
     }
-    store.atomic(() => {
+    const expiredAttempt = store.atomic(() => {
       const attempt = store.conflictAttempts(runId).findLast(({ state }) => state !== 'completed');
       if (attempt) {
         store.updateConflictAttempt(runId, attempt.attempt, {
@@ -808,7 +832,7 @@ export function createRunEngine(deps: {
         });
       }
       const resolver = store.activeSession(runId, 'resolver', null);
-      if (resolver) store.updateSession(resolver.id, { active: false });
+      if (resolver) retireSession(runId, resolver);
       store.updateConflictStage(runId, {
         outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
       });
@@ -823,7 +847,13 @@ export function createRunEngine(deps: {
         attentionNote: 'Automatic conflict resolution timed out before the stage completed.',
       });
       store.addActivity(runId, 'note', 'Automatic conflict resolution timed out before the stage completed.');
+      return attempt;
     });
+    const persistedAttempt = expiredAttempt && store.conflictAttempts(runId)
+      .find(({ attempt }) => attempt === expiredAttempt.attempt);
+    if (expiredAttempt && persistedAttempt?.state === 'completed' && persistedAttempt.outcome === 'failed') {
+      recordConflictAttempt('failed', expiredAttempt.trigger, Math.max(0, (now() - expiredAttempt.createdAt) / 1000));
+    }
     return true;
   }
 
@@ -938,7 +968,7 @@ export function createRunEngine(deps: {
     await sweepExpiredWorkspaces();
     const due = store.nextDue(now());
     if (!due) return;
-    await advanceOne(due, signal);
+    await domainOperation('run.advance', { 'run.id': due.id }, () => advanceOne(due, signal));
   }
 
   async function serialize<T>(work: () => Promise<T>): Promise<T> {
@@ -952,7 +982,7 @@ export function createRunEngine(deps: {
 
   function finishMerged(runId: string, requesterId: string, requestId: string, signed: string): MergeRunResult {
     return store.atomic(() => {
-      for (const row of store.sessions(runId).filter(({ active }) => active)) store.updateSession(row.id, { active: false });
+      for (const row of store.sessions(runId).filter(({ active }) => active)) retireSession(runId, row);
       const current = store.run(runId);
       // Once GitHub has merged the PR, complete the run even if Stop landed concurrently mid-request.
       const moved = current?.state === 'completed' ||
@@ -1182,11 +1212,14 @@ export function createRunEngine(deps: {
         const run = store.run(runId);
         if (!run || isTerminal(run.state) || run.syncMode === 'mirrored') return;
         store.schedule(runId, now());
-        await advanceOne(store.run(runId) as RunRecord, signal, true);
+        await domainOperation('run.advance', { 'run.id': runId },
+          () => advanceOne(store.run(runId) as RunRecord, signal, true));
       });
     },
     mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
-      return serialize(() => executeMerge(requesterId, runId, input, signal));
+      return serialize(() => domainOperation('merge.execute', { 'run.id': runId },
+        () => executeMerge(requesterId, runId, input, signal),
+        (result) => result.status === 'uncertain' ? 'uncertain' : false));
     },
     cancelRun,
     recoverInterrupted() {

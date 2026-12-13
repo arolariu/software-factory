@@ -29,9 +29,9 @@ function hold(ctx: PhaseContext, code: string, note: string | null): void {
 }
 
 // Ends the planner's request: its row is retired in the same step as the run is held.
-function giveUp(ctx: PhaseContext, row: SessionRecord, code: string, note: string | null): void {
+function giveUp(ctx: PhaseContext, row: SessionRecord, code: string, note: string | null, observedFailure = false): void {
   ctx.store.atomic(() => {
-    retire(ctx, row);
+    retire(ctx, row, observedFailure ? 'failure' : undefined);
     hold(ctx, code, note);
   });
 }
@@ -247,7 +247,7 @@ async function conclude(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): 
 async function follow(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<void> {
   const progress = await progressOf(ctx, row, pull);
   if (progress.kind === 'agent_waiting') return hold(ctx, 'PLANNER_WAITING', null);
-  if (progress.kind === 'failed') return giveUp(ctx, row, 'PLANNING_FAILED', progress.note);
+  if (progress.kind === 'failed') return giveUp(ctx, row, 'PLANNING_FAILED', progress.note, true);
   if (progress.kind === 'ended') return conclude(ctx, row, pull);
   // The session works, or waits to be taken up: a run held while it waited for the requester plans again.
   const run = ctx.store.run(ctx.run.id) as RunRecord;

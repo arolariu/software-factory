@@ -9,6 +9,7 @@ import { assertInstanceOwner } from '../management/owner.js';
 import { recordAudit } from './audit.js';
 import { builtInSkills, type BuiltInSkill } from './builtins.js';
 import { parseSkill, renameSkill, SkillInvalid, skillNamePattern, type ParsedSkill, type SkillFileInput } from './skill-format.js';
+import { logEvent } from '../telemetry/logger.js';
 
 type Origin = 'builtin' | 'owner';
 type Author = 'release' | 'owner';
@@ -242,7 +243,7 @@ export function createSkillStore(db: SQLite.Database, deps: { clock?: () => numb
           const parsed = parseSkill(skill.files);
           const existing = byName.get(parsed.name);
           if (existing?.origin === 'owner') {
-            console.warn(`Built-in skill ${parsed.name} was not installed: the name is in use.`);
+            logEvent('warn', 'BUILT_IN_SKILL_NAME_IN_USE');
             continue;
           }
           if (existing?.content_hash === parsed.contentHash) continue;

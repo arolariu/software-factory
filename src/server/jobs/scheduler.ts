@@ -10,6 +10,9 @@ import {
 } from '../../shared/jobs-schema.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
+import { logEvent } from '../telemetry/logger.js';
+import { recordSafeFailure } from '../telemetry/errors.js';
+import { domainOperation, observeScheduler, recordJobFinished, recordJobStarted } from '../telemetry/domain.js';
 import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,
@@ -237,6 +240,10 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
   const activeLocalControllers = new Map<string, AbortController>();
   const activeBackgroundRuns = new Set<string>();
   const inFlightTasks = new Set<Promise<void>>();
+  const stopObserving = observeScheduler(() => ({
+    queued: localWaiters.length,
+    inFlight: Math.max(0, activeBackgroundRuns.size - localWaiters.length),
+  }));
   const manualIdempotency = new Map<string, ManualIdempotencyEntry>();
   const lastSyncByConnection = new Map<string, number>();
   const expiredPollFailures = new Map<string, number>();
@@ -397,6 +404,9 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           lastSyncedAt: now(),
           syncErrorCode: null,
         });
+        if (current.outcome === 'running' && nextDoc.outcome !== 'running' && current.runtime !== 'byoc') {
+          recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec);
+        }
         return store.getJobRun(connectionId, jobId, runKey)!;
       } catch (error) {
         if (!(error instanceof ArtifactStaleHeadError)) {
@@ -579,6 +589,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           syncErrorCode: null,
         });
         store.clearScheduleProblem(connectionId, jobId);
+        if (job.contract.runtime !== 'byoc') recordJobStarted(job.contract.runtime);
         return { job, run: store.getJobRun(connectionId, jobId, runKey)!, instructions: versionDoc.instructions };
       } catch (error) {
         if (!(error instanceof ArtifactStaleHeadError)) {
@@ -635,7 +646,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           errorDetail: safeErrorDetail(error, 'Failed to launch GitHub Copilot job.'),
         }).catch(ignoreError);
       } else {
-        console.warn('GitHub-managed job launch result was uncertain; will reconcile on next tick.');
+        recordSafeFailure('GITHUB_JOB_LAUNCH_UNCERTAIN', 'warn');
       }
       return;
     }
@@ -650,7 +661,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         `Record GitHub issue #${launched.issueNumber} for job ${job.jobId} run ${run.runKey}`,
       );
     } catch {
-      console.warn('Failed to record GitHub-managed job tracking issue; will retry on next tick.');
+      recordSafeFailure('GITHUB_JOB_TRACKING_FAILED', 'warn');
     }
   }
 
@@ -672,7 +683,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
         try {
           await acquireLocalSlot(controller.signal);
           acquired = true;
-          result = await factoryManaged.execute(
+          result = await domainOperation('job.execute', {}, () => factoryManaged.execute(
             {
               requester,
               connectionId,
@@ -682,7 +693,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
               runKey: run.runKey,
             },
             controller.signal,
-          );
+          ));
         } catch (error) {
           if (!closed && !controller.signal.aborted) {
             await failRunningRun({
@@ -738,11 +749,11 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
               store.deletePendingCompletion(connectionId, job.jobId, run.runKey);
             } else {
               store.recordPendingCompletionAttempt(connectionId, job.jobId, run.runKey);
-              console.warn('Failed to commit completed factory-managed job run; retained for retry.');
+              recordSafeFailure('FACTORY_JOB_COMPLETION_COMMIT_FAILED', 'warn');
             }
           } catch {
             store.recordPendingCompletionAttempt(connectionId, job.jobId, run.runKey);
-            console.warn('Failed to commit completed factory-managed job run; retained for retry.');
+            recordSafeFailure('FACTORY_JOB_COMPLETION_COMMIT_FAILED', 'warn');
           }
         } finally {
           activeLocalControllers.delete(key);
@@ -794,11 +805,11 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           store.deletePendingCompletion(pending.connectionId, pending.jobId, pending.runKey);
         } else {
           store.recordPendingCompletionAttempt(pending.connectionId, pending.jobId, pending.runKey);
-          console.warn('Failed to flush pending factory-managed job completion; will retry on next tick.');
+          recordSafeFailure('FACTORY_JOB_COMPLETION_FLUSH_FAILED', 'warn');
         }
       } catch {
         store.recordPendingCompletionAttempt(pending.connectionId, pending.jobId, pending.runKey);
-        console.warn('Failed to flush pending factory-managed job completion; will retry on next tick.');
+        recordSafeFailure('FACTORY_JOB_COMPLETION_FLUSH_FAILED', 'warn');
       }
     }
   }
@@ -1050,7 +1061,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       try {
         await checkJobRuntimeAvailability(requester, job.connectionId, job);
 
-        const claimed = await commitSlotClaim({
+        const claimed = await domainOperation('job.schedule', {}, () => commitSlotClaim({
           requester,
           connectionId: job.connectionId,
           jobId: job.jobId,
@@ -1060,17 +1071,14 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           baseRequestId: nextSchedulerRequestId(`claim:${runKey}:${instanceId}`),
           throwOnConflict: false,
           checkedBlobSha: job.blobSha,
-        });
+        }));
         if (!claimed) continue;
 
         dispatchClaimedRun(requester, job.connectionId, claimed.job, claimed.run, claimed.instructions);
       } catch (error) {
         const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
         if (code !== 'JOB_RUN_ALREADY_ACTIVE') {
-          console.warn(
-            { connectionId: job.connectionId, jobId: job.jobId, code },
-            'Scheduled job slot skipped',
-          );
+          logEvent('warn', 'SCHEDULED_JOB_SLOT_SKIPPED', { reasonCode: code });
           store.recordScheduleProblem(job.connectionId, job.jobId, code, new Date(now()).toISOString());
         }
       }
@@ -1178,18 +1186,19 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           startedMs: currentMs,
           runKey: `manual-${formatUtcSec(currentMs)}-${randomHex(3)}`,
         };
-        const claimed = (await commitSlotClaim({
+        const pinnedClaim = entry.pinnedClaim;
+        const claimed = (await domainOperation('job.schedule', {}, () => commitSlotClaim({
           requester,
           connectionId,
           jobId,
-          runKey: entry.pinnedClaim.runKey,
+          runKey: pinnedClaim.runKey,
           trigger: 'manual',
           scheduledSlot: null,
           baseRequestId: input.requestId,
           throwOnConflict: true,
           checkedBlobSha: job.blobSha,
-          pinnedStartedMs: entry.pinnedClaim.startedMs,
-        }))!;
+          pinnedStartedMs: pinnedClaim.startedMs,
+        })))!;
 
         dispatchClaimedRun(requester, connectionId, claimed.job, claimed.run, claimed.instructions);
         return toJobExecutionDto(claimed.run);
@@ -1293,6 +1302,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
 
     async close() {
       closed = true;
+      stopObserving();
       for (const controller of activeLocalControllers.values()) {
         controller.abort();
       }

@@ -112,7 +112,7 @@ it("keeps checking the others when a connection can't be resolved", async () => 
     expect(verified()).toEqual(['d']);
     expect(ports.recordVerification).toHaveBeenCalledExactlyOnceWith('d', requester, 1);
     expect(ports.deny).not.toHaveBeenCalled();
-    expect(logged).toHaveBeenCalledExactlyOnceWith('Access check failed for b: Unreadable connection');
+    expect(logged).toHaveBeenCalledExactlyOnceWith('[ERROR] OPERATION_FAILED {"reasonCode":"REPOSITORY_ACCESS_CHECK_FAILED"}');
     expect(answer.items.map(({ access }) => access)).toEqual(['checked', 'unchecked', 'unchecked', 'checked']);
   } finally {
     logged.mockRestore();
@@ -128,7 +128,7 @@ it('logs unexpected verification failures and skips logging ApiFailure errors', 
       throw new ApiFailure('PROVIDER_ERROR');
     });
     await checkAccess(requester, null);
-    expect(logged).toHaveBeenCalledExactlyOnceWith('Access check failed for b: unexpected error');
+    expect(logged).toHaveBeenCalledExactlyOnceWith('[ERROR] OPERATION_FAILED {"reasonCode":"REPOSITORY_ACCESS_CHECK_FAILED"}');
   } finally {
     logged.mockRestore();
   }

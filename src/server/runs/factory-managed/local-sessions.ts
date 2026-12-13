@@ -3,6 +3,7 @@ import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ApiFailure } from '../../http/problems.js';
+import { domainOperation, recordSessionFinished, recordSessionStarted } from '../../telemetry/domain.js';
 import type { RunStore } from '../../persistence/run-store.js';
 import { readCopilotUsage } from '../../persistence/task-usage.js';
 import { captureCost, costObservationMarker } from '../costs.js';
@@ -326,6 +327,13 @@ function isTransientTransportError(error: unknown): boolean {
   }
   const text = stringifyCompact(error);
   return TRANSIENT_TRANSPORT_ERROR.test(text);
+}
+
+function roleForPass(passKind: LocalPassKind): 'planner' | 'implementer' | 'reviewer' | 'resolver' {
+  if (passKind.startsWith('planner_')) return 'planner';
+  if (passKind === 'review_piece') return 'reviewer';
+  if (passKind === 'resolve_conflicts' || passKind === 'fix_visual_evidence') return 'resolver';
+  return 'implementer';
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -752,7 +760,14 @@ export function createLocalSessionSupervisor(deps: {
     running.set(input.sessionRowId, entry);
     runningByRun.set(input.runId, input.sessionRowId);
 
-    entry.done = (async () => {
+    const role = roleForPass(input.passKind);
+    recordSessionStarted(role, 'factory_managed');
+    entry.done = domainOperation('run.session', {
+      'run.id': input.runId,
+      'session.role': role,
+      'run.mode': 'factory_managed',
+    }, async () => {
+      let failed = false;
       const turnStartedAt = now();
       let retryCount = 0;
       let totalToolCalls = 0;
@@ -901,6 +916,7 @@ export function createLocalSessionSupervisor(deps: {
             recordSdkUsage(input.sessionRowId, input.runId, entry.session.sessionId, usage, endedAt);
           }
         });
+        failed = true;
         recordConsoleEvent('error', classified.note, {
           detail: classified.detail,
           at: endedAt,
@@ -1391,7 +1407,7 @@ export function createLocalSessionSupervisor(deps: {
               failedToolCount: totalFailedTools,
               durationMs: Math.max(0, completedAt - turnStartedAt),
             });
-            return;
+            break;
           } catch (error) {
             clearStallTimer();
             const isTransportFailure = isTransientTransportError(error);
@@ -1412,7 +1428,7 @@ export function createLocalSessionSupervisor(deps: {
 
             if (entry.aborted) {
               recordAborted(now(), usage, 'Session aborted.', attemptNumber);
-              return;
+              break;
             }
 
             const classified = classifyAttemptFailure(error, {
@@ -1468,7 +1484,7 @@ export function createLocalSessionSupervisor(deps: {
                   null,
                   attemptNumber,
                 );
-                return;
+                break;
               }
 
               const backoffIndex = Math.min(retryCount, Math.max(0, retryBackoffMs.length - 1));
@@ -1524,7 +1540,7 @@ export function createLocalSessionSupervisor(deps: {
                 const endedAt = now();
                 if (entry.aborted) {
                   recordAborted(endedAt, null, 'Session aborted during retry backoff.', attemptNumber);
-                  return;
+                  break;
                 }
                 const prepFailure = classifyAttemptFailure(retryError, {
                   timedOut: entry.timedOut,
@@ -1534,13 +1550,13 @@ export function createLocalSessionSupervisor(deps: {
                   knownSecrets,
                 });
                 recordTerminalFailure(prepFailure, endedAt, null, attemptNumber);
-                return;
+                break;
               }
               continue;
             }
 
             recordTerminalFailure(classified, now(), usage, attemptNumber);
-            return;
+            break;
           } finally {
             clearStallTimer();
             outerAbortLink[Symbol.dispose]();
@@ -1553,8 +1569,10 @@ export function createLocalSessionSupervisor(deps: {
         runningByRun.delete(input.runId);
         pump();
         store.schedule(input.runId, now());
+        recordSessionFinished(role, entry.aborted ? 'cancelled' : failed ? 'failure' : 'success', 'factory_managed');
       }
-    })();
+      return failed;
+    }, (failed) => failed).then(() => undefined);
   }
 
   function pump(): void {

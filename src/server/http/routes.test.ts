@@ -1046,51 +1046,40 @@ it('logs only bounded draft failure metadata without provider or response text',
     source: new Error(['Bearer', 'sample-secret'].join(' ')),
     response,
   });
-  const warn = vi.fn();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-  expect(logDraftFailure({ warn }, error)).toBe('invalid_response');
+  expect(logDraftFailure(error)).toBe('invalid_response');
 
-  const [record, message] = warn.mock.calls[0]!;
-  const serialized = JSON.stringify(record);
-  expect(message).toBe('Work item draft failed');
-  expect(record).toMatchObject({
-    draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
-  });
-  expect(record.draftFailure).toEqual({ category: 'invalid_response', phase: 'validate', attempts: 2 });
+  const serialized = String(warn.mock.calls[0]![0]);
+  expect(serialized).toContain('WORK_ITEM_DRAFT_FAILED');
+  expect(serialized).toContain('"category":"invalid_response","phase":"validate","attempts":2');
   for (const privateText of [prompt, title, body, 'sample-secret', response, 'provider output']) {
     expect(serialized).not.toContain(privateText);
   }
   expect(serialized).not.toMatch(/prompt|currentTitle|currentDescription|authorization:\s*Bearer/i);
 
-  const invalidResponseLog = vi.fn();
-  logDraftFailure({ warn: invalidResponseLog }, new DraftResponseError('INVALID_JSON', {
+  warn.mockClear();
+  logDraftFailure(new DraftResponseError('INVALID_JSON', {
     phase: 'validate', attempts: 2, response,
   }));
-  expect(invalidResponseLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { category: 'invalid_response', phase: 'validate', attempts: 2 },
-  });
+  expect(warn.mock.calls[0]?.[0]).toContain('"category":"invalid_response","phase":"validate","attempts":2');
 
-  const fallbackLog = vi.fn();
-  logDraftFailure({ warn: fallbackLog }, new DraftExecutionError('network', {
+  warn.mockClear();
+  logDraftFailure(new DraftExecutionError('network', {
     phase: '!!!', attempts: -1, source: { message: 'token=sample-secret\nprovider error' }, response: 'short',
   }));
-  expect(fallbackLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { category: 'network', phase: 'service', attempts: 0 },
-  });
-  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('short');
-  expect(JSON.stringify(fallbackLog.mock.calls)).not.toContain('sample-secret');
+  expect(warn.mock.calls[0]?.[0]).toContain('"category":"network","phase":"service","attempts":0');
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('short');
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('sample-secret');
 
-  const stringLog = vi.fn();
-  logDraftFailure({ warn: stringLog }, 'opaque failure');
-  expect(stringLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { category: 'unknown', phase: 'service', attempts: 0 },
-  });
+  warn.mockClear();
+  logDraftFailure('opaque failure');
+  expect(warn.mock.calls[0]?.[0]).toContain('"category":"unknown","phase":"service","attempts":0');
 
-  const codeLog = vi.fn();
-  logDraftFailure({ warn: codeLog }, { code: 'ETIMEDOUT' });
-  expect(codeLog.mock.calls[0]?.[0]).toMatchObject({
-    draftFailure: { category: 'timeout', phase: 'service', attempts: 0 },
-  });
+  warn.mockClear();
+  logDraftFailure({ code: 'ETIMEDOUT' });
+  expect(warn.mock.calls[0]?.[0]).toContain('"category":"timeout","phase":"service","attempts":0');
+  warn.mockRestore();
 });
 
 it('serves optional task cloud-status, record-cloud-outcome, runs overview, and guards unavailable optional ports', async () => {
