@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-13T11:44:02.646Z"
+    "lastHeartbeatAt": "2026-12-13T11:45:33.007Z"
   },
-  "snapshotVersion": 728,
-  "updatedAt": "2026-12-13T11:41:57.521Z",
+  "snapshotVersion": 737,
+  "updatedAt": "2026-12-13T11:45:30.843Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 123,
       "url": "https://github.com/arolariu/software-factory/pull/123",
-      "headSha": "dd14967b3103f9d62ad50ab1feb2ee0bc2bbc58e",
+      "headSha": "0dbc56c3a09a9a478d13257750574e65615e6da9",
       "draft": true
     }
   },
@@ -875,19 +875,19 @@
       "sessionId": "16c30cc3-e222-4c19-b352-d1fe7962c37d",
       "sessionUrl": null,
       "headSha": "dd14967b3103f9d62ad50ab1feb2ee0bc2bbc58e",
-      "pendingTurnId": "mention:review:backend-domain:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T11:43:59.742Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T11:45:30.201Z",
       "readMarker": 1797162189510,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T11:45:30.201Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 295.7135971,
+        "aiCredits": 303.0887061,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T11:42:27.959Z",
-      "updatedAt": "2026-12-13T11:43:59.742Z"
+      "updatedAt": "2026-12-13T11:45:30.843Z"
     }
   ],
   "reviewRounds": [
@@ -896,9 +896,100 @@
       "attempt": 1,
       "headSha": "dd14967b3103f9d62ad50ab1feb2ee0bc2bbc58e",
       "reviewerSession": "1f1d9948-f555-4294-b696-b8652a2834e3",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "backend-domain",
+        "round": 1,
+        "headSha": "dd14967b3103f9d62ad50ab1feb2ee0bc2bbc58e",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "Run advance explicitly omits outcomes and counts polling operations rather than run starts or terminal results; session instrumentation is incomplete."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "GitHub-managed job executions lack terminal metrics, and conflict metrics count phase polls instead of completed attempts."
+          },
+          {
+            "index": 3,
+            "status": "fail",
+            "evidence": "Provider spans and bounded generic metrics exist, but accepted GitHub responses are classified before rate-limit errors are detected."
+          },
+          {
+            "index": 4,
+            "status": "fail",
+            "evidence": "The in-flight gauge includes local jobs waiting for a concurrency slot, which are also counted in queue depth."
+          },
+          {
+            "index": 5,
+            "status": "fail",
+            "evidence": "The outer run span can complete without ERROR after the engine catches an exception, even when recovery logs a failure."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/telemetry/domain.ts",
+            "line": 55,
+            "summary": "Run advance omits outcomes and the generic operation counter counts each poll, not runs started, succeeded or failed. The required lifecycle totals cannot be derived from this data.",
+            "suggestion": "Record bounded lifecycle outcomes and counters at the actual run creation and terminal transitions, without counting retries or polls as new runs. Add exporter tests for successful and failed runs."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/server/runs/github-managed/copilot-sessions.ts",
+            "line": 82,
+            "summary": "GitHub-managed session telemetry wraps observation only; start and finish boundaries are not instrumented. The in-memory test manually nests helpers rather than exercising an actual run, phase and session flow.",
+            "suggestion": "Instrument the session lifecycle with bounded outcomes and verify a real representative run flow through the in-memory exporter, including parentage and safe attributes."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/server/jobs/scheduler.ts",
+            "line": 762,
+            "summary": "Only factory-managed execution is wrapped in job.execute; GitHub-managed jobs launch without recording terminal execution duration or outcome. The job execution totals therefore omit that runtime.",
+            "suggestion": "Record execution telemetry at the actual GitHub-managed terminal boundary, distinguishing launch from completion and avoiding duplicate completion counts. Exercise both runtime paths with in-memory metrics."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/server/runs/engine.ts",
+            "line": 744,
+            "summary": "merge.resolve wraps each invocation of the conflict phase, including waiting and polling, rather than a completed conflict-resolution attempt. Failed attempts can return normally, so these polls can be counted as successes multiple times.",
+            "suggestion": "Record one duration and bounded outcome per actual conflict attempt at its lifecycle boundary, and distinguish confirmed merge outcomes from uncertain results. Test retries, waiting, failure and success."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/server/runs/github/rest.ts",
+            "line": 138,
+            "summary": "The provider span ends before accepted responses are classified. A 403 accepted by the merge endpoint can subsequently be identified as a rate limit and thrown, while its span and metric already report success.",
+            "suggestion": "Classify the full provider result before finalizing telemetry, retaining explicitly expected statuses while marking actual provider failures. Test rate-limit responses and sensitive canaries in exported signals."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 4,
+            "path": "src/server/jobs/scheduler.ts",
+            "line": 243,
+            "summary": "activeBackgroundRuns includes factory-managed jobs before they acquire a local slot, so a queued job appears in both queue.depth and job.in_flight. The gauge overstates work executing under concurrency limits.",
+            "suggestion": "Read the actual executing state for the in-flight gauge and test observed values while a job is waiting, executing and finished."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 5,
+            "path": "src/server/runs/engine.ts",
+            "line": 899,
+            "summary": "advanceOne catches failures before returning to the run.advance wrapper. The wrapper therefore sees a resolved promise and does not mark its span ERROR, even when recovery records TEAM_RUN_WORKER_FAILED.",
+            "suggestion": "Propagate a bounded failure signal to the active run span without changing recovery behavior, and verify its ERROR status and correlated log through the real engine path."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -909,7 +1000,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T11:42:28.726Z",
-      "updatedAt": "2026-12-13T11:42:28.726Z"
+      "updatedAt": "2026-12-13T11:45:30.843Z"
     },
     {
       "pieceId": "backend-foundation",
@@ -1625,16 +1716,16 @@
       "source": "tasks_api",
       "sourceId": "16c30cc3-e222-4c19-b352-d1fe7962c37d",
       "usage": {
-        "aiCredits": 7.6672795000000065,
+        "aiCredits": 15.042388500000015,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 295.7135971,
+        "aiCredits": 303.0887061,
         "premiumRequests": null
       },
-      "observationMarker": 1797162234461,
+      "observationMarker": 1797162325782,
       "createdAt": "2026-12-13T11:42:57.687Z",
-      "updatedAt": "2026-12-13T11:43:59.742Z"
+      "updatedAt": "2026-12-13T11:45:30.202Z"
     }
   ],
   "conflictStage": null,
