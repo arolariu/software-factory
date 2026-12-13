@@ -1249,5 +1249,25 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
   expect(earlierPage.events[0]?.seq).toBe(page1.events[0]?.seq);
   expect(earlierPage.hasEarlier).toBe(false);
 
+  // Active mirrored run reports live: false because console events are host-local only (Thread 3)
+  store.hydrateMirroredRun({
+    run: {
+      id: 'mirrored-console-run', requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
+      connectionGeneration: 1, copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7',
+      defaultBranch: 'main', requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '199', parentIssueNumber: 199,
+      title: 'Mirrored local run', issueUrl: 'https://github.com/org/repo/issues/199', workMode: 'factory_managed',
+      customInstructions: null, planner: { model: 'gpt-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null }, reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null }, conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+      state: 'working', resumeState: null, attentionCode: null, attentionNote: null, pendingFeedback: null,
+      planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
+      ownerDeviceId: 'device-remote', ownerDeviceName: 'Remote-Box', ownershipEpoch: 1, snapshotVersion: 1,
+      remoteBlobSha: 'f'.repeat(40),
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  });
+  expect(reads.console(alice, 'mirrored-console-run', {}).live).toBe(false);
+
   expect(() => reads.console({ id: 'bob' }, localRunId, {})).toThrowError();
 });

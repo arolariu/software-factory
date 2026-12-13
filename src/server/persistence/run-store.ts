@@ -737,6 +737,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const localSessionEventsTailBySession = db.prepare<[string, string, number, number], LocalSessionEventRow>(
     'SELECT * FROM run_local_session_events WHERE run_id=? AND session_row_id=? AND seq<? ORDER BY seq DESC LIMIT ?',
   );
+  const purgeExpiredLocalSessionEventsStmt = db.prepare<[number]>(
+    "DELETE FROM run_local_session_events WHERE run_id IN (SELECT id FROM runs WHERE state IN ('completed', 'rejected', 'stopped', 'failed') AND updated_at<=?)",
+  );
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -1576,6 +1579,10 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         : localSessionEventsBySession.all(runId, options.sessionRowId, afterSeq, limit);
       return rows.map(toLocalSessionEvent);
     },
+    purgeExpiredLocalSessionEvents(cutoffAt: number): number {
+      return purgeExpiredLocalSessionEventsStmt.run(cutoffAt).changes;
+    },
   };
 }
+export const localSessionEventRetentionMs = 30 * 86_400_000;
 export type RunStore = ReturnType<typeof createRunStore>;

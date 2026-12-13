@@ -293,6 +293,7 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     let unsubscribe = () => {};
     let untrack = () => {};
     let keepalive: ReturnType<typeof setInterval> | undefined;
+    const drainWaiters = new Set<() => void>();
 
     const closeStream = (): void => {
       if (closed) return;
@@ -301,9 +302,38 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       clearInterval(keepalive);
       unsubscribe();
       untrack();
+      for (const wake of [...drainWaiters]) wake();
+      drainWaiters.clear();
       if (!raw.writableEnded) raw.end();
     };
     const streamEntry = { sessionId: streamSessionId, close: closeStream };
+
+    const writeChunk = async (chunk: string): Promise<boolean> => {
+      if (closed || raw.writableEnded || raw.destroyed) return false;
+      if (raw.write(chunk)) return true;
+      return await new Promise<boolean>((resolveDrain) => {
+        const cleanup = (): void => {
+          raw.off('drain', onDrain);
+          raw.off('close', onStop);
+          raw.off('error', onStop);
+          request.raw.off('close', onStop);
+          drainWaiters.delete(onStop);
+        };
+        const onDrain = (): void => {
+          cleanup();
+          resolveDrain(!closed);
+        };
+        const onStop = (): void => {
+          cleanup();
+          resolveDrain(false);
+        };
+        drainWaiters.add(onStop);
+        raw.once('drain', onDrain);
+        raw.once('close', onStop);
+        raw.once('error', onStop);
+        request.raw.once('close', onStop);
+      });
+    };
 
     const stillAuthorized = async (): Promise<boolean> => {
       if (closed) return false;
@@ -331,16 +361,16 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     });
     raw.flushHeaders();
 
-    const writeEvent = (event: ApiDto<'runConsoleEvent'>): void => {
-      if (closed || event.seq <= lastSentSeq) return;
-      if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return;
+    const writeEvent = async (event: ApiDto<'runConsoleEvent'>): Promise<boolean> => {
+      if (closed || event.seq <= lastSentSeq) return !closed;
+      if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return !closed;
       lastSentSeq = event.seq;
-      raw.write(`id: ${event.seq}\nevent: console\ndata: ${JSON.stringify(event)}\n\n`);
+      return await writeChunk(`id: ${event.seq}\nevent: console\ndata: ${JSON.stringify(event)}\n\n`);
     };
 
-    const writeDone = (state: string | null): void => {
+    const writeDone = async (state: string | null): Promise<void> => {
       if (closed) return;
-      raw.write(`event: done\ndata: ${JSON.stringify({ runId: request.params.id, state })}\n\n`);
+      await writeChunk(`event: done\ndata: ${JSON.stringify({ runId: request.params.id, state })}\n\n`);
       closeStream();
     };
 
@@ -350,43 +380,45 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     raw.on('error', closeStream);
     untrack = stream.trackStream(closeStream);
 
-    // Flush ALL persisted SQLite replay pages (through exhaustion) BEFORE attaching the live subscriber.
+    // Flush ALL persisted SQLite replay pages (honoring socket backpressure) BEFORE attaching the live subscriber.
     for (const event of stream.initial) {
-      writeEvent(event);
+      if (!(await writeEvent(event))) return;
     }
     if (stream.replayMore) {
       for (const page of stream.replayMore()) {
-        if (closed) break;
+        if (closed) return;
         for (const event of page) {
-          writeEvent(event);
+          if (!(await writeEvent(event))) return;
         }
       }
     }
 
+    if (closed) return;
+
     if (!stream.live) {
-      writeDone(stream.terminalState);
+      await writeDone(stream.terminalState);
       return;
     }
 
     let deliveryChain = Promise.resolve();
-    const enqueueAuthorized = (deliver: () => void): void => {
+    const enqueueAuthorized = (deliver: () => Promise<void>): void => {
       deliveryChain = deliveryChain.then(async () => {
         if (closed) return;
         if (!(await stillAuthorized())) {
           closeStream();
           return;
         }
-        deliver();
+        await deliver();
       });
     };
 
     const nextUnsubscribe = stream.subscribe((msg) => {
-      enqueueAuthorized(() => {
+      enqueueAuthorized(async () => {
         if (msg.type === 'done') {
-          writeDone(msg.state);
+          await writeDone(msg.state);
           return;
         }
-        writeEvent({
+        await writeEvent({
           seq: msg.event.seq,
           sessionRowId: msg.event.sessionRowId,
           kind: msg.event.kind,
@@ -403,9 +435,9 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     unsubscribe = nextUnsubscribe;
 
     keepalive = setInterval(() => {
-      enqueueAuthorized(() => {
+      enqueueAuthorized(async () => {
         if (!closed && !raw.writableEnded) {
-          raw.write(': keepalive\n\n');
+          await writeChunk(': keepalive\n\n');
         }
       });
     }, 15_000);

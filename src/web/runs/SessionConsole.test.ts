@@ -298,34 +298,57 @@ it('exercises all event kinds, session selector, filter chips, scroll pause/jump
   });
   await expect.element(page.getByText(/Earlier output trimmed \(1 lines omitted/)).toBeVisible();
   await expect.element(page.getByText('Third')).toBeVisible();
+  // Thread 4: live trim past maxEvents makes "Load earlier events" available even though initial hasEarlier was false
+  await expect.element(page.getByRole('button', { name: 'Load earlier events' })).toBeVisible();
   await unmount(instance);
 
-  // Initial tail read shows latest page and "Load earlier events" loads preceding page via beforeSeq (Thread 12)
-  let pageCall = 0;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    pageCall += 1;
-    if (pageCall === 1) {
-      expect(url).toContain('tail=1');
+  // Threads 5 & 6: at full maxEvents window, Load earlier events retains the historical page (not discarded),
+  // Jump to latest reloads the tail, and switching session filter cancels an in-flight earlier request.
+  let earlierGate: PromiseWithResolvers<Response> | null = null;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.includes('beforeSeq=3')) {
       return Response.json({
         runId: 'run-42', live: false, sessions: [],
-        events: [{ seq: 2, sessionRowId: 'sess-1', kind: 'error', occurredAt: '2026-12-12T10:00:05.000Z', payload: { summary: 'Page 2 final failure' } }],
-        firstSeq: 2, nextSeq: 2, hasEarlier: true, hasMore: false,
+        events: [
+          { seq: 1, sessionRowId: 'sess-1', kind: 'status', occurredAt: '2026-12-12T10:00:00.000Z', payload: { summary: 'Historic seq 1' } },
+          { seq: 2, sessionRowId: 'sess-1', kind: 'status', occurredAt: '2026-12-12T10:00:01.000Z', payload: { summary: 'Historic seq 2' } },
+        ],
+        firstSeq: 1, nextSeq: 2, hasEarlier: true, hasMore: false,
       });
     }
-    expect(url).toContain('beforeSeq=2');
+    if (url.includes('beforeSeq=1')) {
+      earlierGate = Promise.withResolvers<Response>();
+      init?.signal?.addEventListener('abort', () => earlierGate?.reject(new DOMException('Aborted', 'AbortError')));
+      return earlierGate.promise;
+    }
+    if (url.includes('sessionId=sess-2')) {
+      return Response.json({
+        runId: 'run-42', live: false, sessions: [],
+        events: [{ seq: 9, sessionRowId: 'sess-2', kind: 'status', occurredAt: '2026-12-12T10:00:09.000Z', payload: { summary: 'Session 2 only' } }],
+        firstSeq: 9, nextSeq: 9, hasEarlier: false, hasMore: false,
+      });
+    }
     return Response.json({
       runId: 'run-42', live: false, sessions: [],
-      events: [{ seq: 1, sessionRowId: 'sess-1', kind: 'status', occurredAt: '2026-12-12T10:00:00.000Z', payload: { summary: 'Page 1 earlier event' } }],
-      firstSeq: 1, nextSeq: 1, hasEarlier: false, hasMore: false,
+      events: [
+        { seq: 3, sessionRowId: 'sess-1', kind: 'status', occurredAt: '2026-12-12T10:00:03.000Z', payload: { summary: 'Tail seq 3' } },
+        { seq: 4, sessionRowId: 'sess-1', kind: 'error', occurredAt: '2026-12-12T10:00:04.000Z', payload: { summary: 'Tail seq 4' } },
+      ],
+      firstSeq: 3, nextSeq: 4, hasEarlier: true, hasMore: false,
     });
   }));
   instance = mount(SessionConsole, {
     target,
-    props: { runId: 'run-42', runState: 'failed', workMode: 'factory_managed', sessions },
+    props: { runId: 'run-42', runState: 'failed', workMode: 'factory_managed', sessions: twoSessions, maxEvents: 2 },
   });
-  await expect.element(page.getByText('Page 2 final failure')).toBeVisible();
-  expect(pageCall).toBe(1);
+  await expect.element(page.getByText('Tail seq 4')).toBeVisible();
   await page.getByRole('button', { name: 'Load earlier events' }).click();
-  await expect.element(page.getByText('Page 1 earlier event')).toBeVisible();
-  expect(pageCall).toBe(2);
+  // Historical page [1, 2] is retained in the bounded 2-event window (not discarded!)
+  await expect.element(page.getByText('Historic seq 1')).toBeVisible();
+  await expect.element(page.getByText('Historic seq 2')).toBeVisible();
+  // Clicking Load earlier events again starts beforeSeq=1; changing session filter cancels it cleanly without corrupting sess-2
+  await page.getByRole('button', { name: 'Load earlier events' }).click();
+  await page.getByLabelText('Filter console by session').selectOptions('sess-2');
+  await expect.element(page.getByText('Session 2 only')).toBeVisible();
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
 });

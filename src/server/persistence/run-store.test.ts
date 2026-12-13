@@ -1926,4 +1926,20 @@ it('preserves run_local_session_events across ownership hydration session replac
   // Deleting the run itself cascades and cleans up its console transcript.
   db.prepare('DELETE FROM runs WHERE id = ?').run('takeover-keep-console');
   expect(store.localSessionEvents('takeover-keep-console')).toEqual([]);
+
+  // Thread 1 (ADR 0004 30-day retention): purgeExpiredLocalSessionEvents removes only terminal runs older than cutoff.
+  const { clock } = fixture();
+  expect(clock).toBeDefined();
+  const oldTerminal = store.createRun(newRun(98));
+  store.transition(oldTerminal, ['planning'], 'completed');
+  store.appendLocalSessionEvent({
+    runId: oldTerminal, sessionRowId: 's-old', kind: 'status', payload: { summary: 'Old terminal' }, occurredAt: 1_000,
+  });
+  const activeRun = store.createRun(newRun(99));
+  store.appendLocalSessionEvent({
+    runId: activeRun, sessionRowId: 's-act', kind: 'status', payload: { summary: 'Still active' }, occurredAt: 1_000,
+  });
+  expect(store.purgeExpiredLocalSessionEvents(5_000)).toBe(1);
+  expect(store.localSessionEvents(oldTerminal)).toEqual([]);
+  expect(store.localSessionEvents(activeRun)).toHaveLength(1);
 });

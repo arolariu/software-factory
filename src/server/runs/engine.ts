@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { ApiFailure } from '../http/problems.js';
 import { isAdaptableApprovedPlan } from '../instructions/plan-v2.js';
 import type { RunEffects } from '../persistence/run-effects.js';
-import type { RunStore } from '../persistence/run-store.js';
+import { localSessionEventRetentionMs, type RunStore } from '../persistence/run-store.js';
 import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
@@ -311,7 +311,18 @@ export function createRunEngine(deps: {
     }
   }
 
+  const eventPurgeIntervalMs = 3_600_000;
+  let lastEventPurgeAt = -Infinity;
+
+  function purgeExpiredConsoleEvents(force = false): void {
+    const current = now();
+    if (!force && current - lastEventPurgeAt < eventPurgeIntervalMs) return;
+    lastEventPurgeAt = current;
+    store.purgeExpiredLocalSessionEvents(current - localSessionEventRetentionMs);
+  }
+
   async function sweepExpiredWorkspaces(): Promise<void> {
+    purgeExpiredConsoleEvents();
     if (!local) return;
     for (const ws of store.expiredWorkspaces(now())) {
       await cleanupWorkspace(ws.runId);
@@ -1167,6 +1178,7 @@ export function createRunEngine(deps: {
     cancelRun,
     recoverInterrupted() {
       effects.recoverInterrupted();
+      purgeExpiredConsoleEvents(true);
       if (local) {
         const orphaned = store.activeLocalTurns().filter((turn) => !local.supervisor.isLive(turn.sessionRowId));
         local.supervisor.recoverInterrupted();

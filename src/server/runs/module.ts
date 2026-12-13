@@ -564,9 +564,10 @@ export function createRuns(deps: {
       }
 
       const latestRun = store.run(runId);
-      const terminal = !latestRun || isTerminal(latestRun.state);
-      const terminalState = terminal ? (latestRun?.state ?? null) : null;
-      if (terminal) {
+      const canStream =
+        latestRun !== undefined && !isTerminal(latestRun.state) && latestRun.syncMode === 'owned';
+      const terminalState = canStream ? null : (latestRun?.state ?? null);
+      if (!canStream) {
         busUnsubscribed = true;
         unsubBus();
       }
@@ -574,7 +575,7 @@ export function createRuns(deps: {
       return {
         initial: firstPage,
         replayMore,
-        live: !terminal,
+        live: canStream,
         terminalState,
         isAuthorized() {
           const current = store.run(runId);

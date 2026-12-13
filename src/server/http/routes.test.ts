@@ -1667,6 +1667,30 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
     const authText = await authRes.text();
     expect(authText).not.toContain('MUST_NOT_LEAK_AFTER_REVOKE');
 
+    // Thread 2 regression: multi-page replay streams large payloads cleanly under backpressure
+    const largeChunk = 'x'.repeat(2_000);
+    consoleStream.mockReturnValueOnce({
+      initial: [{ seq: 1, sessionRowId: 'sess-1', kind: 'status', occurredAt: '2026-12-12T10:00:00.000Z', payload: { summary: largeChunk } }],
+      *replayMore() {
+        yield Array.from({ length: 40 }, (_, i) => ({
+          seq: i + 2,
+          sessionRowId: 'sess-1',
+          kind: 'tool_result' as const,
+          occurredAt: '2026-12-12T10:00:01.000Z',
+          payload: { summary: largeChunk },
+        }));
+      },
+      live: false,
+      terminalState: 'completed',
+      subscribe: () => () => {},
+      trackStream: () => () => {},
+    });
+    const bpRes = await fetch(`${address}/api/runs/run-bp/console/stream`, { headers: { cookie } });
+    expect(bpRes.status).toBe(200);
+    const bpText = await bpRes.text();
+    expect(bpText).toContain('id: 41');
+    expect(bpText).toContain('event: done');
+
     const closePromise = app.close();
     await Promise.race([
       closePromise,

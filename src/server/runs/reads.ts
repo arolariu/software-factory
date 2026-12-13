@@ -360,7 +360,8 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
       const localTurns = new Map(store.localTurnsForRun(runId).map((turn) => [turn.sessionRowId, turn]));
       return {
         runId,
-        live: !isTerminal(run.state),
+        // Console events are host-local only; mirrored runs owned by another device have no live local stream.
+        live: !isTerminal(run.state) && run.syncMode === 'owned',
         sessions: sessions.map((session) => {
           const turn = localTurns.get(session.id);
           return {

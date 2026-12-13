@@ -39,6 +39,8 @@
   let events = $state<ConsoleEvent[]>([]);
   let trimmedCount = $state(0);
   let hasEarlier = $state(false);
+  let browsingHistory = $state(false);
+  let reloadNonce = $state(0);
   let loadingEarlier = $state(false);
   let loading = $state(false);
   let loadError = $state('');
@@ -49,6 +51,8 @@
   let expandedSeqs = $state<Record<number, boolean>>({});
   let autoScroll = $state(true);
   let logEl = $state<HTMLDivElement | null>(null);
+  let loadGeneration = 0;
+  let earlierController: AbortController | null = null;
 
   // Primitive $derived flags isolate $effect from parent 8-second poll object refreshes.
   const isFactoryManaged = $derived(workMode === 'factory_managed');
@@ -101,12 +105,15 @@
   });
 
   function appendEvent(incoming: ConsoleEvent): void {
+    // While viewing a trimmed historical window, hold live appends until the user jumps back to latest.
+    if (browsingHistory) return;
     if (events.some((e) => e.seq === incoming.seq)) return;
     const next = [...events, incoming];
     if (next.length > maxEvents) {
       const overflow = next.length - maxEvents;
       trimmedCount += overflow;
       events = next.slice(overflow);
+      hasEarlier = true;
     } else {
       events = next;
     }
@@ -128,6 +135,11 @@
 
   function jumpToLatest(): void {
     autoScroll = true;
+    if (browsingHistory) {
+      browsingHistory = false;
+      reloadNonce += 1;
+      return;
+    }
     scrollToBottom();
   }
 
@@ -214,34 +226,42 @@
   async function loadEarlier(): Promise<void> {
     const oldest = events[0]?.seq;
     if (loadingEarlier || !hasEarlier || oldest === undefined) return;
-    loadingEarlier = true;
+    const gen = loadGeneration;
+    earlierController?.abort();
     const ac = new AbortController();
+    earlierController = ac;
+    loadingEarlier = true;
     try {
       const page = await readRunConsole(
         runId,
-        { sessionId: activeSessionFilter, beforeSeq: oldest, limit: 500 },
+        { sessionId: activeSessionFilter, beforeSeq: oldest, limit: Math.min(500, maxEvents) },
         ac.signal,
       );
+      if (gen !== loadGeneration || ac.signal.aborted) return;
       const existing = new Set(events.map((e) => e.seq));
       const fresh = page.events.filter((e) => !existing.has(e.seq));
       if (fresh.length > 0) {
         const combined = [...fresh, ...events];
         if (combined.length > maxEvents) {
-          const overflow = combined.length - maxEvents;
-          trimmedCount += overflow;
-          events = combined.slice(overflow);
-          hasEarlier = true;
+          // Keep the newly loaded historical page at the front of the bounded window so older history stays reachable.
+          events = combined.slice(0, maxEvents);
+          browsingHistory = true;
+          autoScroll = false;
         } else {
           events = combined;
-          hasEarlier = Boolean(page.hasEarlier);
         }
+        hasEarlier = Boolean(page.hasEarlier);
       } else {
         hasEarlier = false;
       }
     } catch {
+      if (gen !== loadGeneration || ac.signal.aborted) return;
       loadError = 'Could not load earlier console output.';
     } finally {
-      loadingEarlier = false;
+      if (earlierController === ac) {
+        earlierController = null;
+        loadingEarlier = false;
+      }
     }
   }
 
@@ -250,6 +270,13 @@
     const terminal = isTerminalRun;
     const targetRunId = runId;
     const filterId = activeSessionFilter;
+    void reloadNonce;
+
+    loadGeneration += 1;
+    earlierController?.abort();
+    earlierController = null;
+    loadingEarlier = false;
+    browsingHistory = false;
 
     if (!enabled) {
       events = [];
@@ -320,7 +347,11 @@
     })();
 
     return () => {
+      loadGeneration += 1;
       ac.abort();
+      earlierController?.abort();
+      earlierController = null;
+      loadingEarlier = false;
       streamHandle?.close();
     };
   });
@@ -446,7 +477,7 @@
         {/if}
       </div>
 
-      {#if !autoScroll && visibleEvents.length > 0}
+      {#if (!autoScroll || browsingHistory) && visibleEvents.length > 0}
         <button type="button" class="jump-latest" onclick={jumpToLatest}>
           Jump to latest ↓
         </button>
