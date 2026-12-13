@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T12:48:18.426Z"
+    "lastHeartbeatAt": "2026-12-13T12:48:52.550Z"
   },
-  "snapshotVersion": 245,
+  "snapshotVersion": 250,
   "updatedAt": "2026-12-13T12:47:49.060Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
@@ -459,7 +459,7 @@
       "dependsOn": [
         "draft-storage"
       ],
-      "state": "pending",
+      "state": "implementing",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -474,11 +474,11 @@
       "checksPassed": null,
       "checksTotal": null,
       "checksWaitStartedAt": null,
-      "assignedAt": null,
-      "attempts": 0,
+      "assignedAt": "2026-12-13T12:48:51.454Z",
+      "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:56:44.364Z"
+      "updatedAt": "2026-12-13T12:48:51.455Z"
     },
     {
       "pieceId": "composer-autosave",
@@ -728,6 +728,28 @@
       },
       "createdAt": "2026-12-13T12:46:04.484Z",
       "updatedAt": "2026-12-13T12:47:49.059Z"
+    },
+    {
+      "id": "dda8543a-b444-4bbd-b404-7a77cdacf0dc",
+      "pieceId": "draft-api",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "3aa279d9-28b5-49dd-b0e2-beb0f7340c7a",
+      "sessionUrl": null,
+      "headSha": "b0816c697da27091a5993b538d9e2958eccdc7e1",
+      "pendingTurnId": "implement_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T12:48:52.419Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T12:48:51.455Z",
+      "updatedAt": "2026-12-13T12:48:52.419Z"
     }
   ],
   "reviewRounds": [
