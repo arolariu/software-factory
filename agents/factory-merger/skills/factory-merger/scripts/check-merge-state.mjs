@@ -8,7 +8,8 @@ import { parseArgs } from 'node:util';
 const NULL_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const BINARY_PROBE_BYTES = 8 * 1024;
 const SHA_PATTERN = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
-const CONFLICT_MARKER_RE = /^(?:<<<<<<<(?: |$)|=======$|>>>>>>>(?: |$))/;
+const CONFLICT_MARKER_RE = /^(?:<{7,}|\|{7,}|>{7,})(?:[ \t]|$)/;
+const CONFLICT_SEPARATOR_RE = /^={7,}$/;
 
 function emit(payload, exitCode) {
   process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
@@ -183,14 +184,31 @@ function scanWorkspaceForConflictMarkers(workspaceCanonical) {
     }
 
     const lines = content.split(/\r?\n/);
+    let conflictDepth = 0;
     for (let i = 0; i < lines.length; i += 1) {
-      const match = CONFLICT_MARKER_RE.exec(lines[i]);
+      const line = lines[i];
+      const match = CONFLICT_MARKER_RE.exec(line);
       if (match) {
+        const marker = match[0].trim();
         markers.push({
           path: relPath,
           line: i + 1,
-          marker: match[0].trim(),
+          marker,
         });
+        if (marker.startsWith('<')) {
+          conflictDepth += 1;
+        } else if (marker.startsWith('>')) {
+          conflictDepth = Math.max(0, conflictDepth - 1);
+        }
+      } else if (conflictDepth > 0) {
+        const sepMatch = CONFLICT_SEPARATOR_RE.exec(line);
+        if (sepMatch) {
+          markers.push({
+            path: relPath,
+            line: i + 1,
+            marker: sepMatch[0],
+          });
+        }
       }
     }
   }

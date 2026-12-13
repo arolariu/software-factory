@@ -585,6 +585,27 @@ describe('check-scope.mjs', () => {
     expect(badUsage.exitCode).toBe(2);
     expect(badUsage.json).toMatchObject({ ok: false });
   }, 15_000);
+
+  it('detects forbidden workflow edits when a workflow file is renamed and committed against --base', () => {
+    const dir = makeDir();
+    initGitRepo(dir);
+    mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(dir, '.github', 'workflows', 'ci.yml'), 'name: CI\non: push\n', 'utf8');
+    git(dir, ['add', '.github/workflows/ci.yml']);
+    const baseSha = gitCommit(dir, 'add workflow');
+
+    git(dir, ['mv', '.github/workflows/ci.yml', 'moved.yml']);
+    gitCommit(dir, 'rename workflow out of forbidden directory');
+
+    const renamed = runScript(CHECK_SCOPE, ['--workspace', dir, '--base', baseSha]);
+    expect(renamed.exitCode).toBe(1);
+    expect(renamed.json).toMatchObject({
+      ok: false,
+      emptyDiff: false,
+      forbiddenPaths: ['.github/workflows/ci.yml'],
+      changedFiles: expect.arrayContaining(['.github/workflows/ci.yml', 'moved.yml']),
+    });
+  }, 15_000);
 });
 
 describe('stage-evidence.mjs', () => {
@@ -1627,6 +1648,64 @@ describe('check-merge-state.mjs', () => {
       ok: false,
       headSha,
       headMoved: false,
+    });
+  });
+
+  it('ignores Setext ======= headings in clean Markdown files while catching diff3 ||||||| markers', { timeout: 30_000 }, () => {
+    const dir = makeDir();
+    git(dir, ['init']);
+    git(dir, ['checkout', '-B', 'main']);
+    writeFileSync(
+      join(dir, 'README.md'),
+      'Project\n=======\n\nOverview\n--------\n\nClean documentation.\n',
+      'utf8',
+    );
+    git(dir, ['add', 'README.md']);
+    const headSha = gitCommit(dir, 'add readme with setext heading');
+
+    const cleanSetext = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--expected-head', headSha,
+    ]);
+    expect(cleanSetext.exitCode).toBe(0);
+    expect(cleanSetext.json).toMatchObject({
+      ok: true,
+      conflictMarkers: [],
+      dirtyFiles: [],
+    });
+
+    writeFileSync(
+      join(dir, 'conflict.txt'),
+      '<<<<<<< HEAD\nours\n||||||| base\nancestor\n=======\ntheirs\n>>>>>>> main\n',
+      'utf8',
+    );
+    const diff3Block = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--expected-head', headSha,
+    ]);
+    expect(diff3Block.exitCode).toBe(1);
+    expect(diff3Block.json).toMatchObject({
+      ok: false,
+      conflictMarkers: [
+        { path: 'conflict.txt', line: 1, marker: '<<<<<<<' },
+        { path: 'conflict.txt', line: 3, marker: '|||||||' },
+        { path: 'conflict.txt', line: 5, marker: '=======' },
+        { path: 'conflict.txt', line: 7, marker: '>>>>>>>' },
+      ],
+    });
+
+    writeFileSync(join(dir, 'conflict.txt'), 'before\n||||||| ancestor\nafter\n', 'utf8');
+    const standaloneDiff3 = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--expected-head', headSha,
+    ]);
+    expect(standaloneDiff3.exitCode).toBe(1);
+    expect(standaloneDiff3.json).toMatchObject({
+      ok: false,
+      conflictMarkers: [{ path: 'conflict.txt', line: 2, marker: '|||||||' }],
     });
   });
 });

@@ -306,7 +306,7 @@ function main() {
 
   const diffRef = baseRef ?? 'HEAD';
   try {
-    const diffOutput = runGit(workspaceCanonical, ['diff', '--name-only', '-z', diffRef]);
+    const diffOutput = runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', diffRef]);
     for (const filePath of parseNullPathList(diffOutput)) {
       changed.add(filePath);
     }
@@ -328,10 +328,14 @@ function main() {
     }
     // Unborn HEAD fallback when --base was not provided.
     try {
-      for (const filePath of parseNullPathList(runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--cached']))) {
+      for (const filePath of parseNullPathList(
+        runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames', '--cached']),
+      )) {
         changed.add(filePath);
       }
-      for (const filePath of parseNullPathList(runGit(workspaceCanonical, ['diff', '--name-only', '-z']))) {
+      for (const filePath of parseNullPathList(
+        runGit(workspaceCanonical, ['diff', '--name-only', '-z', '--no-renames']),
+      )) {
         changed.add(filePath);
       }
     } catch {
