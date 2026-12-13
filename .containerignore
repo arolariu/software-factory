@@ -24,6 +24,8 @@ src/shared/api/**
 !src/shared/api/plugin-schemas.ts
 !src/shared/api/job-schemas.ts
 !src/shared/api/job-schemas.test.ts
+!src/shared/api/telemetry-schemas.ts
+!src/shared/api/telemetry-schemas.test.ts
 !src/shared/api/schemas.test.ts
 !src/shared/agent-format.ts
 !src/shared/agent-format.test.ts

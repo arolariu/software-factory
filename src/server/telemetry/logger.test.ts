@@ -7,10 +7,16 @@ import { InMemoryLogRecordExporter, SimpleLogRecordProcessor as SimpleLogProcess
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { logEvent } from './logger.js';
-import { installProcessErrorLogging, recordSafeFailure } from './errors.js';
+import {
+  getRecordedErrorInfo,
+  installProcessErrorLogging,
+  isRecordedFailure,
+  recordSafeFailure,
+} from './errors.js';
 import { startBackendTelemetry } from './sdk.js';
 import { buildApp } from '../build-app.js';
 import { openDatabase } from '../persistence/open.js';
+import { ApiFailure } from '../http/problems.js';
 import { logDraftFailure } from '../http/routes.js';
 import { DraftExecutionError } from '../identity/work-item-draft.js';
 
@@ -29,8 +35,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('emits readable structured records and correlates active spans', () => {
-  const output = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+it('emits structured OTel logs with active span correlation and zero direct console calls', () => {
+  const consoleInfo = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const span = {
     spanContext: () => ({
       traceId: '0123456789abcdef0123456789abcdef',
@@ -42,32 +49,55 @@ it('emits readable structured records and correlates active spans', () => {
   context.with(trace.setSpan(context.active(), span), () => {
     logEvent('info', 'REPOSITORY_SYNC_QUEUED', {
       count: 2,
+      'run.id': 'run-123',
+      'db.table': 'runs',
       prompt: 'prompt-canary',
       token: 'token-canary',
       repositoryName: 'private-repository-canary',
     });
   });
 
-  expect(output).toHaveBeenCalledOnce();
-  const line = String(output.mock.calls[0]?.[0]);
-  expect(line).toContain('[INFO] REPOSITORY_SYNC_QUEUED');
-  expect(line).toContain('"trace_id":"0123456789abcdef0123456789abcdef"');
-  expect(line).toContain('"span_id":"0123456789abcdef"');
-  expect(line).toContain('"count":2');
-  for (const canary of ['prompt-canary', 'token-canary', 'private-repository-canary']) {
-    expect(line).not.toContain(canary);
-  }
-  const exported = JSON.stringify(logExporter.getFinishedLogRecords());
-  expect(exported).toContain('REPOSITORY_SYNC_QUEUED');
-  expect(exported).toContain('0123456789abcdef0123456789abcdef');
-  expect(exported).toContain('0123456789abcdef');
+  expect(consoleInfo).not.toHaveBeenCalled();
+  expect(consoleError).not.toHaveBeenCalled();
+
+  const log = logExporter.getFinishedLogRecords().at(-1);
+  expect(log?.body).toBe('REPOSITORY_SYNC_QUEUED');
+  expect(log?.severityText).toBe('INFO');
+  expect(log?.attributes).toMatchObject({
+    trace_id: '0123456789abcdef0123456789abcdef',
+    span_id: '0123456789abcdef',
+    count: 2,
+    'run.id': 'run-123',
+    'db.table': 'runs',
+  });
+  const exported = JSON.stringify(log);
   for (const canary of ['prompt-canary', 'token-canary', 'private-repository-canary']) {
     expect(exported).not.toContain(canary);
   }
 });
 
+it('accepts dotted event codes and attaches normalized SafeErrorInfo frames when error is provided', () => {
+  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const failure = new ApiFailure('RATE_LIMITED');
+  failure.message = 'Bearer secret.jwt.token ghp_abcdefghij1234';
+
+  logEvent('warn', 'provider.rate_limit', { 'provider.name': 'github' }, failure);
+
+  expect(consoleWarn).not.toHaveBeenCalled();
+  const log = logExporter.getFinishedLogRecords().at(-1);
+  expect(log?.body).toBe('provider.rate_limit');
+  expect(log?.attributes['provider.name']).toBe('github');
+  expect(log?.attributes['error.type']).toBe('ApiFailure');
+  expect(log?.attributes['error.code']).toBe('RATE_LIMITED');
+  expect(Array.isArray(log?.attributes['error.frames'])).toBe(true);
+  expect((log?.attributes['error.frames'] as string[])[0]).toMatch(/^src\/server\/telemetry\/logger\.test\.ts:\d+$/);
+  const exported = JSON.stringify(log);
+  expect(exported).not.toContain('secret.jwt.token');
+  expect(exported).not.toContain('ghp_abcdefghij1234');
+});
+
 it('exports bounded draft diagnostics with active trace context', () => {
-  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   const span = trace.getTracer('test').startSpan('draft');
   context.with(trace.setSpan(context.active(), span), () => {
     logDraftFailure(new DraftExecutionError('network', {
@@ -75,30 +105,33 @@ it('exports bounded draft diagnostics with active trace context', () => {
     }));
   });
   span.end();
+  expect(consoleWarn).not.toHaveBeenCalled();
   const log = logExporter.getFinishedLogRecords().at(-1);
   expect(log?.body).toBe('WORK_ITEM_DRAFT_FAILED');
   expect(log?.attributes).toMatchObject({
     category: 'network', phase: 'send', attempts: 2,
     trace_id: span.spanContext().traceId, span_id: span.spanContext().spanId,
   });
-  expect(JSON.stringify([output.mock.calls, log])).not.toContain('prompt-canary');
-  expect(JSON.stringify([output.mock.calls, log])).not.toContain('token-canary');
+  expect(JSON.stringify(log)).not.toContain('prompt-canary');
+  expect(JSON.stringify(log)).not.toContain('token-canary');
 });
 
 it('creates a safe error span for failures without an active request span', async () => {
-  recordSafeFailure('UNHANDLED_REJECTION');
+  const info = recordSafeFailure('UNHANDLED_REJECTION');
+  expect(info).toEqual({ type: 'Error', code: 'UNHANDLED_REJECTION' });
   await new Promise((resolve) => setTimeout(resolve, 0));
   const span = spanExporter.getFinishedSpans().at(-1);
   const log = logExporter.getFinishedLogRecords().at(-1);
   expect(span?.status.code).toBe(2);
   expect(JSON.stringify(span)).toContain('UNHANDLED_REJECTION');
-  expect(log?.attributes['reasonCode']).toBe('UNHANDLED_REJECTION');
+  expect(log?.attributes['error.code']).toBe('UNHANDLED_REJECTION');
+  expect(log?.attributes['error.type']).toBe('Error');
   expect(log?.attributes['trace_id']).toBe(span?.spanContext().traceId);
   expect(log?.attributes['span_id']).toBe(span?.spanContext().spanId);
 });
 
 it('logs process failures without exposing rejection or exception content', () => {
-  const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const processEvents = new EventEmitter();
   const escalate = vi.fn();
   const terminate = vi.fn();
@@ -111,18 +144,17 @@ it('logs process failures without exposing rejection or exception content', () =
   processEvents.emit('unhandledRejection', error);
   processEvents.emit('uncaughtException', error);
 
+  expect(consoleError).not.toHaveBeenCalled();
   expect(escalate).toHaveBeenCalledWith('UNHANDLED_REJECTION');
   expect(terminate).toHaveBeenCalledWith('UNCAUGHT_EXCEPTION');
-  const lines = output.mock.calls.map(([line]) => String(line)).join('\n');
-  const exported = JSON.stringify([logExporter.getFinishedLogRecords(), spanExporter.getFinishedSpans()]);
+  const recentLogs = logExporter.getFinishedLogRecords().slice(-2);
+  const exported = JSON.stringify([recentLogs, spanExporter.getFinishedSpans()]);
   for (const canary of ['prompt-canary', 'token-canary', 'cookie-canary', 'authorization-canary', 'exception-property-canary']) {
-    expect(lines).not.toContain(canary);
     expect(exported).not.toContain(canary);
   }
-  expect(lines).toContain('"reasonCode":"UNHANDLED_REJECTION"');
-  expect(lines).toContain('"reasonCode":"UNCAUGHT_EXCEPTION"');
-  expect(exported).toContain('UNHANDLED_REJECTION');
-  expect(exported).toContain('UNCAUGHT_EXCEPTION');
+  expect(recentLogs[0]?.attributes['error.code']).toBe('UNHANDLED_REJECTION');
+  expect(recentLogs[1]?.attributes['error.code']).toBe('UNCAUGHT_EXCEPTION');
+  expect(Array.isArray(recentLogs[0]?.attributes['error.frames'])).toBe(true);
   removeHandlers();
   expect(processEvents.listenerCount('unhandledRejection')).toBe(0);
   expect(processEvents.listenerCount('uncaughtException')).toBe(0);
@@ -133,7 +165,7 @@ it('records a Fastify failure with correlated, redacted exported telemetry', asy
   mkdirSync(join(directory, 'assets'));
   writeFileSync(join(directory, 'index.html'), 'test');
   const db = openDatabase(join(directory, 'db.sqlite'));
-  const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const app = await buildApp({
     db, staticRoot: directory, build: { revision: null, builtAt: null, runUrl: null },
     isDraining: () => { throw Object.assign(new Error('prompt-canary token-canary'), {
@@ -145,6 +177,7 @@ it('records a Fastify failure with correlated, redacted exported telemetry', asy
     const response = await context.with(trace.setSpan(context.active(), span), () => app.inject('/healthz'));
     span.end();
     expect(response.statusCode).toBe(500);
+    expect(consoleError).not.toHaveBeenCalled();
     const record = logExporter.getFinishedLogRecords().at(-1);
     const exportedSpan = spanExporter.getFinishedSpans().find(
       (item) => item.spanContext().spanId === record?.attributes['span_id'],
@@ -153,7 +186,7 @@ it('records a Fastify failure with correlated, redacted exported telemetry', asy
     expect(exportedSpan?.events[0]?.attributes?.['exception.message']).toBe('UNHANDLED_HTTP_ERROR');
     expect(record?.attributes['trace_id']).toBe(exportedSpan?.spanContext().traceId);
     expect(record?.attributes['span_id']).toBe(exportedSpan?.spanContext().spanId);
-    const payload = JSON.stringify([output.mock.calls, record, exportedSpan]);
+    const payload = JSON.stringify([record, exportedSpan]);
     for (const canary of ['prompt-canary', 'token-canary', 'cookie-canary', 'authorization-canary']) {
       expect(payload).not.toContain(canary);
     }
@@ -164,8 +197,8 @@ it('records a Fastify failure with correlated, redacted exported telemetry', asy
   }
 });
 
-it('records only a stable safe exception and status', () => {
-  const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+it('records SafeErrorInfo on the active span for both string codes and Error instances', () => {
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const span = {
     recordException: vi.fn(),
     setStatus: vi.fn(),
@@ -173,25 +206,79 @@ it('records only a stable safe exception and status', () => {
   } as unknown as Span;
   const recordException = span.recordException as ReturnType<typeof vi.fn>;
 
-  context.with(trace.setSpan(context.active(), span), () => {
-    recordSafeFailure('PROVIDER_REQUEST_FAILED');
-  });
+  const failure = new ApiFailure('RATE_LIMITED');
+  failure.message = 'secret-canary ghp_abcdefghij1234';
 
+  const info = context.with(trace.setSpan(context.active(), span), () =>
+    recordSafeFailure(failure, 'warn', { 'provider.name': 'github' }),
+  );
+
+  expect(consoleError).not.toHaveBeenCalled();
+  expect(info.type).toBe('ApiFailure');
+  expect(info.code).toBe('RATE_LIMITED');
+  expect(info.frames?.length).toBeGreaterThan(0);
+  expect(getRecordedErrorInfo(span)).toEqual(info);
+  expect(isRecordedFailure(span, 'RATE_LIMITED')).toBe(true);
+  expect(isRecordedFailure(span, 'OTHER_CODE')).toBe(false);
   expect(recordException).toHaveBeenCalledOnce();
-  expect(recordException.mock.calls[0]?.[0]).toMatchObject({
-    message: 'PROVIDER_REQUEST_FAILED',
+  expect(recordException.mock.calls[0]?.[0]).toMatchObject({ message: 'RATE_LIMITED' });
+  expect(span.setStatus).toHaveBeenCalledWith({ code: 2, message: 'RATE_LIMITED' });
+
+  const log = logExporter.getFinishedLogRecords().at(-1);
+  expect(log?.body).toBe('OPERATION_FAILED');
+  expect(log?.severityText).toBe('WARN');
+  expect(log?.attributes).toMatchObject({
+    'provider.name': 'github',
+    'error.code': 'RATE_LIMITED',
+    'error.type': 'ApiFailure',
   });
-  expect(span.setStatus).toHaveBeenCalledWith({
-    code: 2,
-    message: 'PROVIDER_REQUEST_FAILED',
-  });
-  const line = String(output.mock.calls[0]?.[0]);
-  expect(line).toContain('"reasonCode":"PROVIDER_REQUEST_FAILED"');
-  expect(line).not.toContain('undefined');
+  expect(JSON.stringify(log)).not.toContain('secret-canary');
+  expect(JSON.stringify(log)).not.toContain('ghp_abcdefghij1234');
 });
 
 it('replaces untrusted event names with a fixed safe value', () => {
-  const output = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   logEvent('warn', 'secret-canary prompt-canary');
-  expect(output).toHaveBeenCalledWith('[WARN] UNSAFE_LOG_EVENT');
+  expect(consoleWarn).not.toHaveBeenCalled();
+  const log = logExporter.getFinishedLogRecords().at(-1);
+  expect(log?.body).toBe('UNSAFE_LOG_EVENT');
+  expect(log?.severityText).toBe('WARN');
+});
+
+it('still logs OPERATION_FAILED when active span recording throws', () => {
+  const brokenSpan = {
+    recordException: () => { throw new Error('span-boom'); },
+    setStatus: vi.fn(),
+    spanContext: () => ({ traceId: 'c'.repeat(32), spanId: 'd'.repeat(16), traceFlags: 1 }),
+  } as unknown as Span;
+
+  const info = context.with(trace.setSpan(context.active(), brokenSpan), () =>
+    recordSafeFailure('SPAN_BROKEN_CODE', 'error'),
+  );
+  expect(info).toEqual({ type: 'Error', code: 'SPAN_BROKEN_CODE' });
+  const log = logExporter.getFinishedLogRecords().at(-1);
+  expect(log?.body).toBe('OPERATION_FAILED');
+  expect(log?.attributes['error.code']).toBe('SPAN_BROKEN_CODE');
+});
+
+it('wires default process error handlers cleanly when custom handlers are omitted', () => {
+  const processEvents = new EventEmitter();
+  const scheduled: Array<() => void> = [];
+  const origSetImmediate = globalThis.setImmediate;
+  const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+  vi.spyOn(globalThis, 'setImmediate').mockImplementation(((fn: () => void) => {
+    scheduled.push(fn);
+    return 0 as unknown as ReturnType<typeof origSetImmediate>;
+  }) as typeof origSetImmediate);
+
+  const remove = installProcessErrorLogging(processEvents);
+  try {
+    processEvents.emit('unhandledRejection', new Error('rejection-canary'));
+    processEvents.emit('uncaughtException', new Error('exception-canary'));
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(scheduled).toHaveLength(1);
+    expect(() => scheduled[0]!()).toThrow('UNHANDLED_REJECTION');
+  } finally {
+    remove();
+  }
 });

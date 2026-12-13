@@ -1,4 +1,5 @@
-import { context, metrics, propagation, trace } from '@opentelemetry/api';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const calls = vi.hoisted(() => [] as { type: string; url: string }[]);
@@ -22,6 +23,7 @@ import { startBackendTelemetry } from './sdk.js';
 afterEach(() => {
   calls.length = 0;
   trace.disable();
+  logs.disable();
   metrics.disable();
   propagation.disable();
   context.disable();
@@ -75,16 +77,26 @@ it('falls back for a blank metric endpoint and an unsupported protocol', async (
 
 it('disables invalid endpoints without revealing their values or failing startup', async () => {
   const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const logExporter = new InMemoryLogRecordExporter();
+  const provider = new LoggerProvider({
+    processors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+  });
+  logs.setGlobalLoggerProvider(provider);
   try {
     const telemetry = startBackendTelemetry({
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'not a valid endpoint',
       OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: 'file:///sensitive',
     }, { instrumentations: [] });
     expect(calls).toEqual([]);
-    expect(diagnostic).toHaveBeenCalledTimes(2);
-    expect(diagnostic).toHaveBeenCalledWith('[ERROR] TELEMETRY_ENDPOINT_INVALID');
+    expect(diagnostic).not.toHaveBeenCalled();
+    const records = logExporter.getFinishedLogRecords();
+    expect(records).toHaveLength(2);
+    expect(records.every((record) => record.body === 'TELEMETRY_ENDPOINT_INVALID')).toBe(true);
+    expect(JSON.stringify(records)).not.toContain('not a valid endpoint');
+    expect(JSON.stringify(records)).not.toContain('file:///sensitive');
     await telemetry.shutdown();
   } finally {
+    await provider.shutdown();
     diagnostic.mockRestore();
   }
 });

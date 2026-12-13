@@ -181,7 +181,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         byoc?.start();
         if (authorization) timer = setInterval(() => {
           if (pending) return;
-          pending = authorization.pollNext().catch(() => recordSafeFailure('AUTHORIZATION_WORKER_FAILED'))
+          pending = authorization.pollNext().catch(() => { recordSafeFailure('AUTHORIZATION_WORKER_FAILED'); })
             .finally(() => { pending = undefined; });
         }, 1_000).unref();
       },
