@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T14:40:33.637Z"
+    "lastHeartbeatAt": "2026-12-13T14:41:01.753Z"
   },
-  "snapshotVersion": 385,
-  "updatedAt": "2026-12-13T14:09:41.857Z",
+  "snapshotVersion": 389,
+  "updatedAt": "2026-12-13T14:41:01.669Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "working",
+    "state": "ready_for_review",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -1189,7 +1189,20 @@
       "updatedAt": "2026-12-13T14:09:41.234Z"
     }
   ],
-  "conflictStage": null,
+  "conflictStage": {
+    "outcome": "skipped",
+    "attempts": 0,
+    "maxAttempts": 3,
+    "expectedBaseSha": null,
+    "expectedHeadSha": "ad6d8d405ca69cbe767ac74b5f7f82bfa4e1c691",
+    "testMergeBaseSha": null,
+    "testMergeSha": null,
+    "startedAt": "2026-12-13T14:41:01.668Z",
+    "deadlineAt": "2026-12-13T15:11:01.668Z",
+    "problemCode": null,
+    "manualRecheck": false,
+    "updatedAt": "2026-12-13T14:41:01.669Z"
+  },
   "conflictAttempts": [],
   "effects": [
     {
@@ -1565,6 +1578,18 @@
       "kind": "note",
       "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
       "occurredAt": "2026-12-13T14:40:31.274Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-13T14:41:01.669Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict resolution skipped: no merge conflicts",
+      "occurredAt": "2026-12-13T14:41:01.669Z"
     }
   ]
 }
