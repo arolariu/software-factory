@@ -93,7 +93,7 @@ flowchart TB
   end
 
   subgraph GitHub["Connected Git Repository (Zone 9)"]
-    Branch["Orphan Branch: software-factory-artifacts-&lt;owner-alias&gt;<br/>├── manifest.json (v2)<br/>├── attachments/&lt;uuid&gt;.&lt;ext&gt;<br/>├── work-items/&lt;key&gt;.json<br/>├── runs/&lt;run-id&gt;.json<br/>├── jobs/ (strict drift gate)<br/>└── workers/ (strict drift gate)"]
+    Branch["Orphan Branch: software-factory-artifacts-&lt;owner-alias&gt;<br/>├── manifest.json (v2)<br/>├── attachments/&lt;uuid&gt;.&lt;ext&gt;<br/>├── work-items/schema.json and &lt;key&gt;.json<br/>├── runs/schema.json and &lt;run-id&gt;.json<br/>├── jobs/ (strict drift gate)<br/>└── workers/ (strict drift gate)"]
     IssuesPRs["GitHub Issues & Pull Requests"]
   end
 
@@ -203,12 +203,20 @@ software-factory-artifacts-<owner-alias>   (orphan branch, parents: [])
 ├── attachments/                           # existing: immutable work-item screenshots
 │   └── <effect-uuid>.<ext>
 ├── work-items/                            # NEW: created-in-Software-Factory provenance & run links
+│   ├── schema.json                        # work-item metadata schema
 │   └── <work-item-key>.json               # e.g., work-items/42.json
 ├── runs/                                  # NEW: full structured run snapshots
+│   ├── schema.json                        # run metadata schema
 │   └── <run-id>.json                      # e.g., runs/550e8400-e29b-41d4-a716-446655440000.json
 ├── jobs/                                  # reserved (strict ADR 0023 drift gate)
 └── workers/                               # reserved (strict ADR 0023 drift gate)
 ```
+
+Each metadata file's schema is `schema.json` in the same directory; schema
+files are reserved artifacts, not metadata records. The authoritative TypeBox
+contracts in `src/shared/branch-metadata.ts` produce deterministic JSON Schema
+documents without changing metadata payloads
+([issue #124 decision](../../plans/issue-124/adr.md), proposed).
 
 **Root `manifest.json` (schema v2):**
 ```json
@@ -367,7 +375,8 @@ Captures the complete, self-contained structured state of a run—strictly exclu
 ### 6.5 Multi-File Atomic Commits, Coalesced Metadata Outbox, and Auto-Backfill
 
 1. **GitHub-signed multi-file CAS commits (`createCommitOnBranch`):**
-   - For metadata batch writes (`work-items/`, `runs/`, and optional `manifest.json` v1 → v2 upgrade), use GitHub's GraphQL `createCommitOnBranch` mutation with `expectedHeadOid: lastFactoryCommitSha` and `fileChanges.additions` (base64-encoded JSON files).
+   - For metadata batch writes (`work-items/`, `runs/`, and optional `manifest.json` v1 → v2 upgrade), use GitHub's GraphQL `createCommitOnBranch` mutation with `expectedHeadOid: lastFactoryCommitSha` and `fileChanges` additions and managed deletions.
+   - Reconcile the complete local schema catalog in that same bounded commit: add or update changed schema bytes, omit unchanged schemas, and include obsolete managed paths as deletions. A missing or invalid registered local schema defers the outbox before a branch write. Schema additions and deletions count against the file bound; addition bytes count against the byte bound. Unchanged metadata and schemas do not create a commit.
    - **Why `createCommitOnBranch` over REST Git Data API here:**
      1. Performs multi-file blob upload, tree creation, commit creation, and atomic CAS ref advance in **one single API call** instead of `N + 3` calls.
      2. Produces **GitHub-signed commits (`verification.verified === true`)** cryptographically bound by GitHub to the authenticated owner's token—preventing collaborators with push access from spoofing the owner's Git commit author email.
@@ -403,7 +412,7 @@ When `inspectBranch` or a CAS mismatch sees `remote.sha !== last_factory_commit_
 2. Compare `last_factory_commit_sha...remote.sha` via GitHub's Compare API (`GET /repos/{owner}/{repo}/compare/{base}...{head}`):
    - Verify linear fast-forward ancestry (`status === 'ahead'` and `base_commit.sha === last_factory_commit_sha`; if diverged or truncated > 250 commits/300 files → fall back to **`drifted (EXTERNAL_COMMITS_DETECTED)`**).
    - Inspect every changed file path in the compare diff:
-     - **Safe auto-sync paths:** `work-items/<key>.json`, `runs/<run-id>.json`, `attachments/<uuid>.<ext>` (added only; never modified/deleted), and strictly a valid `manifest.json` v1 → v2 upgrade (same `ownerAlias`/`provider`/`repositoryId`/`createdAt`).
+     - **Safe auto-sync paths:** `work-items/<key>.json`, `runs/<run-id>.json`, their managed `schema.json` siblings, `attachments/<uuid>.<ext>` (added only; never modified/deleted), and strictly a valid `manifest.json` v1 → v2 upgrade (same `ownerAlias`/`provider`/`repositoryId`/`createdAt`). Registered schema removals are rejected; obsolete managed schema removals are allowed.
      - **Restricted paths (ALWAYS drift):** ANY addition, modification, or deletion under `jobs/`, `workers/`, any attachment modification/deletion, any unexpected manifest edit, or any path outside the allowed namespaces.
    - Validate every added/modified JSON file in `work-items/` and `runs/` against strict TypeBox schemas + size caps. If any file fails validation → **`drifted (EXTERNAL_COMMITS_DETECTED)`**.
 3. If all checks pass:
@@ -426,9 +435,9 @@ Because `repositories/sync.ts`'s `recoverAutomatically` only triggers when a sna
 
 **Delta-only blob fetching (`synced_artifact_blobs`):**
 1. Fetch the remote tree at `headSha`: `GET /git/trees/<headSha>?recursive=1`. (If `truncated: true`, walk the `work-items` and `runs` subtrees individually.)
-2. Filter to `work-items/*.json` and `runs/*.json` blob entries and compare `(path, blob_sha)` against `synced_artifact_blobs` for this `connection_id`.
+2. Recognize reserved schema paths separately from work-item and run records; compare record `(path, blob_sha)` entries against `synced_artifact_blobs` for this `connection_id`.
 3. Fetch **only** blobs whose `blob_sha` is new or changed (bounded concurrency, e.g., max 4 concurrent blob fetches; prioritize `work-items/` and active/recent `runs/` first).
-4. Validate each blob strictly against its TypeBox schema, size cap, and `repositoryId === connection.repositoryId`. Malformed blobs are skipped and logged as a bounded warning (never crashing sync).
+4. Read each present sibling schema with a size cap, parse it and compare its structure with the trusted local catalog before using it to validate records. Malformed, oversized or mismatched schemas reject the hydration batch; absent schemas on older branches fall back to local TypeBox validation. Always apply the local TypeBox parser, size cap, and `repositoryId === connection.repositoryId` check. Malformed record blobs are skipped and logged as a bounded warning (never crashing sync).
 5. **Upsert rules inside one atomic SQLite transaction per entity:**
    - **Work item (`work_item_metadata`):** Upsert `(connection_id, repo_id, work_item_key)` with `created_in_factory`, `origin`, `created_at`, `created_by_device_id`, `created_by_device_name`, `attachments_json`, `remote_blob_sha`. Never overwrite `created_in_factory = 1` with `0`.
    - **Run (`runs` + child tables):**

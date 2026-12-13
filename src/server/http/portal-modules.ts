@@ -1,5 +1,16 @@
 import type { ApiDto, ApiSchemas, AuthorizationIntent } from '../../shared/api/schemas.js';
 import type { AttachmentMimeType, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
+import type { ConsoleStreamMessage } from '../runs/factory-managed/console-bus.js';
+
+export interface RunConsoleStreamHandle {
+  initial: ApiDto<'runConsoleEvent'>[];
+  replayMore?: () => Iterable<ApiDto<'runConsoleEvent'>[]>;
+  live: boolean;
+  terminalState: string | null;
+  isAuthorized?: () => boolean;
+  subscribe(listener: (msg: ConsoleStreamMessage) => void): () => void;
+  trackStream(close: () => void): () => void;
+}
 
 export interface Requester { id: string }
 type Result<T> = T | Promise<T>;
@@ -93,6 +104,9 @@ export interface PortalModules {
     insights?: Read<'insights', [ApiDto<'insightsQuery'>]>;
     insightsRuns?: Read<'insightsRuns', [ApiDto<'insightsRunsQuery'>]>;
     detail: Read<'runDetail', [string]>;
+    console?: Read<'runConsole', [string, ApiDto<'runConsoleQuery'>]>;
+    consoleStream?: (requester: Requester, runId: string, query: ApiDto<'runConsoleQuery'>) =>
+      Result<RunConsoleStreamHandle>;
     pull?: Read<'runPull', [string]>;
     refresh?: Read<'runDetail', [string]>;
     takeoverPreview?: Read<'takeoverPreview', [string]>;

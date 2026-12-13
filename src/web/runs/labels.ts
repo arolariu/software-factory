@@ -47,10 +47,40 @@ const reasons = new Map(Object.entries({
   VISUAL_EVIDENCE_INVALID: 'Frontend pull request needs before and after screenshots.',
   GIT_UNAVAILABLE: 'Git (2.38 or newer) is not available on the factory host.',
   LOCAL_SESSION_TIMEOUT: 'The local Copilot SDK session timed out.',
+  LOCAL_SESSION_STALLED: 'The local Copilot SDK session stalled without activity.',
   LOCAL_SESSION_INTERRUPTED: 'The local Copilot SDK session was interrupted by a restart.',
+  LOCAL_TOOL_ERROR_LOOP: 'The local Copilot SDK session stopped after repeated tool failures.',
+  LOCAL_PERMISSION_DENIED_LOOP: 'The local Copilot SDK session stopped after repeated permission denials.',
+  LOCAL_PERMISSION_ORCHESTRATOR_ERROR: 'The local Copilot SDK hit an internal tool permission error.',
+  MODEL_UNAVAILABLE: 'The configured Copilot model is not available for this account.',
   WORKSPACE_ERROR: 'The local run workspace could not be prepared.',
   WORKSPACE_DIVERGED: 'The run branch diverged from the local workspace.',
   FORBIDDEN_PATH_MODIFIED: 'The session modified a protected path (.git or .github/workflows).',
+}));
+
+const failureCategories = new Map(Object.entries({
+  auth: 'Authentication',
+  startup: 'Startup',
+  permission_denied: 'Permission denied',
+  tool_error: 'Tool error',
+  stalled: 'Stalled',
+  timeout: 'Timeout',
+  process_exit: 'Process exited',
+  validation: 'Validation',
+  interrupted: 'Interrupted',
+  unknown: 'Unexpected error',
+}));
+
+const passKinds = new Map(Object.entries({
+  planner_initial: 'Initial plan',
+  planner_revise: 'Plan revision',
+  planner_fix: 'Plan fix',
+  planner_replan: 'Replan',
+  implement_piece: 'Implement piece',
+  review_piece: 'Review piece',
+  fix_piece: 'Fix piece',
+  resolve_conflicts: 'Resolve conflicts',
+  fix_visual_evidence: 'Visual evidence',
 }));
 
 const mergeReasons = new Map(Object.entries({
@@ -71,6 +101,24 @@ export function mergeReasonText(code: string): string {
 
 export function workModeText(mode: string): string {
   return mode === 'github_managed' || mode === 'factory_managed' ? workModeLabel[mode] : 'Unknown work mode';
+}
+
+export function failureCategoryText(category: string): string {
+  return failureCategories.get(category) ?? 'Unexpected error';
+}
+
+export function passKindText(passKind: string): string {
+  return passKinds.get(passKind) ?? passKind;
+}
+
+export function formatDurationMs(durationMs: number | null): string {
+  if (durationMs === null) return '—';
+  if (durationMs < 1_000) return `${durationMs}ms`;
+  const totalSeconds = Math.round(durationMs / 1_000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
 }
 
 export function pullStatus(state: ApiDto<'runDetail'>['run']['state'], attentionCode: string | null,

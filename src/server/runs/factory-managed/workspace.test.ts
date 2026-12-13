@@ -146,7 +146,7 @@ describe('runBranchName', () => {
   });
 });
 
-describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
+describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
   it('clones defaultBranch, creates run branch, disables hooks & submodules, and refuses unsafe runId or non-HTTPS remote in strict mode', async () => {
     const fixture = createRepoFixture();
     const runId = 'run_1234567890abcdef';
@@ -1488,5 +1488,38 @@ describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
       code: 'FORBIDDEN_PATH_MODIFIED',
       paths: ['.github/workflows/ci.yml'],
     });
+  });
+
+  it('ensureDirectory creates nested workspace directories safely and refuses symlinks, traversal, and protected paths', async () => {
+    const fixture = createRepoFixture();
+    const runId = 'run_ensure_dir_safe_01';
+    const branchName = runBranchName(87, runId);
+
+    const { workspacePath } = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName,
+      auth: testAuth,
+    });
+
+    await fixture.port.ensureDirectory!(workspacePath, 'docs/plans/issue-87');
+    expect(existsSync(join(workspacePath, 'docs', 'plans', 'issue-87'))).toBe(true);
+    // Calling again on existing safe directory is idempotent
+    await fixture.port.ensureDirectory!(workspacePath, 'docs/plans/issue-87');
+
+    // Reject traversal, absolute, and protected paths
+    await expect(fixture.port.ensureDirectory!(workspacePath, '../outside')).rejects.toThrow(/WORKSPACE_ESCAPE/);
+    await expect(fixture.port.ensureDirectory!(workspacePath, '.git/hooks')).rejects.toThrow(/FORBIDDEN_PATH_MODIFIED/);
+    await expect(fixture.port.ensureDirectory!(workspacePath, '.github/workflows/sub')).rejects.toThrow(/FORBIDDEN_PATH_MODIFIED/);
+    await expect(fixture.port.ensureDirectory!(workspacePath, 'README.md/sub')).rejects.toThrow(/WORKSPACE_ESCAPE/);
+
+    // Reject symlink pointing outside workspace (directory junction on Windows, symlink on POSIX)
+    const outsideDir = join(fixture.root, 'outside-target');
+    mkdirSync(outsideDir, { recursive: true });
+    const symlinkDocs = join(workspacePath, 'linked-docs');
+    symlinkSync(outsideDir, symlinkDocs, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(fixture.port.ensureDirectory!(workspacePath, 'linked-docs/plans/issue-87')).rejects.toThrow(/WORKSPACE_ESCAPE/);
+    expect(existsSync(join(outsideDir, 'plans'))).toBe(false);
   });
 });

@@ -22,6 +22,7 @@ import {
   effectivePhaseCtx,
   formatForbiddenPathsNote,
   recordLocalHead,
+  recordPostTurnValidationFailure,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
   retireLocalSession,
@@ -523,8 +524,10 @@ async function handleActiveResolver(
   if (resultSha === null) {
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal, { allowInheritedFromMergeHead: true });
     if (!valid.ok) {
+      const note = formatForbiddenPathsNote(valid.code, valid.paths);
+      recordPostTurnValidationFailure(ctx, resolver.id, { code: valid.code, summary: note });
       await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, true);
-      await retryOrFail(ctx, pull, codes.failed, formatForbiddenPathsNote(valid.code, valid.paths));
+      await retryOrFail(ctx, pull, codes.failed, note);
       return;
     }
 
@@ -538,6 +541,7 @@ async function handleActiveResolver(
       ...signalOpt(ctx.signal),
     });
     if (committed === null) {
+      recordPostTurnValidationFailure(ctx, resolver.id, { code: 'NO_CHANGES', summary: 'Resolver made no changes' });
       await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, true);
       await retryOrFail(ctx, pull, codes.failed, 'Resolver made no changes');
       return;
@@ -545,16 +549,20 @@ async function handleActiveResolver(
 
     const markers = await ctx.workspace.scanConflictMarkers(wsPath, turn.baseSha, committed.sha, ctx.signal);
     if (markers === 'present') {
+      const note = 'Conflict markers are still present after resolution.';
+      recordPostTurnValidationFailure(ctx, resolver.id, { code: codes.markers, summary: note });
       await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, false);
-      await retryOrFail(ctx, pull, codes.markers, 'Conflict markers are still present after resolution.');
+      await retryOrFail(ctx, pull, codes.markers, note);
       return;
     }
 
     const baseContained = stage.expectedBaseSha !== null
       && await ctx.workspace.isAncestor(wsPath, stage.expectedBaseSha, committed.sha, ctx.signal);
     if (!baseContained) {
+      const note = 'Resolved branch does not contain the target base commit.';
+      recordPostTurnValidationFailure(ctx, resolver.id, { code: codes.base, summary: note });
       await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, false);
-      await retryOrFail(ctx, pull, codes.base, 'Resolved branch does not contain the target base commit.');
+      await retryOrFail(ctx, pull, codes.base, note);
       return;
     }
 
@@ -845,6 +853,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     pass: 'resolve_conflicts',
     pullNumber: pull.number,
     baseBranch: currentRun.defaultBranch,
+    workspacePath: ensured.workspacePath,
     planDirectory: documentPaths(currentRun.parentIssueNumber).directory,
     baseSha: started.baseSha,
     headSha: pull.headSha,
@@ -940,6 +949,8 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     return;
   }
 
+  const resolvePromptSummary = `Resolve merge conflicts for PR #${pull.number} (attempt ${currentStage.attempts + 1} of ${currentStage.maxAttempts})`;
+  // Intentionally omit prepareRetry: conflict resolution already owns its 3-attempt automatic retry loop.
   ctx.supervisor.enqueue({
     runId: launched.run.id,
     sessionRowId: launched.session.id,
@@ -949,6 +960,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     model,
     reasoningEffort,
     prompt: rendered.text,
+    promptSummary: resolvePromptSummary,
     copilotToken: ctx.copilotToken,
   });
 }
@@ -1046,6 +1058,7 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
       pass: 'fix_visual_evidence',
       pullNumber: pull.number,
       baseBranch: run.defaultBranch,
+      workspacePath: ensured.workspacePath,
       planDirectory: documentPaths(run.parentIssueNumber).directory,
       problem,
       customInstructions: run.customInstructions,
@@ -1108,6 +1121,8 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
       model: launched.run.implementer.model,
       reasoningEffort: launched.run.implementer.reasoningEffort,
       prompt: rendered.text,
+      promptSummary: `Capture before/after visual evidence for PR #${pull.number}`,
+      prepareRetry: (retrySignal) => ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, retrySignal),
       copilotToken: ctx.copilotToken,
     });
   };

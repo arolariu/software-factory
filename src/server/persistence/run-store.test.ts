@@ -1087,6 +1087,10 @@ it('persists local turns, returns active turns in FIFO order, and cascades delet
   expect(t1).toEqual({
     sessionRowId: s1.id, runId: run1, passKind: 'planner_initial', baseSha: sha1,
     resultSha: null, status: 'queued', errorCode: null, errorNote: null,
+    failureCategory: null, errorDetail: null, exitCode: null, exitSignal: null,
+    retryCount: 0, toolCallCount: 0, failedToolCount: 0,
+    promptSummary: null, lastOutputExcerpt: null,
+    statusHistory: [{ status: 'queued', at: 1_000 }],
     startedAt: null, endedAt: null, heartbeatAt: null, createdAt: 1_000, updatedAt: 1_000,
   });
   // Same created_at exercises rowid ASC tie-breaking
@@ -1124,6 +1128,92 @@ it('persists local turns, returns active turns in FIFO order, and cascades delet
   expect(store.localTurn(s2.id)).toBeUndefined();
   expect(store.localTurn(s4.id)).toBeUndefined();
   expect(store.localTurn(s3.id)?.sessionRowId).toBe(t3.sessionRowId);
+});
+
+it('persists local turn telemetry and ordered local session console events with filtering and cascade delete', () => {
+  const { db, store, clock } = fixture();
+  const runId = store.createRun(newRun(81));
+  const otherRunId = store.createRun(newRun(82));
+  const sha = 'c'.repeat(40);
+  const s1 = store.addSession({ ...implementer(runId, 'p1', 'local-e1'), pieceId: null, role: 'planner' });
+  store.updateSession(s1.id, { active: false });
+  const s2 = store.addSession({ ...implementer(runId, 'p1', 'local-e2'), pieceId: null, role: 'planner' });
+
+  const turn = store.addLocalTurn({
+    sessionRowId: s1.id,
+    runId,
+    passKind: 'planner_initial',
+    baseSha: sha,
+    promptSummary: 'Plan issue #81',
+  });
+  expect(turn.promptSummary).toBe('Plan issue #81');
+  expect(turn.statusHistory).toEqual([{ status: 'queued', at: 1_000 }]);
+
+  clock.now = 2_000;
+  store.updateLocalTurn(s1.id, {
+    status: 'failed',
+    failureCategory: 'tool_error',
+    errorCode: 'LOCAL_SESSION_FAILED',
+    errorNote: 'Tool error: repeated failures',
+    errorDetail: 'permission orchestrator internal error',
+    exitCode: 1,
+    exitSignal: 'SIGTERM',
+    retryCount: 1,
+    toolCallCount: 6,
+    failedToolCount: 5,
+    lastOutputExcerpt: 'Could not create directory',
+    statusHistory: [
+      { status: 'queued', at: 1_000 },
+      { status: 'running', at: 1_200 },
+      { status: 'failed', at: 2_000, note: 'tool_error' },
+    ],
+    endedAt: 2_000,
+  });
+
+  store.addLocalTurn({ sessionRowId: s2.id, runId, passKind: 'planner_fix', baseSha: sha });
+  const turns = store.localTurnsForRun(runId);
+  expect(turns.map((t) => t.sessionRowId)).toEqual([s1.id, s2.id]);
+  expect(turns[0]).toMatchObject({
+    failureCategory: 'tool_error',
+    errorDetail: 'permission orchestrator internal error',
+    exitCode: 1,
+    exitSignal: 'SIGTERM',
+    retryCount: 1,
+    toolCallCount: 6,
+    failedToolCount: 5,
+    promptSummary: 'Plan issue #81',
+    lastOutputExcerpt: 'Could not create directory',
+    statusHistory: [
+      { status: 'queued', at: 1_000 },
+      { status: 'running', at: 1_200 },
+      { status: 'failed', at: 2_000, note: 'tool_error' },
+    ],
+  });
+  expect(store.localTurnsForRun(otherRunId)).toEqual([]);
+
+  const e1 = store.appendLocalSessionEvent({
+    runId, sessionRowId: s1.id, kind: 'status', payload: { status: 'running', attempt: 1 }, occurredAt: 1_200,
+  });
+  const e2 = store.appendLocalSessionEvent({
+    runId, sessionRowId: s1.id, kind: 'tool_start', payload: { toolName: 'create', category: 'Edited files' }, occurredAt: 1_300,
+  });
+  const e3 = store.appendLocalSessionEvent({
+    runId, sessionRowId: s2.id, kind: 'assistant_message', payload: { text: 'Fixing plan', truncated: false, concluding: true },
+  });
+  expect(e1.seq).toBeLessThan(e2.seq);
+  expect(e2.seq).toBeLessThan(e3.seq);
+  expect(e3.occurredAt).toBe(2_000);
+  expect(store.countLocalSessionEvents(s1.id)).toBe(2);
+  expect(store.countLocalSessionEvents(s2.id)).toBe(1);
+
+  expect(store.localSessionEvents(runId).map((e) => e.seq)).toEqual([e1.seq, e2.seq, e3.seq]);
+  expect(store.localSessionEvents(runId, { sessionRowId: s1.id }).map((e) => e.seq)).toEqual([e1.seq, e2.seq]);
+  expect(store.localSessionEvents(runId, { afterSeq: e1.seq, limit: 1 }).map((e) => e.seq)).toEqual([e2.seq]);
+  expect(store.localSessionEvents(runId, { sessionRowId: s1.id, afterSeq: e1.seq }).map((e) => e.seq)).toEqual([e2.seq]);
+
+  db.prepare('DELETE FROM runs WHERE id=?').run(runId);
+  expect(store.localSessionEvents(runId)).toEqual([]);
+  expect(store.countLocalSessionEvents(s1.id)).toBe(0);
 });
 
 const remoteSha = (ch: string) => ch.repeat(40);
@@ -1802,4 +1892,54 @@ it('persists, lists, deletes, and auto-clears run_takeover_intents and marks fac
   });
   store.deleteTakeoverIntent('takeover-delete-intent');
   expect(store.getTakeoverIntent('takeover-delete-intent')).toBeUndefined();
+});
+
+it('preserves run_local_session_events across ownership hydration session replacement while still cascading on run delete', () => {
+  const { db, store } = fixture();
+  const bundle = makeHydratedBundle('takeover-keep-console', {
+    workItemKey: '97',
+    ownershipEpoch: 1,
+    snapshotVersion: 1,
+    includeChildren: true,
+  });
+  expect(store.hydrateMirroredRun(bundle)).toBe('inserted');
+  const originalSessionId = store.sessions('takeover-keep-console')[0]!.id;
+
+  store.appendLocalSessionEvent({
+    runId: 'takeover-keep-console',
+    sessionRowId: originalSessionId,
+    kind: 'status',
+    payload: { summary: 'Preserved transcript event' },
+  });
+  expect(store.localSessionEvents('takeover-keep-console')).toHaveLength(1);
+
+  // Re-hydrating a newer epoch deletes and recreates run_sessions rows; console transcript MUST survive.
+  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-keep-console', {
+    workItemKey: '97',
+    ownershipEpoch: 2,
+    snapshotVersion: 2,
+    includeChildren: true,
+  }))).toBe('updated');
+  expect(store.localSessionEvents('takeover-keep-console')).toHaveLength(1);
+  expect(store.localSessionEvents('takeover-keep-console')[0]?.payload['summary']).toBe('Preserved transcript event');
+
+  // Deleting the run itself cascades and cleans up its console transcript.
+  db.prepare('DELETE FROM runs WHERE id = ?').run('takeover-keep-console');
+  expect(store.localSessionEvents('takeover-keep-console')).toEqual([]);
+
+  // Thread 1 (ADR 0004 30-day retention): purgeExpiredLocalSessionEvents removes only terminal runs older than cutoff.
+  const { clock } = fixture();
+  expect(clock).toBeDefined();
+  const oldTerminal = store.createRun(newRun(98));
+  store.transition(oldTerminal, ['planning'], 'completed');
+  store.appendLocalSessionEvent({
+    runId: oldTerminal, sessionRowId: 's-old', kind: 'status', payload: { summary: 'Old terminal' }, occurredAt: 1_000,
+  });
+  const activeRun = store.createRun(newRun(99));
+  store.appendLocalSessionEvent({
+    runId: activeRun, sessionRowId: 's-act', kind: 'status', payload: { summary: 'Still active' }, occurredAt: 1_000,
+  });
+  expect(store.purgeExpiredLocalSessionEvents(5_000)).toBe(1);
+  expect(store.localSessionEvents(oldTerminal)).toEqual([]);
+  expect(store.localSessionEvents(activeRun)).toHaveLength(1);
 });

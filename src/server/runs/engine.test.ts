@@ -3005,7 +3005,7 @@ it('runs pre-write ownership guard before runNext, refreshRun, and mergeRun muta
   const open = vi.fn<RunAccess['open']>(async () => ports);
   const openRepository = vi.fn<NonNullable<RunAccess['openRepository']>>(async () => ports.github);
   const onRunChanged = vi.fn();
-  const verifyOwnershipBeforeWrite = vi.fn<(run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>>(
+  const verifyOwnershipBeforeWrite = vi.fn<(run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down' | 'unverified'>>(
     async () => 'owned',
   );
 
@@ -3017,6 +3017,20 @@ it('runs pre-write ownership guard before runNext, refreshRun, and mergeRun muta
 
   // 1. runNext() checks ownership before githubPlanning mutates GitHub (assignCopilot); 'stepped_down' aborts with ZERO mutations and ZERO outbox enqueues.
   const planningRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 42 });
+  store.startConflictStage(planningRun.id, 'head-1');
+  store.updateConflictStage(planningRun.id, { deadlineAt: clock.now });
+  clock.now += 1;
+  verifyOwnershipBeforeWrite.mockResolvedValueOnce('unverified');
+  await engine.runNext();
+  expect(open).not.toHaveBeenCalled();
+  expect(ports.calls).toEqual([]);
+  expect(store.run(planningRun.id)).toMatchObject({
+    syncMode: 'owned', state: 'planning', nextPollAt: clock.now + pollMs.waiting,
+  });
+  expect(store.conflictStage(planningRun.id)?.outcome).toBe('running');
+  expect(effects.all(planningRun.id)).toEqual([]);
+  store.schedule(planningRun.id, clock.now);
+  verifyOwnershipBeforeWrite.mockClear();
   verifyOwnershipBeforeWrite.mockResolvedValueOnce('stepped_down');
   await engine.runNext();
   expect(verifyOwnershipBeforeWrite).toHaveBeenCalledTimes(1);
@@ -3080,6 +3094,14 @@ it('runs pre-write ownership guard before runNext, refreshRun, and mergeRun muta
   ports.calls.length = 0;
   openRepository.mockClear();
   onRunChanged.mockClear();
+  verifyOwnershipBeforeWrite.mockResolvedValueOnce('unverified');
+  await expect(engine.mergeRun('alice', mergeTarget.id, {
+    requestId: 'merge-unverified', method: 'squash', expectedHeadSha: pull.headSha,
+  })).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+  expect(openRepository).not.toHaveBeenCalled();
+  expect(ports.calls).toEqual([]);
+  expect(effects.all(mergeTarget.id)).toEqual([]);
+
   verifyOwnershipBeforeWrite.mockResolvedValueOnce('stepped_down');
   await expect(engine.mergeRun('alice', mergeTarget.id, {
     requestId: 'merge-stepped-down', method: 'squash', expectedHeadSha: pull.headSha,

@@ -90,6 +90,7 @@ const builtInSkill = (name: string) => skill(name, { origin: 'builtin', latestVe
 const plannerSkill = builtInSkill('factory-planner');
 const implementerSkill = builtInSkill('factory-implementer');
 const reviewerSkill = builtInSkill('factory-reviewer');
+const mergerSkill = builtInSkill('factory-merger');
 const conventions = skill('repo-conventions', { latestVersion: 4 });
 
 const row = (name: string, extra: Partial<McpServerRow> = {}): McpServerRow => ({
@@ -172,7 +173,7 @@ interface Stores { skills?: SkillRow[]; servers?: McpServerDetail[]; loadouts?: 
 // The reads the section makes: the skills and active servers to choose from, each server's detail, the stored defaults and the
 // preview of what they resolve to.
 function stores({
-  skills = [plannerSkill, implementerSkill, reviewerSkill, conventions], servers = [factory, sentry], loadouts = initial,
+  skills = [plannerSkill, implementerSkill, reviewerSkill, mergerSkill, conventions], servers = [factory, sentry], loadouts = initial,
   preview = initialPreview,
 }: Stores = {}): Routes {
   return {
@@ -245,6 +246,8 @@ it('shows each role with its required tools locked', async () => {
 
   // Switch to Implementer role bench.
   await selectRole('Implementer');
+  await expect.element(choice('Implementer', 'factory-merger')).not.toBeChecked();
+  await expect.element(choice('Implementer', 'factory-merger')).toBeEnabled();
   await expect.element(choice('Implementer', 'get_run_context')).toBeChecked();
   await expect.element(choice('Implementer', 'get_run_context')).toBeDisabled();
   await expect.element(choice('Implementer', 'get_run_context')).toHaveAccessibleName('get_run_context declared Required');
@@ -696,7 +699,7 @@ it('offers the listed and declared tools of every active server, reading every p
   serve({
     ...stores({ servers: [factory, hybrid] }),
     'GET /api/settings/skills': () => json({ items: [plannerSkill, implementerSkill], nextCursor: 'skills 2' }),
-    'GET /api/settings/skills?cursor=skills+2': () => json({ items: [reviewerSkill, flagged], nextCursor: null }),
+    'GET /api/settings/skills?cursor=skills+2': () => json({ items: [reviewerSkill, mergerSkill, flagged], nextCursor: null }),
     'GET /api/settings/mcp-servers': () => json({ items: [factory.server], nextCursor: 'servers-2' }),
     'GET /api/settings/mcp-servers?cursor=servers-2': () => json({ items: [hybrid.server], nextCursor: null }),
   });
@@ -709,7 +712,7 @@ it('offers the listed and declared tools of every active server, reading every p
   await expect.element(choice('Implementer', 'repo-conventions')).toHaveAccessibleName('repo-conventions v4 1 hidden character');
   expect(texts(roleGroup('Implementer').getByRole('group', { name: 'Skills', exact: true }).element(), 'label'))
     .toEqual([
-      'factory-planner v2 built-in', 'factory-implementer v2 built-in', 'factory-reviewer v2 built-in',
+      'factory-planner v2 built-in', 'factory-implementer v2 built-in', 'factory-reviewer v2 built-in', 'factory-merger v2 built-in',
       'repo-conventions v4 1 hidden character',
     ]);
 });

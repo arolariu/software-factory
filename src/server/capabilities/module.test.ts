@@ -62,7 +62,7 @@ it('seeds the built-ins on creation and composes the stores on one clock', () =>
   const stores = createCapabilityStores({ db, vault, release: 'rev-1', clock: () => 1_000 });
   const skillRows = stores.skills.list(owner, {}).items;
   expect(skillRows.map(({ name, origin, sourceRelease, updatedAt }) => ({ name, origin, sourceRelease, updatedAt })))
-    .toEqual(['factory-implementer', 'factory-planner', 'factory-reviewer']
+    .toEqual(['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer']
       .map((name) => ({ name, origin: 'builtin', sourceRelease: 'rev-1', updatedAt: iso(1_000) })));
   expect(stores.servers.list(owner, {}).items).toMatchObject([{ name: 'software-factory', origin: 'builtin', updatedAt: iso(1_000) }]);
   expect(db.prepare('SELECT source_release FROM mcp_server_versions').pluck().all()).toEqual(['rev-1']);

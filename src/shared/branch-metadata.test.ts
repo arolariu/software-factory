@@ -1,17 +1,37 @@
 import Value from 'typebox/value';
+import { Compile } from 'typebox/schema';
 import { describe, expect, it } from 'vitest';
+import {
+  RUN_METADATA_SCHEMA_PATH,
+  WORK_ITEM_METADATA_SCHEMA_PATH,
+} from './artifacts.js';
 import {
   RUN_SNAPSHOT_MAX_ACTIVITY,
   RUN_SNAPSHOT_MAX_BYTES,
   RunBranchSnapshot,
   WORK_ITEM_METADATA_MAX_BYTES,
   WorkItemBranchMetadata,
+  getBranchMetadataSchemaArtifacts,
+  compileBranchMetadataSchemaArtifact,
+  parseBranchMetadataSchemaArtifact,
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
 } from './branch-metadata.js';
 
 const sha = 'a'.repeat(40);
 const at = '2026-12-10T10:15:00.000Z';
+
+function reorderJsonObjectKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(reorderJsonObjectKeys);
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).reverse().map(([key, child]) => [key, reorderJsonObjectKeys(child)]),
+    );
+  }
+  return value;
+}
 
 function sampleWorkItemMetadata(): WorkItemBranchMetadata {
   return {
@@ -302,6 +322,99 @@ function sampleRunSnapshot(): RunBranchSnapshot {
 }
 
 describe('branch metadata schemas and parsers', () => {
+  it('materializes deterministic JSON Schema artifacts for both branch metadata records', () => {
+    const first = getBranchMetadataSchemaArtifacts();
+    const second = getBranchMetadataSchemaArtifacts();
+    expect(first.map((artifact) => artifact.repositoryPath)).toEqual([
+      WORK_ITEM_METADATA_SCHEMA_PATH,
+      RUN_METADATA_SCHEMA_PATH,
+    ]);
+    expect(first.map((artifact) => artifact.source)).toEqual([
+      'WorkItemBranchMetadata',
+      'RunBranchSnapshot',
+    ]);
+    expect(first.map(({ bytes }) => bytes)).toEqual(second.map(({ bytes }) => bytes));
+
+    const workItem = first[0]!;
+    const run = first[1]!;
+    const parsedWorkItem = parseBranchMetadataSchemaArtifact(workItem.repositoryPath, workItem.bytes);
+    const parsedRun = parseBranchMetadataSchemaArtifact(run.repositoryPath, run.bytes);
+    expect(parsedWorkItem).toEqual(JSON.parse(JSON.stringify(WorkItemBranchMetadata)));
+    expect(parsedRun).toEqual(JSON.parse(JSON.stringify(RunBranchSnapshot)));
+    expect(Compile(parsedWorkItem).Check(sampleWorkItemMetadata())).toBe(true);
+    expect(Compile(parsedRun).Check(sampleRunSnapshot())).toBe(true);
+    expect(Compile(parsedWorkItem).Check({ ...sampleWorkItemMetadata(), schemaVersion: 2 })).toBe(false);
+    expect(Compile(parsedRun).Check({ ...sampleRunSnapshot(), kind: 'other' })).toBe(false);
+    const validateWorkItem = compileBranchMetadataSchemaArtifact(workItem.repositoryPath, workItem.bytes);
+    const validateRun = compileBranchMetadataSchemaArtifact(run.repositoryPath, run.bytes);
+    expect(validateWorkItem(JSON.stringify(sampleWorkItemMetadata()))).toBe(true);
+    expect(validateRun(JSON.stringify(sampleRunSnapshot()))).toBe(true);
+    expect(validateWorkItem(JSON.stringify({ ...sampleWorkItemMetadata(), schemaVersion: 2 }))).toBe(false);
+    expect(validateRun('not JSON')).toBe(false);
+  });
+
+  it('rejects unsupported, malformed, mismatched and oversized schema artifacts', () => {
+    const artifacts = getBranchMetadataSchemaArtifacts();
+    const workItem = artifacts[0]!;
+    const run = artifacts[1]!;
+
+    expect(() => parseBranchMetadataSchemaArtifact('jobs/schema.json', workItem.bytes))
+      .toThrow('Unsupported branch metadata schema path');
+    expect(() => parseBranchMetadataSchemaArtifact(workItem.repositoryPath, new Uint8Array()))
+      .toThrow('empty');
+    expect(() => parseBranchMetadataSchemaArtifact(workItem.repositoryPath, new TextEncoder().encode('{bad')))
+      .toThrow('not valid UTF-8 JSON');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"wat"}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"string","minLength":-1}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"unknownKeyword":true}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"object","properties":{"bad":{"unknownKeyword":true}}}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"string"}'),
+    )).toThrow(`does not match ${workItem.source}`);
+    expect(() => parseBranchMetadataSchemaArtifact(
+      run.repositoryPath,
+      new Uint8Array(run.maxBytes + 1),
+    )).toThrow(`exceeds ${RUN_SNAPSHOT_MAX_BYTES} bytes`);
+  });
+
+  it('accepts reordered schema object keys but preserves array ordering', () => {
+    const artifacts = getBranchMetadataSchemaArtifacts();
+    for (const artifact of artifacts) {
+      const source = JSON.parse(new TextDecoder().decode(artifact.bytes));
+      const reordered = reorderJsonObjectKeys(source);
+      expect(parseBranchMetadataSchemaArtifact(
+        artifact.repositoryPath,
+        new TextEncoder().encode(JSON.stringify(reordered)),
+      )).toEqual(source);
+    }
+
+    const workItem = artifacts.find((artifact) => artifact.namespace === 'work-items')!;
+    const schema = JSON.parse(new TextDecoder().decode(workItem.bytes)) as Record<string, unknown>;
+    const required = schema['required'] as string[];
+    const reorderedArray = { ...schema, required: [...required].reverse() };
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode(JSON.stringify(reorderedArray)),
+    )).toThrow('does not match');
+  });
+
   it('exports documented size and activity bounds', () => {
     expect(WORK_ITEM_METADATA_MAX_BYTES).toBe(64 * 1024);
     expect(RUN_SNAPSHOT_MAX_BYTES).toBe(512 * 1024);

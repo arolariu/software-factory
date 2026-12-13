@@ -3,9 +3,11 @@ import type { RunStore } from '../../persistence/run-store.js';
 import type { EffectsRunner } from '../effects-runner.js';
 import type { PhaseContext } from '../phase.js';
 import type { PullInfo, RunRecord, SessionRecord } from '../types.js';
+import type { ConsoleEventBus } from './console-bus.js';
 import type { GitAuth } from './git-exec.js';
 import type { PullRequestHostPort } from './host-port.js';
 import type { LocalSessionSupervisor } from './local-sessions.js';
+import { redactAndTruncate } from './redact.js';
 import type { VisualEvidenceUploader } from './visual-evidence.js';
 import type { GitWorkspacePort } from './workspace.js';
 
@@ -44,6 +46,7 @@ export interface LocalPhaseContext {
   host: PullRequestHostPort;
   workspace: GitWorkspacePort;
   supervisor: LocalSessionSupervisor;
+  consoleBus?: ConsoleEventBus | undefined;
   store: RunStore;
   effects: EffectsRunner;
   phaseCtx: PhaseContext;
@@ -118,6 +121,38 @@ export function recordLocalHead(ctx: LocalPhaseContext, pull: PullInfo): void {
 
 export function retireLocalSession(ctx: LocalPhaseContext, row: SessionRecord): void {
   ctx.store.updateSession(row.id, { active: false, pendingTurnId: null });
+}
+
+export function recordPostTurnValidationFailure(
+  ctx: LocalPhaseContext,
+  sessionRowId: string,
+  input: { code: string; summary: string; detail?: string | null },
+): void {
+  const at = ctx.now();
+  const safeSummary = redactAndTruncate(input.summary, { maxChars: 500 }).text;
+  const safeDetail = input.detail ? redactAndTruncate(input.detail).text : null;
+  const event = ctx.store.atomic(() => {
+    ctx.store.updateLocalTurn(sessionRowId, {
+      failureCategory: 'validation',
+      errorCode: input.code,
+      errorNote: safeSummary,
+      errorDetail: safeDetail,
+      heartbeatAt: at,
+    });
+    return ctx.store.appendLocalSessionEvent({
+      runId: ctx.run.id,
+      sessionRowId,
+      kind: 'error',
+      payload: {
+        failureCategory: 'validation',
+        errorCode: input.code,
+        summary: redactAndTruncate(input.summary, { maxChars: 240 }).text,
+        ...(safeDetail !== null ? { detail: safeDetail } : {}),
+      },
+      occurredAt: at,
+    });
+  });
+  ctx.consoleBus?.publish(event);
 }
 
 export function commitSubject(branchName: string, commitSha: string): string {

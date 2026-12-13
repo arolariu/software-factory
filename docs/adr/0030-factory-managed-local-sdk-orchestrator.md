@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-10
 supersedes: ["0013"]
 superseded_by: []
-amends: ["0010"]
+amends: ["0010", "0004"]
 amended_by: []
 ---
 
@@ -41,10 +41,10 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 
 8. Local SDK sessions MUST receive file and workspace shell tools so agents can run repository builds, linters, and test suites locally for 1:1 parity with GitHub-managed.
 9. Every local SDK session MUST run with:
-   - **Hard workspace containment** on file `read`/`write` permission requests (paths must resolve inside `<data>/workspaces/<run-id>/`, refusing symlink escapes, `.git/**` on read and write, and `.github/workflows/**` on write);
-   - **Unconditional denial** of `mcp` and `url` permission requests (`denied-by-rules`);
+   - **Hard workspace containment** on file `read`/`write` permission requests (paths must resolve inside `<data>/workspaces/<run-id>/`, refusing symlink escapes, `.git/**` on read and write, and `.github/workflows/**` on write) using `@github/copilot-sdk@1.0.34`'s native permission decisions (`{ kind: 'approve-once' }` for allowed workspace operations, `{ kind: 'reject', feedback }` for policy denials, and `{ kind: 'no-result' }` when `managedApprovalRequired === true`);
+   - **Unconditional denial** of `mcp` and `url` permission requests (`{ kind: 'reject', feedback }`);
    - **Best-effort shell command filtering** blocking explicit `git push`, `git remote`, credential helpers, `GIT_ASKPASS`, and direct `.git/` or `.github/workflows/` mutations;
-   - **Stripped child environment** containing only `{ PATH, SystemRoot, TEMP, TMP }` plus an ephemeral `HOME` directory—never `FACTORY_*`, vault keys, OAuth tokens, or git credentials;
+   - **Stripped child environment** containing only non-secret OS toolchain variables (`PATH`, `PATHEXT`, `ComSpec`, `SystemRoot`, `SystemDrive`, `windir`, `OS`, `ProgramFiles`, `ProgramFiles(x86)`, `CommonProgramFiles`, `ProgramData`, `TEMP`, `TMP`), non-interactive headless defaults (`GIT_PAGER=cat`, `PAGER=cat`, `GIT_TERMINAL_PROMPT=0`, `CI=1`, `NO_COLOR=1`), plus an ephemeral `HOME` directory—never `FACTORY_*`, vault keys, OAuth tokens, or git credentials;
    - **Per-command in-memory git credentials and hook suppression** supplied strictly by the factory's `git-exec.ts` via isolated environment variables (`GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=http.extraHeader`, `GIT_CONFIG_VALUE_0=Authorization: Basic …`, `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` or `NUL`) and per-command overrides (`-c core.hooksPath=/dev/null` on POSIX or `NUL` on Windows, `-c submodule.recurse=false`), never written to disk or process arguments, with auth headers redacted from errors, so session-planted hooks cannot execute;
    - **Authoritative post-turn diff validation** (`validateChanges`) before any commit or push, refusing `.git/**`, `.github/workflows/**`, symlink/workspace escapes, and empty diffs, and rejecting reviewer passes that modify non-review code files.
 10. Phase 1 does not wrap workspace shell commands in an OS-level kernel sandbox. Allowed build and test commands execute as the factory OS user on the single-owner host. This is an **explicit accepted risk** ([threat model](../architecture/threat-model.md) AR7): the owner runs trusted repository toolchains on the factory host, while BYOC session containers ([ADR 0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md)) remain the isolation tier for untrusted repositories.
@@ -67,7 +67,12 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 17. Workspaces MUST be cleaned immediately when a run reaches a terminal state (`completed`, `rejected`, `stopped`), and retained for **24 hours** when a run enters `failed` or `needs_attention` for owner diagnosis, after which the factory sweeps expired workspaces automatically.
 18. On server startup, any `run_local_turns` row still `queued` or `running` has no live handle in memory and MUST be marked `failed` (`LOCAL_SESSION_INTERRUPTED`) with its run/piece placed in a retryable blocked state; any turn already `completed` with a committed `result_sha` resumes pushing or opening its PR through the effect ledger without re-running the LLM.
 19. Local sessions stream category-only tool activity (`Edited files`, `Ran a command`, `Searched`, `Used a tool`—never prompts, transcripts, stdout, or tokens) into `run_activity` and capture `sdk` usage via `session.rpc.usage.getMetrics()` into `run_sessions` and `run_cost_checkpoints` before disconnecting.
-20. Precondition probing in `capabilities.ts` MUST require repository push access (`canPush`), `contents: write`, `pull_requests: write`, `issues: read`, `actions: read`, `checks: read`, `statuses: read`, a valid Copilot account/entitlement, and local `git` >= 2.38 (`GIT_UNAVAILABLE` otherwise; Debian Bookworm's `git` 2.39.x is installed in `Containerfile`). It MUST NOT require `copilotAssignable()`, `issues: write`, or `actions: write`.
+20. Hardening, local telemetry, and live session console (migration `20261212120000-runs-local-session-telemetry.sql`, version 37):
+    - `run_local_turns` records structured failure classification (`failure_category` in `auth`, `startup`, `permission_denied`, `tool_error`, `stalled`, `timeout`, `process_exit`, `validation`, `interrupted`, `unknown`), redacted `error_detail`, process `exit_code`/`exit_signal`, `retry_count`, `tool_call_count`, `failed_tool_count`, `prompt_summary`, `last_output_excerpt`, and `status_history_json`.
+    - `run_local_session_events` stores append-only, secret-redacted local session console events (`status`, `prompt`, `assistant_message`, `tool_start`, `tool_result`, `permission`, `retry`, `usage`, `error`, `truncated`) capped at 500 high-volume events per turn and 16,384 bytes serialized JSON per row (4,000 characters inline detail). Neither `run_local_session_events` nor `run_local_turns.error_detail`/`last_output_excerpt` is ever synced to `software-factory-artifacts-*` or logged to server stdout ([ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)). Amending [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md), `run_local_session_events` rows are automatically purged **30 days** after their run reaches a terminal state (`completed`, `rejected`, `stopped`, `failed`).
+    - `LocalSessionSupervisor` enforces a 5-minute activity stall watchdog (`stallTimeoutMs = 300_000`), separates guard-rejected calls from runtime tool errors (tripping `tool_error` after 5 consecutive runtime failures or 1 native permission-orchestrator error, and `permission_denied` after 5 consecutive guard denials), and performs up to 2 bounded transient retries (`[5s, 15s]` cancellable backoff) on the same `run_sessions` row, running `prepareRetry` workspace resets only on clean-start passes (omitting `prepareRetry` for `planner_fix` and `resolve_conflicts`).
+    - The portal reads local session telemetry via additive `runDetail.sessions[].local` and streams near-real-time console output via `GET /api/runs/:id/console` and SSE `GET /api/runs/:id/console/stream` (`Last-Event-ID` resume, 15s keepalives, clean shutdown draining via `ConsoleEventBus`).
+21. Precondition probing in `capabilities.ts` MUST require repository push access (`canPush`), `contents: write`, `pull_requests: write`, `issues: read`, `actions: read`, `checks: read`, `statuses: read`, a valid Copilot account/entitlement, and local `git` >= 2.38 (`GIT_UNAVAILABLE` otherwise; Debian Bookworm's `git` 2.39.x is installed in `Containerfile`). It MUST NOT require `copilotAssignable()`, `issues: write`, or `actions: write`.
 
 ## Considered options
 
@@ -94,6 +99,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 ## Amendments
 
 - 2026-12-10: Proposed alongside the Factory-managed local Copilot SDK orchestrator implementation.
+- 2026-12-12: Updated for Factory-managed hardening and live session console (SDK `approve-once`/`reject` permission contract, canonical workspace path prompts + pre-created plan directory, migration v37 `run_local_turns` telemetry + local-only `run_local_session_events`, stall watchdog, circuit breakers, bounded transient retries, and SSE console streaming).
 
 ## References
 

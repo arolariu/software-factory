@@ -45,6 +45,29 @@ export const localPassKinds = ['planner_initial', 'planner_revise', 'planner_fix
 export type LocalPassKind = (typeof localPassKinds)[number];
 export const localTurnStatuses = ['queued', 'running', 'completed', 'failed', 'aborted', 'timed_out'] as const;
 export type LocalTurnStatus = (typeof localTurnStatuses)[number];
+export const localFailureCategories = [
+  'startup', 'auth', 'timeout', 'stalled', 'process_exit',
+  'tool_error', 'permission_denied', 'validation', 'interrupted', 'unknown',
+] as const;
+export type LocalFailureCategory = (typeof localFailureCategories)[number];
+export interface LocalTurnStatusTransition {
+  status: string;
+  at: number;
+  note?: string;
+}
+export const localSessionEventKinds = [
+  'status', 'prompt', 'assistant_message', 'tool_start', 'tool_result',
+  'permission', 'retry', 'error', 'usage', 'truncated',
+] as const;
+export type LocalSessionEventKind = (typeof localSessionEventKinds)[number];
+export interface LocalSessionEventRecord {
+  seq: number;
+  runId: string;
+  sessionRowId: string;
+  kind: LocalSessionEventKind;
+  payload: Record<string, unknown>;
+  occurredAt: number;
+}
 export interface LocalTurnRecord {
   sessionRowId: string;
   runId: string;
@@ -54,6 +77,16 @@ export interface LocalTurnRecord {
   status: LocalTurnStatus;
   errorCode: string | null;
   errorNote: string | null;
+  failureCategory: LocalFailureCategory | null;
+  errorDetail: string | null;
+  exitCode: number | null;
+  exitSignal: string | null;
+  retryCount: number;
+  toolCallCount: number;
+  failedToolCount: number;
+  promptSummary: string | null;
+  lastOutputExcerpt: string | null;
+  statusHistory: LocalTurnStatusTransition[];
   startedAt: number | null;
   endedAt: number | null;
   heartbeatAt: number | null;

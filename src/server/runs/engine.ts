@@ -2,10 +2,11 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { ApiFailure } from '../http/problems.js';
 import { isAdaptableApprovedPlan } from '../instructions/plan-v2.js';
 import type { RunEffects } from '../persistence/run-effects.js';
-import type { RunStore } from '../persistence/run-store.js';
+import { localSessionEventRetentionMs, type RunStore } from '../persistence/run-store.js';
 import {
   createEffectsRunner, describeEffect, lostAccess, reconcileDelayMs, refusal, retryAfterSeconds, RunStopping,
 } from './effects-runner.js';
+import type { ConsoleEventBus } from './factory-managed/console-bus.js';
 import { enterFactoryConflictStage, factoryConflicts, recoverFactoryVisual } from './factory-managed/conflicts.js';
 import {
   resolveWorkspacePath, retireLocalSession, workspaceRetentionMs, type LocalPhaseContext,
@@ -42,6 +43,7 @@ export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 6
 export interface LocalEngineDeps {
   workspace: GitWorkspacePort;
   supervisor: LocalSessionSupervisor;
+  consoleBus?: ConsoleEventBus;
   workspacesRoot: string;
   visualUploader?: VisualEvidenceUploader | null;
 }
@@ -107,7 +109,7 @@ export function createRunEngine(deps: {
   local?: LocalEngineDeps;
   onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean }) => void;
   onPieceIssueFiled?: (run: RunRecord, issue: FiledPieceIssue) => void;
-  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
+  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down' | 'unverified'>;
   requestKey?: Uint8Array; now?: () => number; newId?: () => string;
   phases?: Partial<Record<PhaseName, Phase>>;
   localPhases?: Partial<Record<LocalPhaseName, LocalPhase>>;
@@ -279,6 +281,7 @@ export function createRunEngine(deps: {
       host: localPorts.host,
       workspace: local!.workspace,
       supervisor: local!.supervisor,
+      consoleBus: local!.consoleBus,
       store,
       effects: runner,
       phaseCtx,
@@ -308,7 +311,18 @@ export function createRunEngine(deps: {
     }
   }
 
+  const eventPurgeIntervalMs = 3_600_000;
+  let lastEventPurgeAt = -Infinity;
+
+  function purgeExpiredConsoleEvents(force = false): void {
+    const current = now();
+    if (!force && current - lastEventPurgeAt < eventPurgeIntervalMs) return;
+    lastEventPurgeAt = current;
+    store.purgeExpiredLocalSessionEvents(current - localSessionEventRetentionMs);
+  }
+
   async function sweepExpiredWorkspaces(): Promise<void> {
+    purgeExpiredConsoleEvents();
     if (!local) return;
     for (const ws of store.expiredWorkspaces(now())) {
       await cleanupWorkspace(ws.runId);
@@ -813,18 +827,20 @@ export function createRunEngine(deps: {
     return true;
   }
 
-  async function ensureOwnedBeforeWrite(run: RunRecord, signal: AbortSignal | undefined): Promise<'owned' | 'stepped_down'> {
+  async function ensureOwnedBeforeWrite(run: RunRecord, signal: AbortSignal | undefined): Promise<'owned' | 'stepped_down' | 'unverified'> {
     const current = store.run(run.id);
     if (!current || current.syncMode === 'mirrored') return 'stepped_down';
     if (!deps.verifyOwnershipBeforeWrite) return 'owned';
     signal?.throwIfAborted();
+    let result: 'owned' | 'stepped_down' | 'unverified';
     try {
-      const result = await deps.verifyOwnershipBeforeWrite(current, signal);
-      if (result === 'stepped_down') return 'stepped_down';
+      result = await deps.verifyOwnershipBeforeWrite(current, signal);
     } catch (error) {
       if (signal?.aborted) throw error;
       return 'owned';
     }
+    if (result === 'stepped_down') return 'stepped_down';
+    if (result === 'unverified') return 'unverified';
     const after = store.run(run.id);
     return after && after.syncMode !== 'mirrored' ? 'owned' : 'stepped_down';
   }
@@ -836,9 +852,17 @@ export function createRunEngine(deps: {
     const linkedSignal = scope.controller.signal;
     let expectedEpoch = due.ownershipEpoch;
     let steppedDown = false;
+    let ownershipUnverified = false;
     try {
       try {
-        if ((await ensureOwnedBeforeWrite(due, linkedSignal)) === 'stepped_down') {
+        const ownership = await ensureOwnedBeforeWrite(due, linkedSignal);
+        if (ownership === 'unverified') {
+          ownershipUnverified = true;
+          store.schedule(due.id, now() + pollMs.waiting);
+          if (propagateErrors) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+          return;
+        }
+        if (ownership === 'stepped_down') {
           steppedDown = true;
           return;
         }
@@ -889,6 +913,7 @@ export function createRunEngine(deps: {
           steppedDown = true;
         }
       } catch (error) {
+        if (ownershipUnverified) throw error;
         if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
           steppedDown = true;
           return;
@@ -996,7 +1021,9 @@ export function createRunEngine(deps: {
       return live;
     };
     try {
-      if ((await ensureOwnedBeforeWrite(run, linkedSignal)) === 'stepped_down') {
+      const ownership = await ensureOwnedBeforeWrite(run, linkedSignal);
+      if (ownership === 'unverified') throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+      if (ownership === 'stepped_down') {
         steppedDown = true;
         throw new ApiFailure('RUN_MIRRORED');
       }
@@ -1164,6 +1191,7 @@ export function createRunEngine(deps: {
     cancelRun,
     recoverInterrupted() {
       effects.recoverInterrupted();
+      purgeExpiredConsoleEvents(true);
       if (local) {
         const orphaned = store.activeLocalTurns().filter((turn) => !local.supervisor.isLive(turn.sessionRowId));
         local.supervisor.recoverInterrupted();

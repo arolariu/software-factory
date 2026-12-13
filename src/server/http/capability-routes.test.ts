@@ -7,6 +7,7 @@ import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ListingFailure, supportedProtocolVersions, type HttpTransport } from '../capabilities/mcp-listing.js';
+import type { AgentGenerator } from '../capabilities/agent-generation.js';
 import { createCapabilityStores } from '../capabilities/module.js';
 import { createSkillGenerator, type SkillGenerator } from '../capabilities/skill-generation.js';
 import { readZipArchive, writeZipArchive } from '../capabilities/zip-archive.js';
@@ -24,7 +25,7 @@ interface Tool { serverId: string; name: string }
 const skills = '/api/settings/skills';
 const servers = '/api/settings/mcp-servers';
 const loadouts = '/api/copilot/default-loadouts';
-const builtIns = ['factory-implementer', 'factory-planner', 'factory-reviewer'];
+const builtIns = ['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer'];
 const md = (name: string, description: string) =>
   [{ path: 'SKILL.md', text: `---\nname: ${name}\ndescription: ${description}\n---\nBody` }];
 const names = (page: { items: { name: string }[] }) => page.items.map((item) => item.name);
@@ -68,6 +69,7 @@ let transport: HttpTransport;
 // The body of every response, so a test can check everything that was ever sent.
 let received: string[];
 let generate: ReturnType<typeof vi.fn>;
+let generateAgent: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-capability-routes-'));
@@ -84,9 +86,10 @@ beforeEach(() => {
   };
   received = [];
   generate = vi.fn(async () => '---\nname: generated-skill\ndescription: Generated\n---\nBody');
+  generateAgent = vi.fn(async () => '---\nname: generated-agent\ndescription: Generated agent\nphase: review\nmodel: factory-default\n---\nBody');
   app = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
   const stores = createCapabilityStores({ db, vault, release: 'rev-1', transport: (request) => transport(request) });
-  registerCapabilityRoutes(app, stores, guard, generate as SkillGenerator);
+  registerCapabilityRoutes(app, stores, guard, generate as SkillGenerator, generateAgent as AgentGenerator);
 });
 
 afterEach(async () => {
@@ -320,6 +323,74 @@ it('creates, versions, refuses stale edits and reports field errors', async () =
   }
 });
 
+it('serves factory-managed agents and full CRUD, duplicate, generate, and delete for custom agents', async () => {
+  const agentsUrl = '/api/settings/agents';
+  const listed = await get(agentsUrl, 'owner');
+  expect(listed.statusCode).toBe(200);
+  expect(names(listed.json())).toEqual(['planner', 'implementer', 'reviewer', 'merger']);
+  const plannerId = listed.json().items[0].id as string;
+
+  // Factory defaults are read-only and non-removable.
+  expect((await send('DELETE', `${agentsUrl}/${plannerId}`)).json().code).toBe('BUILT_IN_READ_ONLY');
+  expect((await post(`${agentsUrl}/${plannerId}/versions`, {
+    baseVersion: 1,
+    agentMd: '---\nname: planner\ndescription: Changed\nphase: planning\n---\nBody',
+  })).json().code).toBe('BUILT_IN_READ_ONLY');
+
+  // Generate with AI returns a validated proposal without saving.
+  const generated = await post(`${agentsUrl}/generate`, { description: 'Review security boundaries.' });
+  expect(generated.statusCode).toBe(200);
+  expect(generated.json().agentMd).toContain('name: generated-agent');
+
+  // Create, read detail & version, edit, duplicate, and delete a custom agent.
+  const customMd = '---\nname: security-auditor\ndescription: Audits auth\nphase: review\nmodel: factory-default\n---\nCheck tokens.';
+  const created = await post(agentsUrl, { agentMd: customMd, note: 'Initial commit' });
+  expect(created.statusCode).toBe(201);
+  const customId = created.json().detail.agent.id as string;
+
+  expect((await get(`${agentsUrl}/${customId}`, 'owner')).statusCode).toBe(200);
+  expect((await get(`${agentsUrl}/${customId}/versions/1`, 'owner')).json()).toMatchObject({
+    version: 1,
+    frontmatter: { name: 'security-auditor', phase: 'review', model: null },
+  });
+
+  const same = await post(`${agentsUrl}/${customId}/versions`, { baseVersion: 1, agentMd: customMd });
+  expect(same.statusCode).toBe(200);
+  expect(same.json().created).toBe(false);
+
+  const edited = await post(`${agentsUrl}/${customId}/versions`, {
+    baseVersion: 1,
+    agentMd: `${customMd}\nCheck vault writes.`,
+    note: 'Add vault rule',
+  });
+  expect(edited.statusCode).toBe(201);
+  expect(edited.json().version).toBe(2);
+
+  const dup = await post(`${agentsUrl}/${plannerId}/duplicate`, { name: 'my-planner' });
+  expect(dup.statusCode).toBe(201);
+  expect(dup.json().detail.agent).toMatchObject({ name: 'my-planner', origin: 'owner', sourceAgent: 'planner', model: null });
+
+  expect((await send('DELETE', `${agentsUrl}/${customId}`)).statusCode).toBe(204);
+  expect((await get(`${agentsUrl}/${customId}`, 'owner')).statusCode).toBe(404);
+
+  // Unconfigured generator returns CAPABILITY_UNAVAILABLE.
+  const unconfigured = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
+  const stores = createCapabilityStores({ db, vault, release: 'rev-1', transport: (request) => transport(request) });
+  registerCapabilityRoutes(unconfigured, stores, guard);
+  try {
+    const res = await unconfigured.inject({
+      method: 'POST',
+      url: `${agentsUrl}/generate`,
+      payload: { description: 'Review SQL.' },
+      headers: { 'x-test-user': 'owner', 'x-test-csrf': 'ok' },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('CAPABILITY_UNAVAILABLE');
+  } finally {
+    await unconfigured.close();
+  }
+});
+
 it('takes a version of up to 5 MiB as base64 and reports a larger one as a field error', async () => {
   const skillMd = md('big-assets', 'Holds a large file.');
   const limit = 5 * 1024 * 1024 - Buffer.byteLength(skillMd[0]!.text);
@@ -372,7 +443,7 @@ it('pages the list by name', async () => {
   const first = (await get(`${skills}?limit=2`, 'owner')).json();
   expect(names(first)).toEqual(builtIns.slice(0, 2));
   expect((await get(`${skills}?limit=2&cursor=${first.nextCursor}`, 'owner')).json())
-    .toMatchObject({ items: [{ name: 'factory-reviewer' }], nextCursor: null });
+    .toMatchObject({ items: [{ name: 'factory-planner' }, { name: 'factory-reviewer' }], nextCursor: null });
   expect((await get(`${skills}?limit=0`, 'owner')).statusCode).toBe(400);
 });
 

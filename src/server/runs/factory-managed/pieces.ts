@@ -26,6 +26,7 @@ import {
   effectivePhaseCtx,
   formatForbiddenPathsNote,
   recordLocalHead,
+  recordPostTurnValidationFailure,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
   retireLocalSession,
@@ -268,6 +269,20 @@ async function prepareWorkspace(
   return { ok: true, workspacePath: ensured.workspacePath, snapshot };
 }
 
+function piecePromptSummary(
+  passKind: 'implement_piece' | 'review_piece' | 'fix_piece',
+  piece: PieceRecord,
+): string {
+  switch (passKind) {
+    case 'review_piece':
+      return `Review piece ${piece.pieceId}: ${piece.title}`;
+    case 'fix_piece':
+      return `Fix review findings for piece ${piece.pieceId}: ${piece.title}`;
+    default:
+      return `Implement piece ${piece.pieceId}: ${piece.title}`;
+  }
+}
+
 function launchPieceTurn(
   ctx: LocalPhaseContext,
   input: {
@@ -307,11 +322,13 @@ function launchPieceTurn(
       headSha: input.snapshot.headSha,
       pendingTurnId: input.passKind,
     });
+    const promptSummary = piecePromptSummary(input.passKind, input.piece);
     ctx.store.addLocalTurn({
       sessionRowId: created.id,
       runId: currentRun.id,
       passKind: input.passKind,
       baseSha: input.snapshot.headSha,
+      promptSummary,
     });
     if (input.addReviewRound) {
       ctx.store.addRound({
@@ -330,7 +347,7 @@ function launchPieceTurn(
     if (input.piecePatch !== undefined) {
       ctx.store.updatePiece(currentRun.id, input.piece.pieceId, input.piecePatch);
     }
-    return { session: created, run: currentRun, choice };
+    return { session: created, run: currentRun, choice, promptSummary };
   });
 
   if (launched === null) return;
@@ -344,6 +361,8 @@ function launchPieceTurn(
     model: launched.choice.model,
     reasoningEffort: launched.choice.reasoningEffort,
     prompt: input.prompt,
+    promptSummary: launched.promptSummary,
+    prepareRetry: (retrySignal) => ctx.workspace.resetToHead(input.workspacePath, input.snapshot.headSha, retrySignal),
     copilotToken: ctx.copilotToken,
   });
 }
@@ -370,6 +389,7 @@ async function requestImplementation(ctx: LocalPhaseContext, piece: PieceRecord,
     pass: 'implement_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
+    workspacePath: prepared.workspacePath,
     visualEvidence: ctx.visualEvidenceEnabled !== false,
     piece: context.piece,
     planContext: context.planContext,
@@ -490,8 +510,10 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
 
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
     if (!valid.ok) {
+      const note = formatForbiddenPathsNote(valid.code, valid.paths);
+      recordPostTurnValidationFailure(ctx, row.id, { code: valid.code, summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      await failImplementer(formatForbiddenPathsNote(valid.code, valid.paths));
+      await failImplementer(note);
       return;
     }
 
@@ -504,6 +526,7 @@ async function followImplementer(ctx: LocalPhaseContext, piece: PieceRecord, pul
       ...signalOpt(ctx.signal),
     });
     if (committed === null) {
+      recordPostTurnValidationFailure(ctx, row.id, { code: 'NO_CHANGES', summary: pieceNotes.noChanges });
       await failImplementer(pieceNotes.noChanges);
       return;
     }
@@ -582,6 +605,7 @@ async function requestReview(
     pass: 'review_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
+    workspacePath: prepared.workspacePath,
     headSha: prepared.snapshot.headSha,
     reviewPath: path,
     ...(prev !== null && { previousReviewPath: prev }),
@@ -711,14 +735,18 @@ async function followReviewer(
   if (resultSha === null) {
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
     if (!valid.ok) {
+      const note = formatForbiddenPathsNote(valid.code, valid.paths);
+      recordPostTurnValidationFailure(ctx, row.id, { code: valid.code, summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      await failReview(formatForbiddenPathsNote(valid.code, valid.paths));
+      await failReview(note);
       return;
     }
 
     if (!valid.files.some((file) => file.path === path)) {
+      const note = verdictProblemNote('REVIEW_FILE_MISSING', path);
+      recordPostTurnValidationFailure(ctx, row.id, { code: 'REVIEW_FILE_MISSING', summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      await failReview(verdictProblemNote('REVIEW_FILE_MISSING', path));
+      await failReview(note);
       return;
     }
 
@@ -726,6 +754,10 @@ async function followReviewer(
       (file) => file.path !== path || (file.previousPath !== null && file.previousPath !== path),
     );
     if (elsewhere) {
+      recordPostTurnValidationFailure(ctx, row.id, {
+        code: 'REVIEW_MODIFIED_CODE',
+        summary: pieceNotes.reviewChangedCode,
+      });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
       useUpRound(ctx, piece, round, row, turn.baseSha);
       return;
@@ -734,8 +766,10 @@ async function followReviewer(
     const text = await ctx.workspace.readFile(wsPath, path, undefined, ctx.signal);
     const read = validateReviewDocument({ text, expected: expectedVerdict });
     if (!read.ok) {
+      const note = verdictProblemNote(read.problem, path, read.diagnostics);
+      recordPostTurnValidationFailure(ctx, row.id, { code: read.problem, summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      await failReview(verdictProblemNote(read.problem, path, read.diagnostics));
+      await failReview(note);
       return;
     }
 
@@ -748,7 +782,9 @@ async function followReviewer(
       ...signalOpt(ctx.signal),
     });
     if (committed === null) {
-      await failReview(verdictProblemNote('REVIEW_FILE_MISSING', path));
+      const note = verdictProblemNote('REVIEW_FILE_MISSING', path);
+      recordPostTurnValidationFailure(ctx, row.id, { code: 'REVIEW_FILE_MISSING', summary: note });
+      await failReview(note);
       return;
     }
 
@@ -843,6 +879,7 @@ async function requestFix(
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
+    workspacePath: prepared.workspacePath,
     reviewPath: reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt),
     round: round.attempt,
     visualEvidence: ctx.visualEvidenceEnabled !== false,

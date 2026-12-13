@@ -22,16 +22,20 @@ import { createRunAccess, type AccessIdentity, type RunAccessService } from './a
 import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
 import { createRunCommands, type RunTakeoverPort } from './commands.js';
 import { createRunEngine } from './engine.js';
+import { createConsoleEventBus } from './factory-managed/console-bus.js';
 import type { GitProbeResult } from './factory-managed/git-exec.js';
 import {
-  createLocalSessionSupervisor, type LocalClientFactory, type LocalSessionSupervisor,
+  createLocalSessionSupervisor,
+  defaultMaxConcurrentLocalSessions,
+  type LocalClientFactory,
+  type LocalSessionSupervisor,
 } from './factory-managed/local-sessions.js';
 import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
 import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed/workspace.js';
 import { documentPaths } from './github-managed/documents.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createInsightsReads } from './insights-reads.js';
-import { createRunReads } from './reads.js';
+import { createRunReads, toConsoleEventDto } from './reads.js';
 import { serializeRunSnapshot } from './snapshot-codec.js';
 import { hydrateRunSnapshot, type HydrateRunBlobResult } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
@@ -81,7 +85,7 @@ export function createRuns(deps: {
   artifacts?: RunArtifactsPort;
   metadata?: Pick<MetadataStore, 'recordSyncedBlobs' | 'cancelOutbox'>;
   metadataSync?: RunMetadataSync;
-  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
+  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down' | 'unverified'>;
   now?: () => number;
 }) {
   const { db, options, cursorKey, identity, catalog, artifacts, metadata, metadataSync, now = Date.now } = deps;
@@ -90,14 +94,25 @@ export function createRuns(deps: {
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
+  const consoleBus = createConsoleEventBus();
   const workspacesRoot = deps.workspacesRoot ?? options.workspacesRoot;
   const workspace = deps.workspace ?? (workspacesRoot ? createGitWorkspacePort({ workspacesRoot }) : undefined);
   const supervisor = deps.supervisor
-    ?? (workspace ? createLocalSessionSupervisor({ store, now, ...deps.localSessionOptions }) : undefined);
+    ?? (workspace
+      ? createLocalSessionSupervisor({
+        store,
+        consoleBus,
+        maxConcurrent: () => options.settings().factoryManagedMaxConcurrent ?? defaultMaxConcurrentLocalSessions,
+        log: (entry) => { console.info('Local Copilot session lifecycle.', entry); },
+        now,
+        ...deps.localSessionOptions,
+      })
+      : undefined);
   const local = workspace && supervisor
     ? {
       workspace,
       supervisor,
+      consoleBus,
       workspacesRoot: workspacesRoot ?? '',
       visualUploader: deps.visualUploader ?? null,
     }
@@ -110,6 +125,9 @@ export function createRuns(deps: {
     change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
   ): void {
     const run = store.run(runId);
+    if (run && change.stateChanged && isTerminal(run.state)) {
+      consoleBus.notifyDone(runId, run.state);
+    }
     if (!run || run.syncMode !== 'owned') return;
     const needsBump = !change.initial
       && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
@@ -502,6 +520,93 @@ export function createRuns(deps: {
     insights: insights.insights,
     insightsRuns: insights.insightsRuns,
     detail: reads.detail,
+    console: reads.console,
+    consoleStream(requester, runId, query) {
+      visibleRun(requester, runId);
+      let cursor = Number(query.afterSeq ?? 0);
+      const buffered: import('./factory-managed/console-bus.js').ConsoleStreamMessage[] = [];
+      let liveListener: ((msg: import('./factory-managed/console-bus.js').ConsoleStreamMessage) => void) | null = null;
+      let busUnsubscribed = false;
+
+      // Subscribe BEFORE querying SQLite so zero live events or `done` signals can slip past the replay boundary.
+      const unsubBus = consoleBus.subscribe(runId, (msg) => {
+        if (liveListener) {
+          liveListener(msg);
+        } else {
+          buffered.push(msg);
+        }
+      });
+
+      const readPage = (): ApiDto<'runConsoleEvent'>[] => {
+        const page = store.localSessionEvents(runId, {
+          ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
+          afterSeq: cursor,
+          limit: 500,
+        });
+        const dtos = page.map(toConsoleEventDto);
+        const last = page.at(-1);
+        if (last) cursor = last.seq;
+        return dtos;
+      };
+
+      const firstPage = readPage();
+      let hasMorePages = firstPage.length === 500;
+
+      function* replayMore(): Iterable<ApiDto<'runConsoleEvent'>[]> {
+        while (hasMorePages) {
+          const nextPage = readPage();
+          if (nextPage.length === 0) {
+            hasMorePages = false;
+            break;
+          }
+          yield nextPage;
+          if (nextPage.length < 500) {
+            hasMorePages = false;
+            break;
+          }
+        }
+      }
+
+      const latestRun = store.run(runId);
+      const canStream =
+        latestRun !== undefined && !isTerminal(latestRun.state) && latestRun.syncMode === 'owned';
+      const terminalState = canStream ? null : (latestRun?.state ?? null);
+      if (!canStream) {
+        busUnsubscribed = true;
+        unsubBus();
+      }
+
+      return {
+        initial: firstPage,
+        replayMore,
+        live: canStream,
+        terminalState,
+        isAuthorized() {
+          const current = store.run(runId);
+          return (
+            current !== undefined &&
+            current.requesterId === requester.id &&
+            identity.readGrant(current.connectionId, requester) !== 'denied'
+          );
+        },
+        subscribe(listener) {
+          if (busUnsubscribed) return () => {};
+          liveListener = listener;
+          const pending = buffered.splice(0, buffered.length);
+          for (const msg of pending) {
+            if (busUnsubscribed) break;
+            listener(msg);
+          }
+          return () => {
+            if (busUnsubscribed) return;
+            busUnsubscribed = true;
+            liveListener = null;
+            unsubBus();
+          };
+        },
+        trackStream: (close) => consoleBus.trackStream(close),
+      };
+    },
     async pull(requester, runId) {
       const run = visibleRun(requester, runId);
       if (run.pull === null) return { pull: null };
@@ -654,7 +759,11 @@ export function createRuns(deps: {
     operation: reads.operation,
     activeSessions: reads.activeSessions,
     statistics: reads.statistics,
+    closeStreams(): void {
+      consoleBus.closeAllStreams();
+    },
     async close(): Promise<void> {
+      consoleBus.closeAllStreams();
       await supervisor?.abortAll();
     },
   };

@@ -39,6 +39,7 @@ it.each([
   ['/settings/factory', settings],
   ['/settings/copilot', settings],
   ['/settings/repository', settings],
+  ['/settings/agents', route('agents', 'agents', 'Agents')],
   ['/settings/skills', route('skills', 'skills', 'Skills')],
   ['/settings/mcp-servers', route('mcp-servers', 'mcp-servers', 'MCP servers')],
   ['/settings/runners', route('runners', 'runners', 'Runners')],
@@ -58,7 +59,7 @@ it('links each rail entry to its canonical control room route', () => {
   expect(hrefs({ scope: null, connections, lastConnectionId: 'b:1' })).toEqual({
     overview: '/overview', runs: '/runs', issues: '/issues',
     'pull-requests': '/pull-requests', insights: '/insights',
-    information: '/information', jobs: '/jobs', plugins: '/settings/plugins',
+    information: '/information', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins',
     skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', runners: '/settings/runners', settings: '/settings',
   });
 });
@@ -66,7 +67,7 @@ it('links each rail entry to its canonical control room route', () => {
 it('places Information, Jobs, and Plugins before Skills in the Factory group', () => {
   expect(railEntries.map(({ id, group }) => `${group}:${id}`)).toEqual([
     'work:overview', 'work:runs', 'work:issues', 'work:pull-requests', 'work:insights',
-    'factory:information', 'factory:jobs', 'factory:plugins', 'factory:skills', 'factory:mcp-servers', 'factory:runners', 'factory:settings',
+    'factory:information', 'factory:jobs', 'factory:agents', 'factory:plugins', 'factory:skills', 'factory:mcp-servers', 'factory:runners', 'factory:settings',
   ]);
 });
 

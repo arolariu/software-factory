@@ -69,6 +69,8 @@ const skill = (name: string, extra: Partial<SkillRow> = {}): SkillRow => ({
 const planner = skill('factory-planner', {
   origin: 'builtin', latestVersion: 2, sourceRelease: '0.3.0', description: 'Plans one piece of work',
 });
+const otherBuiltIns = ['factory-implementer', 'factory-reviewer', 'factory-merger'].map((name) =>
+  skill(name, { origin: 'builtin', latestVersion: 2, sourceRelease: '0.3.0' }));
 const conventions = skill('repo-conventions', {
   latestVersion: 2, hiddenCharacters: 1, description: 'Coding conventions for acme services',
 });
@@ -118,12 +120,13 @@ function chooseFolder(entries: Record<string, BlobPart>) {
 }
 
 it('lists skills with built-in and hidden-character badges', async () => {
-  serve({ 'GET /api/settings/skills?archived=false': () => listing(planner, conventions) });
+  serve({ 'GET /api/settings/skills?archived=false': () => listing(planner, ...otherBuiltIns, conventions) });
   const root = mountSkills();
   await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
   const plannerRow = rowOf(root, 'factory-planner')!;
   const conventionsRow = rowOf(root, 'repo-conventions')!;
   expect(chips(plannerRow)).toEqual(['built-in', 'v2']);
+  for (const entry of otherBuiltIns) expect(chips(rowOf(root, entry.name)!)).toEqual(['built-in', 'v2']);
   expect(chips(conventionsRow)).toEqual(['v2', '1 hidden character']);
   expect(plannerRow.textContent).toContain('Plans one piece of work');
   expect(conventionsRow.textContent).toContain('Coding conventions for acme services');
