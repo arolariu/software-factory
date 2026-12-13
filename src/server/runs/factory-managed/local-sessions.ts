@@ -276,24 +276,6 @@ function shrinkFieldToFit(
   payload[key] = lo === 0 ? PAYLOAD_TRUNCATION_SUFFIX : `${value.slice(0, lo)}${PAYLOAD_TRUNCATION_SUFFIX}`;
 }
 
-// Guarantees serialized payload_json always satisfies migration v37's length(payload_json) <= 16384 CHECK
-// even when detail/summary contains control/NUL characters that expand 6x under JSON escaping.
-function fitConsolePayload(payload: Record<string, unknown>): Record<string, unknown> {
-  if (JSON.stringify(payload).length <= MAX_PAYLOAD_JSON_CHARS) return payload;
-  const bounded: Record<string, unknown> = { ...payload, truncated: true };
-  if (typeof bounded['detail'] === 'string') {
-    if (bounded['originalChars'] === undefined) {
-      bounded['originalChars'] = bounded['detail'].length;
-    }
-    shrinkFieldToFit(bounded, 'detail', MAX_PAYLOAD_JSON_CHARS);
-  }
-  if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
-    delete bounded['detail'];
-    shrinkFieldToFit(bounded, 'summary', MAX_PAYLOAD_JSON_CHARS);
-  }
-  return bounded;
-}
-
 const RESERVED_CONSOLE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   'summary',
   'detail',
@@ -306,27 +288,66 @@ const RESERVED_CONSOLE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   'originalChars',
 ]);
 
+const UNSAFE_CONSOLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+// Guarantees serialized payload_json always satisfies migration v37's length(payload_json) <= 16384 CHECK
+// even when detail/summary/extra contains control/NUL characters that expand 6x under JSON escaping.
+export function fitConsolePayload(payload: Record<string, unknown>): Record<string, unknown> {
+  if (JSON.stringify(payload).length <= MAX_PAYLOAD_JSON_CHARS) return payload;
+  const bounded: Record<string, unknown> = { ...payload, truncated: true };
+  if (typeof bounded['detail'] === 'string') {
+    if (bounded['originalChars'] === undefined) {
+      bounded['originalChars'] = bounded['detail'].length;
+    }
+    shrinkFieldToFit(bounded, 'detail', MAX_PAYLOAD_JSON_CHARS);
+  }
+  if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
+    delete bounded['detail'];
+  }
+  if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
+    for (const key of Object.keys(bounded)) {
+      if (!RESERVED_CONSOLE_ENVELOPE_KEYS.has(key)) {
+        delete bounded[key];
+      }
+    }
+    bounded['truncated'] = true;
+  }
+  if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
+    shrinkFieldToFit(bounded, 'summary', MAX_PAYLOAD_JSON_CHARS);
+  }
+  return bounded;
+}
+
 function sanitizeConsoleValue(
   value: unknown,
   redactText: (text: string) => string,
   omitKeys?: ReadonlySet<string>,
+  seen: WeakSet<object> = new WeakSet<object>(),
 ): unknown {
   if (typeof value === 'string') return redactText(value);
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeConsoleValue(item, redactText));
-  }
-  if (value !== null && typeof value === 'object') {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeConsoleValue(item, redactText, undefined, seen));
+    }
     const sanitized: Record<string, unknown> = {};
     for (const [key, entryValue] of Object.entries(value as Record<string, unknown>)) {
-      if (omitKeys?.has(key)) continue;
-      sanitized[key] = sanitizeConsoleValue(entryValue, redactText);
+      if (UNSAFE_CONSOLE_OBJECT_KEYS.has(key) || omitKeys?.has(key)) continue;
+      sanitized[key] = sanitizeConsoleValue(entryValue, redactText, undefined, seen);
     }
     return sanitized;
+  } finally {
+    seen.delete(value);
   }
-  return value;
 }
 
-function sanitizeConsoleExtra(
+export function sanitizeConsoleExtra(
   extra: Record<string, unknown>,
   redactText: (text: string) => string,
 ): Record<string, unknown> {

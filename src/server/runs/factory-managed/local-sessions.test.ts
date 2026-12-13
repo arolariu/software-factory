@@ -17,6 +17,8 @@ import {
   createLocalSessionSupervisor,
   defaultLocalTurnTimeoutMs,
   defaultMaxConcurrentLocalSessions,
+  fitConsolePayload,
+  sanitizeConsoleExtra,
   type LocalClientFactory,
   type LocalSdkClient,
   type LocalSdkClientOptions,
@@ -2464,5 +2466,169 @@ describe('createLocalSessionSupervisor', () => {
     expect(askTurn.errorNote).toContain('[REDACTED]');
     expect(askTurn.errorNote).not.toContain(opaqueCopilotToken);
     expect(askTurn.errorDetail).not.toContain(opaqueCopilotToken);
+  });
+
+  it('bounds oversized or control-char-heavy factory-tools extras in fitConsolePayload while preserving envelope summary, and guards sanitizeConsoleExtra against unsafe keys and circular references', async () => {
+    const { db, store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      platform: 'linux',
+      maxTransientRetries: 0,
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Direct factory-tools payloads (ask_requester & report_finding) whose control-char-heavy extra
+    //    exceeds 16KB in JSON still persist to run_local_session_events <= 16_000 bytes with summary intact and truncated: true
+    const tPersist = seedTurn(store, 995, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+    });
+
+    const askSummary = 'Asked requester: Should we keep the legacy endpoint?';
+    const rawAskPayload: Record<string, unknown> = {
+      ...sanitizeConsoleExtra(
+        {
+          tool: 'ask_requester',
+          question: `Q${'\u0000'.repeat(2_000)}`,
+          choices: Array.from({ length: 4 }, (_, i) => `C${i}${'\u0000'.repeat(1_000)}`),
+          escalated: true,
+        },
+        (text) => text,
+      ),
+      summary: askSummary,
+      toolName: 'ask_requester',
+    };
+    expect(Buffer.byteLength(JSON.stringify(rawAskPayload), 'utf8')).toBeGreaterThan(16_384);
+
+    const boundedAsk = fitConsolePayload(rawAskPayload);
+    const persistedAsk = store.appendLocalSessionEvent({
+      runId: tPersist.runId,
+      sessionRowId: tPersist.sessionRowId,
+      kind: 'status',
+      payload: boundedAsk,
+      occurredAt: (clock.now += 10),
+    });
+    const askRow = db
+      .prepare('SELECT payload_json FROM run_local_session_events WHERE seq = ?')
+      .get(persistedAsk.seq) as { payload_json: string };
+    expect(Buffer.byteLength(askRow.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    expect(persistedAsk.payload['summary']).toBe(askSummary);
+    expect(persistedAsk.payload['toolName']).toBe('ask_requester');
+    expect(persistedAsk.payload['truncated']).toBe(true);
+    expect(persistedAsk.payload['question']).toBeUndefined();
+    expect(persistedAsk.payload['choices']).toBeUndefined();
+
+    const findingSummary = 'Out-of-scope finding in src/legacy/auth.ts: Legacy header parser issue';
+    const rawFindingPayload: Record<string, unknown> = {
+      ...sanitizeConsoleExtra(
+        {
+          tool: 'report_finding',
+          path: 'src/legacy/auth.ts',
+          findingSummary: `F${'\u0000'.repeat(2_000)}`,
+          suggestion: `S${'\u0000'.repeat(2_000)}`,
+          count: 1,
+          limit: 20,
+        },
+        (text) => text,
+      ),
+      summary: findingSummary,
+      toolName: 'report_finding',
+    };
+    expect(Buffer.byteLength(JSON.stringify(rawFindingPayload), 'utf8')).toBeGreaterThan(16_384);
+
+    const boundedFinding = fitConsolePayload(rawFindingPayload);
+    const persistedFinding = store.appendLocalSessionEvent({
+      runId: tPersist.runId,
+      sessionRowId: tPersist.sessionRowId,
+      kind: 'status',
+      payload: boundedFinding,
+      occurredAt: (clock.now += 10),
+    });
+    const findingRow = db
+      .prepare('SELECT payload_json FROM run_local_session_events WHERE seq = ?')
+      .get(persistedFinding.seq) as { payload_json: string };
+    expect(Buffer.byteLength(findingRow.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    expect(persistedFinding.payload['summary']).toBe(findingSummary);
+    expect(persistedFinding.payload['toolName']).toBe('report_finding');
+    expect(persistedFinding.payload['truncated']).toBe(true);
+    expect(persistedFinding.payload['findingSummary']).toBeUndefined();
+    expect(persistedFinding.payload['suggestion']).toBeUndefined();
+
+    // Fallback: if summary itself exceeds 16_000 chars even after dropping extras, fitConsolePayload still bounds it
+    const hugeSummary = fitConsolePayload({ summary: '\u0000'.repeat(4_000) });
+    expect(JSON.stringify(hugeSummary).length).toBeLessThanOrEqual(16_000);
+    expect(hugeSummary['truncated']).toBe(true);
+
+    // 2. End-to-end supervisor flow: oversized control-char extra on Loaded agent + max-size control-char ask_requester
+    const baseAgent = resolvePhaseAgent('implement_piece');
+    const oversizedAgent = {
+      ...baseAgent,
+      skills: Array.from({ length: 6 }, (_, i) => `skill-${i}-${'\u0000'.repeat(600)}`),
+    };
+    supervisor.enqueue({ ...tPersist, agent: oversizedAgent });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const h = handles[0]!;
+
+    const askTool = h.sessionConfig.tools!.find((t) => t.name === 'ask_requester')!;
+    const askRes = await askTool.handler({
+      question: `Need decision:${'\u0000'.repeat(980)}`,
+      choices: Array.from({ length: 6 }, (_, i) => `Opt ${i}:${'\u0000'.repeat(190)}`),
+    });
+    expect(askRes.resultType).toBe('success');
+    await waitFor(() => !supervisor.isLive(tPersist.sessionRowId));
+
+    const storedRows = db
+      .prepare('SELECT seq, kind, payload_json FROM run_local_session_events WHERE run_id = ? ORDER BY seq ASC')
+      .all(tPersist.runId) as Array<{ seq: number; kind: string; payload_json: string }>;
+    for (const row of storedRows) {
+      expect(Buffer.byteLength(row.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    }
+
+    const events = store.localSessionEvents(tPersist.runId);
+    const loadedEvent = events.find(
+      (e) =>
+        e.kind === 'status' &&
+        String(e.payload['summary']).startsWith(`Loaded agent ${baseAgent.agentName}`),
+    );
+    expect(loadedEvent).toBeDefined();
+    expect(loadedEvent!.payload['summary']).toBe(
+      `Loaded agent ${baseAgent.agentName} (${baseAgent.packageName})`,
+    );
+    expect(loadedEvent!.payload['truncated']).toBe(true);
+    expect(loadedEvent!.payload['agentSkills']).toBeUndefined();
+
+    const liveAskEvent = events.find(
+      (e) =>
+        e.kind === 'status' &&
+        e.payload['toolName'] === 'ask_requester' &&
+        String(e.payload['summary']).startsWith('Asked requester: Need decision:'),
+    );
+    expect(liveAskEvent).toBeDefined();
+
+    // 3. sanitizeConsoleExtra strips prototype-polluting keys and breaks circular references while keeping shared DAGs
+    const sharedLeaf = { note: 'keep-me' };
+    const circular: Record<string, unknown> = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"nested":{"__proto__":{"deepPolluted":true},"constructor":"skip","prototype":"skip","safe":"ok"}}',
+    ) as Record<string, unknown>;
+    circular['summary'] = 'must-not-overwrite-envelope';
+    circular['first'] = sharedLeaf;
+    circular['second'] = sharedLeaf;
+    circular['self'] = circular;
+
+    const sanitized = sanitizeConsoleExtra(circular, (text) => text);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(({} as Record<string, unknown>)['deepPolluted']).toBeUndefined();
+    expect(Object.hasOwn(sanitized, '__proto__')).toBe(false);
+    expect(Object.hasOwn(sanitized, 'constructor')).toBe(false);
+    expect(Object.hasOwn(sanitized, 'prototype')).toBe(false);
+    expect(Object.hasOwn(sanitized, 'summary')).toBe(false);
+    expect(sanitized['nested']).toEqual({ safe: 'ok' });
+    expect(sanitized['first']).toEqual({ note: 'keep-me' });
+    expect(sanitized['second']).toEqual({ note: 'keep-me' });
+    expect(sanitized['self']).toBe('[Circular]');
+    expect(() => JSON.stringify(sanitized)).not.toThrow();
   });
 });
