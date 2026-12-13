@@ -45,7 +45,22 @@ const NANO_UNITS_PER_CREDIT = 1e9;
 const MAX_SUMMARY_CHARS = 240;
 const MAX_DETAIL_CHARS = maxConsoleInlineChars;
 const MAX_EXCERPT_CHARS = 512;
-const ALLOWED_CHILD_ENV_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP'] as const;
+const ALLOWED_CHILD_ENV_KEYS = [
+  'PATH',
+  'PATHEXT',
+  'ComSpec',
+  'SystemRoot',
+  'SystemDrive',
+  'windir',
+  'OS',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'CommonProgramFiles',
+  'ProgramData',
+  'TEMP',
+  'TMP',
+] as const;
+const DEFAULT_WINDOWS_PATHEXT = '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC';
 
 const NATIVE_PERMISSION_ORCHESTRATOR_ERROR =
   /permission orchestrator internal error|native tool permission flow failed/i;
@@ -242,14 +257,29 @@ function fitConsolePayload(payload: Record<string, unknown>): Record<string, unk
   return bounded;
 }
 
-function buildStrippedEnv(ephemeralHome: string): NodeJS.ProcessEnv {
+function buildStrippedEnv(ephemeralHome: string, platform: NodeJS.Platform): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     HOME: ephemeralHome,
     USERPROFILE: ephemeralHome,
+    GIT_PAGER: 'cat',
+    PAGER: 'cat',
+    GIT_TERMINAL_PROMPT: '0',
+    CI: '1',
+    NO_COLOR: '1',
   };
   for (const key of ALLOWED_CHILD_ENV_KEYS) {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
+  }
+  if (platform === 'win32') {
+    // PowerShell requires PATHEXT to recognize .exe/.cmd as native console executables; without it,
+    // PowerShell falls back to ShellExecuteEx (UseShellExecute = true), opening visible Windows Terminal
+    // windows and detaching stdout/stderr/$LASTEXITCODE.
+    if (!env['PATHEXT']) env['PATHEXT'] = DEFAULT_WINDOWS_PATHEXT;
+    if (!env['ComSpec']) {
+      const sysRoot = env['SystemRoot'] ?? 'C:\\Windows';
+      env['ComSpec'] = `${sysRoot}\\System32\\cmd.exe`;
+    }
   }
   return env;
 }
@@ -1029,7 +1059,7 @@ export function createLocalSessionSupervisor(deps: {
               knownSecrets.push(token);
             }
             ephemeralHome = mkdtempDisposableSync(join(tmpdir(), 'factory-local-home-'));
-            const env = buildStrippedEnv(ephemeralHome.path);
+            const env = buildStrippedEnv(ephemeralHome.path, platform);
 
             const createdClient = createClient({
               gitHubToken: token,

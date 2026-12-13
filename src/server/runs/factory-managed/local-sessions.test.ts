@@ -307,6 +307,13 @@ describe('createLocalSessionSupervisor', () => {
       expect(handle.clientOptions.env['FACTORY_SECRET_TEST']).toBeUndefined();
       expect(handle.clientOptions.env['GITHUB_TOKEN']).toBeUndefined();
       expect(handle.clientOptions.env['GH_TOKEN']).toBeUndefined();
+      expect(handle.clientOptions.env['GIT_PAGER']).toBe('cat');
+      expect(handle.clientOptions.env['PAGER']).toBe('cat');
+      expect(handle.clientOptions.env['GIT_TERMINAL_PROMPT']).toBe('0');
+      if (process.platform === 'win32') {
+        expect(handle.clientOptions.env['PATHEXT']).toContain('.EXE');
+        expect(handle.clientOptions.env['ComSpec']).toBeTruthy();
+      }
       const ephemeralHome = handle.clientOptions.env['HOME'] as string;
       expect(ephemeralHome).toBeTruthy();
       expect(handle.clientOptions.baseDirectory).toBe(ephemeralHome);

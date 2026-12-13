@@ -87,7 +87,18 @@ describe('createWindowsHeadlessPowerShellTool', () => {
     expect(spawnCalls[0]).toMatchObject({
       cmd: 'powershell.exe',
       args: ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', 'Write-Output 42'],
-      opts: { cwd: ws, windowsHide: true, shell: false },
+      opts: {
+        cwd: ws,
+        windowsHide: true,
+        shell: false,
+        env: expect.objectContaining({
+          PATHEXT: expect.stringContaining('.EXE'),
+          ComSpec: expect.stringContaining('cmd.exe'),
+          GIT_PAGER: 'cat',
+          PAGER: 'cat',
+          GIT_TERMINAL_PROMPT: '0',
+        }),
+      },
     });
   });
 

@@ -16,6 +16,21 @@ const MIN_COMMAND_TIMEOUT_MS = 1_000;
 const MAX_COMMAND_TIMEOUT_MS = 600_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 128 * 1024;
 const OUTPUT_TRUNCATION_NOTE = '\n... [output truncated]';
+const DEFAULT_WINDOWS_PATHEXT = '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC';
+
+function buildHeadlessWindowsEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sysRoot = base['SystemRoot'] ?? 'C:\\Windows';
+  return {
+    GIT_PAGER: 'cat',
+    PAGER: 'cat',
+    GIT_TERMINAL_PROMPT: '0',
+    CI: '1',
+    NO_COLOR: '1',
+    PATHEXT: DEFAULT_WINDOWS_PATHEXT,
+    ComSpec: `${sysRoot}\\System32\\cmd.exe`,
+    ...base,
+  };
+}
 
 export interface HeadlessToolResult {
   textResultForLlm: string;
@@ -178,7 +193,7 @@ export function createWindowsHeadlessPowerShellTool(options: {
           ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', command],
           {
             cwd: workspacePath,
-            env,
+            env: buildHeadlessWindowsEnv(env),
             stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: true,
             shell: false,
