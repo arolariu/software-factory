@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T17:26:14.791Z"
+    "lastHeartbeatAt": "2026-12-13T17:32:06.163Z"
   },
-  "snapshotVersion": 31,
-  "updatedAt": "2026-12-13T17:24:43.799Z",
+  "snapshotVersion": 58,
+  "updatedAt": "2026-12-13T17:32:05.788Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
     "login": "arolariu",
@@ -55,15 +55,175 @@
     }
   },
   "status": {
-    "state": "planning",
+    "state": "awaiting_approval",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
-    "pull": null
+    "pull": {
+      "number": 141,
+      "url": "https://github.com/arolariu/software-factory/pull/141",
+      "headSha": "cefdeedecd919ce078377ad1ce4060a63dd6d38d",
+      "draft": true
+    }
   },
-  "revisions": [],
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 138,
+        "summary": "Make the Insights URL the typed source of truth for its existing filters, metric, Unknown exclusion, and inspected-run ordering. Add a pure URL codec, then migrate page controls and all chart/drawer drills to push or replace History API updates while preserving AppShell scope, unrelated parameters, hashes, and local presentation tabs. Remove redundant local filter state, keep the backend unchanged, and prove parsing, restoration, drill, and Back/Forward behavior.",
+        "goal": "Persist and restore every existing Insights filter and ordering effect in stable URL parameters with safe defaults and no backend or unrelated-page refactor.",
+        "nonGoals": [
+          "Do not add a new filter or visible sort control, because the current Insights UI has none.",
+          "Do not change Insights APIs, aggregation, pagination semantics, database state, pricing, or provider behavior.",
+          "Do not persist presentation-only chart modes, hover, expansion, loading, or cursor state.",
+          "Do not refactor other pages or replace the hand-written Svelte navigation layer."
+        ],
+        "constraints": [
+          "Use the Svelte 5 SPA History API conventions from ADR 0002, not SvelteKit or direct window.location assignment.",
+          "Preserve AppShell-owned repo, unrelated query parameters, the hash, and selected visual tab state.",
+          "Default values must be absent from the URL, and invalid recognized values must fall back without a request or console error.",
+          "Keep the codec typed, pure, and reusable by unit tests; do not introduce another client store or dependency.",
+          "Keep backend contracts unchanged and retain existing stale-response, authentication, focus, and polling behavior."
+        ],
+        "risks": [
+          {
+            "risk": "History updates for frequent controls could make Back/Forward noisy.",
+            "mitigation": "Push only discrete view changes and use replace for canonical cleanup or future continuous inputs; assert history length and destinations in browser tests."
+          },
+          {
+            "risk": "AppShell scope canonicalization could be lost while Insights changes its own parameters.",
+            "mitigation": "Serialize from the current URL, leave repo untouched, preserve history state, and notify the existing navigation layer without remounting."
+          },
+          {
+            "risk": "A stale drill response could overwrite the restored Back/Forward view.",
+            "mitigation": "Tie request versions to URL state, reset cursors on transitions, and test Back/Forward while summary and run reads are pending."
+          },
+          {
+            "risk": "Invalid enum, duplicate, or paired-date parameters could reach the API.",
+            "mitigation": "Validate and canonicalize all owned values in the codec before deriving state, with defaults, malformed-value, unknown-key, and round-trip tests."
+          }
+        ],
+        "pieces": [
+          {
+            "id": "define-url-state",
+            "title": "Define and test the Insights URL contract",
+            "scope": "Add a pure, typed insights-url codec that owns range, metric, excludeUnknown, model, stage, bucket, from, to, workMode, state, and inspected run. Reuse shared analytics values and typed wire unions, validate duplicates, enums, opaque ids, and paired timestamps, omit defaults, preserve repo/unrelated params/hash, and canonicalize invalid values. Document in code and tests that the current UI has no selectable sort and that inspected run is the only client ordering state.",
+            "targetPaths": [
+              "src/web/insights/insights-url.ts",
+              "src/web/insights/insights-url.test.ts",
+              "src/web/insights/insights-view.ts"
+            ],
+            "acceptanceChecks": [
+              "Every existing Insights filter and the inspected-run ordering state has a stable documented parameter.",
+              "Defaults and malformed owned values serialize to a clean URL while unrelated parameters, repo, and hash remain unchanged.",
+              "Valid states round-trip without changing their meaning, including model text, paired dates, and multi-filter combinations.",
+              "Unknown query keys are ignored by the typed state but preserved in serialization.",
+              "The codec proves there is no invented sort parameter and does not expose transient chart or pagination state."
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/insights/insights-url.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "bind-page-controls",
+            "title": "Derive page controls and history from the URL",
+            "scope": "Refactor InsightsPage to derive range, primary metric, Unknown exclusion, and inspected run from the codec plus a lightweight URL revision signal. On control changes, push a canonical URL and notify AppShell without remounting; on canonical cleanup use replace. Parse on popstate, load the matching summary, clear stale pagination, and preserve request-version, polling, signed-out, focus, and default-view behavior. Add focused browser coverage for initial restore, reload, and Back/Forward on top-level controls.",
+            "targetPaths": [
+              "src/web/insights/InsightsPage.svelte",
+              "src/web/insights/InsightsPage.test.ts"
+            ],
+            "acceptanceChecks": [
+              "A copied URL restores range, metric, and Unknown exclusion without local initialization duplicating them.",
+              "Top-level discrete changes create usable Back/Forward entries, while cleanup replaces rather than adds history.",
+              "The no-param default view remains range 7d, credits, and Unknown included with a clean URL.",
+              "URL transitions do not remount the page or drop selected visual chart tabs.",
+              "Existing request cancellation, stale refresh, auth, retry, and focus behavior remains intact."
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/insights/InsightsPage.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [
+              "define-url-state"
+            ],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "move-drills-to-url",
+            "title": "Move all Insights drills to URL navigation",
+            "scope": "Replace local cross-filter setters with URL patch operations across chart, matrix, timeline, runtime/outcome, cost, drawer-select, chip, clear, and inspected-run interactions. Derive active filters, time labels, drawer state, and inspected-run ordering from the codec; remove filter, drillScope, and highlightRunId mirrors plus now-redundant merge/toggle branches. Keep requests, cursors, and errors transient, and preserve keyboard focus and load-more behavior.",
+            "targetPaths": [
+              "src/web/insights/InsightsPage.svelte",
+              "src/web/insights/InsightsAnalytics.svelte",
+              "src/web/insights/InsightsTimeline.svelte",
+              "src/web/insights/InsightsRunsDrawer.svelte",
+              "src/web/insights/InsightsPage.test.ts",
+              "src/web/insights/InsightsAnalytics.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Every current drill updates the exact owned URL dimensions and opens the matching run view from the restored state.",
+              "Removing a chip or clearing filters deletes only its dimensions and keeps repo, unrelated params, hash, and selected tab.",
+              "A deep link with model/stage/bucket/time/runtime/outcome filters reloads and requests the same run set.",
+              "Inspecting a run uses the run parameter for highlighting without reintroducing a local sort mirror.",
+              "Back/Forward abandons stale cursors and responses and restores the previous filter and highlighted-run state.",
+              "Dead local filter, drill-scope, and highlighted-run branches are removed."
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/insights/InsightsPage.test.ts src/web/insights/InsightsAnalytics.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [
+              "bind-page-controls"
+            ],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "verify-url-integration",
+            "title": "Verify URL integration and unchanged Insights behavior",
+            "scope": "Complete AppShell and Insights browser regressions for URL restore, copied links, invalid/default cleanup, unknown-key and hash retention, repository scope, Back/Forward, selected visual tabs, high-level and drill interactions, pending-response races, and the unchanged default presentation. Fix only issues found by this evidence and ensure the implementation PR description summarizes the current Insights state inventory and schema without backend changes.",
+            "targetPaths": [
+              "src/web/insights/insights-url.test.ts",
+              "src/web/insights/InsightsPage.test.ts",
+              "src/web/insights/InsightsAnalytics.test.ts",
+              "src/web/AppShell.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Reload and a new tab with a copied URL restore the identical filter set, metric, Unknown setting, and inspected run.",
+              "Browser Back and Forward restore prior filter states, including when navigation occurs during an in-flight read.",
+              "Invalid and malformed owned params fall back silently and disappear on canonicalization; unknown params, repo, hash, and visual tabs survive.",
+              "The default no-param view and all existing keyboard/focus, polling, stale-data, loading, empty, and auth behavior still pass.",
+              "The PR description includes the required state-code analysis and documents the final parameter ownership and defaults.",
+              "Check, all unit/browser tests, coverage thresholds, and build pass."
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/insights/insights-url.test.ts src/web/insights/InsightsPage.test.ts src/web/insights/InsightsAnalytics.test.ts src/web/AppShell.test.ts",
+              "npm run check",
+              "npm test",
+              "npm run coverage",
+              "npm run build"
+            ],
+            "dependsOn": [
+              "move-drills-to-url"
+            ],
+            "visualEvidenceRequired": false
+          }
+        ]
+      },
+      "headSha": "cefdeedecd919ce078377ad1ce4060a63dd6d38d",
+      "outsideFiles": 108,
+      "decision": null,
+      "feedback": null,
+      "decidedAt": null,
+      "createdAt": "2026-12-13T17:32:05.788Z"
+    }
+  ],
   "pieces": [],
   "sessions": [
     {
@@ -99,23 +259,69 @@
       "sessionId": "9b7162f8-057f-4617-88cd-ce4b95469428",
       "sessionUrl": null,
       "headSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
-      "pendingTurnId": "planner_initial",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T17:26:00.423Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T17:31:55.072Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T17:31:55.072Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 23.30961,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T17:25:13.735Z",
-      "updatedAt": "2026-12-13T17:26:00.423Z"
+      "updatedAt": "2026-12-13T17:32:05.788Z"
     }
   ],
   "reviewRounds": [],
-  "costCheckpoints": [],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "da74b056-a029-4d42-8290-85424a3b1860",
+      "source": "sdk",
+      "sourceId": "9b7162f8-057f-4617-88cd-ce4b95469428",
+      "usage": {
+        "aiCredits": 23.30961,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 23.30961,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797183115072,
+      "createdAt": "2026-12-13T17:31:55.073Z",
+      "updatedAt": "2026-12-13T17:31:55.073Z"
+    }
+  ],
   "conflictStage": null,
   "conflictAttempts": [],
-  "effects": [],
+  "effects": [
+    {
+      "id": "52908dae-15f6-4bf2-b23f-6360f343bfd3",
+      "pieceId": null,
+      "kind": "push_branch",
+      "subject": "push:factory/issue-138-be524ad3:cefdeedecd919ce078377ad1ce4060a63dd6d38d",
+      "state": "confirmed",
+      "providerRef": "cefdeedecd919ce078377ad1ce4060a63dd6d38d",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T17:32:00.975Z",
+      "updatedAt": "2026-12-13T17:32:03.561Z"
+    },
+    {
+      "id": "734b6347-2e96-480c-88e9-b3e105cd64eb",
+      "pieceId": null,
+      "kind": "create_pull",
+      "subject": "pull:factory/issue-138-be524ad3",
+      "state": "confirmed",
+      "providerRef": "141",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T17:32:03.869Z",
+      "updatedAt": "2026-12-13T17:32:05.174Z"
+    }
+  ],
   "activity": [
     {
       "pieceId": null,
@@ -242,6 +448,138 @@
       "kind": "tool",
       "label": "Used a tool",
       "occurredAt": "2026-12-13T17:26:00.423Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:26:17.265Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:26:17.266Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:26:36.780Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:26:36.783Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:27:27.425Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:27:27.426Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:27:27.426Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:27:27.427Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:28:03.822Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:28:08.415Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:28:39.820Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:28:46.300Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T17:30:16.495Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:30:40.506Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T17:30:40.525Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:31:04.722Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:31:17.794Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T17:31:30.135Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T17:31:55.035Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T17:32:03.562Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Opened the pull request",
+      "occurredAt": "2026-12-13T17:32:05.175Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-13T17:32:05.788Z"
     }
   ]
 }
