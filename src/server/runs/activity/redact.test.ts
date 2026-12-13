@@ -1,0 +1,302 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_ACTIVITY_PAYLOAD_JSON_CHARS,
+  fitActivityPayload,
+  maxConsoleInlineChars,
+  redactAndTruncate,
+  redactSecrets,
+  redactUrlQuerySecrets,
+  truncateConsoleText,
+} from './redact.js';
+
+describe('activity redactSecrets and redactUrlQuerySecrets', () => {
+  it('redacts PEM keys, GitHub tokens, JWTs, Authorization headers, and known secrets with base64', () => {
+    const rawToken = 'ghu_SuperSecretRuntimeToken1234567890';
+    const explicitSecret = 'custom-secret-value-987654321';
+    const b64Secret = Buffer.from(explicitSecret, 'utf8').toString('base64');
+    const pem =
+      '-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END RSA PRIVATE KEY-----';
+    const jwt =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+    const input = [
+      `ghp: ghp_1234567890abcdefghijklmnop`,
+      `pat: github_pat_11ABCDEFGH0123456789_xyz9876543210`,
+      `ghu: ${rawToken}`,
+      `header1: Authorization: Bearer some-bearer-token-value`,
+      `header2: Authorization: Basic dXNlcjpwYXNz`,
+      `header3: {'Authorization': 'token single-quoted-secret'}`,
+      `jsonBearer: {"authorization": "Bearer json-bearer-secret", "ok": true}`,
+      `escapedShell: {"command":"curl -H \\"Authorization: Bearer escaped-bearer-secret\\" https://example.test"}`,
+      `jwt: ${jwt}`,
+      `pem: ${pem}`,
+      `explicit: ${explicitSecret}`,
+      `explicitB64: ${b64Secret}`,
+      `url: https://api.example.com/v1?access_token=inline_tok_secret&ok=1`,
+      `safe: normal output line`,
+    ].join('\n');
+
+    const output = redactSecrets(input, [explicitSecret, 'short']);
+
+    expect(output).not.toContain('ghp_1234567890');
+    expect(output).not.toContain('github_pat_11');
+    expect(output).not.toContain(rawToken);
+    expect(output).not.toContain('some-bearer-token-value');
+    expect(output).not.toContain('dXNlcjpwYXNz');
+    expect(output).not.toContain('single-quoted-secret');
+    expect(output).not.toContain('json-bearer-secret');
+    expect(output).not.toContain('escaped-bearer-secret');
+    expect(output).not.toContain('eyJhbGci');
+    expect(output).not.toContain('MIIEvQIBADAN');
+    expect(output).not.toContain(explicitSecret);
+    expect(output).not.toContain(b64Secret);
+    expect(output).not.toContain('inline_tok_secret');
+    expect(output).toContain('access_token=[REDACTED]&ok=1');
+    expect(output).toContain('safe: normal output line');
+  });
+
+  it('redacts all 12 sensitive URL query params while preserving non-sensitive params and punctuation', () => {
+    const sensitiveParams = [
+      'token',
+      'access_token',
+      'key',
+      'api_key',
+      'apikey',
+      'secret',
+      'password',
+      'passwd',
+      'sig',
+      'signature',
+      'auth',
+      'credential',
+    ];
+
+    for (const param of sensitiveParams) {
+      const url = `https://api.example.com/v1?page=2&${param}=val_${param}_123&ok=1#frag`;
+      const redacted = redactUrlQuerySecrets(url);
+      expect(redacted).toBe(`https://api.example.com/v1?page=2&${param}=[REDACTED]&ok=1#frag`);
+      // Idempotent across repeated calls
+      expect(redactUrlQuerySecrets(redacted)).toBe(redacted);
+    }
+
+    const mixed =
+      'See [link](https://api.example.com/v1?ACCESS_TOKEN=sec1&ok=1&Api_Key=sec2&page=2&monkey=keep&token_type=bearer&token=#top) and {"u":"https://x.test?sig=s%2B1"}';
+    const result = redactUrlQuerySecrets(mixed);
+    expect(result).toBe(
+      'See [link](https://api.example.com/v1?ACCESS_TOKEN=[REDACTED]&ok=1&Api_Key=[REDACTED]&page=2&monkey=keep&token_type=bearer&token=#top) and {"u":"https://x.test?sig=[REDACTED]"}',
+    );
+  });
+
+  it('truncates console text and redacts before truncating in redactAndTruncate', () => {
+    expect(truncateConsoleText('hello', 10)).toEqual({ text: 'hello', truncated: false });
+
+    const longInput = 'a'.repeat(maxConsoleInlineChars + 50);
+    const clipped = truncateConsoleText(longInput);
+    expect(clipped.truncated).toBe(true);
+    expect(clipped.originalChars).toBe(maxConsoleInlineChars + 50);
+    expect(clipped.text.length).toBeLessThanOrEqual(maxConsoleInlineChars);
+
+    const res = redactAndTruncate(
+      `https://api.example.com/v1?access_token=tok_secret&ok=1 ${'x'.repeat(200)}`,
+      { maxChars: 80 },
+    );
+    expect(res.truncated).toBe(true);
+    expect(res.text).toContain('access_token=[REDACTED]&ok=1');
+    expect(res.text).not.toContain('tok_secret');
+  });
+});
+
+describe('fitActivityPayload', () => {
+  it('fits a 20 KB payload with NUL control bytes and URL query secrets under 16,000 JSON chars (Review Focus #2)', () => {
+    const detail =
+      `https://api.example.com/v1?access_token=tok_secret&ok=1\n` +
+      '\u0000'.repeat(20_000) +
+      `\ntrailing=https://api.example.com/v2?secret=tok_secret`;
+    const payload = {
+      summary: 'Tool output with control bytes',
+      detail,
+    };
+
+    const result = fitActivityPayload(payload);
+    const serialized = JSON.stringify(result);
+
+    expect(serialized.length).toBeLessThanOrEqual(MAX_ACTIVITY_PAYLOAD_JSON_CHARS);
+    expect(result['truncated']).toBe(true);
+    expect(typeof result['originalChars']).toBe('number');
+    expect(serialized).not.toContain('tok_secret');
+    expect(result['detail']).toContain('https://api.example.com/v1?access_token=[REDACTED]&ok=1');
+  });
+
+  it('falls back to deleting detail and shrinking summary when summary alone exceeds 16,000 chars', () => {
+    const payload = {
+      summary: `prefix https://api.example.com/v1?api_key=sum_secret&page=2 ${'\u0001'.repeat(5_000)}`,
+      detail: 'd'.repeat(2_000),
+    };
+
+    const result = fitActivityPayload(payload);
+    const serialized = JSON.stringify(result);
+
+    expect(serialized.length).toBeLessThanOrEqual(MAX_ACTIVITY_PAYLOAD_JSON_CHARS);
+    expect(result['truncated']).toBe(true);
+    expect('detail' in result).toBe(false);
+    expect(typeof result['summary']).toBe('string');
+    expect(result['summary']).toContain('api_key=[REDACTED]&page=2');
+    expect(serialized).not.toContain('sum_secret');
+  });
+
+  it('deep-redacts nested strings and strips disallowed SDK fields even when under the size limit', () => {
+    const payload = {
+      summary: 'Loaded tool',
+      nested: {
+        url: 'https://api.example.com/v1?token=nested_tok&ok=1',
+        list: ['Authorization: Bearer list-secret', 42, true, null],
+        encryptedContent: 'opaque-encrypted-blob',
+        reasoningOpaque: 'opaque-reasoning-blob',
+        headers: { Authorization: 'Bearer should-be-dropped' },
+        oauthToken: 'oauth-secret',
+        accessToken: 'acc-secret',
+        refreshToken: 'ref-secret',
+        clientSecret: 'cli-secret',
+        oauth: { scope: 'repo' },
+      },
+      authorization: 'Bearer top-level-dropped',
+    };
+
+    const result = fitActivityPayload(payload);
+    const serialized = JSON.stringify(result);
+
+    expect(result['truncated']).toBeUndefined();
+    expect(serialized).not.toContain('nested_tok');
+    expect(serialized).not.toContain('list-secret');
+    expect(serialized).not.toContain('opaque-encrypted-blob');
+    expect(serialized).not.toContain('opaque-reasoning-blob');
+    expect(serialized).not.toContain('should-be-dropped');
+    expect(serialized).not.toContain('oauth-secret');
+    expect(serialized).not.toContain('acc-secret');
+    expect(serialized).not.toContain('ref-secret');
+    expect(serialized).not.toContain('cli-secret');
+    expect(serialized).not.toContain('top-level-dropped');
+    expect(result['nested']).toEqual({
+      url: 'https://api.example.com/v1?token=[REDACTED]&ok=1',
+      list: ['Authorization: Bearer [REDACTED]', 42, true, null],
+    });
+  });
+
+  it('safely handles circular references, shared references, deep nesting, and non-plain values', () => {
+    const circularObj: Record<string, unknown> = {
+      name: 'root',
+      url: 'https://example.test?secret=circ_secret&ok=1',
+    };
+    circularObj['self'] = circularObj;
+
+    const circularArr: unknown[] = ['https://example.test?password=arr_secret'];
+    circularArr.push(circularArr);
+
+    const shared = { note: 'https://example.test?key=shared_secret&page=2' };
+
+    let deep: Record<string, unknown> = { leaf: 'bottom' };
+    for (let i = 0; i < 16; i += 1) {
+      deep = { child: deep };
+    }
+
+    const payload: Record<string, unknown> = {
+      circularObj,
+      circularArr,
+      sharedA: shared,
+      sharedB: shared,
+      deep,
+      big: BigInt('9007199254740993'),
+      date: new Date('2026-12-13T12:00:00.000Z'),
+      badDate: new Date('invalid'),
+      regex: /token=abc/i,
+      err: new Error('Failed for https://api.example.com?access_token=err_secret&ok=1'),
+      parsedUrl: new URL('https://api.example.com/v1?signature=url_sig&ok=1'),
+      bytes: Buffer.from('secret-bytes'),
+      mapVal: new Map<unknown, unknown>([
+        ['endpoint', 'https://api.example.com?auth=map_auth&ok=1'],
+        ['headers', 'dropped'],
+      ]),
+      setVal: new Set(['https://api.example.com?credential=set_cred&ok=1']),
+      nonFinite: Number.NaN,
+      inf: Number.POSITIVE_INFINITY,
+      undef: undefined,
+      fn: () => 'ignored',
+      sym: Symbol('ignored'),
+      arrWithSkipped: [undefined, () => null, Symbol('s'), 'ok'],
+    };
+
+    const result = fitActivityPayload(payload);
+    const serialized = JSON.stringify(result);
+
+    expect(serialized).not.toContain('circ_secret');
+    expect(serialized).not.toContain('arr_secret');
+    expect(serialized).not.toContain('shared_secret');
+    expect(serialized).not.toContain('err_secret');
+    expect(serialized).not.toContain('url_sig');
+    expect(serialized).not.toContain('map_auth');
+    expect(serialized).not.toContain('set_cred');
+    expect((result['circularObj'] as Record<string, unknown>)['self']).toBe('[Circular]');
+    expect((result['circularArr'] as unknown[])[1]).toBe('[Circular]');
+    expect(result['sharedA']).toEqual({ note: 'https://example.test?key=[REDACTED]&page=2' });
+    expect(result['sharedB']).toEqual({ note: 'https://example.test?key=[REDACTED]&page=2' });
+    expect(serialized).toContain('[MaxDepth]');
+    expect(result['big']).toBe('9007199254740993');
+    expect(result['date']).toBe('2026-12-13T12:00:00.000Z');
+    expect(result['badDate']).toBeNull();
+    expect(result['regex']).toBe('/token=abc/i');
+    expect(result['err']).toEqual({
+      name: 'Error',
+      message: 'Failed for https://api.example.com?access_token=[REDACTED]&ok=1',
+    });
+    expect(result['parsedUrl']).toBe('https://api.example.com/v1?signature=[REDACTED]&ok=1');
+    expect(result['bytes']).toBe('[binary 12B]');
+    expect(result['mapVal']).toEqual({ endpoint: 'https://api.example.com?auth=[REDACTED]&ok=1' });
+    expect(result['setVal']).toEqual(['https://api.example.com?credential=[REDACTED]&ok=1']);
+    expect(result['nonFinite']).toBeNull();
+    expect(result['inf']).toBeNull();
+    expect('undef' in result).toBe(false);
+    expect('fn' in result).toBe(false);
+    expect('sym' in result).toBe(false);
+    expect(result['arrWithSkipped']).toEqual([null, null, null, 'ok']);
+  });
+
+  it('bounds oversized payloads lacking detail/summary and respects custom maxJsonChars and knownSecrets', () => {
+    const customSecret = 'runtime-ephemeral-secret-12345';
+    const payload = {
+      argumentsSummary: `arg ${customSecret} ${'z'.repeat(2_000)}`,
+      extraList: Array.from({ length: 100 }, (_, i) => `item-${i}-${'y'.repeat(50)}`),
+      originalChars: 9999,
+    };
+
+    const result = fitActivityPayload(payload, 512, [customSecret]);
+    const serialized = JSON.stringify(result);
+
+    expect(serialized.length).toBeLessThanOrEqual(512);
+    expect(result['truncated']).toBe(true);
+    expect(result['originalChars']).toBe(9999);
+    expect(serialized).not.toContain(customSecret);
+
+    // Preserves short summary when dropping oversized auxiliary fields makes payload fit
+    const withShortSummary = fitActivityPayload(
+      {
+        summary: 'Important short summary',
+        hugeList: Array.from({ length: 100 }, () => 'x'.repeat(20)),
+      },
+      200,
+    );
+    expect(JSON.stringify(withShortSummary).length).toBeLessThanOrEqual(200);
+    expect(withShortSummary['summary']).toBe('Important short summary');
+    expect(withShortSummary['truncated']).toBe(true);
+
+    // Extreme tiny limit fallback when metadata + summary suffix still exceeds limit
+    const tiny = fitActivityPayload(
+      {
+        summary: 'a'.repeat(500),
+        detail: 'b'.repeat(500),
+        originalChars: 123456789012345,
+      },
+      64,
+    );
+    expect(JSON.stringify(tiny).length).toBeLessThanOrEqual(64);
+    expect(tiny).toEqual({ truncated: true });
+  });
+});
