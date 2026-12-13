@@ -1,14 +1,15 @@
 import type { ApiDto, ApiSchemas, AuthorizationIntent } from '../../shared/api/schemas.js';
 import type { AttachmentMimeType, AttachmentUploadRequest, AttachmentUploadResponse } from '../../shared/attachments.js';
-import type { ConsoleStreamMessage } from '../runs/factory-managed/console-bus.js';
+import type { ActivityStreamMessage } from '../runs/activity/bus.js';
 
-export interface RunConsoleStreamHandle {
-  initial: ApiDto<'runConsoleEvent'>[];
-  replayMore?: () => Iterable<ApiDto<'runConsoleEvent'>[]>;
+export interface RunActivityStreamHandle {
+  initial: ApiDto<'runActivityEvent'>[];
+  replayMore?: () => Iterable<ApiDto<'runActivityEvent'>[]>;
   live: boolean;
+  finalized: boolean;
   terminalState: string | null;
   isAuthorized?: () => boolean;
-  subscribe(listener: (msg: ConsoleStreamMessage) => void): () => void;
+  subscribe(listener: (msg: ActivityStreamMessage) => void): () => void;
   trackStream(close: () => void): () => void;
 }
 
@@ -104,9 +105,9 @@ export interface PortalModules {
     insights?: Read<'insights', [ApiDto<'insightsQuery'>]>;
     insightsRuns?: Read<'insightsRuns', [ApiDto<'insightsRunsQuery'>]>;
     detail: Read<'runDetail', [string]>;
-    console?: Read<'runConsole', [string, ApiDto<'runConsoleQuery'>]>;
-    consoleStream?: (requester: Requester, runId: string, query: ApiDto<'runConsoleQuery'>) =>
-      Result<RunConsoleStreamHandle>;
+    activity?: Read<'runActivity', [string, ApiDto<'runActivityQuery'>]>;
+    activityStream?: (requester: Requester, runId: string, query: ApiDto<'runActivityQuery'>) =>
+      Result<RunActivityStreamHandle>;
     pull?: Read<'runPull', [string]>;
     refresh?: Read<'runDetail', [string]>;
     takeoverPreview?: Read<'takeoverPreview', [string]>;

@@ -2203,7 +2203,7 @@ it('guards takeoverPort.readRemoteSnapshot against drifted branches after headCh
   expect(runs.pendingTakeoverConnections()).toEqual([{ requesterId: 'alice', connectionId: 'conn' }]);
 });
 
-it('exposes console and consoleStream on runs.port, closes streams on close(), and never leaks local session events or errorDetail into branch snapshots (Review Focus #3 & #4)', async () => {
+it('exposes activity and activityStream on runs.port for both factory_managed and github_managed runs, filters replay & live events, closes streams on close(), and never leaks local session events or errorDetail into branch snapshots', async () => {
   const { runs, store } = syncFixture();
   const runId = store.createRun({
     requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
@@ -2223,34 +2223,90 @@ it('exposes console and consoleStream on runs.port, closes streams on close(), a
     errorDetail: 'LOCAL_ONLY_STACK_TRACE',
     lastOutputExcerpt: 'LOCAL_ONLY_OUTPUT_EXCERPT',
   });
-  store.appendLocalSessionEvent({
+  store.appendActivityEvent({
     runId,
+    pieceId: null,
     sessionRowId: sess.id,
-    kind: 'tool_result',
-    payload: { summary: 'LOCAL_ONLY_CONSOLE_EVENT' },
+    runtimeSource: 'factory_managed',
+    eventId: 'tool:local-only',
+    sdkType: 'tool.execution_complete',
+    category: 'tool',
+    level: 3,
+    status: 'succeeded',
+    title: 'LOCAL_ONLY_ACTIVITY_EVENT',
+    payload: { summary: 'LOCAL_ONLY_ACTIVITY_EVENT' },
+  });
+  store.appendActivityEvent({
+    runId,
+    pieceId: null,
+    sessionRowId: sess.id,
+    runtimeSource: 'factory_managed',
+    eventId: 'trace:local-only',
+    sdkType: 'assistant.message_delta',
+    category: 'message',
+    level: 5,
+    status: 'info',
+    title: 'LOCAL_ONLY_TRACE_EVENT',
+    payload: { summary: 'LOCAL_ONLY_TRACE_EVENT' },
   });
 
-  // 1. ADR 0023 boundary: branch snapshot MUST NEVER include local console events, errorDetail, or lastOutputExcerpt (Review Focus #4)
+  // 1. ADR 0023 boundary: branch snapshot MUST NEVER include local activity events, errorDetail, or lastOutputExcerpt
   const serialized = runs.serializeRunForBranch(runId);
   expect(serialized).not.toBeNull();
   const snapText = serialized!.bytes.toString('utf8');
-  expect(snapText).not.toContain('LOCAL_ONLY_CONSOLE_EVENT');
+  expect(snapText).not.toContain('LOCAL_ONLY_ACTIVITY_EVENT');
   expect(snapText).not.toContain('LOCAL_ONLY_STACK_TRACE');
   expect(snapText).not.toContain('LOCAL_ONLY_OUTPUT_EXCERPT');
   expect(snapText).not.toContain('LOCAL_ONLY_PROMPT');
 
-  // 2. console and consoleStream work and close() drains tracked streams (Review Focus #3)
-  const snap = await runs.port.console!(alice, runId, {});
+  // 2. activity and activityStream work for factory_managed runs (default minLevel=info hides trace)
+  const snap = await runs.port.activity!(alice, runId, {});
   expect(snap.events).toHaveLength(1);
-  const stream = await runs.port.consoleStream!(alice, runId, {});
+  expect(snap.levelCounts).toMatchObject({ info: 1, trace: 1 });
+  expect(snap.finalized).toBe(false);
+  expect(snap.mirrored).toBe(false);
+  const stream = await runs.port.activityStream!(alice, runId, { minLevel: 'info', categories: 'tool' });
   expect(stream.initial).toHaveLength(1);
   expect(stream.live).toBe(true);
+  expect(stream.finalized).toBe(false);
   const onClose = vi.fn();
   stream.trackStream(onClose);
   await runs.close();
   expect(onClose).toHaveBeenCalledOnce();
 
-  // Critical #2 regression: consoleStream replays >500 persisted events across pages without cap gaps, and closeStreams() drains streams
+  // 3. activity and activityStream work for github_managed runs even when local workspaces are NOT configured,
+  //    and live plan reject finalizes and emits done with finalized: true via activityBus!
+  const ghRunId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '90', parentIssueNumber: 90, title: 'GitHub run 90',
+    issueUrl: 'https://github.com/org/repo/issues/90', workMode: 'github_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+  store.transition(ghRunId, ['planning'], 'awaiting_approval', { attentionCode: null, attentionNote: null });
+  store.appendRevision(ghRunId, {
+    summary: 's',
+    pieces: [{ id: 'p1', title: 'P1', scope: 's', acceptanceChecks: ['a'], dependsOn: [] }],
+  }, { headSha: 'b'.repeat(40), outsideFiles: 0 });
+  const ghStream = await runs.port.activityStream!(alice, ghRunId, { minLevel: 'info' });
+  expect(ghStream.live).toBe(true);
+  expect(ghStream.finalized).toBe(false);
+  const ghMessages: import('./activity/bus.js').ActivityStreamMessage[] = [];
+  const unsubGh = ghStream.subscribe((msg) => ghMessages.push(msg));
+  await runs.port.decide(alice, ghRunId, { requestId: 'req-reject-90', revision: 1, decision: 'reject' });
+  unsubGh();
+  expect(ghMessages.some((m) => m.type === 'done' && m.runId === ghRunId && m.state === 'rejected' && m.finalized === true)).toBe(true);
+  const ghAfter = await runs.port.activity!(alice, ghRunId, {});
+  expect(ghAfter.finalized).toBe(true);
+  expect(ghAfter.live).toBe(false);
+  const ghPostStream = await runs.port.activityStream!(alice, ghRunId, {});
+  expect(ghPostStream.live).toBe(false);
+  expect(ghPostStream.finalized).toBe(true);
+  expect(ghPostStream.terminalState).toBe('rejected');
+
+  // 4. Multi-page replay (>500 persisted events) without cap gaps, and closeStreams() drains streams
   const runIdMany = store.createRun({
     requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
@@ -2265,11 +2321,21 @@ it('exposes console and consoleStream on runs.port, closes streams on close(), a
     modelSource: 'configured', reasoningEffort: null, sessionId: 'sdk-89', headSha: null, pendingTurnId: 'planner_initial',
   });
   for (let i = 1; i <= 1_050; i += 1) {
-    store.appendLocalSessionEvent({
-      runId: runIdMany, sessionRowId: sessMany.id, kind: 'status', payload: { summary: `Event ${i}` },
+    store.appendActivityEvent({
+      runId: runIdMany,
+      pieceId: null,
+      sessionRowId: sessMany.id,
+      runtimeSource: 'factory_managed',
+      eventId: `ev:${i}`,
+      sdkType: 'supervisor.status',
+      category: 'lifecycle',
+      level: 3,
+      status: 'info',
+      title: `Event ${i}`,
+      payload: { summary: `Event ${i}` },
     });
   }
-  const bigStream = await runs.port.consoleStream!(alice, runIdMany, {});
+  const bigStream = await runs.port.activityStream!(alice, runIdMany, {});
   const replayed = [...bigStream.initial];
   for (const page of bigStream.replayMore!()) {
     replayed.push(...page);

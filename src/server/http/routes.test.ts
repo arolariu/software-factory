@@ -1512,37 +1512,53 @@ it('serves GET /api/runs/:id/takeover-preview and POST /api/runs/:id/takeover wi
   expect(staleRes.json()).toMatchObject({ code: 'RUN_STATE_CHANGED' });
 });
 
-it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/stream with Last-Event-ID resume, dedup, and clean shutdown (Review Focus #2 & #3)', async () => {
-  const { createConsoleEventBus } = await import('../runs/factory-managed/console-bus.js');
-  const bus = createConsoleEventBus();
+it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream with filters, Last-Event-ID resume, dedup, finalization & shutdown, and retires /console with 404', async () => {
+  const { createActivityEventBus } = await import('../runs/activity/bus.js');
+  const bus = createActivityEventBus();
   const base = runFixtures();
-  const consolePayload = {
+  const sampleEvent = {
+    seq: 1,
+    eventId: 'tool:tc-1',
+    parentEventId: null,
+    pieceId: 'piece-1',
+    sessionRowId: 'sess-1',
+    runtimeSource: 'factory_managed' as const,
+    sdkType: 'tool.execution_complete',
+    category: 'tool' as const,
+    level: 'info' as const,
+    status: 'succeeded' as const,
+    title: 'Started',
+    occurredAt: '2026-12-13T10:00:00.000Z',
+    payload: { summary: 'Started' },
+  };
+  const activityPayload = {
     runId: 'run-1',
+    workMode: 'factory_managed' as const,
     live: true,
+    finalized: false,
+    mirrored: false,
     sessions: [],
-    events: [{
-      seq: 1,
-      sessionRowId: 'sess-1',
-      kind: 'status' as const,
-      occurredAt: '2026-12-12T10:00:00.000Z',
-      payload: { summary: 'Started' },
-    }],
+    levelCounts: { error: 0, warn: 0, info: 1, debug: 0, trace: 0 },
+    events: [sampleEvent],
+    firstSeq: 1,
     nextSeq: 1,
+    hasEarlier: false,
     hasMore: false,
   };
-  const consoleRead = vi.fn(() => consolePayload);
-  const consoleStream = vi.fn(
+  const activityRead = vi.fn(() => activityPayload);
+  const activityStream = vi.fn(
     (
       _req,
       runId: string,
-      query: { afterSeq?: string; sessionId?: string },
-    ): import('./portal-modules.js').RunConsoleStreamHandle => {
+      query: { afterSeq?: string; sessionId?: string; pieceId?: string; minLevel?: string; categories?: string },
+    ): import('./portal-modules.js').RunActivityStreamHandle => {
       if (runId === 'missing') throw new ApiFailure('NOT_FOUND');
       const afterSeq = Number(query.afterSeq ?? 0);
-      const initial = consolePayload.events.filter((e) => e.seq > afterSeq);
+      const initial = activityPayload.events.filter((e) => e.seq > afterSeq);
       return {
         initial,
         live: true,
+        finalized: false,
         terminalState: null,
         subscribe: (listener) => bus.subscribe(runId, listener),
         trackStream: (close) => bus.trackStream(close),
@@ -1552,24 +1568,50 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
 
   const app = await server({
     ...fixtures(),
-    runs: { ...base, console: consoleRead, consoleStream },
+    runs: { ...base, activity: activityRead, activityStream },
   });
 
-  // 1. Auth & snapshot endpoint
-  expect((await app.inject({ url: '/api/runs/run-1/console' })).statusCode).toBe(401);
-  const snap = await app.inject({ url: '/api/runs/run-1/console?afterSeq=0&limit=50', headers: { cookie } });
+  // 1. Legacy /console routes are cleanly retired (404)
+  expect((await app.inject({ url: '/api/runs/run-1/console', headers: { cookie } })).statusCode).toBe(404);
+  expect((await app.inject({ url: '/api/runs/run-1/console/stream', headers: { cookie } })).statusCode).toBe(404);
+
+  // 2. Auth, query validation (400 on invalid minLevel / unknown categories), and snapshot endpoint
+  expect((await app.inject({ url: '/api/runs/run-1/activity' })).statusCode).toBe(401);
+  expect((await app.inject({ url: '/api/runs/run-1/activity?minLevel=verbose', headers: { cookie } })).statusCode).toBe(400);
+  expect((await app.inject({ url: '/api/runs/run-1/activity?categories=tool,bogus', headers: { cookie } })).statusCode).toBe(400);
+  expect((await app.inject({ url: '/api/runs/run-1/activity/stream?minLevel=verbose', headers: { cookie } })).statusCode).toBe(400);
+  expect((await app.inject({ url: '/api/runs/run-1/activity/stream?categories=unknown', headers: { cookie } })).statusCode).toBe(400);
+
+  const snap = await app.inject({
+    url: '/api/runs/run-1/activity?minLevel=debug&categories=tool,subagent&sessionId=sess-1&pieceId=piece-1&afterSeq=0&limit=50',
+    headers: { cookie },
+  });
   expect(snap.statusCode).toBe(200);
   expect(snap.headers['cache-control']).toBe('no-store');
-  expect(snap.json()).toEqual(consolePayload);
+  expect(snap.json()).toEqual(activityPayload);
+  expect(activityRead).toHaveBeenCalledWith(
+    requester,
+    'run-1',
+    expect.objectContaining({
+      minLevel: 'debug',
+      categories: 'tool,subagent',
+      sessionId: 'sess-1',
+      pieceId: 'piece-1',
+      afterSeq: '0',
+      limit: '50',
+    }),
+  );
 
-  // 2. SSE auth / 404 errors return normal JSON Problem BEFORE hijack
-  expect((await app.inject({ url: '/api/runs/run-1/console/stream' })).statusCode).toBe(401);
-  expect((await app.inject({ url: '/api/runs/missing/console/stream', headers: { cookie } })).statusCode).toBe(404);
+  // 3. SSE auth / 404 errors return normal JSON Problem BEFORE hijack
+  expect((await app.inject({ url: '/api/runs/run-1/activity/stream' })).statusCode).toBe(401);
+  expect((await app.inject({ url: '/api/runs/missing/activity/stream', headers: { cookie } })).statusCode).toBe(404);
 
-  // 3. Real loopback HTTP SSE streaming: initial replay + live dedup + Last-Event-ID + done
+  // 4. Real loopback HTTP SSE streaming: initial replay + live dedup + live minLevel/categories/sessionId/pieceId filtering + Last-Event-ID + done
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   try {
-    const res = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    const res = await fetch(`${address}/api/runs/run-1/activity/stream?minLevel=info&categories=tool,subagent`, {
+      headers: { cookie },
+    });
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/event-stream');
 
@@ -1585,111 +1627,164 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
     };
 
     await readUntil('id: 1');
-    // Duplicate seq 1 pushed live MUST be deduplicated (Review Focus #2); seq 2 MUST arrive
-    bus.publish({ seq: 1, runId: 'run-1', sessionRowId: 'sess-1', kind: 'status', occurredAt: 1_000, payload: { summary: 'Dup' } });
-    bus.publish({ seq: 2, runId: 'run-1', sessionRowId: 'sess-1', kind: 'tool_start', occurredAt: 2_000, payload: { summary: 'Tool view' } });
-    bus.notifyDone('run-1', 'completed');
+    // Duplicate seq 1 pushed live MUST be deduplicated
+    bus.publish({
+      seq: 1, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'tool:tc-1', sourceVersion: null, parentEventId: null, sdkType: 'tool.execution_complete',
+      category: 'tool', level: 3, status: 'succeeded', title: 'Dup', payload: {}, occurredAt: 1_000,
+    });
+    // Debug event filtered out by minLevel=info
+    bus.publish({
+      seq: 2, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'tool:tc-2', sourceVersion: null, parentEventId: null, sdkType: 'tool.execution_start',
+      category: 'tool', level: 4, status: 'running', title: 'Filtered debug', payload: {}, occurredAt: 1_500,
+    });
+    // Info event with wrong category filtered out by categories=tool,subagent
+    bus.publish({
+      seq: 3, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'msg:1', sourceVersion: null, parentEventId: null, sdkType: 'assistant.message',
+      category: 'message', level: 3, status: 'info', title: 'Filtered category', payload: {}, occurredAt: 1_600,
+    });
+    // Matching live event MUST arrive
+    bus.publish({
+      seq: 4, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'subagent:sa-1', sourceVersion: null, parentEventId: null, sdkType: 'subagent.started',
+      category: 'subagent', level: 3, status: 'running', title: 'Subagent Explore', payload: {}, occurredAt: 2_000,
+    });
+    bus.notifyFinalized('run-1', 'completed');
     await readUntil('event: done');
 
     expect(received.match(/^id: 1$/gm)?.length).toBe(1);
-    expect(received).toContain('id: 2');
-    expect(received).toContain('Tool view');
-    expect(received).toContain('event: done');
+    expect(received).toContain('event: activity');
+    expect(received).not.toContain('Filtered debug');
+    expect(received).not.toContain('Filtered category');
+    expect(received).toContain('id: 4');
+    expect(received).toContain('Subagent Explore');
+    expect(received).toContain('event: done\ndata: {"runId":"run-1","state":"completed","finalized":true}');
 
-    // Resume with Last-Event-ID: 1 skips seq 1 cleanly and closes on bus.closeAllStreams() (Review Focus #3)
-    const res2 = await fetch(`${address}/api/runs/run-1/console/stream?sessionId=sess-1`, {
+    // Resume with Last-Event-ID: 1 + sessionId + pieceId filters live events and closes on bus.closeAllStreams()
+    const res2 = await fetch(`${address}/api/runs/run-1/activity/stream?sessionId=sess-1&pieceId=piece-1`, {
       headers: { cookie, 'Last-Event-ID': '1' },
     });
     expect(res2.status).toBe(200);
-    expect(consoleStream).toHaveBeenLastCalledWith(
+    expect(activityStream).toHaveBeenLastCalledWith(
       requester,
       'run-1',
-      expect.objectContaining({ afterSeq: '1', sessionId: 'sess-1' }),
+      expect.objectContaining({ afterSeq: '1', sessionId: 'sess-1', pieceId: 'piece-1' }),
     );
-    // Unrelated sessionId event is filtered out
-    bus.publish({ seq: 3, runId: 'run-1', sessionRowId: 'other-sess', kind: 'status', occurredAt: 3_000, payload: { summary: 'Other' } });
+    bus.publish({
+      seq: 5, runId: 'run-1', pieceId: 'piece-1', sessionRowId: 'other-sess', runtimeSource: 'github_managed',
+      eventId: 'gh:other-sess', sourceVersion: null, parentEventId: null, sdkType: 'github.task_state',
+      category: 'lifecycle', level: 3, status: 'info', title: 'OtherSession', payload: {}, occurredAt: 3_000,
+    });
+    bus.publish({
+      seq: 6, runId: 'run-1', pieceId: 'other-piece', sessionRowId: 'sess-1', runtimeSource: 'github_managed',
+      eventId: 'gh:other-piece', sourceVersion: null, parentEventId: null, sdkType: 'github.task_state',
+      category: 'lifecycle', level: 3, status: 'info', title: 'OtherPiece', payload: {}, occurredAt: 3_100,
+    });
     bus.closeAllStreams();
     const text2 = await res2.text();
     expect(text2).not.toContain('id: 1');
-    expect(text2).not.toContain('Other');
+    expect(text2).not.toContain('OtherSession');
+    expect(text2).not.toContain('OtherPiece');
 
-    // Terminal run emits initial events + event: done immediately and closes
-    consoleStream.mockReturnValueOnce({
-      initial: consolePayload.events,
+    // Terminal & finalized run emits initial events + event: done with finalized:true immediately and closes
+    activityStream.mockReturnValueOnce({
+      initial: activityPayload.events,
       live: false,
+      finalized: true,
       terminalState: 'completed',
       subscribe: () => () => {},
       trackStream: () => () => {},
     });
-    const res3 = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    const res3 = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
     expect(res3.status).toBe(200);
     const text3 = await res3.text();
     expect(text3).toContain('id: 1');
-    expect(text3).toContain('event: done');
+    expect(text3).toContain('event: done\ndata: {"runId":"run-1","state":"completed","finalized":true}');
 
-    // Critical #1 regression: app.close() resolves promptly while an SSE client is actively connected (without manual bus.closeAllStreams)
-    const openStreamRes = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    // Non-live but unfinalized (e.g., mirrored active) run replays events and closes WITHOUT emitting event: done
+    activityStream.mockReturnValueOnce({
+      initial: activityPayload.events,
+      live: false,
+      finalized: false,
+      terminalState: null,
+      subscribe: () => () => {},
+      trackStream: () => () => {},
+    });
+    const resMirrored = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
+    expect(resMirrored.status).toBe(200);
+    const textMirrored = await resMirrored.text();
+    expect(textMirrored).toContain('id: 1');
+    expect(textMirrored).not.toContain('event: done');
+
+    // app.close() resolves promptly while an SSE client is actively connected
+    const openStreamRes = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
     expect(openStreamRes.status).toBe(200);
-    // Thread 6 regression: synchronous done inside stream.subscribe() invokes the returned unsubscribe callback
+
+    // Synchronous done inside stream.subscribe() invokes the returned unsubscribe callback
     const syncDoneUnsub = vi.fn();
-    consoleStream.mockReturnValueOnce({
+    activityStream.mockReturnValueOnce({
       initial: [],
       live: true,
+      finalized: false,
       terminalState: null,
       subscribe: (listener) => {
-        listener({ type: 'done', runId: 'run-1', state: 'completed' });
+        listener({ type: 'done', runId: 'run-1', state: 'completed', finalized: true });
         return syncDoneUnsub;
       },
       trackStream: () => () => {},
     });
-    const syncDoneRes = await fetch(`${address}/api/runs/run-1/console/stream`, { headers: { cookie } });
+    const syncDoneRes = await fetch(`${address}/api/runs/run-1/activity/stream`, { headers: { cookie } });
     expect(syncDoneRes.status).toBe(200);
-    expect(await syncDoneRes.text()).toContain('event: done');
+    expect(await syncDoneRes.text()).toContain('event: done\ndata: {"runId":"run-1","state":"completed","finalized":true}');
     expect(syncDoneUnsub).toHaveBeenCalledOnce();
 
-    // Thread 1 regression: revoking authorization (grant denied) stops further event delivery and closes the open stream
+    // Revoking authorization stops further event delivery and closes the open stream
     let authorized = true;
-    consoleStream.mockReturnValueOnce({
+    activityStream.mockReturnValueOnce({
       initial: [],
       live: true,
+      finalized: false,
       terminalState: null,
       isAuthorized: () => authorized,
       subscribe: (listener) => bus.subscribe('run-auth-check', listener),
       trackStream: (close) => bus.trackStream(close),
     });
-    const authRes = await fetch(`${address}/api/runs/run-auth-check/console/stream`, { headers: { cookie } });
+    const authRes = await fetch(`${address}/api/runs/run-auth-check/activity/stream`, { headers: { cookie } });
     expect(authRes.status).toBe(200);
     authorized = false;
     bus.publish({
-      seq: 10, runId: 'run-auth-check', sessionRowId: 'sess-1', kind: 'status',
-      occurredAt: 4_000, payload: { summary: 'MUST_NOT_LEAK_AFTER_REVOKE' },
+      seq: 10, runId: 'run-auth-check', pieceId: null, sessionRowId: 'sess-1', runtimeSource: 'factory_managed',
+      eventId: 'sec:1', sourceVersion: null, parentEventId: null, sdkType: 'supervisor.status',
+      category: 'lifecycle', level: 3, status: 'info', title: 'MUST_NOT_LEAK_AFTER_REVOKE', payload: {}, occurredAt: 4_000,
     });
     const authText = await authRes.text();
     expect(authText).not.toContain('MUST_NOT_LEAK_AFTER_REVOKE');
 
-    // Thread 2 regression: multi-page replay streams large payloads cleanly under backpressure
+    // Multi-page replay streams large payloads cleanly under backpressure
     const largeChunk = 'x'.repeat(2_000);
-    consoleStream.mockReturnValueOnce({
-      initial: [{ seq: 1, sessionRowId: 'sess-1', kind: 'status', occurredAt: '2026-12-12T10:00:00.000Z', payload: { summary: largeChunk } }],
+    activityStream.mockReturnValueOnce({
+      initial: [{ ...sampleEvent, seq: 1, payload: { summary: largeChunk } }],
       *replayMore() {
         yield Array.from({ length: 40 }, (_, i) => ({
+          ...sampleEvent,
           seq: i + 2,
-          sessionRowId: 'sess-1',
-          kind: 'tool_result' as const,
-          occurredAt: '2026-12-12T10:00:01.000Z',
+          eventId: `tool:tc-${i + 2}`,
           payload: { summary: largeChunk },
         }));
       },
       live: false,
+      finalized: true,
       terminalState: 'completed',
       subscribe: () => () => {},
       trackStream: () => () => {},
     });
-    const bpRes = await fetch(`${address}/api/runs/run-bp/console/stream`, { headers: { cookie } });
+    const bpRes = await fetch(`${address}/api/runs/run-bp/activity/stream`, { headers: { cookie } });
     expect(bpRes.status).toBe(200);
     const bpText = await bpRes.text();
     expect(bpText).toContain('id: 41');
-    expect(bpText).toContain('event: done');
+    expect(bpText).toContain('event: done\ndata: {"runId":"run-bp","state":"completed","finalized":true}');
 
     const closePromise = app.close();
     await Promise.race([

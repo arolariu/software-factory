@@ -11,13 +11,11 @@ import type {
   LocalFailureCategory,
   LocalPassKind,
   LocalSessionEventKind,
-  LocalSessionEventRecord,
   LocalTurnStatusTransition,
   SessionUsage,
 } from '../types.js';
 import { createSdkEventNormalizer, type SdkEventNormalizer } from '../activity/normalize.js';
 import type { ActivityEventInput, ActivityIngestPort } from '../activity/types.js';
-import type { ConsoleEventBus } from './console-bus.js';
 import {
   createPermissionGuard,
   type GuardPermissionRequest,
@@ -625,7 +623,6 @@ export interface LocalSessionSupervisorOptions {
   store: RunStore;
   createClient?: LocalClientFactory;
   activityIngest?: ActivityIngestPort;
-  consoleBus?: ConsoleEventBus;
   maxConcurrent?: number | (() => number);
   turnTimeoutMs?: number;
   stallTimeoutMs?: number;
@@ -645,7 +642,6 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
     store,
     createClient = createDefaultLocalClient,
     activityIngest,
-    consoleBus,
     maxConcurrent = defaultMaxConcurrentLocalSessions,
     turnTimeoutMs = defaultLocalTurnTimeoutMs,
     stallTimeoutMs = defaultLocalStallTimeoutMs,
@@ -718,7 +714,6 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
 
   function markQueuedAborted(item: LocalTurnLaunch): void {
     const at = now();
-    let event: LocalSessionEventRecord | null = null;
     let updated = false;
     store.atomic(() => {
       if (!store.run(item.runId) || !store.localTurn(item.sessionRowId)) return;
@@ -737,7 +732,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         turnEndedAt: at,
       });
       if (!activityIngest) {
-        event = store.appendLocalSessionEvent({
+        store.appendLocalSessionEvent({
           runId: item.runId,
           sessionRowId: item.sessionRowId,
           kind: 'status',
@@ -761,8 +756,6 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
         payload: { status: 'aborted', summary: 'Session aborted while queued.' },
         occurredAt: at,
       });
-    } else if (event) {
-      consoleBus?.publish(event);
     }
   }
 
@@ -957,7 +950,7 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
           if (!isLifecycle && eventCount >= maxEventsLimit) {
             if (!truncatedEmitted) {
               truncatedEmitted = true;
-              const marker = store.appendLocalSessionEvent({
+              store.appendLocalSessionEvent({
                 runId: input.runId,
                 sessionRowId: input.sessionRowId,
                 kind: 'truncated',
@@ -967,7 +960,6 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
                 },
                 occurredAt: opts?.at ?? now(),
               });
-              consoleBus?.publish(marker);
             }
             return;
           }
@@ -989,14 +981,13 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
               payload['originalChars'] = detailRes.originalChars;
             }
           }
-          const recorded = store.appendLocalSessionEvent({
+          store.appendLocalSessionEvent({
             runId: input.runId,
             sessionRowId: input.sessionRowId,
             kind,
             payload: fitConsolePayload(payload),
             occurredAt: opts?.at ?? now(),
           });
-          consoleBus?.publish(recorded);
         } catch {
           // Never let console event persistence crash the SDK session emitter.
         }
@@ -1832,7 +1823,6 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
   }
 
   function recoverInterrupted(): number {
-    const published: LocalSessionEventRecord[] = [];
     const interruptedActivities: ActivityEventInput[] = [];
     const recovered = store.atomic(() => {
       const at = now();
@@ -1882,19 +1872,17 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
             occurredAt: at,
           });
         } else {
-          published.push(
-            store.appendLocalSessionEvent({
-              runId: turn.runId,
-              sessionRowId: turn.sessionRowId,
-              kind: 'error',
-              payload: {
-                failureCategory: 'interrupted',
-                errorCode: 'LOCAL_SESSION_INTERRUPTED',
-                summary: 'Local session was interrupted by a server restart.',
-              },
-              occurredAt: at,
-            }),
-          );
+          store.appendLocalSessionEvent({
+            runId: turn.runId,
+            sessionRowId: turn.sessionRowId,
+            kind: 'error',
+            payload: {
+              failureCategory: 'interrupted',
+              errorCode: 'LOCAL_SESSION_INTERRUPTED',
+              summary: 'Local session was interrupted by a server restart.',
+            },
+            occurredAt: at,
+          });
         }
         count += 1;
       }
@@ -1902,10 +1890,6 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
     });
     if (activityIngest) {
       safeRecordActivityMany(interruptedActivities);
-    } else {
-      for (const event of published) {
-        consoleBus?.publish(event);
-      }
     }
     return recovered;
   }

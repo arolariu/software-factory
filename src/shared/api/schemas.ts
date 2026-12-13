@@ -429,6 +429,73 @@ const runConsole = object({
   hasEarlier: Type.Optional(Type.Boolean()),
   hasMore: Type.Boolean(),
 });
+const runActivityLevel = Type.Enum(['error', 'warn', 'info', 'debug', 'trace']);
+const runActivityCategory = Type.Enum([
+  'lifecycle', 'tool', 'subagent', 'skill', 'message', 'reasoning',
+  'permission', 'hook', 'mcp', 'context', 'usage', 'error', 'other',
+]);
+const runActivityStatus = Type.Enum(['running', 'succeeded', 'failed', 'denied', 'cancelled', 'info']);
+const runActivityRuntimeSource = Type.Enum(['factory_managed', 'byoc', 'github_managed', 'engine']);
+const activityCategoryAtom = 'lifecycle|tool|subagent|skill|message|reasoning|permission|hook|mcp|context|usage|error|other';
+const runActivityQuery = object({
+  minLevel: Type.Optional(runActivityLevel),
+  categories: Type.Optional(Type.String({
+    pattern: `^(?:${activityCategoryAtom})(?:,(?:${activityCategoryAtom}))*$`,
+    maxLength: 256,
+  })),
+  sessionId: Type.Optional(id),
+  pieceId: Type.Optional(id),
+  afterSeq: consoleAfterSeq,
+  beforeSeq: consoleAfterSeq,
+  tail: Type.Optional(names('1', 'true')),
+  limit: consoleLimit,
+});
+const runActivityEvent = object({
+  seq: count,
+  eventId: nonempty,
+  parentEventId: nullable(nonempty),
+  pieceId: nullable(id),
+  sessionRowId: nullable(id),
+  runtimeSource: runActivityRuntimeSource,
+  sdkType: nonempty,
+  category: runActivityCategory,
+  level: runActivityLevel,
+  status: runActivityStatus,
+  title: text,
+  occurredAt: at,
+  payload: Type.Record(Type.String(), Type.Unknown()),
+});
+const runActivity = object({
+  runId: id,
+  workMode,
+  live: Type.Boolean(),
+  finalized: Type.Boolean(),
+  mirrored: Type.Boolean(),
+  sessions: Type.Array(object({
+    id,
+    sessionId: nullable(nonempty),
+    role: sessionRole,
+    pieceId: nullable(id),
+    model: modelName,
+    passKind: nullable(localPassKind),
+    state: nullable(agentState),
+    failureCategory: nullable(localFailureCategory),
+    startedAt: nullable(at),
+    endedAt: nullable(at),
+  })),
+  levelCounts: object({
+    error: count,
+    warn: count,
+    info: count,
+    debug: count,
+    trace: count,
+  }),
+  events: Type.Array(runActivityEvent, { maxItems: 500 }),
+  firstSeq: nullable(count),
+  nextSeq: nullable(count),
+  hasEarlier: Type.Boolean(),
+  hasMore: Type.Boolean(),
+});
 
 export const ApiSchemas = {
   empty: object({}),
@@ -827,6 +894,12 @@ export const ApiSchemas = {
   runConsoleQuery,
   runConsoleEvent,
   runConsole,
+  runActivityLevel,
+  runActivityCategory,
+  runActivityStatus,
+  runActivityQuery,
+  runActivityEvent,
+  runActivity,
   runPull: object({
     pull: nullable(object({
       number: count,

@@ -8,7 +8,6 @@ import { migrate } from '../../persistence/migrations.js';
 import { createRunStore, type NewRun, type RunStore } from '../../persistence/run-store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
 import { createActivityIngest } from '../activity/ingest.js';
-import { createConsoleEventBus, type ConsoleStreamMessage } from './console-bus.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
@@ -1272,13 +1271,14 @@ describe('createLocalSessionSupervisor', () => {
 
   it('separates guard-rejected calls from runtime tool errors and trips tool_error / permission_denied circuit breakers (Review Focus #1)', async () => {
     const { store, clock } = createTestStore();
-    const bus = createConsoleEventBus();
+    const bus = createActivityEventBus();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
     const { factory, handles } = createFakeClientFactory();
     const logs: unknown[] = [];
     const supervisor = createLocalSessionSupervisor({
       store,
       createClient: factory,
-      consoleBus: bus,
+      activityIngest,
       maxConsecutiveToolFailures: 5,
       maxConsecutivePermissionDenials: 5,
       log: (entry) => logs.push(entry),
@@ -1287,7 +1287,7 @@ describe('createLocalSessionSupervisor', () => {
 
     // 1. A single guard-rejected git push does NOT increment runtime tool failures; session succeeds
     const turn1 = seedTurn(store, 940);
-    const busEvents1: ConsoleStreamMessage[] = [];
+    const busEvents1: ActivityStreamMessage[] = [];
     bus.subscribe(turn1.runId, (m) => busEvents1.push(m));
     supervisor.enqueue({ ...turn1, promptSummary: 'Plan issue #940' });
     await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
@@ -1313,8 +1313,8 @@ describe('createLocalSessionSupervisor', () => {
     expect(t1.toolCallCount).toBe(6);
     expect(t1.failedToolCount).toBe(4);
     expect(t1.lastOutputExcerpt).toContain('All done!');
-    expect(busEvents1.some((m) => m.type === 'event' && m.event.kind === 'permission')).toBe(true);
-    expect(busEvents1.some((m) => m.type === 'event' && m.event.kind === 'assistant_message')).toBe(true);
+    expect(busEvents1.some((m) => m.type === 'event' && m.event.category === 'permission')).toBe(true);
+    expect(busEvents1.some((m) => m.type === 'event' && m.event.category === 'message')).toBe(true);
 
     // 2. One native permission-orchestrator internal error trips tool_error immediately without retry
     const turn2 = seedTurn(store, 941);
