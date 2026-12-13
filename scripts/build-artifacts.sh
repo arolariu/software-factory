@@ -35,6 +35,8 @@ json_optional() {
 }
 
 cp src/server/persistence/*.sql dist/server/persistence/
+rm -rf dist/agents
+cp -R agents dist/agents
 printf '{"revision":%s,"builtAt":%s,"runUrl":%s}\n' \
   "$(json_optional "$revision")" "$(json_optional "$built_at")" "$(json_optional "$run_url")" \
   > dist/build.json

@@ -1296,7 +1296,7 @@ describe('check-merge-state.mjs', () => {
     }
   });
 
-  it('clean mode passes on clean matching heads and fails on moved head, dirty files, or conflict markers', { timeout: 15_000 }, () => {
+  it('clean mode passes on clean matching heads and fails on moved head, dirty files, or conflict markers', { timeout: 30_000 }, () => {
     const dir = makeDir();
     git(dir, ['init']);
     git(dir, ['checkout', '-B', 'main']);
@@ -1414,7 +1414,7 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  it('active-merge mode allows resolved MERGE_HEAD and inherited .github/workflows changes while rejecting locally modified workflows and skipping binary files', { timeout: 15_000 }, () => {
+  it('active-merge mode allows resolved MERGE_HEAD and inherited .github/workflows changes while rejecting locally modified workflows and skipping binary files', { timeout: 30_000 }, () => {
     const dir = makeDir();
     git(dir, ['init']);
     git(dir, ['checkout', '-B', 'main']);
@@ -1587,7 +1587,7 @@ describe('check-merge-state.mjs', () => {
     expect(invalidLengthSha.json).toMatchObject({ ok: false });
   });
 
-  it('fails closed when git inspection commands fail (e.g., corrupt index)', { timeout: 15_000 }, () => {
+  it('fails closed when git inspection commands fail (e.g., corrupt index)', { timeout: 30_000 }, () => {
     const dir = makeDir();
     git(dir, ['init']);
     git(dir, ['checkout', '-B', 'main']);

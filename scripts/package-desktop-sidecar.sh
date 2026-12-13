@@ -307,6 +307,8 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
 
 [[ -f $stage/dist/server/management/desktop-sidecar.js ]] ||
   fail 'The staged product is missing the desktop sidecar'
+[[ -f $stage/dist/agents/factory-planner/com.github.copilot/agents/planner.agent.md ]] ||
+  fail 'The staged product is missing dist/agents'
 [[ -f $stage/dist/bin/$gateway_executable ]] ||
   fail "The staged product is missing dist/bin/$gateway_executable"
 [[ -f $stage/node_modules/better-sqlite3/prebuilds/$sqlite_prebuild ]] ||
