@@ -223,78 +223,14 @@ function normalizedCommandName(token: string): string {
   return name.endsWith('.exe') ? name.slice(0, -4) : name;
 }
 
-function isShellTokenBoundary(ch: string | undefined): boolean {
-  return (
-    ch === undefined ||
-    /\s/.test(ch) ||
-    ch === ';' ||
-    ch === '|' ||
-    ch === '&' ||
-    ch === '>' ||
-    ch === '<' ||
-    ch === '(' ||
-    ch === ')' ||
-    ch === '`'
-  );
-}
+const TOKENIZER_MODES = [false, true] as const;
 
-function looksLikeWindowsTrailingBackslashPath(token: string): boolean {
-  let candidate = token;
-  if (candidate.startsWith('-')) {
-    const sep = candidate.search(/[=:]/);
-    if (sep > 1) candidate = candidate.slice(sep + 1);
-  }
-  const providerSep = candidate.indexOf('::');
-  if (providerSep >= 0) {
-    candidate = candidate.slice(providerSep + 2);
-  }
-  return (
-    candidate.length > 0 &&
-    !/[\s=]$/.test(candidate) &&
-    /^(?:[a-zA-Z]:(?:\\|$)|\\|\.{1,2}(?:\\|$))/.test(candidate)
-  );
-}
-
-function hasEscapedQuoteContinuation(text: string, start: number): boolean {
-  let innerOpen = true;
-  let remainingDoubleQuotes = 0;
-  let closedInnerBeforeOuter = false;
-  let sawOuterClose = false;
-
-  for (let j = start; j < text.length; j += 1) {
-    const ch = text[j]!;
-    if (!sawOuterClose && ch === '\\' && j + 1 < text.length) {
-      const next = text[j + 1]!;
-      if (next === '\\') {
-        j += 1;
-        continue;
-      }
-      if (next === '"') {
-        innerOpen = !innerOpen;
-        remainingDoubleQuotes += 1;
-        j += 1;
-        continue;
-      }
-    }
-    if (ch === '"') {
-      if (!sawOuterClose) {
-        sawOuterClose = true;
-        closedInnerBeforeOuter = !innerOpen;
-      }
-      remainingDoubleQuotes += 1;
-    }
-  }
-
-  return closedInnerBeforeOuter || remainingDoubleQuotes % 2 === 1;
-}
-
-function tokenizeShellSegments(text: string): string[][] {
+function tokenizeShellSegments(text: string, literalBackslashInDoubleQuotes = false): string[][] {
   const segments: string[][] = [];
   let currentSegment: string[] = [];
   let currentToken = '';
   let hasToken = false;
   let quote: '"' | "'" | null = null;
-  let inEscapedQuote = false;
 
   const pushToken = () => {
     if (!hasToken) return;
@@ -313,32 +249,16 @@ function tokenizeShellSegments(text: string): string[][] {
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]!;
     if (quote !== null) {
-      if (quote === '"' && ch === '\\' && i + 1 < text.length) {
+      if (!literalBackslashInDoubleQuotes && quote === '"' && ch === '\\' && i + 1 < text.length) {
         const next = text[i + 1]!;
-        if (next === '\\') {
+        if (next === '"' || next === '\\') {
           currentToken += next;
           i += 1;
           continue;
         }
-        // Only treat \" as a Windows trailing directory backslash + closing outer quote
-        // when the token looks like a Windows/UNC path at a token boundary with no escaped-quote continuation.
-        if (next === '"') {
-          const isWindowsTrailingPathClose =
-            !inEscapedQuote &&
-            isShellTokenBoundary(text[i + 2]) &&
-            looksLikeWindowsTrailingBackslashPath(currentToken) &&
-            !hasEscapedQuoteContinuation(text, i + 2);
-          if (!isWindowsTrailingPathClose) {
-            currentToken += next;
-            inEscapedQuote = !inEscapedQuote;
-            i += 1;
-            continue;
-          }
-        }
       }
       if (ch === quote) {
         quote = null;
-        inEscapedQuote = false;
       } else {
         currentToken += ch;
       }
@@ -347,7 +267,6 @@ function tokenizeShellSegments(text: string): string[][] {
 
     if (ch === '"' || ch === "'") {
       quote = ch;
-      inEscapedQuote = false;
       hasToken = true;
       continue;
     }
@@ -398,27 +317,29 @@ function tokenizeShellSegments(text: string): string[][] {
 }
 
 function hasDeniedGitCommand(text: string, depth = 0): boolean {
-  for (const segment of tokenizeShellSegments(text)) {
-    for (let i = 0; i < segment.length; i += 1) {
-      const exe = executableName(segment[i]!);
-      if (exe === 'git' || exe === 'git.exe') {
-        let j = i + 1;
-        while (j < segment.length && segment[j]!.startsWith('-')) {
-          j += GIT_VALUE_FLAGS.has(segment[j]!.toLowerCase()) ? 2 : 1;
-        }
-        const subcommand = segment[j]?.toLowerCase();
-        if (subcommand === 'push' || subcommand === 'remote') return true;
-        if (subcommand === 'config') {
-          for (let k = j + 1; k < segment.length; k += 1) {
-            const arg = segment[k]!.toLowerCase();
-            if (arg === '--global' || arg === '--system') return true;
+  for (const literalBackslashInDoubleQuotes of TOKENIZER_MODES) {
+    for (const segment of tokenizeShellSegments(text, literalBackslashInDoubleQuotes)) {
+      for (let i = 0; i < segment.length; i += 1) {
+        const exe = executableName(segment[i]!);
+        if (exe === 'git' || exe === 'git.exe') {
+          let j = i + 1;
+          while (j < segment.length && segment[j]!.startsWith('-')) {
+            j += GIT_VALUE_FLAGS.has(segment[j]!.toLowerCase()) ? 2 : 1;
           }
+          const subcommand = segment[j]?.toLowerCase();
+          if (subcommand === 'push' || subcommand === 'remote') return true;
+          if (subcommand === 'config') {
+            for (let k = j + 1; k < segment.length; k += 1) {
+              const arg = segment[k]!.toLowerCase();
+              if (arg === '--global' || arg === '--system') return true;
+            }
+          }
+          continue;
         }
-        continue;
-      }
-      if (depth < 2 && SHELL_WRAPPERS.has(exe)) {
-        for (let k = i + 1; k < segment.length; k += 1) {
-          if (hasDeniedGitCommand(segment[k]!, depth + 1)) return true;
+        if (depth < 2 && SHELL_WRAPPERS.has(exe)) {
+          for (let k = i + 1; k < segment.length; k += 1) {
+            if (hasDeniedGitCommand(segment[k]!, depth + 1)) return true;
+          }
         }
       }
     }
@@ -696,9 +617,11 @@ function hasMutatingReadRootCommand(
   depth = 0,
 ): boolean {
   if (readRoots.canonical.length === 0) return false;
-  for (const segment of tokenizeShellSegments(text)) {
-    if (inspectMutatingSegment(segment, readRoots, shellBaseDir, depth)) {
-      return true;
+  for (const literalBackslashInDoubleQuotes of TOKENIZER_MODES) {
+    for (const segment of tokenizeShellSegments(text, literalBackslashInDoubleQuotes)) {
+      if (inspectMutatingSegment(segment, readRoots, shellBaseDir, depth)) {
+        return true;
+      }
     }
   }
   return false;

@@ -242,6 +242,7 @@ describe('createPermissionGuard', () => {
     expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git.exe -C \\"a b\\" push"' })).toEqual(denied);
     expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git -c a=\\" \\" push"' })).toEqual(denied);
     expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git -c a=\\" foo\\" push"' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'echo ".\\a\\" " ; git push # "' })).toEqual(denied);
     expect(
       guard({
         kind: 'shell',
@@ -643,6 +644,13 @@ describe('createPermissionGuard', () => {
         resolvedPaths: { script: scriptPath },
       }),
     ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `node "${scriptPath.replace(/\\/g, '/')}" --plan plan.md`,
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
     // Redirection to a workspace file while running a script from allowedReadRoot is approved
     expect(
       guard({
@@ -828,8 +836,12 @@ describe('createPermissionGuard', () => {
       `env - -- rm "${skillPath}"`,
       `command -p rm "${skillPath}"`,
       `sudo -u root rm "${skillPath}"`,
-      // Finding 3: Windows trailing-backslash double-quoted directory paths and escaped inner quotes
+      // Finding 3: Dual-pass POSIX escaped-quote and Windows trailing-backslash double-quoted directory paths
+      `echo ".\\a\\" " ; rm "${skillPath}" # "`,
       `Remove-Item "${pluginDir}\\\\"`,
+      `Remove-Item "${pluginDir}\\" # "`,
+      `Remove-Item "${pluginDir}\\" ; echo '"'`,
+      `cmd /c rmdir /s /q "${pluginDir}\\" & rem "`,
       `bash -c "rm \\" \\" \\"${slashSkill}\\""`,
       `bash -c "rm \\";\\" ${slashSkill}"`,
       `bash -c "rm \\" \\" \\"${skillPath}\\""`,
@@ -842,6 +854,7 @@ describe('createPermissionGuard', () => {
             `Copy-Item "${pluginDir}\\" "${workspace}\\"`,
             `powershell -Command Remove-Item "${pluginDir}\\"`,
             `Remove-Item "..\\plugin\\"`,
+            `Remove-Item "linked-plugin\\"`,
             `Set-Content -Path:"${pluginDir}\\" -Value "pwn"`,
             `Set-Content "FileSystem::${pluginDir}\\" "pwn"`,
           ]
