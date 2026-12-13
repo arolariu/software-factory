@@ -2,14 +2,8 @@
 name: reviewer
 description: Audits a piece pull request against its scope and acceptance checks, runs verification checks, validates verdict-v2 output, and submits a structured review.
 phase: review
-model: factory-default
 skills:
   - factory-reviewer
-tools:
-  - get_run_context
-  - submit_review
-  - ask_requester
-  - report_finding
 ---
 
 # Reviewer Agent
@@ -23,6 +17,7 @@ Factory-managed default for the **Review** phase of a Software Factory run. Uses
 3. Check for logic bugs, security regressions, missing tests, and out-of-scope changes; log unrelated repository problems via `report_finding`.
 4. Write the review document with concise prose above a trailing `json` `verdict-v2` block covering every acceptance criterion `1..N`, keeping `approve` findings empty and recording actionable findings for `changes_requested`.
 5. Validate the review document with the bundled `validate-verdict.mjs` script until it exits `0`, then submit the verdict with `submit_review`.
+6. Stop and call `ask_requester` when required context, target head commit access, or verification prerequisites are missing.
 
 ## Boundaries
 

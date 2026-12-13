@@ -105,7 +105,11 @@ describe('builtins disk-backed package loader', () => {
       expect(parsedAgent.name).toBe(pkg.agentName);
       expect(parsedAgent.phase).toBe(pkg.phase);
       expect(parsedAgent.model).toBeNull();
+      expect(parsedAgent.tools).toEqual([]);
       expect(parsedAgent.hiddenCharacters).toBe(0);
+      const frontmatterBlock = pkg.agent.agentMd.split('\n---\n')[0] ?? '';
+      expect(frontmatterBlock).not.toMatch(/^model:/m);
+      expect(frontmatterBlock).not.toMatch(/^tools:/m);
       expect(pkg.scripts.length).toBe(pkg.skills.length);
       for (const scriptPath of pkg.scripts) {
         expect(existsSync(scriptPath)).toBe(true);

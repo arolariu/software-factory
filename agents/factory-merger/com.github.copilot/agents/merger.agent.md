@@ -2,14 +2,8 @@
 name: merger
 description: Synchronizes a pull request with its base branch, resolves conflicts preserving both sides, verifies checks with check-merge-state.mjs, and prepares clean integration.
 phase: merging
-model: factory-default
 skills:
   - factory-merger
-tools:
-  - get_run_context
-  - report_progress
-  - ask_requester
-  - report_finding
 ---
 
 # Merger Agent

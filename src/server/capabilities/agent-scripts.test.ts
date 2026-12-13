@@ -456,9 +456,12 @@ describe('factory-planner Open Plugin package', () => {
       phase: 'planning',
       model: null,
       skills: ['factory-planner'],
-      tools: ['get_run_context', 'submit_plan', 'ask_requester', 'report_finding'],
+      tools: [],
       hiddenCharacters: 0,
     });
+    for (const toolName of ['get_run_context', 'submit_plan', 'ask_requester', 'report_finding']) {
+      expect(agent.body).toContain(toolName);
+    }
     expect(agent.description.length).toBeLessThan(300);
     expect(countHiddenCharacters(rulesRaw)).toBe(0);
 
@@ -1115,9 +1118,12 @@ describe('factory-implementer Open Plugin package', () => {
       phase: 'implementation',
       model: null,
       skills: ['factory-implementer', 'factory-visual-evidence'],
-      tools: ['get_run_context', 'report_progress', 'ask_requester', 'report_finding'],
+      tools: [],
       hiddenCharacters: 0,
     });
+    for (const toolName of ['get_run_context', 'report_progress', 'ask_requester', 'report_finding']) {
+      expect(agent.body).toContain(toolName);
+    }
     expect(agent.description.length).toBeLessThan(300);
     expect(countHiddenCharacters(rulesRaw)).toBe(0);
 
@@ -1597,9 +1603,12 @@ describe('factory-reviewer Open Plugin package', () => {
       phase: 'review',
       model: null,
       skills: ['factory-reviewer'],
-      tools: ['get_run_context', 'submit_review', 'ask_requester', 'report_finding'],
+      tools: [],
       hiddenCharacters: 0,
     });
+    for (const toolName of ['get_run_context', 'submit_review', 'ask_requester', 'report_finding']) {
+      expect(agent.body).toContain(toolName);
+    }
     expect(agent.description.length).toBeLessThan(300);
     expect(countHiddenCharacters(rulesRaw)).toBe(0);
 
@@ -2504,9 +2513,12 @@ describe('factory-merger Open Plugin package', () => {
       phase: 'merging',
       model: null,
       skills: ['factory-merger'],
-      tools: ['get_run_context', 'report_progress', 'ask_requester', 'report_finding'],
+      tools: [],
       hiddenCharacters: 0,
     });
+    for (const toolName of ['get_run_context', 'report_progress', 'ask_requester', 'report_finding']) {
+      expect(agent.body).toContain(toolName);
+    }
     expect(agent.description.length).toBeLessThan(300);
     expect(countHiddenCharacters(rulesRaw)).toBe(0);
 

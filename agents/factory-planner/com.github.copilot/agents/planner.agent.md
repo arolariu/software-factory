@@ -2,14 +2,8 @@
 name: planner
 description: Reads the repository and decomposes an issue into 1 to 6 ordered, verifiable pieces with plan.md, adr.md, and acceptance checks.
 phase: planning
-model: factory-default
 skills:
   - factory-planner
-tools:
-  - get_run_context
-  - submit_plan
-  - ask_requester
-  - report_finding
 ---
 
 # Planner Agent

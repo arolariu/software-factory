@@ -2,15 +2,9 @@
 name: implementer
 description: Implements one approved piece of a Software Factory plan, runs focused tests and scope checks, and stages UI visual evidence when required.
 phase: implementation
-model: factory-default
 skills:
   - factory-implementer
   - factory-visual-evidence
-tools:
-  - get_run_context
-  - report_progress
-  - ask_requester
-  - report_finding
 ---
 
 # Implementer Agent
