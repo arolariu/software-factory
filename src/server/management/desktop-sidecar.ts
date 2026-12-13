@@ -5,6 +5,7 @@ import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
 import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../main.js';
 import { InstanceLockError } from '../persistence/instance-lock.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
+import type { BackendTelemetry } from '../telemetry/sdk.js';
 import { ManagementVaultError, OwnerAppError } from './runtime.js';
 
 type SidecarOptions = {
@@ -13,6 +14,8 @@ type SidecarOptions = {
   githubClientId?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  telemetry?: BackendTelemetry;
+  attachTelemetryFile?: boolean;
 };
 const invalidFrame = 'Invalid desktop startup frame.';
 const startupCode = (error: unknown) => error instanceof StartupAssetsError ? 'assets'
@@ -68,6 +71,10 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
         artifactDir: options.artifactDir,
         dataDir: options.dataDir,
         port: 0,
+        ...(options.telemetry ? { telemetry: options.telemetry } : {}),
+        ...(options.attachTelemetryFile !== undefined
+          ? { attachTelemetryFile: options.attachTelemetryFile }
+          : {}),
         desktop: {
           channelToken: frame.toString('hex', 0, 32),
         },
@@ -100,7 +107,7 @@ export async function runDesktopSidecar(control: Readable, readiness: Writable, 
     try {
       await server?.close();
     } finally {
-      await shutdownBackendTelemetry();
+      await (options.telemetry ? options.telemetry.shutdown() : shutdownBackendTelemetry());
     }
   }
 }

@@ -1,7 +1,16 @@
-import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
-import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { createServer } from 'node:http';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { context, logs, metrics, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, type LogRecordExporter, type ReadableLogRecord } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan, type SpanExporter } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
-import { startBackendTelemetry } from './sdk.js';
+import { ApiFailure } from '../http/problems.js';
+import { recordSafeFailure } from './errors.js';
+import { logEvent } from './logger.js';
+import { isIgnoredTelemetryPath, startBackendTelemetry } from './sdk.js';
 
 afterEach(() => {
   trace.disable();
@@ -9,22 +18,352 @@ afterEach(() => {
   metrics.disable();
   propagation.disable();
   context.disable();
+  vi.restoreAllMocks();
 });
 
-it('starts and stops without an endpoint', async () => {
+it('starts with always-on local NDJSON exporters without an OTLP endpoint', async () => {
   const telemetry = startBackendTelemetry({
     NODE_ENV: 'development',
   }, { instrumentations: [] });
-  await expect(telemetry.shutdown()).resolves.toBeUndefined();
-  await expect(telemetry.shutdown()).resolves.toBeUndefined();
+  try {
+    const tracer = trace.getTracer('software-factory');
+    tracer.startActiveSpan('sqlite.select.runs', { kind: SpanKind.INTERNAL }, (span) => {
+      span.setAttribute('db.system', 'sqlite');
+      span.setAttribute('db.table', 'runs');
+      span.setAttribute('run.id', 'run-42');
+      span.setAttribute('token', 'ghp_1234567890abcdefghij');
+      span.addEvent('attempt.start', { 'session.attempt': 1 });
+      logEvent('info', 'SERVER_READY', { 'run.id': 'run-42', secret: 'secret-canary' });
+      span.setStatus({ code: SpanStatusCode.OK });
+      span.end();
+    });
+
+    metrics.getMeter('software-factory').createCounter('factory.test.counter').add(1, {
+      'operation.outcome': 'success',
+      'run.id': 'run-42',
+    });
+
+    const traces = telemetry.sink.query({ signal: 'trace' });
+    expect(traces).toHaveLength(1);
+    const traceRec = traces[0]!;
+    if (traceRec.signal !== 'trace') throw new Error('expected trace');
+    expect(traceRec.name).toBe('sqlite.select.runs');
+    expect(traceRec.attrs).toEqual({
+      'db.system': 'sqlite',
+      'db.table': 'runs',
+      'run.id': 'run-42',
+    });
+    expect(traceRec.events).toHaveLength(1);
+    expect(traceRec.events![0]!.name).toBe('attempt.start');
+    expect(JSON.stringify(traceRec)).not.toContain('ghp_1234567890');
+
+    const logRecords = telemetry.sink.query({ signal: 'log' });
+    expect(logRecords).toHaveLength(1);
+    const logRec = logRecords[0]!;
+    if (logRec.signal !== 'log') throw new Error('expected log');
+    expect(logRec.event).toBe('SERVER_READY');
+    expect(logRec.traceId).toBe(traceRec.traceId);
+    expect(JSON.stringify(logRec)).not.toContain('secret-canary');
+
+    const streamClosed = vi.fn();
+    telemetry.sink.trackStream(streamClosed);
+    telemetry.forwardBrowserRecords([{
+      signal: 'log',
+      ts: new Date().toISOString(),
+      level: 'info',
+      event: 'NOOP_NO_OTLP',
+      attrs: {},
+    }]);
+    await expect(telemetry.shutdown()).resolves.toBeUndefined();
+    expect(streamClosed).toHaveBeenCalledOnce();
+    await expect(telemetry.shutdown()).resolves.toBeUndefined();
+
+    const metricRecords = telemetry.sink.query({ signal: 'metric' });
+    const counter = metricRecords.find((r) => r.signal === 'metric' && r.name === 'factory.test.counter');
+    expect(counter).toBeDefined();
+    if (counter?.signal === 'metric') {
+      expect(counter.value).toBe(1);
+      expect(counter.attrs).toEqual({ 'operation.outcome': 'success' });
+    }
+  } finally {
+    await telemetry.shutdown();
+  }
 });
 
-it('is a complete no-op when explicitly disabled', async () => {
+it('does not emit duplicate console logs when OTEL_LOGS_EXPORTER=console', async () => {
+  const consoleDir = vi.spyOn(console, 'dir').mockImplementation(() => undefined);
+  const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  const consoleInfo = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const otlpLog = new InMemoryLogRecordExporter();
+  const telemetry = startBackendTelemetry({
+    OTEL_LOGS_EXPORTER: 'console',
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
+  }, {
+    instrumentations: [],
+    otlpLogExporter: otlpLog,
+  });
+  try {
+    logEvent('info', 'CONSOLE_MODE_EVENT', { count: 3 });
+    expect(telemetry.sink.query({ signal: 'log' })).toHaveLength(1);
+    expect(consoleDir).not.toHaveBeenCalled();
+    expect(consoleLog).not.toHaveBeenCalled();
+    expect(consoleInfo).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+    await telemetry.shutdown();
+    expect(otlpLog.getFinishedLogRecords()).toHaveLength(0);
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('suppresses export to both sink and OTLP when a signal exporter is set to none', async () => {
+  const otlpTrace = new InMemorySpanExporter();
+  const otlpMetric = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+  const otlpLog = new InMemoryLogRecordExporter();
+  const telemetry = startBackendTelemetry({
+    OTEL_TRACES_EXPORTER: 'none',
+    OTEL_METRICS_EXPORTER: 'none',
+    OTEL_LOGS_EXPORTER: 'none',
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
+  }, {
+    instrumentations: [],
+    otlpTraceExporter: otlpTrace,
+    otlpMetricExporter: otlpMetric,
+    otlpLogExporter: otlpLog,
+  });
+  try {
+    trace.getTracer('test').startSpan('server.startup').end();
+    metrics.getMeter('test').createCounter('factory.suppressed').add(1);
+    logEvent('info', 'SUPPRESSED_EVENT');
+    await telemetry.shutdown();
+    expect(telemetry.sink.query()).toHaveLength(0);
+    expect(otlpTrace.getFinishedSpans()).toHaveLength(0);
+    expect(otlpMetric.getMetrics()).toHaveLength(0);
+    expect(otlpLog.getFinishedLogRecords()).toHaveLength(0);
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('is a complete no-op with no-op sink and providers when explicitly disabled', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-otel-disabled-'));
+  const written: string[] = [];
   const telemetry = startBackendTelemetry({
     OTEL_SDK_DISABLED: 'true',
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid',
   }, { instrumentations: [] });
-  await expect(telemetry.shutdown()).resolves.toBeUndefined();
+  try {
+    telemetry.attachStdout({ write: (chunk: string) => { written.push(chunk); return true; } });
+    telemetry.attachFileSink(dir);
+    telemetry.sink.attachStdout({ write: (chunk: string) => { written.push(chunk); return true; } });
+    telemetry.sink.attachFileSink(dir);
+    const unsub = telemetry.sink.subscribe({}, () => undefined);
+    unsub();
+    const untrack = telemetry.sink.trackStream(() => undefined);
+    untrack();
+    telemetry.sink.closeAllStreams();
+    await telemetry.sink.flushAndClose();
+    telemetry.sink.write({
+      signal: 'log',
+      ts: new Date().toISOString(),
+      source: 'server',
+      service: 'software-factory',
+      level: 'info',
+      event: 'IGNORED_EVENT',
+      attrs: {},
+    });
+    telemetry.forwardBrowserRecords([{
+      signal: 'log',
+      ts: new Date().toISOString(),
+      level: 'info',
+      event: 'UI_IGNORED',
+      attrs: {},
+    }]);
+    expect(telemetry.sink.query()).toEqual([]);
+    expect(telemetry.sink.lastSeq()).toBe(0);
+    expect(telemetry.sink.droppedCount()).toBe(0);
+    expect(written).toEqual([]);
+    expect(existsSync(join(dir, 'telemetry'))).toBe(false);
+    await expect(telemetry.shutdown()).resolves.toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('fans out sanitized records to both local NDJSON sink and OTLP exporters and preserves descriptive spans and SafeErrorInfo', async () => {
+  const otlpSpans: ReadableSpan[] = [];
+  const otlpTrace: SpanExporter = {
+    export(spans, callback) {
+      otlpSpans.push(...spans);
+      callback({ code: 0 });
+    },
+    forceFlush: async () => undefined,
+    shutdown: async () => undefined,
+  };
+  const otlpMetric = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+  const otlpLogs: ReadableLogRecord[] = [];
+  const otlpLog: LogRecordExporter = {
+    export(records, callback) {
+      otlpLogs.push(...records);
+      callback({ code: 0 });
+    },
+    forceFlush: async () => undefined,
+    shutdown: async () => undefined,
+  };
+  const telemetry = startBackendTelemetry({
+    OTEL_SERVICE_NAME: 'factory-dual',
+    OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment=staging',
+    OTEL_EXPORTER_OTLP_ENDPOINT: 'http://collector.invalid:4318',
+  }, {
+    instrumentations: [],
+    otlpTraceExporter: otlpTrace,
+    otlpMetricExporter: otlpMetric,
+    otlpLogExporter: otlpLog,
+  });
+  try {
+    trace.getTracer('software-factory').startActiveSpan(
+      'POST /api/connections/:id/runs',
+      { kind: SpanKind.SERVER },
+      (span) => {
+        span.setAttribute('http.request.method', 'POST');
+        span.setAttribute('http.route', '/api/connections/:id/runs');
+        span.setAttribute('run.id', 'run-99');
+        span.setAttribute('authorization', 'Bearer secret-canary');
+        span.addEvent('retry.scheduled', { 'session.retry_count': 2, cookie: 'cookie-canary' });
+        const failure = new ApiFailure('RATE_LIMITED');
+        failure.message = 'raw-secret-message ghp_1234567890abcdef';
+        recordSafeFailure(failure, 'warn', { 'provider.name': 'github' });
+        span.end();
+      },
+    );
+
+    metrics.getMeter('software-factory').createCounter('factory.dual.count').add(2, {
+      'provider.name': 'github',
+    });
+
+    telemetry.forwardBrowserRecords([{
+      signal: 'trace',
+      ts: '2026-12-13T12:00:00.000Z',
+      startTimeUnixNano: '1765627200000000000',
+      endTimeUnixNano: '1765627200100000000',
+      traceId: 'a'.repeat(32),
+      spanId: 'b'.repeat(16),
+      name: 'ui.action.run_launch',
+      kind: 'internal',
+      status: 'ok',
+      durationMs: 100,
+      attrs: { 'ui.action': 'run_launch' },
+    }]);
+
+    await telemetry.shutdown();
+
+    const sinkTrace = telemetry.sink.query({ signal: 'trace' })[0];
+    expect(sinkTrace?.signal).toBe('trace');
+    if (sinkTrace?.signal === 'trace') {
+      expect(sinkTrace.name).toBe('POST /api/connections/:id/runs');
+      expect(sinkTrace.attrs).toEqual({
+        'http.request.method': 'POST',
+        'http.route': '/api/connections/:id/runs',
+        'run.id': 'run-99',
+      });
+      expect(sinkTrace.events?.[0]).toMatchObject({
+        name: 'retry.scheduled',
+        attrs: { 'session.retry_count': 2 },
+      });
+      expect(sinkTrace.error?.type).toBe('ApiFailure');
+      expect(sinkTrace.error?.code).toBe('RATE_LIMITED');
+      expect(sinkTrace.error?.frames?.length).toBeGreaterThan(0);
+    }
+
+    const serverSpan = otlpSpans.find((s) => s.name === 'POST /api/connections/:id/runs');
+    const browserSpan = otlpSpans.find((s) => s.name === 'ui.action.run_launch');
+    expect(serverSpan).toBeDefined();
+    expect(browserSpan).toBeDefined();
+    expect(browserSpan?.resource.attributes['service.name']).toBe('factory-dual-web');
+    expect(serverSpan?.attributes).toMatchObject({
+      'http.request.method': 'POST',
+      'http.route': '/api/connections/:id/runs',
+      'run.id': 'run-99',
+    });
+    expect(serverSpan?.events.find((e) => e.name === 'retry.scheduled')?.attributes).toEqual({
+      'session.retry_count': 2,
+    });
+    expect(serverSpan?.events.find((e) => e.name === 'exception')?.attributes).toMatchObject({
+      'exception.type': 'ApiFailure',
+      'exception.message': 'RATE_LIMITED',
+    });
+
+    const serialized = JSON.stringify([
+      telemetry.sink.query(),
+      otlpSpans,
+      otlpMetric.getMetrics(),
+      otlpLogs,
+    ]);
+    expect(serialized).not.toContain('secret-canary');
+    expect(serialized).not.toContain('cookie-canary');
+    expect(serialized).not.toContain('raw-secret-message');
+    expect(serialized).not.toContain('ghp_1234567890abcdef');
+
+    expect(otlpMetric.getMetrics().length).toBeGreaterThan(0);
+    expect(otlpLogs.length).toBeGreaterThan(0);
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('ignores /healthz and /api/telemetry/* across HTTP, Undici, and Fastify instrumentations', async () => {
+  expect(isIgnoredTelemetryPath('/healthz')).toBe(true);
+  expect(isIgnoredTelemetryPath('/healthz?probe=1')).toBe(true);
+  expect(isIgnoredTelemetryPath('/api/telemetry/config')).toBe(true);
+  expect(isIgnoredTelemetryPath('/api/telemetry/ingest')).toBe(true);
+  expect(isIgnoredTelemetryPath('/api/telemetry/recent?limit=25')).toBe(true);
+  expect(isIgnoredTelemetryPath('/api/telemetry/stream?signal=trace')).toBe(true);
+  expect(isIgnoredTelemetryPath('http://127.0.0.1:3000/api/telemetry/ingest?x=1')).toBe(true);
+  expect(isIgnoredTelemetryPath('http://[invalid')).toBe(false);
+  expect(isIgnoredTelemetryPath('/api/telemetry-other')).toBe(false);
+  expect(isIgnoredTelemetryPath('/api/runs')).toBe(false);
+  expect(isIgnoredTelemetryPath(undefined)).toBe(false);
+
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'test' });
+  const { default: Fastify } = await import('fastify');
+  const { get } = await import('node:http');
+  const app = Fastify();
+  app.get('/healthz', async () => ({ status: 'ok' }));
+  app.get('/api/telemetry/config', async () => ({ enabled: true }));
+  app.post('/api/telemetry/ingest', async () => ({ accepted: 0 }));
+  app.get('/api/telemetry/recent', async () => ({ items: [] }));
+  app.get('/api/telemetry/stream', async () => 'ok');
+  app.get('/api/runs', async () => ({ items: [] }));
+
+  const upstream = createServer((_req, res) => res.end('ok'));
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+
+  try {
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    await new Promise<void>((resolve, reject) => {
+      get(`${app.listeningOrigin}/healthz`, (res) => { res.resume(); res.on('end', resolve); }).on('error', reject);
+    });
+    await fetch(`${app.listeningOrigin}/healthz?check=1`);
+    await fetch(`${app.listeningOrigin}/api/telemetry/config`);
+    await fetch(`${app.listeningOrigin}/api/telemetry/ingest`, { method: 'POST', body: '{}' });
+    await fetch(`${app.listeningOrigin}/api/telemetry/recent?limit=5`);
+    await fetch(`${app.listeningOrigin}/api/telemetry/stream?signal=trace`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(telemetry.sink.query({ signal: 'trace' })).toHaveLength(0);
+
+    await fetch(`${app.listeningOrigin}/api/runs`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const spans = telemetry.sink.query({ signal: 'trace' });
+    expect(spans.length).toBeGreaterThan(0);
+    expect(spans.some((s) => s.signal === 'trace' && s.attrs['http.route'] === '/api/runs')).toBe(true);
+  } finally {
+    await app.close();
+    await new Promise<void>((resolve, reject) => upstream.close((err) => err ? reject(err) : resolve()));
+    await telemetry.shutdown();
+  }
 });
 
 it('treats a failed shutdown as best-effort, safe and idempotent', async () => {
@@ -65,7 +404,7 @@ it('sets the required resource and exports a configured trace', async () => {
     instrumentations: [],
   });
   try {
-    const span = trace.getTracer('factory-tests').startSpan('configured');
+    const span = trace.getTracer('factory-tests').startSpan('server.startup');
     span.end();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(exporter.getFinishedSpans()).toHaveLength(1);
@@ -74,6 +413,37 @@ it('sets the required resource and exports a configured trace', async () => {
       'service.version': telemetry.config.serviceVersion,
       'deployment.environment': 'test',
     });
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('drops out-of-range HTTP status codes and caps span events at 64 in privacyProcessor', async () => {
+  const exporter = new InMemorySpanExporter();
+  const telemetry = startBackendTelemetry({}, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
+    metricReaders: [],
+    instrumentations: [],
+  });
+  try {
+    const tracer = trace.getTracer('test');
+    const linked = tracer.startSpan('server.startup');
+    linked.end();
+    const span = tracer.startSpan('server.shutdown', {
+      links: [{ context: linked.spanContext() }],
+      attributes: { 'http.method': 'GET', 'http.status_code': 999 },
+    });
+    for (let i = 0; i < 70; i += 1) {
+      span.addEvent(`step.item_${i}`);
+    }
+    span.end();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const finished = exporter.getFinishedSpans().find((s) => s.name === 'server.shutdown');
+    expect(finished).toBeDefined();
+    expect(finished?.attributes['http.request.method']).toBe('GET');
+    expect(finished?.attributes['http.response.status_code']).toBeUndefined();
+    expect(finished?.events).toHaveLength(64);
+    expect(finished?.links).toHaveLength(1);
   } finally {
     await telemetry.shutdown();
   }

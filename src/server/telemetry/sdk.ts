@@ -1,5 +1,5 @@
 import { FastifyOtelInstrumentation } from '@fastify/otel';
-import { SpanKind, type Attributes, type Span } from '@opentelemetry/api';
+import type { Attributes, Span } from '@opentelemetry/api';
 import { OTLPMetricExporter as GrpcMetricExporter } from '@opentelemetry/exporter-metrics-otlp-grpc';
 import { OTLPMetricExporter as JsonMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
 import { OTLPMetricExporter as ProtoMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto';
@@ -12,11 +12,16 @@ import { OTLPTraceExporter as ProtoTraceExporter } from '@opentelemetry/exporter
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { resourceFromAttributes } from '@opentelemetry/resources';
-import { AggregationType, PeriodicExportingMetricReader, type IMetricReader } from '@opentelemetry/sdk-metrics';
+import {
+  AggregationType,
+  PeriodicExportingMetricReader,
+  type IMetricReader,
+  type PushMetricExporter,
+} from '@opentelemetry/sdk-metrics';
 import {
   BatchLogRecordProcessor,
-  ConsoleLogRecordExporter,
   SimpleLogRecordProcessor,
+  type LogRecordExporter,
   type LogRecordProcessor,
 } from '@opentelemetry/sdk-logs';
 import { NodeSDK } from '@opentelemetry/sdk-node';
@@ -25,103 +30,168 @@ import {
   AlwaysOnSampler,
   BatchSpanProcessor,
   ParentBasedSampler,
+  SimpleSpanProcessor,
   TraceIdRatioBasedSampler,
-  type Sampler,
   type ReadableSpan,
+  type Sampler,
+  type SpanExporter,
   type SpanProcessor,
+  type TimedEvent,
 } from '@opentelemetry/sdk-trace';
+import type { BrowserIngestRecord, TelemetryRecord } from '../../shared/api/telemetry-schemas.js';
 import {
   parseBackendTelemetryConfig,
   type BackendTelemetryConfig,
   type OtlpProtocol,
 } from './config.js';
+import { getRecordedErrorInfo, recordSafeFailure } from './errors.js';
+import {
+  forwardBrowserRecordsToOtlp,
+  NdjsonLogRecordExporter,
+  NdjsonMetricExporter,
+  NdjsonSpanExporter,
+} from './exporters.js';
 import { logEvent } from './logger.js';
-import { isRecordedFailure, recordSafeFailure } from './errors.js';
-import { domainAttributes, domainOperations, domainScope } from './domain.js';
+import { matchesSecretPattern, sanitizeAttributes, sanitizeSpanName } from './sanitize.js';
+import { createTelemetrySink, type TelemetryRecordInput, type TelemetrySink } from './sink.js';
 
 const defaultSamplingRatio = 0.1;
+const MAX_SANITIZED_EVENTS = 64;
+const SHUTDOWN_FLUSH_TIMEOUT_MS = 1_000;
 const sensitiveUrlAttributes = ['http.target', 'http.url', 'url.full', 'url.path', 'url.query'] as const;
+const SAFE_STRUCTURED_SPAN_EVENT = /^(?:[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+|[a-z][a-z0-9]*_[a-z0-9_]+|[A-Z][A-Z0-9_]{1,79})$/;
 
 export interface BackendTelemetryOverrides {
+  sink?: TelemetrySink;
   spanProcessors?: SpanProcessor[];
   metricReaders?: IMetricReader[];
   logRecordProcessors?: LogRecordProcessor[];
   instrumentations?: NonNullable<ConstructorParameters<typeof NodeSDK>[0]>['instrumentations'];
+  otlpTraceExporter?: SpanExporter;
+  otlpMetricExporter?: PushMetricExporter;
+  otlpLogExporter?: LogRecordExporter;
 }
 
 export interface BackendTelemetry {
   config: BackendTelemetryConfig;
+  sink: TelemetrySink;
+  attachStdout(stream?: Pick<NodeJS.WriteStream, 'write'>): void;
+  attachFileSink(dataDir: string): void;
+  forwardBrowserRecords(records: readonly BrowserIngestRecord[]): void;
   shutdown(): Promise<void>;
+}
+
+export function isIgnoredTelemetryPath(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  let pathname = rawUrl;
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(rawUrl)) {
+    try {
+      pathname = new URL(rawUrl).pathname;
+    } catch {
+      return false;
+    }
+  } else {
+    const cut = rawUrl.search(/[?#]/);
+    pathname = cut >= 0 ? rawUrl.slice(0, cut) : rawUrl;
+  }
+  return pathname === '/healthz'
+    || pathname === '/api/telemetry'
+    || pathname.startsWith('/api/telemetry/');
 }
 
 export function backendSampler(config: BackendTelemetryConfig): Sampler {
   const ratio = config.samplerArgument ?? defaultSamplingRatio;
-  const sampler = (() => {
-    switch (config.sampler) {
-      case 'always_on':
-        return new AlwaysOnSampler();
-      case 'always_off':
-        return new AlwaysOffSampler();
-      case 'traceidratio':
-        return new TraceIdRatioBasedSampler(ratio);
-      case 'parentbased_always_on':
-        return new ParentBasedSampler({ root: new AlwaysOnSampler() });
-      case 'parentbased_always_off':
-        return new ParentBasedSampler({ root: new AlwaysOffSampler() });
-      case 'parentbased_traceidratio':
-        return new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(ratio) });
-      default:
-        return new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(defaultSamplingRatio) });
-    }
-  })();
-  return sampler;
+  switch (config.sampler) {
+    case 'always_on':
+      return new AlwaysOnSampler();
+    case 'always_off':
+      return new AlwaysOffSampler();
+    case 'traceidratio':
+      return new TraceIdRatioBasedSampler(ratio);
+    case 'parentbased_always_on':
+      return new ParentBasedSampler({ root: new AlwaysOnSampler() });
+    case 'parentbased_always_off':
+      return new ParentBasedSampler({ root: new AlwaysOffSampler() });
+    case 'parentbased_traceidratio':
+      return new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(ratio) });
+    default:
+      return new ParentBasedSampler({ root: new AlwaysOnSampler() });
+  }
 }
 
 function removeUrlQuery(span: Span): void {
   for (const attribute of sensitiveUrlAttributes) span.setAttribute(attribute, '');
 }
 
-function safeSpan(span: ReadableSpan): ReadableSpan {
-  const attributes: Attributes = {};
-  const domain = span.instrumentationScope.name === domainScope
-    && (domainOperations as readonly string[]).includes(span.name);
-  if (domain) Object.assign(attributes, domainAttributes(span.attributes));
-  const method = span.attributes['http.request.method'] ?? span.attributes['http.method'];
-  if (typeof method === 'string') {
-    attributes['http.request.method'] = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']
-      .includes(method) ? method : 'OTHER';
+function createNoopTelemetrySink(): TelemetrySink {
+  return {
+    write: (record: TelemetryRecordInput) => ({ ...record, seq: 0 } as TelemetryRecord),
+    attachStdout: () => undefined,
+    attachFileSink: () => undefined,
+    query: () => [],
+    subscribe: () => () => undefined,
+    trackStream: () => () => undefined,
+    closeAllStreams: () => undefined,
+    droppedCount: () => 0,
+    lastSeq: () => 0,
+    flushAndClose: async () => undefined,
+  };
+}
+
+function sanitizeSpan(span: ReadableSpan): ReadableSpan {
+  const rawAttrs: Record<string, unknown> = { ...(span.attributes as Record<string, unknown>) };
+  if (rawAttrs['http.request.method'] === undefined && typeof rawAttrs['http.method'] === 'string') {
+    rawAttrs['http.request.method'] = rawAttrs['http.method'];
   }
-  const status = span.attributes['http.response.status_code'] ?? span.attributes['http.status_code'];
-  if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599) {
-    attributes['http.response.status_code'] = status;
+  if (rawAttrs['http.response.status_code'] === undefined && typeof rawAttrs['http.status_code'] === 'number') {
+    rawAttrs['http.response.status_code'] = rawAttrs['http.status_code'];
   }
-  const route = span.attributes['http.route'];
-  if (span.instrumentationScope.name === '@fastify/otel' && typeof route === 'string' && route.length <= 160) {
-    attributes['http.route'] = route;
+  const attributes: Attributes = sanitizeAttributes(rawAttrs);
+  const statusCode = attributes['http.response.status_code'];
+  if (typeof statusCode === 'number' && (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599)) {
+    delete attributes['http.response.status_code'];
   }
+
+  const recorded = getRecordedErrorInfo(span);
+  const events: TimedEvent[] = [];
+  for (const event of span.events) {
+    if (events.length >= MAX_SANITIZED_EVENTS) break;
+    if (event.name === 'exception') {
+      const exceptionAttrs: Attributes = recorded
+        ? {
+            'exception.type': recorded.type,
+            'exception.message': recorded.code,
+            ...(recorded.frames ? { 'exception.stacktrace': recorded.frames.join('\n') } : {}),
+          }
+        : {
+            'exception.type': 'Error',
+            'exception.message': 'INTERNAL_ERROR',
+          };
+      events.push({ name: 'exception', time: event.time, attributes: exceptionAttrs });
+    } else if (SAFE_STRUCTURED_SPAN_EVENT.test(event.name) && !matchesSecretPattern(event.name)) {
+      events.push({
+        name: event.name,
+        time: event.time,
+        attributes: event.attributes ? sanitizeAttributes(event.attributes as Record<string, unknown>) : {},
+      });
+    }
+  }
+
   const context = (value: ReturnType<ReadableSpan['spanContext']>) => ({
     traceId: value.traceId, spanId: value.spanId, traceFlags: value.traceFlags,
   });
+
   return {
-    name: domain ? span.name : span.kind === SpanKind.SERVER ? 'http.server.request'
-      : span.kind === SpanKind.CLIENT ? 'http.client.request' : 'operation',
+    name: sanitizeSpanName(span.name, span.kind),
     kind: span.kind,
     spanContext: () => context(span.spanContext()),
     ...(span.parentSpanContext && { parentSpanContext: context(span.parentSpanContext) }),
     startTime: span.startTime,
     endTime: span.endTime,
-    status: { code: span.status.code },
+    status: recorded ? { code: span.status.code, message: recorded.code } : { code: span.status.code },
     attributes,
     links: span.links.map((link) => ({ context: context(link.context) })),
-    events: span.events.filter((event) => event.name === 'exception').map((event) => ({
-      name: 'exception',
-      time: event.time,
-      attributes: {
-        'exception.type': 'Error',
-        'exception.message': isRecordedFailure(span, event.attributes?.['exception.message'])
-          ? event.attributes!['exception.message'] : 'INTERNAL_ERROR',
-      },
-    })),
+    events,
     duration: span.duration,
     ended: span.ended,
     resource: span.resource,
@@ -135,7 +205,7 @@ function safeSpan(span: ReadableSpan): ReadableSpan {
 function privacyProcessor(processor: SpanProcessor): SpanProcessor {
   return {
     onStart: (span, parent) => processor.onStart(span, parent),
-    onEnd: (span) => processor.onEnd(safeSpan(span)),
+    onEnd: (span) => processor.onEnd(sanitizeSpan(span)),
     forceFlush: () => processor.forceFlush(),
     shutdown: () => processor.shutdown(),
   };
@@ -170,37 +240,119 @@ export function startBackendTelemetry(
   overrides: BackendTelemetryOverrides = {},
 ): BackendTelemetry {
   const config = parseBackendTelemetryConfig(env);
-  if (config.disabled) return { config, shutdown: async () => undefined };
+  if (config.disabled) {
+    const noopSink = createNoopTelemetrySink();
+    return {
+      config,
+      sink: noopSink,
+      attachStdout: () => undefined,
+      attachFileSink: () => undefined,
+      forwardBrowserRecords: () => undefined,
+      shutdown: async () => undefined,
+    };
+  }
 
-  const traceUrl = overrides.spanProcessors ? null : exporterUrl(env, 'TRACES', config.traceEndpoint, config.traceProtocol);
-  const metricUrl = overrides.metricReaders ? null : exporterUrl(env, 'METRICS', config.metricEndpoint, config.metricProtocol);
-  const logUrl = overrides.logRecordProcessors || config.logsExporter !== 'otlp'
-    ? null
-    : exporterUrl(env, 'LOGS', config.logEndpoint, config.logProtocol);
-  const spanProcessors = overrides.spanProcessors
-    ?? (traceUrl
-      ? [new BatchSpanProcessor({ exporter: new ({
-        grpc: GrpcTraceExporter, 'http/json': JsonTraceExporter, 'http/protobuf': ProtoTraceExporter,
-      }[config.traceProtocol])({ url: traceUrl }) })]
-      : []);
-  const metricReaders = overrides.metricReaders
-    ?? (metricUrl
-      ? [new PeriodicExportingMetricReader({ exporter: new ({
-        grpc: GrpcMetricExporter, 'http/json': JsonMetricExporter, 'http/protobuf': ProtoMetricExporter,
-      }[config.metricProtocol])({ url: metricUrl }) })]
-      : []);
-  const logRecordProcessors = overrides.logRecordProcessors
-    ?? (config.logsExporter === 'console'
-      ? [new SimpleLogRecordProcessor({ exporter: new ConsoleLogRecordExporter() })]
-      : logUrl
-      ? [new BatchLogRecordProcessor({
-        exporter: new ({
-          grpc: GrpcLogExporter, 'http/json': JsonLogExporter, 'http/protobuf': ProtoLogExporter,
-        }[config.logProtocol])({ url: logUrl }),
-      })]
-      : []);
+  const sink = overrides.sink ?? createTelemetrySink();
+  const exportTimeoutMillis = Math.min(30_000, config.metricExportIntervalMs);
+
+  let otlpTraceExporter: SpanExporter | undefined;
+  let otlpMetricExporter: PushMetricExporter | undefined;
+  let otlpLogExporter: LogRecordExporter | undefined;
+
+  let spanProcessors: SpanProcessor[];
+  if (overrides.spanProcessors) {
+    spanProcessors = [...overrides.spanProcessors];
+  } else if (config.tracesExporter === 'none') {
+    spanProcessors = [];
+  } else {
+    spanProcessors = [new SimpleSpanProcessor({ exporter: new NdjsonSpanExporter(sink, config.serviceName) })];
+    if (config.tracesExporter === 'otlp') {
+      if (overrides.otlpTraceExporter) {
+        otlpTraceExporter = overrides.otlpTraceExporter;
+      } else {
+        const traceUrl = exporterUrl(env, 'TRACES', config.traceEndpoint, config.traceProtocol);
+        if (traceUrl) {
+          otlpTraceExporter = new ({
+            grpc: GrpcTraceExporter,
+            'http/json': JsonTraceExporter,
+            'http/protobuf': ProtoTraceExporter,
+          }[config.traceProtocol])({ url: traceUrl });
+        }
+      }
+      if (otlpTraceExporter) {
+        spanProcessors.push(new BatchSpanProcessor({ exporter: otlpTraceExporter }));
+      }
+    }
+  }
+
+  let metricReaders: IMetricReader[];
+  if (overrides.metricReaders) {
+    metricReaders = [...overrides.metricReaders];
+  } else if (config.metricsExporter === 'none') {
+    metricReaders = [];
+  } else {
+    metricReaders = [
+      new PeriodicExportingMetricReader({
+        exporter: new NdjsonMetricExporter(sink, config.serviceName),
+        exportIntervalMillis: config.metricExportIntervalMs,
+        exportTimeoutMillis,
+      }),
+    ];
+    if (config.metricsExporter === 'otlp') {
+      if (overrides.otlpMetricExporter) {
+        otlpMetricExporter = overrides.otlpMetricExporter;
+      } else {
+        const metricUrl = exporterUrl(env, 'METRICS', config.metricEndpoint, config.metricProtocol);
+        if (metricUrl) {
+          otlpMetricExporter = new ({
+            grpc: GrpcMetricExporter,
+            'http/json': JsonMetricExporter,
+            'http/protobuf': ProtoMetricExporter,
+          }[config.metricProtocol])({ url: metricUrl });
+        }
+      }
+      if (otlpMetricExporter) {
+        metricReaders.push(new PeriodicExportingMetricReader({
+          exporter: otlpMetricExporter,
+          exportIntervalMillis: config.metricExportIntervalMs,
+          exportTimeoutMillis,
+        }));
+      }
+    }
+  }
+
+  let logRecordProcessors: LogRecordProcessor[];
+  if (overrides.logRecordProcessors) {
+    logRecordProcessors = [...overrides.logRecordProcessors];
+  } else if (config.logsExporter === 'none') {
+    logRecordProcessors = [];
+  } else {
+    logRecordProcessors = [
+      new SimpleLogRecordProcessor({ exporter: new NdjsonLogRecordExporter(sink, config.serviceName) }),
+    ];
+    if (config.logsExporter === 'otlp') {
+      if (overrides.otlpLogExporter) {
+        otlpLogExporter = overrides.otlpLogExporter;
+      } else {
+        const logUrl = exporterUrl(env, 'LOGS', config.logEndpoint, config.logProtocol);
+        if (logUrl) {
+          otlpLogExporter = new ({
+            grpc: GrpcLogExporter,
+            'http/json': JsonLogExporter,
+            'http/protobuf': ProtoLogExporter,
+          }[config.logProtocol])({ url: logUrl });
+        }
+      }
+      if (otlpLogExporter) {
+        logRecordProcessors.push(new BatchLogRecordProcessor({ exporter: otlpLogExporter }));
+      }
+    }
+  }
+
   const instrumentations = overrides.instrumentations ?? [
     new HttpInstrumentation({
+      ignoreIncomingRequestHook: (request) => isIgnoredTelemetryPath(request.url),
+      ignoreOutgoingRequestHook: (request) => isIgnoredTelemetryPath(request.path),
       requestHook: removeUrlQuery,
       headersToSpanAttributes: {
         client: { requestHeaders: [], responseHeaders: [] },
@@ -208,11 +360,13 @@ export function startBackendTelemetry(
       },
     }),
     new UndiciInstrumentation({
+      ignoreRequestHook: (request) => isIgnoredTelemetryPath(request.path),
       requestHook: removeUrlQuery,
       headersToSpanAttributes: { requestHeaders: [], responseHeaders: [] },
     }),
     new FastifyOtelInstrumentation({
       registerOnInitialization: true,
+      ignorePaths: ({ url }) => isIgnoredTelemetryPath(url),
       requestHook: (span, request) => {
         removeUrlQuery(span);
         const route = request.routeOptions.url ?? 'unmatched';
@@ -222,6 +376,7 @@ export function startBackendTelemetry(
       },
     }),
   ];
+
   const sdk = new NodeSDK({
     resource: resourceFromAttributes({
       'service.name': config.serviceName,
@@ -243,11 +398,37 @@ export function startBackendTelemetry(
   });
   sdk.start();
 
-  let shutdown: Promise<void> | undefined;
+  let shutdownPromise: Promise<void> | undefined;
   return {
     config,
-    shutdown: () => shutdown ??= sdk.shutdown().catch(() => {
-      recordSafeFailure('TELEMETRY_SHUTDOWN_FAILED');
-    }),
+    sink,
+    attachStdout: (stream) => sink.attachStdout(stream),
+    attachFileSink: (dataDir) => sink.attachFileSink(dataDir),
+    forwardBrowserRecords: (records) => {
+      if (!otlpTraceExporter && !otlpMetricExporter && !otlpLogExporter) return;
+      forwardBrowserRecordsToOtlp(
+        records,
+        {
+          serviceName: config.serviceName,
+          serviceVersion: config.serviceVersion,
+          deploymentEnvironment: config.deploymentEnvironment,
+        },
+        {
+          ...(otlpTraceExporter ? { trace: otlpTraceExporter } : {}),
+          ...(otlpMetricExporter ? { metric: otlpMetricExporter } : {}),
+          ...(otlpLogExporter ? { log: otlpLogExporter } : {}),
+        },
+      );
+    },
+    shutdown: () => shutdownPromise ??= (async () => {
+      try {
+        await sdk.shutdown();
+      } catch {
+        recordSafeFailure('TELEMETRY_SHUTDOWN_FAILED');
+      } finally {
+        sink.closeAllStreams();
+        await sink.flushAndClose(SHUTDOWN_FLUSH_TIMEOUT_MS);
+      }
+    })(),
   };
 }

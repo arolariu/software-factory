@@ -240,9 +240,11 @@ function extractSpanError(span: ReadableSpan, safeAttrs: Record<string, string |
 
   const exceptionEvent = span.events.find((event) => event.name === 'exception');
   if (exceptionEvent) {
+    const stacktrace = exceptionEvent.attributes?.['exception.stacktrace'];
     return sanitizeSafeErrorInfo({
       type: exceptionEvent.attributes?.['exception.type'],
       code: exceptionEvent.attributes?.['exception.message'],
+      frames: typeof stacktrace === 'string' ? stacktrace.split('\n') : undefined,
     });
   }
 

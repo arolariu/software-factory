@@ -1,4 +1,4 @@
-import { SamplingDecision } from '@opentelemetry/api';
+import { ROOT_CONTEXT, SamplingDecision } from '@opentelemetry/api';
 import { expect, it } from 'vitest';
 import {
   parseBackendTelemetryConfig,
@@ -6,7 +6,7 @@ import {
 } from './config.js';
 import { backendSampler } from './sdk.js';
 
-const traceContext = {} as Parameters<ReturnType<typeof backendSampler>['shouldSample']>[0];
+const traceContext = ROOT_CONTEXT;
 const traceId = '0123456789abcdef0123456789abcdef';
 
 it('uses safe defaults and the package version when OTLP is absent', () => {
@@ -22,9 +22,13 @@ it('uses safe defaults and the package version when OTLP is absent', () => {
     traceProtocol: 'http/protobuf',
     metricProtocol: 'http/protobuf',
     logProtocol: 'http/protobuf',
+    tracesExporter: 'otlp',
+    metricsExporter: 'otlp',
     logsExporter: 'otlp',
-    sampler: 'parentbased_traceidratio',
+    metricExportIntervalMs: 10_000,
+    sampler: 'parentbased_always_on',
     samplerArgument: null,
+    isTestRuntime: false,
   });
 });
 
@@ -64,8 +68,39 @@ it('reads standard OTLP, service, environment and disable settings', () => {
   expect(config.logsExporter).toBe('none');
 });
 
-it('supports the standard console log exporter setting', () => {
-  expect(parseBackendTelemetryConfig({ OTEL_LOGS_EXPORTER: 'console' }).logsExporter).toBe('console');
+it('parses per-signal exporter modes, metric export interval, and test runtime detection', () => {
+  expect(parseBackendTelemetryConfig({
+    OTEL_TRACES_EXPORTER: 'console',
+    OTEL_METRICS_EXPORTER: 'none',
+    OTEL_LOGS_EXPORTER: 'console',
+    OTEL_METRIC_EXPORT_INTERVAL: '25000',
+  })).toMatchObject({
+    tracesExporter: 'console',
+    metricsExporter: 'none',
+    logsExporter: 'console',
+    metricExportIntervalMs: 25_000,
+    isTestRuntime: false,
+  });
+
+  expect(parseBackendTelemetryConfig({
+    OTEL_TRACES_EXPORTER: 'NONE',
+    OTEL_METRICS_EXPORTER: ' Console ',
+    OTEL_LOGS_EXPORTER: 'invalid',
+    OTEL_METRIC_EXPORT_INTERVAL: '250',
+  })).toMatchObject({
+    tracesExporter: 'none',
+    metricsExporter: 'console',
+    logsExporter: 'otlp',
+    metricExportIntervalMs: 1_000,
+  });
+
+  for (const invalid of ['', ' ', '0', '-500', 'abc', 'Infinity']) {
+    expect(parseBackendTelemetryConfig({ OTEL_METRIC_EXPORT_INTERVAL: invalid }).metricExportIntervalMs).toBe(10_000);
+  }
+
+  expect(parseBackendTelemetryConfig({ VITEST: 'true' }).isTestRuntime).toBe(true);
+  expect(parseBackendTelemetryConfig({ NODE_ENV: 'test' }).isTestRuntime).toBe(true);
+  expect(parseBackendTelemetryConfig({ NODE_ENV: 'production' }).isTestRuntime).toBe(false);
 });
 
 it('does not fail on malformed encoded resource attributes', () => {
@@ -74,19 +109,21 @@ it('does not fail on malformed encoded resource attributes', () => {
   }).deploymentEnvironment).toBe('%E0%A4%A');
 });
 
-it('honors standard samplers and falls back to a ten-percent parent-based ratio', () => {
-  const sampled = (sampler: string, argument?: string) => backendSampler(parseBackendTelemetryConfig({
-    OTEL_TRACES_SAMPLER: sampler,
-    ...(argument !== undefined && { OTEL_TRACES_SAMPLER_ARG: argument }),
-  })).shouldSample(traceContext, traceId, 'test', 1, {}, []).decision;
+it('defaults to parentbased_always_on and honors standard samplers', () => {
+  const sampled = (env: NodeJS.ProcessEnv) => backendSampler(parseBackendTelemetryConfig(env))
+    .shouldSample(traceContext, traceId, 'test', 1, {}, []).decision;
 
-  expect(sampled('always_off')).toBe(SamplingDecision.NOT_RECORD);
-  expect(sampled('always_on')).toBe(SamplingDecision.RECORD_AND_SAMPLED);
+  expect(sampled({})).toBe(SamplingDecision.RECORD_AND_SAMPLED);
+  expect(sampled({ OTEL_TRACES_SAMPLER: 'always_off' })).toBe(SamplingDecision.NOT_RECORD);
+  expect(sampled({ OTEL_TRACES_SAMPLER: 'always_on' })).toBe(SamplingDecision.RECORD_AND_SAMPLED);
+  expect(sampled({ OTEL_TRACES_SAMPLER: 'parentbased_always_off' })).toBe(SamplingDecision.NOT_RECORD);
+  expect(sampled({ OTEL_TRACES_SAMPLER: 'unsupported' })).toBe(SamplingDecision.RECORD_AND_SAMPLED);
   expect(backendSampler(parseBackendTelemetryConfig({
     OTEL_TRACES_SAMPLER: 'parentbased_traceidratio',
     OTEL_TRACES_SAMPLER_ARG: '0',
   })).toString()).toContain('0');
   expect(backendSampler(parseBackendTelemetryConfig({
-    OTEL_TRACES_SAMPLER: 'unsupported',
-  })).toString()).toContain('0.1');
+    OTEL_TRACES_SAMPLER: 'traceidratio',
+    OTEL_TRACES_SAMPLER_ARG: '0.25',
+  })).toString()).toContain('0.25');
 });

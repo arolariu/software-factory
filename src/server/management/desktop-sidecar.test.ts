@@ -1,9 +1,12 @@
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { Value } from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { TelemetryRecordSchema } from '../../shared/api/telemetry-schemas.js';
 import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar.js';
 import * as main from '../main.js';
 import * as bootstrap from '../bootstrap.js';
@@ -11,6 +14,7 @@ import { lockDataDirectory } from '../persistence/instance-lock.js';
 import { openDatabase } from '../persistence/open.js';
 import { migrate } from '../persistence/migrations.js';
 import { openCredentialVault } from '../identity/credentials.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 
 let root: string;
 let dataDir: string;
@@ -379,4 +383,57 @@ it('shuts down gracefully on abort signal and signals only an owned Unix process
   terminateOwnedProcessGroup(1, 'linux', kill);
   expect(kill).not.toHaveBeenCalled();
   expect(() => terminateOwnedProcessGroup(4242, 'darwin', () => { throw new Error('ESRCH'); })).not.toThrow();
+});
+
+it('keeps readiness and process.stdout strictly free of NDJSON while writing <dataDir>/telemetry/otel.ndjson', async () => {
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'production' }, { instrumentations: [] });
+  const stdoutChunks: string[] = [];
+  const readinessChunks: string[] = [];
+  const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+    stdoutChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stdout.write);
+
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  readiness.on('data', (chunk: Buffer) => {
+    readinessChunks.push(chunk.toString('utf8'));
+  });
+  const pending = once(readiness, 'data');
+  const child = runDesktopSidecar(control, readiness, {
+    dataDir,
+    artifactDir,
+    telemetry,
+  });
+  control.write(Buffer.alloc(64, 5));
+  try {
+    await pending;
+  } finally {
+    control.end();
+    await child;
+    stdoutSpy.mockRestore();
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
+  }
+
+  const readinessText = readinessChunks.join('');
+  expect(readinessText).toMatch(/^ready [1-9][0-9]*\n$/);
+  expect(stdoutChunks.join('')).toBe('');
+
+  const telemetryFile = join(dataDir, 'telemetry', 'otel.ndjson');
+  expect(existsSync(telemetryFile)).toBe(true);
+  const lines = readFileSync(telemetryFile, 'utf8').trim().split('\n').filter(Boolean);
+  expect(lines.length).toBeGreaterThan(0);
+  const records = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(records.every((record) => Value.Check(TelemetryRecordSchema, record))).toBe(true);
+  expect(records.some((record) => record['signal'] === 'trace' && record['name'] === 'server.startup')).toBe(true);
+  expect(records.some((record) => record['signal'] === 'trace' && record['name'] === 'server.shutdown')).toBe(true);
 });

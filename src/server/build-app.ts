@@ -12,6 +12,7 @@ import { registerPortalRoutes } from './http/routes.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
 import { registerFastifyTelemetry } from './telemetry/fastify.js';
 import { recordSafeFailure } from './telemetry/errors.js';
+import type { BackendTelemetry } from './telemetry/sdk.js';
 
 export interface BuildMetadata {
   revision: string | null;
@@ -28,6 +29,7 @@ export interface BuildAppOptions {
   portal?: PortalOptions;
   management?: ManagementRoutes;
   allowRequest?: (request: FastifyRequest) => boolean;
+  telemetry?: BackendTelemetry;
 }
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {

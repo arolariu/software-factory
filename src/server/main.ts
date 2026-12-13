@@ -1,8 +1,15 @@
-import { backendTelemetryReady, shutdownBackendTelemetry } from './bootstrap.js';
+import {
+  attachTelemetryFileSink,
+  attachTelemetryStdout,
+  backendTelemetry,
+  backendTelemetryReady,
+  shutdownBackendTelemetry,
+} from './bootstrap.js';
 import { timingSafeEqual } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { buildApp, type BuildAppOptions, type BuildMetadata } from './build-app.js';
 import { parseAdvertiseAddresses } from './byoc/gateway-supervisor.js';
 import { openIdentityPortal, type IdentityFiles } from './identity/portal.js';
@@ -18,6 +25,7 @@ import { inspectCatalogWithSdk } from './identity/copilot-catalog.js';
 import { cloudTrialOrigin, type TrialTarget } from './tasks/github-cloud-admission.js';
 import { parseRepositoryAutoSyncPolicy } from './repositories/sync.js';
 import { recordSafeFailure } from './telemetry/errors.js';
+import type { BackendTelemetry } from './telemetry/sdk.js';
 
 await backendTelemetryReady;
 
@@ -32,6 +40,14 @@ interface StartupOptions {
   management?: ManagementOptions;
   desktop?: { channelToken: string };
   cloudTrial?: TrialTarget;
+  telemetry?: BackendTelemetry;
+  attachTelemetryFile?: boolean;
+}
+
+export interface CliRuntimeOptions {
+  telemetry?: BackendTelemetry;
+  stdout?: Pick<NodeJS.WriteStream, 'write'>;
+  attachTelemetryFile?: boolean;
 }
 
 const supportedDataFilesystems = new Set(['ext4', 'xfs', 'btrfs', 'zfs']);
@@ -102,6 +118,25 @@ export function parseGatewayPort(value: string | undefined): number | null {
   return port;
 }
 
+function withSpan<T>(
+  name: string,
+  attributes: Record<string, string>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return trace.getTracer('software-factory').startActiveSpan(name, { attributes }, async (span) => {
+    try {
+      const result = await fn();
+      span.setStatus({ code: SpanStatusCode.OK });
+      return result;
+    } catch (error) {
+      span.setStatus({ code: SpanStatusCode.ERROR });
+      throw error;
+    } finally {
+      span.end();
+    }
+  });
+}
+
 export async function startServer(options: StartupOptions) {
   const { port, artifactDir, logger = false } = options;
   const { desktop, cloudTrial, management: managed } = options;
@@ -125,81 +160,112 @@ export async function startServer(options: StartupOptions) {
   if (cloudTrial && readdirSync(dataDir).length !== 0) throw new Error('The Cloud trial requires an empty data directory.');
 
   const release = lockDataDirectory(dataDir);
+  const telemetry = options.telemetry ?? backendTelemetry;
+  const shouldAttachFile = options.attachTelemetryFile ?? !telemetry.config.isTestRuntime;
+  if (shouldAttachFile) {
+    if (options.telemetry) options.telemetry.attachFileSink(dataDir);
+    else attachTelemetryFileSink(dataDir);
+  }
+
   let db: ReturnType<typeof openDatabase> | undefined;
   let auth: ReturnType<typeof openIdentityPortal> | undefined;
   let management: ReturnType<typeof openManagementRuntime> | undefined;
   let draining = false;
 
-  try {
-    const build = readAssets(artifactDir);
-    const opened = openDatabase(join(dataDir, 'factory.sqlite'));
-    db = opened;
-    const currentVersion = db.pragma('user_version', { simple: true }) as number;
-    if (currentVersion > 0 && currentVersion < schemaVersion) {
-      const backupDir = join(dataDir, 'backups', `pre-migration-v${currentVersion}-to-v${schemaVersion}-${Date.now()}`);
-      mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-      await db.backup(join(backupDir, 'factory.sqlite'));
-      const vaultFile = join(dataDir, 'credentials.sqlite');
-      if (existsSync(vaultFile)) {
-        const vaultDb = openDatabase(vaultFile);
-        try {
-          await vaultDb.backup(join(backupDir, 'credentials.sqlite'));
-        } finally {
-          vaultDb.close();
-        }
-      }
-    }
-    migrate(db);
-    if (!hasCurrentSchema(db)) throw new Error('The database is missing required schema objects.');
-    createFactoryInstanceStore(db).get();
-    if (options.management && options.identity) throw new Error('Configure either management mode or legacy identity, not both.');
-    if (options.identity && createSetupStore(db).owner()) throw new Error('A claimed management instance cannot use legacy identity.');
-    if (managed) management = openManagementRuntime(db, dataDir, {
-      ...managed,
-      artifactDir: managed.artifactDir ?? artifactDir,
-      container: managed.container ?? Boolean(options.container),
-      release: build.revision ?? 'development',
-    }, undefined, cloudTrial);
-    if (options.identity) auth = openIdentityPortal(db, dataDir, options.identity);
-    const portal = auth?.portal ?? management?.portal;
-    const app = await buildApp({
-      db, staticRoot: join(artifactDir, 'web'), build, isDraining: () => draining, logger,
-      ...(portal && { portal }),
-      ...(management && { management: desktop ? { ...management, nativeSetup: true } : management }),
-      ...(allowRequest && { allowRequest }),
-    });
-    const address = await app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port });
-    auth?.start();
-    management?.start();
-    const close = async () => {
-      if (draining) return;
-      draining = true;
-      auth?.stop();
-      management?.stop();
-      try {
-        await app.close();
-      } finally {
-        try {
-          await auth?.close();
-          await management?.close();
-        } finally {
-          try { opened.close(); } finally { release(); }
-        }
-      }
-    };
-    return { address, close };
-  } catch (error) {
+  return withSpan('server.startup', {}, async () => {
     try {
-      await auth?.close();
-      await management?.close();
-    } finally {
-      try { db?.close(); } finally { release(); }
+      const build = readAssets(artifactDir);
+      const opened = openDatabase(join(dataDir, 'factory.sqlite'));
+      db = opened;
+      const currentVersion = db.pragma('user_version', { simple: true }) as number;
+      if (currentVersion > 0 && currentVersion < schemaVersion) {
+        await withSpan('db.pre_migration_backup', {
+          'db.system': 'sqlite',
+          'db.operation': 'backup',
+        }, async () => {
+          const backupDir = join(dataDir, 'backups', `pre-migration-v${currentVersion}-to-v${schemaVersion}-${Date.now()}`);
+          mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+          await opened.backup(join(backupDir, 'factory.sqlite'));
+          const vaultFile = join(dataDir, 'credentials.sqlite');
+          if (existsSync(vaultFile)) {
+            const vaultDb = openDatabase(vaultFile);
+            try {
+              await vaultDb.backup(join(backupDir, 'credentials.sqlite'));
+            } finally {
+              vaultDb.close();
+            }
+          }
+        });
+      }
+      await withSpan('db.migrate', {
+        'db.system': 'sqlite',
+        'db.instance': 'factory',
+        'db.operation': 'migrate',
+      }, async () => {
+        migrate(opened);
+      });
+      if (!hasCurrentSchema(db)) throw new Error('The database is missing required schema objects.');
+      createFactoryInstanceStore(db).get();
+      if (options.management && options.identity) throw new Error('Configure either management mode or legacy identity, not both.');
+      if (options.identity && createSetupStore(db).owner()) throw new Error('A claimed management instance cannot use legacy identity.');
+      if (managed) management = openManagementRuntime(db, dataDir, {
+        ...managed,
+        artifactDir: managed.artifactDir ?? artifactDir,
+        container: managed.container ?? Boolean(options.container),
+        release: build.revision ?? 'development',
+      }, undefined, cloudTrial);
+      if (options.identity) auth = openIdentityPortal(db, dataDir, options.identity);
+      const portal = auth?.portal ?? management?.portal;
+      const app = await buildApp({
+        db, staticRoot: join(artifactDir, 'web'), build, isDraining: () => draining, logger, telemetry,
+        ...(portal && { portal }),
+        ...(management && { management: desktop ? { ...management, nativeSetup: true } : management }),
+        ...(allowRequest && { allowRequest }),
+      });
+      const address = await app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port });
+      auth?.start();
+      management?.start();
+      const close = async () => {
+        if (draining) return;
+        draining = true;
+        await withSpan('server.shutdown', {}, async () => {
+          telemetry.sink.closeAllStreams();
+          auth?.stop();
+          management?.stop();
+          try {
+            await app.close();
+          } finally {
+            try {
+              await auth?.close();
+              await management?.close();
+            } finally {
+              try { opened.close(); } finally { release(); }
+            }
+          }
+        });
+      };
+      return { address, close };
+    } catch (error) {
+      try {
+        await auth?.close();
+        await management?.close();
+      } finally {
+        try { db?.close(); } finally { release(); }
+      }
+      throw error;
     }
-    throw error;
-  }
+  });
 }
 
-export async function runCli(env = process.env, args = process.argv, artifactDir = fileURLToPath(new URL('../', import.meta.url))) {
+export async function runCli(
+  env = process.env,
+  args = process.argv,
+  artifactDir = fileURLToPath(new URL('../', import.meta.url)),
+  runtimeOptions?: CliRuntimeOptions,
+) {
+  const shutdownTelemetry = () => runtimeOptions?.telemetry
+    ? runtimeOptions.telemetry.shutdown()
+    : shutdownBackendTelemetry();
   try {
     if (env['FACTORY_IDENTITY_CONFIG_FILE'] !== undefined) {
       throw new Error('Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.');
@@ -227,6 +293,12 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
     const gatewayAdvertiseAddr = env['FACTORY_GATEWAY_ADVERTISE_ADDR'];
     parseAdvertiseAddresses(gatewayAdvertiseAddr);
     if (!container && configuredDir === undefined) mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const activeTelemetry = runtimeOptions?.telemetry ?? backendTelemetry;
+    const shouldAttachStdout = runtimeOptions?.stdout !== undefined || !activeTelemetry.config.isTestRuntime;
+    if (shouldAttachStdout) {
+      if (runtimeOptions?.telemetry) runtimeOptions.telemetry.attachStdout(runtimeOptions.stdout);
+      else attachTelemetryStdout(runtimeOptions?.stdout);
+    }
     const server = await startServer({
       dataDir,
       port,
@@ -234,6 +306,10 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
       container,
       loopback: !container,
       logger: true,
+      ...(runtimeOptions?.telemetry ? { telemetry: runtimeOptions.telemetry } : {}),
+      ...(runtimeOptions?.attachTelemetryFile !== undefined
+        ? { attachTelemetryFile: runtimeOptions.attachTelemetryFile }
+        : {}),
       management: {
         publicOrigin,
         githubClientId,
@@ -251,7 +327,7 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
         try {
           await server.close();
         } finally {
-          await shutdownBackendTelemetry();
+          await shutdownTelemetry();
         }
       } finally {
         clearTimeout(deadline);
@@ -260,10 +336,14 @@ export async function runCli(env = process.env, args = process.argv, artifactDir
     process.once('SIGTERM', stop).once('SIGINT', stop);
     return { ...server, close: stop };
   } catch (error) {
-    const code = error instanceof Error && Object.hasOwn(startupFailureCodes, error.message)
-      ? startupFailureCodes[error.message]! : 'SERVER_START_FAILED';
-    recordSafeFailure(code);
-    await shutdownBackendTelemetry();
+    const knownCode = error instanceof Error && Object.hasOwn(startupFailureCodes, error.message)
+      ? startupFailureCodes[error.message] : undefined;
+    if (knownCode) {
+      recordSafeFailure(knownCode, 'error', { 'reason.code': knownCode });
+    } else {
+      recordSafeFailure(error, 'error', { 'error.code': 'SERVER_START_FAILED', 'reason.code': 'SERVER_START_FAILED' });
+    }
+    await shutdownTelemetry();
     process.exitCode = 1;
     return undefined;
   }

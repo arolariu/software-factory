@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { buildApp } from './build-app.js';
 import { migrate } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
+import { startBackendTelemetry } from './telemetry/sdk.js';
 
 let directory: string;
 let db: ReturnType<typeof openDatabase>;
@@ -53,18 +55,27 @@ function seedConnections() {
 
 describe('Fastify foundation', () => {
   it('records unhandled route errors without logging exception contents', async () => {
+    const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
     const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const server = await makeApp(() => { throw new Error('token-canary cookie-canary prompt-canary'); });
       const response = await server.inject('/healthz');
       expect(response.statusCode).toBe(500);
       expect(response.json()).toEqual({ statusCode: 500, error: 'Internal Server Error', message: 'Internal Server Error' });
-      expect(JSON.stringify(output.mock.calls)).toContain('UNHANDLED_HTTP_ERROR');
-      expect(JSON.stringify(output.mock.calls)).not.toContain('token-canary');
-      expect(JSON.stringify(output.mock.calls)).not.toContain('cookie-canary');
-      expect(JSON.stringify(output.mock.calls)).not.toContain('prompt-canary');
+      expect(output).not.toHaveBeenCalled();
+      const recorded = telemetry.sink.query({ signal: 'log' });
+      expect(JSON.stringify(recorded)).toContain('UNHANDLED_HTTP_ERROR');
+      expect(JSON.stringify(recorded)).not.toContain('token-canary');
+      expect(JSON.stringify(recorded)).not.toContain('cookie-canary');
+      expect(JSON.stringify(recorded)).not.toContain('prompt-canary');
     } finally {
       output.mockRestore();
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
     }
   });
 

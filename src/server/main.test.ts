@@ -5,9 +5,20 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { parseGatewayPort, runCli, startServer, verifyContainerData } from './main.js';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { openDatabase } from './persistence/open.js';
 import { createSetupStore } from './management/setup.js';
 import * as ownerRebind from './management/owner-rebind.js';
+import { startBackendTelemetry } from './telemetry/sdk.js';
+
+function createTestTelemetry() {
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
+  return startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+}
 
 let root: string;
 let dataDir: string;
@@ -27,9 +38,7 @@ afterEach(() => rmSync(root, { recursive: true }));
 
 it('loads the telemetry bootstrap before application dependencies', () => {
   const source = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
-  expect(source.startsWith(
-    "import { backendTelemetryReady, shutdownBackendTelemetry } from './bootstrap.js';",
-  )).toBe(true);
+  expect(source).toMatch(/^import\s+\{[^}]*backendTelemetryReady[^}]*\}\s+from\s+'\.\/bootstrap\.js';/s);
 });
 
 it('migrates before listening and releases the database on shutdown', async () => {
@@ -256,16 +265,20 @@ it.each([
   { FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS: '0' },
 ])('rejects invalid automatic repository Sync policy at startup: %j', async (configuration) => {
   const previous = process.exitCode;
-  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const telemetry = createTestTelemetry();
   try {
     expect(await runCli({
       FACTORY_DATA_DIR: dataDir, PORT: await unusedPort(), ...configuration,
-    }, [], artifactDir)).toBeUndefined();
+    }, [], artifactDir, { telemetry })).toBeUndefined();
     expect(process.exitCode).toBe(1);
-    expect(report).toHaveBeenCalled();
+    const failed = telemetry.sink.query({ signal: 'log' }).at(-1);
+    expect(failed?.signal).toBe('log');
+    if (failed?.signal === 'log') {
+      expect(failed.event).toBe('OPERATION_FAILED');
+    }
   } finally {
     process.exitCode = previous;
-    report.mockRestore();
+    await telemetry.shutdown();
   }
 });
 
@@ -336,20 +349,29 @@ it('seeds the built-in skills and server with the build revision as their releas
 
 it('rejects legacy file-configured mode, non-loopback HTTP origins, and non-interactive setup-code issuance', async () => {
   const previous = process.exitCode;
-  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
   const args = ['node', 'factory', 'setup-code'];
+  const expectFailureCode = async (env: NodeJS.ProcessEnv, cliArgs: string[], expected: string) => {
+    const telemetry = createTestTelemetry();
+    try {
+      await runCli(env, cliArgs, artifactDir, { telemetry });
+      const log = telemetry.sink.query({ signal: 'log' }).at(-1);
+      expect(log?.signal).toBe('log');
+      if (log?.signal === 'log') {
+        expect(log.attrs['reason.code']).toBe(expected);
+        expect(log.error?.code).toBe(expected);
+      }
+    } finally {
+      await telemetry.shutdown();
+    }
+  };
   try {
-    await runCli({ FACTORY_DATA_DIR: dataDir }, args, artifactDir);
-    expect(report.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"SETUP_TERMINAL_REQUIRED"');
-    await runCli({ FACTORY_DATA_DIR: dataDir, FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, args, artifactDir);
-    expect(report.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"LEGACY_IDENTITY_UNSUPPORTED"');
-    await runCli({
+    await expectFailureCode({ FACTORY_DATA_DIR: dataDir }, args, 'SETUP_TERMINAL_REQUIRED');
+    await expectFailureCode({ FACTORY_DATA_DIR: dataDir, FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, args, 'LEGACY_IDENTITY_UNSUPPORTED');
+    await expectFailureCode({
       FACTORY_DATA_DIR: dataDir, FACTORY_PUBLIC_ORIGIN: 'http://factory.example',
-    }, [], artifactDir);
-    expect(report.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"INVALID_PUBLIC_ORIGIN"');
+    }, [], 'INVALID_PUBLIC_ORIGIN');
   } finally {
     process.exitCode = previous;
-    report.mockRestore();
   }
 });
 
@@ -469,25 +491,41 @@ it('validates FACTORY_GATEWAY_PORT and wires BYOC gateway env vars into CLI star
   }
 
   const previous = process.exitCode;
-  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
   try {
-    expect(await runCli({
-      FACTORY_DATA_DIR: dataDir,
-      PORT: await unusedPort(),
-      FACTORY_GATEWAY_PORT: '70000',
-    }, [], artifactDir)).toBeUndefined();
-    expect(process.exitCode).toBe(1);
-    expect(report).toHaveBeenCalled();
+    const portTelemetry = createTestTelemetry();
+    try {
+      expect(await runCli({
+        FACTORY_DATA_DIR: dataDir,
+        PORT: await unusedPort(),
+        FACTORY_GATEWAY_PORT: '70000',
+      }, [], artifactDir, { telemetry: portTelemetry })).toBeUndefined();
+      expect(process.exitCode).toBe(1);
+      const log = portTelemetry.sink.query({ signal: 'log' }).at(-1);
+      expect(log?.signal).toBe('log');
+      if (log?.signal === 'log') {
+        expect(log.attrs['reason.code']).toBe('INVALID_GATEWAY_PORT');
+      }
+    } finally {
+      await portTelemetry.shutdown();
+    }
 
     process.exitCode = 0;
-    report.mockClear();
-    expect(await runCli({
-      FACTORY_DATA_DIR: dataDir,
-      PORT: await unusedPort(),
-      FACTORY_GATEWAY_ADVERTISE_ADDR: 'factory.lan:41234',
-    }, [], artifactDir)).toBeUndefined();
-    expect(process.exitCode).toBe(1);
-    expect(report.mock.calls.at(-1)?.[0]).toContain('"reasonCode":"INVALID_GATEWAY_ADVERTISE_ADDR"');
+    const addrTelemetry = createTestTelemetry();
+    try {
+      expect(await runCli({
+        FACTORY_DATA_DIR: dataDir,
+        PORT: await unusedPort(),
+        FACTORY_GATEWAY_ADVERTISE_ADDR: 'factory.lan:41234',
+      }, [], artifactDir, { telemetry: addrTelemetry })).toBeUndefined();
+      expect(process.exitCode).toBe(1);
+      const log = addrTelemetry.sink.query({ signal: 'log' }).at(-1);
+      expect(log?.signal).toBe('log');
+      if (log?.signal === 'log') {
+        expect(log.attrs['reason.code']).toBe('INVALID_GATEWAY_ADVERTISE_ADDR');
+      }
+    } finally {
+      await addrTelemetry.shutdown();
+    }
 
     process.exitCode = 0;
     const server = await runCli({
@@ -501,7 +539,6 @@ it('validates FACTORY_GATEWAY_PORT and wires BYOC gateway env vars into CLI star
     await server?.close();
   } finally {
     process.exitCode = previous;
-    report.mockRestore();
   }
 });
 

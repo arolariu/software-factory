@@ -1,7 +1,7 @@
 import { startBackendTelemetry } from './telemetry/sdk.js';
 import { installProcessErrorLogging } from './telemetry/errors.js';
 
-const backendTelemetry = startBackendTelemetry(process.env);
+export const backendTelemetry = startBackendTelemetry(process.env);
 installProcessErrorLogging(process, {
   escalate: (reasonCode) => { setImmediate(() => { throw new Error(reasonCode); }); },
   terminate: () => {
@@ -14,6 +14,14 @@ installProcessErrorLogging(process, {
 });
 
 export const backendTelemetryReady = Promise.resolve();
+
+export function attachTelemetryStdout(stream?: Pick<NodeJS.WriteStream, 'write'>): void {
+  backendTelemetry.attachStdout(stream);
+}
+
+export function attachTelemetryFileSink(dataDir: string): void {
+  backendTelemetry.attachFileSink(dataDir);
+}
 
 export async function shutdownBackendTelemetry(): Promise<void> {
   await backendTelemetry.shutdown();

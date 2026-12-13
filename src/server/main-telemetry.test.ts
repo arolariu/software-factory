@@ -1,36 +1,202 @@
-import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
-import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
-import { expect, it, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { Value } from 'typebox/value';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { TelemetryRecordSchema } from '../shared/api/telemetry-schemas.js';
+import { runCli, startServer } from './main.js';
+import { openDatabase } from './persistence/open.js';
 import { startBackendTelemetry } from './telemetry/sdk.js';
 
-it('records a safe startup failure before telemetry shuts down', async () => {
-  const logs = new InMemoryLogRecordExporter();
-  const spans = new InMemorySpanExporter();
-  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
-    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logs })],
-    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
-    instrumentations: [],
-  });
-  const shutdown = vi.fn(async () => {
-    expect(logs.getFinishedLogRecords().at(-1)?.attributes['reasonCode']).toBe('INVALID_PORT');
-    expect(spans.getFinishedSpans().at(-1)?.events[0]?.attributes?.['exception.message']).toBe('INVALID_PORT');
-    await telemetry.shutdown();
-  });
-  vi.doMock('./bootstrap.js', () => ({
-    backendTelemetryReady: Promise.resolve(),
-    shutdownBackendTelemetry: shutdown,
-  }));
-  const output = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+let root: string;
+let dataDir: string;
+let artifactDir: string;
+
+beforeEach(() => {
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
+  root = mkdtempSync(join(tmpdir(), 'factory-main-telemetry-'));
+  dataDir = join(root, 'data');
+  artifactDir = join(root, 'dist');
+  mkdirSync(dataDir);
+  mkdirSync(join(artifactDir, 'web', 'assets'), { recursive: true });
+  writeFileSync(join(artifactDir, 'web', 'index.html'), '<main>Portal</main>');
+  writeFileSync(join(artifactDir, 'build.json'), '{"revision":null,"builtAt":null,"runUrl":null}');
+});
+
+afterEach(() => {
+  trace.disable();
+  logs.disable();
+  metrics.disable();
+  propagation.disable();
+  context.disable();
+  vi.restoreAllMocks();
+  rmSync(root, { recursive: true, force: true });
+});
+
+async function unusedPort(): Promise<string> {
+  const socket = createServer();
+  await new Promise<void>((resolve) => socket.listen(0, '127.0.0.1', resolve));
+  const address = socket.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+  await new Promise<void>((resolve, reject) => socket.close((err) => err ? reject(err) : resolve()));
+  return String(address.port);
+}
+
+it('records a safe startup failure in telemetry before shutting down', async () => {
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
+  const shutdownSpy = vi.spyOn(telemetry, 'shutdown');
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const previous = process.exitCode;
   try {
-    const { runCli } = await import('./main.js');
-    await runCli({ PORT: 'invalid' }, []);
-    expect(shutdown).toHaveBeenCalledOnce();
+    await runCli({ PORT: 'invalid' }, [], artifactDir, { telemetry });
+    expect(shutdownSpy).toHaveBeenCalledOnce();
     expect(process.exitCode).toBe(1);
-    expect(output).toHaveBeenCalledWith(expect.stringContaining('"reasonCode":"INVALID_PORT"'));
+    expect(consoleError).not.toHaveBeenCalled();
+
+    const log = telemetry.sink.query({ signal: 'log' }).at(-1);
+    expect(log?.signal).toBe('log');
+    if (log?.signal === 'log') {
+      expect(log.event).toBe('OPERATION_FAILED');
+      expect(log.attrs['reason.code']).toBe('INVALID_PORT');
+      expect(log.error?.code).toBe('INVALID_PORT');
+    }
+    const span = telemetry.sink.query({ signal: 'trace' }).at(-1);
+    expect(span?.signal).toBe('trace');
+    if (span?.signal === 'trace') {
+      expect(span.error?.code).toBe('INVALID_PORT');
+    }
   } finally {
     process.exitCode = previous;
-    output.mockRestore();
-    vi.doUnmock('./bootstrap.js');
+    await telemetry.shutdown();
   }
+});
+
+it('writes ONLY the bare setup code to stdout for setup-code (zero NDJSON lines)', async () => {
+  const { migrate } = await import('./persistence/migrations.js');
+  const db = openDatabase(join(dataDir, 'factory.sqlite'));
+  try {
+    migrate(db);
+  } finally {
+    db.close();
+  }
+
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
+  const chunks: string[] = [];
+  const origIsTTY = process.stdout.isTTY;
+  Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  const writeSpy = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stdout.write);
+  const previous = process.exitCode;
+  try {
+    const result = await runCli(
+      { FACTORY_DATA_DIR: dataDir, PORT: '3000' },
+      ['node', 'factory', 'setup-code'],
+      artifactDir,
+      { telemetry },
+    );
+    expect(result).toBeUndefined();
+    const output = chunks.join('');
+    expect(output).toMatch(/^[A-Za-z0-9_-]+\n$/);
+    expect(output).not.toContain('{');
+    expect(output).not.toContain('"signal"');
+    expect(existsSync(join(dataDir, 'telemetry', 'otel.ndjson'))).toBe(false);
+  } finally {
+    writeSpy.mockRestore();
+    Object.defineProperty(process.stdout, 'isTTY', { value: origIsTTY, configurable: true });
+    process.exitCode = previous;
+    await telemetry.shutdown();
+  }
+});
+
+it('attaches stdout NDJSON and rolling file sink in normal HTTP server mode and emits startup/shutdown spans', async () => {
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
+  const stdoutChunks: string[] = [];
+  const stdoutStream = {
+    write(chunk: string | Uint8Array): boolean {
+      stdoutChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    },
+  };
+  const streamClosed = vi.fn();
+  telemetry.sink.trackStream(streamClosed);
+
+  const server = await runCli(
+    { FACTORY_DATA_DIR: dataDir, PORT: await unusedPort() },
+    ['node', 'factory'],
+    artifactDir,
+    { telemetry, stdout: stdoutStream, attachTelemetryFile: true },
+  );
+  expect(server).toBeDefined();
+  if (!server) throw new Error('Expected server');
+
+  await server.close();
+
+  expect(streamClosed).toHaveBeenCalledOnce();
+
+  const stdoutLines = stdoutChunks.join('').trim().split('\n').filter(Boolean);
+  expect(stdoutLines.length).toBeGreaterThan(0);
+  const parsedStdout = stdoutLines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(parsedStdout.every((record) => Value.Check(TelemetryRecordSchema, record))).toBe(true);
+
+  const spanNames = parsedStdout
+    .filter((r) => r['signal'] === 'trace')
+    .map((r) => r['name']);
+  expect(spanNames).toContain('server.startup');
+  expect(spanNames).toContain('db.migrate');
+  expect(spanNames).toContain('server.shutdown');
+
+  const filePath = join(dataDir, 'telemetry', 'otel.ndjson');
+  expect(existsSync(filePath)).toBe(true);
+  const fileLines = readFileSync(filePath, 'utf8').trim().split('\n').filter(Boolean);
+  const parsedFile = fileLines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(parsedFile.every((record) => Value.Check(TelemetryRecordSchema, record))).toBe(true);
+  expect(parsedFile.some((r) => r['signal'] === 'trace' && r['name'] === 'server.startup')).toBe(true);
+  expect(parsedFile.some((r) => r['signal'] === 'trace' && r['name'] === 'server.shutdown')).toBe(true);
+});
+
+it('emits db.pre_migration_backup span when upgrading an older database schema', async () => {
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
+  const { migrate } = await import('./persistence/migrations.js');
+  const db = openDatabase(join(dataDir, 'factory.sqlite'));
+  migrate(db, [{
+    version: 1,
+    sql: readFileSync(new URL('./persistence/001-foundation.sql', import.meta.url), 'utf8'),
+  }]);
+  db.close();
+
+  const server = await startServer({
+    dataDir,
+    artifactDir,
+    port: 0,
+    telemetry,
+    attachTelemetryFile: true,
+  });
+  await server.close();
+  await telemetry.shutdown();
+
+  const spanNames = telemetry.sink.query({ signal: 'trace' })
+    .map((r) => r.signal === 'trace' ? r.name : '');
+  expect(spanNames).toContain('server.startup');
+  expect(spanNames).toContain('db.pre_migration_backup');
+  expect(spanNames).toContain('db.migrate');
+  expect(spanNames).toContain('server.shutdown');
+});
+
+it('exposes deferred attach helpers from bootstrap.ts without eagerly attaching stdout', async () => {
+  const bootstrap = await import('./bootstrap.js');
+  const stdoutSpy = vi.spyOn(bootstrap.backendTelemetry, 'attachStdout').mockImplementation(() => undefined);
+  const fileSpy = vi.spyOn(bootstrap.backendTelemetry, 'attachFileSink').mockImplementation(() => undefined);
+  const stream = { write: () => true };
+  bootstrap.attachTelemetryStdout(stream);
+  bootstrap.attachTelemetryFileSink(dataDir);
+  expect(stdoutSpy).toHaveBeenCalledExactlyOnceWith(stream);
+  expect(fileSpy).toHaveBeenCalledExactlyOnceWith(dataDir);
 });
