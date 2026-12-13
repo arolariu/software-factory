@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ARTIFACT_MANIFEST_PATH } from '../../shared/artifacts.js';
-import { parseWorkItemBranchMetadata, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
+import { ARTIFACT_MANIFEST_PATH, WORK_ITEM_METADATA_SCHEMA_PATH } from '../../shared/artifacts.js';
+import { getBranchMetadataSchemaArtifacts, parseWorkItemBranchMetadata, WORK_ITEM_METADATA_MAX_BYTES, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../shared/branch-metadata.js';
+import * as branchMetadata from '../../shared/branch-metadata.js';
 import { ApiFailure } from '../http/problems.js';
 import { createFactoryInstanceStore } from '../management/instance.js';
 import { migrate } from '../persistence/migrations.js';
@@ -363,6 +364,56 @@ it('hydrates only new or changed work-items blobs, skips unchanged blobs on seco
   expect(readBlobBySha).not.toHaveBeenCalled();
 });
 
+it('validates sibling schemas before hydrating and never records them as metadata', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Laptop', newId: () => 'dev-2', now: () => clock });
+  const schema = getBranchMetadataSchemaArtifacts().find((item) => item.repositoryPath === WORK_ITEM_METADATA_SCHEMA_PATH)!;
+  const validate = vi.fn(branchMetadata.compileBranchMetadataSchemaArtifact(schema.repositoryPath, schema.bytes));
+  const compile = vi.spyOn(branchMetadata, 'compileBranchMetadataSchemaArtifact').mockReturnValue(validate);
+  const itemBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 1, kind: 'software-factory-work-item', provider: 'github', repositoryId: '123456',
+    workItemKey: '42', issueUrl: 'https://github.com/octo/widgets/issues/42', title: 'Remote',
+    createdInFactory: true, origin: 'composer', createdAt: '2026-12-10T10:00:00.000Z',
+    updatedAt: '2026-12-10T10:00:00.000Z', createdBy: { ownerAlias: 'octo', deviceId: 'dev-1', deviceName: 'Desktop' },
+    attachments: [], runs: [],
+  } satisfies WorkItemBranchMetadata));
+  const itemSha = gitBlob(itemBytes);
+  let schemaBytes: Buffer | null = Buffer.from(schema.bytes);
+  let schemaSize = schemaBytes.length;
+  const artifacts = makeArtifactsMock({
+    listMetadataTree: vi.fn(async () => [
+      { repositoryPath: schema.repositoryPath, blobSha: sha('b'), size: schemaSize },
+      { repositoryPath: 'work-items/42.json', blobSha: itemSha, size: itemBytes.length },
+    ]),
+    readBlobBySha: vi.fn(async (_req, _conn, blobSha) => blobSha === itemSha ? itemBytes : schemaBytes),
+  });
+  const sync = createMetadataSyncService({
+    db, metadata, branches, artifacts, instance,
+    resolveConnection: () => connection, resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }), now: () => clock,
+  });
+  expect(await sync.hydrateConnection(requester, 'conn-1', sha('c')))
+    .toEqual({ workItemsHydrated: 1, runsHydrated: 0, skippedInvalid: 0 });
+  expect(metadata.listSyncedBlobs('conn-1').has(schema.repositoryPath)).toBe(false);
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Remote');
+  expect(validate).toHaveBeenCalledWith(itemBytes.toString('utf8'));
+  compile.mockRestore();
+
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  for (const invalid of [Buffer.from('{'), Buffer.from('{"type":"string"}'), null]) {
+    schemaBytes = invalid;
+    schemaSize = invalid?.length ?? 1;
+    expect(await sync.hydrateConnection(requester, 'conn-1', sha('d')))
+      .toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 });
+    expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(sha('c'));
+  }
+  schemaSize = WORK_ITEM_METADATA_MAX_BYTES + 1;
+  expect(await sync.hydrateConnection(requester, 'conn-1', sha('d')))
+    .toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 });
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(sha('c'));
+  warn.mockRestore();
+});
+
 it('polls ready branches with conditional ETag: 304 makes 0 tree/blob calls, moved triggers inspectBranchWithDelta + hydrateConnection', async () => {
   const branches = seedReadyBranch(2, sha('a'));
   branches.markHydrated('conn-1', sha('a'));
@@ -570,13 +621,19 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
 
   const remoteRunBytes = Buffer.from(JSON.stringify(sampleSnapshot), 'utf8');
   const remoteRunSha = gitBlob(remoteRunBytes);
+  const runSchema = getBranchMetadataSchemaArtifacts().find((schema) => schema.namespace === 'runs')!;
+  const validateRun = vi.fn(branchMetadata.compileBranchMetadataSchemaArtifact(runSchema.repositoryPath, runSchema.bytes));
+  const compileRun = vi.spyOn(branchMetadata, 'compileBranchMetadataSchemaArtifact').mockReturnValue(validateRun);
+  const runSchemaBytes = Buffer.from(runSchema.bytes);
+  const runSchemaSha = gitBlob(runSchemaBytes);
   const hydratedRuns: RunBranchSnapshot[] = [];
   let failOnce = true;
 
   const listMetadataTree = vi.fn(async () => [
     { repositoryPath: 'runs/run-42.json', blobSha: remoteRunSha, size: remoteRunBytes.length },
+    { repositoryPath: runSchema.repositoryPath, blobSha: runSchemaSha, size: runSchemaBytes.length },
   ]);
-  const readBlobBySha = vi.fn(async () => remoteRunBytes);
+  const readBlobBySha = vi.fn(async (_req, _conn, blobSha) => blobSha === runSchemaSha ? runSchemaBytes : remoteRunBytes);
   const putMetadataBatch = vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
     if (failOnce) {
       failOnce = false;
@@ -641,7 +698,10 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
   await sync.flushDueOutbox();
   expect(hydratedRuns).toHaveLength(1);
   expect(hydratedRuns[0]?.runId).toBe('run-42');
+  expect(validateRun).toHaveBeenCalledWith(remoteRunBytes.toString('utf8'));
+  compileRun.mockRestore();
   expect(metadata.listSyncedBlobs('conn-1').has('runs/run-42.json')).toBe(true);
+  expect(metadata.listSyncedBlobs('conn-1').has(runSchema.repositoryPath)).toBe(false);
   // work-items/10.json completed; runs/run-42.json was dropped by fast-forward and deferred with backoff (not immediately due).
   expect(metadata.pendingCount('conn-1')).toBe(1);
   expect(metadata.listDueOutbox()).toEqual([]);

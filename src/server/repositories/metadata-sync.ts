@@ -12,6 +12,7 @@ import {
   parseWorkItemBranchMetadata,
   getBranchMetadataSchemaArtifacts,
   parseBranchMetadataSchemaArtifact,
+  compileBranchMetadataSchemaArtifact,
   RUN_SNAPSHOT_MAX_BYTES,
   WORK_ITEM_METADATA_MAX_BYTES,
   type RunBranchSnapshot,
@@ -332,9 +333,28 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     }
 
     const entries = await artifacts.listMetadataTree(requester, connectionId, headSha);
+    const schemaValidators = new Map<string, (rawText: string) => boolean>();
+    for (const schemaPath of branchMetadataSchemaPaths) {
+      const schemas = entries.filter((entry) => entry.repositoryPath === schemaPath);
+      if (schemas.length === 0) continue;
+      const schema = schemas[0]!;
+      const maxBytes = schemaPath === WORK_ITEM_METADATA_SCHEMA_PATH
+        ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
+      const bytes = schemas.length === 1 && schema.size <= maxBytes
+        ? await artifacts.readBlobBySha(requester, connectionId, schema.blobSha, maxBytes)
+        : null;
+      try {
+        if (!bytes) throw new TypeError('Unreadable metadata schema.');
+        schemaValidators.set(schemaPath, compileBranchMetadataSchemaArtifact(schemaPath, bytes));
+      } catch {
+        console.warn('Skipped invalid artifact metadata schema.', { connectionId, repositoryPath: schemaPath });
+        return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 };
+      }
+    }
     const synced = metadata.listSyncedBlobs(connectionId);
     const changed = entries
-      .filter((entry) => synced.get(entry.repositoryPath)?.blobSha !== entry.blobSha)
+      .filter((entry) => !branchMetadataSchemaPaths.some((path) => path === entry.repositoryPath)
+        && synced.get(entry.repositoryPath)?.blobSha !== entry.blobSha)
       .sort((left, right) => {
         const leftWorkItem = left.repositoryPath.startsWith('work-items/') ? 0 : 1;
         const rightWorkItem = right.repositoryPath.startsWith('work-items/') ? 0 : 1;
@@ -383,6 +403,11 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       }
 
       const rawText = bytes.toString('utf8');
+      const validator = schemaValidators.get(isWorkItem ? WORK_ITEM_METADATA_SCHEMA_PATH : RUN_METADATA_SCHEMA_PATH);
+      if (validator && !validator(rawText)) {
+        skippedInvalid += 1;
+        return;
+      }
       if (isWorkItem) {
         const workItemKey = entry.repositoryPath.slice('work-items/'.length, -'.json'.length);
         const parsed = parseWorkItemBranchMetadata(rawText, {

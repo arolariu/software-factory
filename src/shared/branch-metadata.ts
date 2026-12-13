@@ -543,6 +543,20 @@ export function parseBranchMetadataSchemaArtifact(
   return parsed as TSchema;
 }
 
+export function compileBranchMetadataSchemaArtifact(
+  repositoryPath: string,
+  bytes: Uint8Array,
+): (rawText: string) => boolean {
+  const validator = Compile(parseBranchMetadataSchemaArtifact(repositoryPath, bytes));
+  return (rawText) => {
+    try {
+      return validator.Check(JSON.parse(rawText));
+    } catch {
+      return false;
+    }
+  };
+}
+
 export function getBranchMetadataSchemaArtifacts(): BranchMetadataSchemaArtifact[] {
   return branchMetadataSchemaDefinitions.map((definition) => {
     const bytes = utf8Encoder.encode(serializeSchema(definition.schema));

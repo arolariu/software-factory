@@ -12,6 +12,7 @@ import {
   WORK_ITEM_METADATA_MAX_BYTES,
   WorkItemBranchMetadata,
   getBranchMetadataSchemaArtifacts,
+  compileBranchMetadataSchemaArtifact,
   parseBranchMetadataSchemaArtifact,
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
@@ -332,6 +333,12 @@ describe('branch metadata schemas and parsers', () => {
     expect(Compile(parsedRun).Check(sampleRunSnapshot())).toBe(true);
     expect(Compile(parsedWorkItem).Check({ ...sampleWorkItemMetadata(), schemaVersion: 2 })).toBe(false);
     expect(Compile(parsedRun).Check({ ...sampleRunSnapshot(), kind: 'other' })).toBe(false);
+    const validateWorkItem = compileBranchMetadataSchemaArtifact(workItem.repositoryPath, workItem.bytes);
+    const validateRun = compileBranchMetadataSchemaArtifact(run.repositoryPath, run.bytes);
+    expect(validateWorkItem(JSON.stringify(sampleWorkItemMetadata()))).toBe(true);
+    expect(validateRun(JSON.stringify(sampleRunSnapshot()))).toBe(true);
+    expect(validateWorkItem(JSON.stringify({ ...sampleWorkItemMetadata(), schemaVersion: 2 }))).toBe(false);
+    expect(validateRun('not JSON')).toBe(false);
   });
 
   it('rejects unsupported, malformed, mismatched and oversized schema artifacts', () => {

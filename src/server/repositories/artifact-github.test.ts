@@ -3506,6 +3506,33 @@ describe('artifact-github', () => {
     }
   });
 
+  for (const verified of [false, true]) {
+    for (const namespace of ['work-items', 'runs'] as const) {
+      it.each(['absent', 'valid', 'malformed', 'mismatched', 'oversized'] as const)(
+        `validates ${namespace} sibling schema (%s) during fast-forward, verified=${verified}`, async (schemaState) => {
+          const f = createFixture();
+          f.enableCompare(true);
+          const schema = branchMetadata.getBranchMetadataSchemaArtifacts().find((item) => item.namespace === namespace)!;
+          const bytes = schemaState === 'valid' ? Buffer.from(schema.bytes)
+            : schemaState === 'malformed' ? Buffer.from('{')
+              : schemaState === 'mismatched' ? Buffer.from('{"type":"string"}')
+                : Buffer.alloc(schema.maxBytes + 1, 0x20);
+          f.seedBranch(branchName, {
+            [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
+            ...(schemaState === 'absent' ? {} : { [schema.repositoryPath]: bytes }),
+          });
+          await f.service.ensureBranch(alice, 'conn-1');
+          const path = namespace === 'runs' ? 'runs/r1.json' : 'work-items/42.json';
+          const record = namespace === 'runs' ? sampleRunSnapshot('r1') : sampleWorkItemMetadata('42');
+          f.pushCommit(branchName, { [path]: JSON.stringify(record) }, { verified });
+          const result = await f.service.inspectBranchWithDelta(alice, 'conn-1');
+          expect(result.fastForwarded, `${verified} ${namespace} ${schemaState}`)
+            .toBe(schemaState === 'absent' || schemaState === 'valid');
+        },
+      );
+    }
+  }
+
   it('removes obsolete registered schema paths in the metadata commit', async () => {
     const obsolete = 'work-items/obsolete-schema.json';
     const managedPaths = branchMetadataSchemaPaths as unknown as string[];
@@ -3923,10 +3950,12 @@ describe('artifact-github', () => {
     const f = createFixture();
     const wiBytes = Buffer.from(JSON.stringify(sampleWorkItemMetadata('42')), 'utf8');
     const runBytes = Buffer.from(JSON.stringify(sampleRunSnapshot('r1')), 'utf8');
+    const schemas = branchMetadata.getBranchMetadataSchemaArtifacts();
     const head = f.seedBranch(branchName, {
       [ARTIFACT_MANIFEST_PATH]: f.validManifestText(),
       'work-items/42.json': wiBytes,
       'runs/r1.json': runBytes,
+      ...Object.fromEntries(schemas.map((schema) => [schema.repositoryPath, Buffer.from(schema.bytes)])),
       'attachments/11111111-1111-4111-8111-111111111111.png': samplePng,
     });
 
@@ -3934,7 +3963,9 @@ describe('artifact-github', () => {
     const normal = await f.service.listMetadataTree(alice, 'conn-1', head);
     expect(normal).toEqual([
       { repositoryPath: 'runs/r1.json', blobSha: gitBlobSha(runBytes), size: runBytes.length },
+      { repositoryPath: schemas[1]!.repositoryPath, blobSha: gitBlobSha(Buffer.from(schemas[1]!.bytes)), size: schemas[1]!.bytes.length },
       { repositoryPath: 'work-items/42.json', blobSha: gitBlobSha(wiBytes), size: wiBytes.length },
+      { repositoryPath: schemas[0]!.repositoryPath, blobSha: gitBlobSha(Buffer.from(schemas[0]!.bytes)), size: schemas[0]!.bytes.length },
     ]);
 
     // When recursive=1 returns truncated: true, listMetadataTree walks work-items and runs subtrees individually
@@ -3947,7 +3978,9 @@ describe('artifact-github', () => {
     const walked = await f.service.listMetadataTree(alice, 'conn-1', head);
     expect(walked).toEqual([
       { repositoryPath: 'runs/r1.json', blobSha: gitBlobSha(runBytes), size: runBytes.length },
+      { repositoryPath: schemas[1]!.repositoryPath, blobSha: gitBlobSha(Buffer.from(schemas[1]!.bytes)), size: schemas[1]!.bytes.length },
       { repositoryPath: 'work-items/42.json', blobSha: gitBlobSha(wiBytes), size: wiBytes.length },
+      { repositoryPath: schemas[0]!.repositoryPath, blobSha: gitBlobSha(Buffer.from(schemas[0]!.bytes)), size: schemas[0]!.bytes.length },
     ]);
     f.hooks.onGetTree = undefined;
 
