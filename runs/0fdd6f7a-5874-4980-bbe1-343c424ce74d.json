@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-13T12:15:41.584Z"
+    "lastHeartbeatAt": "2026-12-13T12:15:45.606Z"
   },
-  "snapshotVersion": 843,
-  "updatedAt": "2026-12-13T11:45:30.843Z",
+  "snapshotVersion": 846,
+  "updatedAt": "2026-12-13T12:15:41.945Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 123,
       "url": "https://github.com/arolariu/software-factory/pull/123",
-      "headSha": "0dbc56c3a09a9a478d13257750574e65615e6da9",
+      "headSha": "3b4b762c40cb72a66ae7a2f3ed3f0b6605d1fd9f",
       "draft": true
     }
   },
@@ -394,7 +394,7 @@
       "dependsOn": [
         "backend-logging"
       ],
-      "state": "revising",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -413,7 +413,7 @@
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:46:02.730Z"
+      "updatedAt": "2026-12-13T12:15:41.945Z"
     },
     {
       "pieceId": "frontend-otel",
@@ -900,19 +900,19 @@
       "sessionId": "16c30cc3-e222-4c19-b352-d1fe7962c37d",
       "sessionUrl": null,
       "headSha": "0dbc56c3a09a9a478d13257750574e65615e6da9",
-      "pendingTurnId": "mention:fix:backend-domain:1",
+      "pendingTurnId": null,
       "providerState": "completed",
       "observedAt": "2026-12-13T12:15:41.402Z",
       "readMarker": 1797162409077,
       "turnEndedAt": "2026-12-13T12:15:41.402Z",
-      "active": true,
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 346.5069531,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T11:46:01.957Z",
-      "updatedAt": "2026-12-13T12:15:41.402Z"
+      "updatedAt": "2026-12-13T12:15:41.945Z"
     }
   ],
   "reviewRounds": [
