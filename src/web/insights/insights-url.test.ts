@@ -127,6 +127,12 @@ describe('Insights URL contract', () => {
     const to = '2026-12-01T01:00:00.999Z';
     expect(parseInsightsUrl(url(`/insights?from=${from}&to=${to}`))).toMatchObject({ from, to });
     expect(parseInsightsUrl(url(`/insights?from=${from}&to=${from}`))).toMatchObject({ from, to: from });
+    expect(parseInsightsUrl(url(
+      '/insights?from=2026-12-01T00:00:00.0001Z&to=2026-12-01T00:00:00.0009Z',
+    ))).toMatchObject({
+      from: '2026-12-01T00:00:00.0001Z',
+      to: '2026-12-01T00:00:00.0009Z',
+    });
 
     for (const query of [
       `from=${from}`,
@@ -136,6 +142,7 @@ describe('Insights URL contract', () => {
       `from=${to}&to=${from}`,
       `from=2026-12-01&to=${to}`,
       `from=2026-12-01T00:00:00%2B00:00&to=${to}`,
+      'from=2026-12-01T00:00:00.0009Z&to=2026-12-01T00:00:00.0001Z',
     ]) {
       const parsed = parseInsightsUrl(url(`/insights?${query}`));
       expect(parsed).not.toHaveProperty('from');

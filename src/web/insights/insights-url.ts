@@ -110,13 +110,31 @@ function timestampValue(value: unknown): string | undefined {
   return canonical.slice(0, 19) === value.slice(0, 19) ? value : undefined;
 }
 
+function compareTimestamps(left: string, right: string): number {
+  const leftSecond = left.slice(0, 19);
+  const rightSecond = right.slice(0, 19);
+  if (leftSecond < rightSecond) return -1;
+  if (leftSecond > rightSecond) return 1;
+
+  const leftFraction = left[19] === '.' ? left.slice(20, -1) : '';
+  const rightFraction = right[19] === '.' ? right.slice(20, -1) : '';
+  const fractionLength = Math.max(leftFraction.length, rightFraction.length);
+  for (let index = 0; index < fractionLength; index += 1) {
+    const leftDigit = leftFraction[index] ?? '0';
+    const rightDigit = rightFraction[index] ?? '0';
+    if (leftDigit < rightDigit) return -1;
+    if (leftDigit > rightDigit) return 1;
+  }
+  return 0;
+}
+
 function timePair(
   fromValue: unknown,
   toValue: unknown,
 ): { from: string; to: string } | undefined {
   const from = timestampValue(fromValue);
   const to = timestampValue(toValue);
-  if (from === undefined || to === undefined || Date.parse(from) > Date.parse(to)) return undefined;
+  if (from === undefined || to === undefined || compareTimestamps(from, to) > 0) return undefined;
   return { from, to };
 }
 
