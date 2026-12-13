@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-13T13:26:33.921Z"
+    "lastHeartbeatAt": "2026-12-13T13:26:43.968Z"
   },
-  "snapshotVersion": 627,
+  "snapshotVersion": 628,
   "updatedAt": "2026-12-13T13:26:33.314Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
@@ -1439,7 +1439,7 @@
     "outcome": "running",
     "attempts": 0,
     "maxAttempts": 3,
-    "expectedBaseSha": null,
+    "expectedBaseSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
     "expectedHeadSha": "70674152c1ffad7a3f667d284c6e4927c9107f46",
     "testMergeBaseSha": null,
     "testMergeSha": null,
@@ -1447,7 +1447,7 @@
     "deadlineAt": "2026-12-13T13:56:33.314Z",
     "problemCode": null,
     "manualRecheck": true,
-    "updatedAt": "2026-12-13T13:26:33.314Z"
+    "updatedAt": "2026-12-13T13:26:35.361Z"
   },
   "conflictAttempts": [],
   "effects": [
