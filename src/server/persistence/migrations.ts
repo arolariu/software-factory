@@ -45,6 +45,7 @@ const migrations: readonly Migration[] = [
   { version: 34, sql: readMigration('./20261211120100-repositories-branch-metadata-sync.sql') },
   { version: 35, sql: readMigration('./20261211120200-runs-cross-device-ownership.sql') },
   { version: 36, sql: readMigration('./20261211130000-runs-factory-managed-local.sql') },
+  { version: 37, sql: readMigration('./20261213180000-capabilities-plugins.sql') },
 ];
 
 const requiredTables = [
@@ -63,6 +64,7 @@ const requiredTables = [
   'job_instance_meta', 'job_branch_sync', 'job_records', 'job_versions', 'job_runs',
   'job_draft_publish_effects', 'job_github_launch_effects', 'job_pending_completions',
   'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
+  'plugins', 'plugin_versions', 'plugin_files',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
   'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_artifact_publications', 'runner_artifact_snapshots', 'runner_copilot_grants',
 ];
@@ -80,6 +82,7 @@ const requiredIndexes = [
   'artifact_metadata_outbox_due',
   'one_default_runner_per_user', 'one_active_copilot_flow_per_runner',
   'job_runs_active',
+  'plugins_unique_name', 'mcp_servers_by_owner_plugin',
 ];
 
 export const schemaVersion = migrations.length;

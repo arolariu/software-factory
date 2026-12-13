@@ -4,6 +4,7 @@ export type AuditAction =
   | 'SKILL_CREATED' | 'SKILL_VERSION_ADDED' | 'SKILL_DUPLICATED' | 'SKILL_ARCHIVED' | 'SKILL_RESTORED' | 'SKILL_DELETED'
   | 'BUILT_IN_SEEDED'
   | 'SERVER_CREATED' | 'SERVER_VERSION_ADDED' | 'SERVER_IMPORTED' | 'SERVER_ARCHIVED' | 'SERVER_RESTORED' | 'SERVER_DELETED'
+  | 'PLUGIN_CREATED' | 'PLUGIN_VERSION_ADDED' | 'PLUGIN_ARCHIVED' | 'PLUGIN_RESTORED' | 'PLUGIN_DELETED'
   | 'SECRET_SET' | 'SECRET_CONFIRMED' | 'SECRET_DELETED'
   | 'LISTING_RECORDED' | 'LISTING_ACCEPTED'
   | 'DEFAULT_LOADOUTS_UPDATED';
@@ -11,7 +12,7 @@ export type AuditAction =
 export interface AuditEntry {
   actor: string;
   action: AuditAction;
-  objectType: 'skill' | 'mcp_server' | 'default_loadouts';
+  objectType: 'skill' | 'mcp_server' | 'plugin' | 'default_loadouts';
   objectId: string;
   version?: number | null;
 }
