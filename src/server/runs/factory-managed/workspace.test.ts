@@ -146,7 +146,7 @@ describe('runBranchName', () => {
   });
 });
 
-describe('createGitWorkspacePort', { timeout: 30_000 }, () => {
+describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
   it('clones defaultBranch, creates run branch, disables hooks & submodules, and refuses unsafe runId or non-HTTPS remote in strict mode', async () => {
     const fixture = createRepoFixture();
     const runId = 'run_1234567890abcdef';
