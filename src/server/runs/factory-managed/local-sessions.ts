@@ -294,6 +294,48 @@ function fitConsolePayload(payload: Record<string, unknown>): Record<string, unk
   return bounded;
 }
 
+const RESERVED_CONSOLE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
+  'summary',
+  'detail',
+  'toolName',
+  'toolCallId',
+  'exitCode',
+  'exitSignal',
+  'retryAttempt',
+  'truncated',
+  'originalChars',
+]);
+
+function sanitizeConsoleValue(
+  value: unknown,
+  redactText: (text: string) => string,
+  omitKeys?: ReadonlySet<string>,
+): unknown {
+  if (typeof value === 'string') return redactText(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeConsoleValue(item, redactText));
+  }
+  if (value !== null && typeof value === 'object') {
+    const sanitized: Record<string, unknown> = {};
+    for (const [key, entryValue] of Object.entries(value as Record<string, unknown>)) {
+      if (omitKeys?.has(key)) continue;
+      sanitized[key] = sanitizeConsoleValue(entryValue, redactText);
+    }
+    return sanitized;
+  }
+  return value;
+}
+
+function sanitizeConsoleExtra(
+  extra: Record<string, unknown>,
+  redactText: (text: string) => string,
+): Record<string, unknown> {
+  return sanitizeConsoleValue(extra, redactText, RESERVED_CONSOLE_ENVELOPE_KEYS) as Record<
+    string,
+    unknown
+  >;
+}
+
 function buildStrippedEnv(ephemeralHome: string, platform: NodeJS.Platform): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     HOME: ephemeralHome,
@@ -1096,11 +1138,14 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
             return;
           }
           if (!isLifecycle) eventCount += 1;
+          const sanitizedExtra = opts?.extra
+            ? sanitizeConsoleExtra(opts.extra, (text) => safeRedact(text, MAX_DETAIL_CHARS))
+            : {};
           const payload: Record<string, unknown> = {
+            ...sanitizedExtra,
             summary: safeRedact(summary, MAX_SUMMARY_CHARS),
             ...(opts?.toolName ? { toolName: opts.toolName } : {}),
             ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
-            ...(opts?.extra ?? {}),
           };
           if (opts?.detail) {
             const detailRes = redactAndTruncate(opts.detail, {
@@ -1544,13 +1589,23 @@ export function createLocalSessionSupervisor(deps: LocalSessionSupervisorOptions
                 }
               },
               recordConsoleEvent: (kind, summary, data) => {
+                const extra =
+                  data !== undefined &&
+                  Object.hasOwn(data, 'summary') &&
+                  !Object.hasOwn(data, 'findingSummary')
+                    ? { ...data, findingSummary: data['summary'] }
+                    : data;
                 recordConsoleEvent(kind, summary, {
-                  toolName: (data?.['tool'] as string | null | undefined) ?? null,
-                  ...(data !== undefined ? { extra: data } : {}),
+                  toolName: typeof data?.['tool'] === 'string' ? data['tool'] : null,
+                  ...(extra !== undefined ? { extra } : {}),
                 });
               },
               onAskRequester: (escalation) => {
-                questionEscalation = escalation;
+                questionEscalation = {
+                  question: safeRedact(escalation.question, MAX_DETAIL_CHARS),
+                  choices: escalation.choices.map((choice) => safeRedact(choice, MAX_DETAIL_CHARS)),
+                  formatted: safeRedact(escalation.formatted, MAX_ERROR_NOTE_CHARS),
+                };
                 attemptController.abort(new Error('Agent escalated a question to the requester.'));
               },
               now,

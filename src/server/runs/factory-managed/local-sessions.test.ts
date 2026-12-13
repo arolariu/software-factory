@@ -2357,4 +2357,112 @@ describe('createLocalSessionSupervisor', () => {
     expect(askTurn.errorNote).toContain('1. Keep with deprecation header');
     expect(askTurn.errorNote).toContain('2. Remove immediately');
   });
+
+  it('redacts active copilotToken from factory-tools console events, activity, and error_note while preserving report_finding envelope summary', async () => {
+    const { store, clock } = createTestStore();
+    const consoleBus = createConsoleEventBus();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      consoleBus,
+      platform: 'linux',
+      maxTransientRetries: 0,
+      now: () => (clock.now += 10),
+    });
+
+    // Use an opaque token (no ghu_/ghp_ prefix) so static regex redaction cannot catch it;
+    // only knownSecrets redaction in local-sessions.ts can strip it.
+    const opaqueCopilotToken = 'tid=live-copilot-secret-999888777;sig=deadbeef123456';
+
+    // 1. report_finding: redacts copilotToken from payload_json, consoleBus, and run_activity,
+    //    AND preserves formatted envelope payload.summary ('Out-of-scope finding in ...', <= 240 chars)
+    const tFinding = seedTurn(store, 993, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+      copilotToken: async () => opaqueCopilotToken,
+    });
+    const findingBusMessages: ConsoleStreamMessage[] = [];
+    const unsubFinding = consoleBus.subscribe(tFinding.runId, (msg) => findingBusMessages.push(msg));
+    supervisor.enqueue(tFinding);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const hFinding = handles[0]!;
+
+    const findingTool = hFinding.sessionConfig.tools!.find((t) => t.name === 'report_finding')!;
+    const longFindingSummary = `Leaked token ${opaqueCopilotToken} in legacy auth helper ${'details '.repeat(35)}`.trim();
+    const findingRes = await findingTool.handler({
+      path: 'src/legacy/auth.ts',
+      summary: longFindingSummary,
+      suggestion: `Strip ${opaqueCopilotToken} from headers before logging.`,
+    });
+    expect(findingRes.resultType).toBe('success');
+
+    hFinding.finish();
+    await waitFor(() => !supervisor.isLive(tFinding.sessionRowId));
+    unsubFinding();
+
+    const findingEvents = store.localSessionEvents(tFinding.runId);
+    expect(JSON.stringify(findingEvents)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(findingBusMessages)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(store.activity(tFinding.runId, 20))).not.toContain(opaqueCopilotToken);
+
+    const findingEvent = findingEvents.find(
+      (e) => e.kind === 'status' && e.payload['toolName'] === 'report_finding',
+    );
+    expect(findingEvent).toBeDefined();
+    const envelopeSummary = String(findingEvent!.payload['summary']);
+    expect(envelopeSummary).toMatch(/^Out-of-scope finding in src\/legacy\/auth\.ts: /);
+    expect(envelopeSummary.length).toBeLessThanOrEqual(240);
+    expect(envelopeSummary).toContain('[REDACTED]');
+    expect(String(findingEvent!.payload['findingSummary'])).toContain('[REDACTED]');
+    expect(String(findingEvent!.payload['findingSummary'])).not.toContain(opaqueCopilotToken);
+    expect(String(findingEvent!.payload['suggestion'])).toContain('[REDACTED]');
+    expect(String(findingEvent!.payload['suggestion'])).not.toContain(opaqueCopilotToken);
+
+    // 2. ask_requester: redacts copilotToken from question & choices in run_local_session_events,
+    //    consoleBus, and run_local_turns.error_note / error_detail
+    const tAsk = seedTurn(store, 994, {
+      passKind: 'implement_piece',
+      role: 'implementer',
+      pieceId: 'p1',
+      copilotToken: async () => opaqueCopilotToken,
+    });
+    const askBusMessages: ConsoleStreamMessage[] = [];
+    const unsubAsk = consoleBus.subscribe(tAsk.runId, (msg) => askBusMessages.push(msg));
+    supervisor.enqueue(tAsk);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    const hAsk = handles[1]!;
+
+    const askTool = hAsk.sessionConfig.tools!.find((t) => t.name === 'ask_requester')!;
+    const askRes = await askTool.handler({
+      question: `Should we rotate ${opaqueCopilotToken} now?`,
+      choices: [`Rotate ${opaqueCopilotToken} immediately`, 'Defer rotation'],
+    });
+    expect(askRes.resultType).toBe('success');
+    await waitFor(() => !supervisor.isLive(tAsk.sessionRowId));
+    unsubAsk();
+
+    const askEvents = store.localSessionEvents(tAsk.runId);
+    expect(JSON.stringify(askEvents)).not.toContain(opaqueCopilotToken);
+    expect(JSON.stringify(askBusMessages)).not.toContain(opaqueCopilotToken);
+
+    const askStatusEvent = askEvents.find(
+      (e) => e.kind === 'status' && e.payload['toolName'] === 'ask_requester',
+    );
+    expect(askStatusEvent).toBeDefined();
+    expect(String(askStatusEvent!.payload['summary'])).toContain('[REDACTED]');
+    expect(String(askStatusEvent!.payload['question'])).toContain('[REDACTED]');
+    expect(askStatusEvent!.payload['choices']).toEqual([
+      'Rotate [REDACTED] immediately',
+      'Defer rotation',
+    ]);
+
+    const askTurn = store.localTurn(tAsk.sessionRowId)!;
+    expect(askTurn.status).toBe('failed');
+    expect(askTurn.errorCode).toBe('AGENT_QUESTION');
+    expect(askTurn.errorNote).toContain('[REDACTED]');
+    expect(askTurn.errorNote).not.toContain(opaqueCopilotToken);
+    expect(askTurn.errorDetail).not.toContain(opaqueCopilotToken);
+  });
 });
