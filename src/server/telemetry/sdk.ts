@@ -16,13 +16,16 @@ import {
   AggregationType,
   PeriodicExportingMetricReader,
   type IMetricReader,
+  type MetricData,
   type PushMetricExporter,
+  type ResourceMetrics,
 } from '@opentelemetry/sdk-metrics';
 import {
   BatchLogRecordProcessor,
   SimpleLogRecordProcessor,
   type LogRecordExporter,
   type LogRecordProcessor,
+  type ReadableLogRecord,
 } from '@opentelemetry/sdk-logs';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import {
@@ -47,12 +50,20 @@ import {
 import { getRecordedErrorInfo, recordSafeFailure } from './errors.js';
 import {
   forwardBrowserRecordsToOtlp,
+  mapSeverityToLevel,
   NdjsonLogRecordExporter,
   NdjsonMetricExporter,
   NdjsonSpanExporter,
+  sanitizeEventName,
+  sanitizeFrames,
+  sanitizeMetricName,
+  sanitizeSafeErrorInfo,
+  sanitizeSpanId,
+  sanitizeTraceId,
+  sanitizeUnit,
 } from './exporters.js';
 import { logEvent } from './logger.js';
-import { matchesSecretPattern, sanitizeAttributes, sanitizeSpanName } from './sanitize.js';
+import { matchesSecretPattern, redactString, sanitizeAttributes, sanitizeSpanName } from './sanitize.js';
 import { createTelemetrySink, type TelemetryRecordInput, type TelemetrySink } from './sink.js';
 
 const defaultSamplingRatio = 0.1;
@@ -211,6 +222,92 @@ function privacyProcessor(processor: SpanProcessor): SpanProcessor {
   };
 }
 
+function sanitizeResourceMetrics(resourceMetrics: ResourceMetrics): ResourceMetrics {
+  return {
+    resource: resourceMetrics.resource,
+    scopeMetrics: resourceMetrics.scopeMetrics.map((scopeMetrics) => ({
+      scope: scopeMetrics.scope,
+      metrics: scopeMetrics.metrics.map((metricData) => ({
+        ...metricData,
+        descriptor: {
+          ...metricData.descriptor,
+          name: sanitizeMetricName(metricData.descriptor.name),
+          description: metricData.descriptor.description ? redactString(metricData.descriptor.description) : '',
+          unit: sanitizeUnit(metricData.descriptor.unit) ?? '',
+        },
+        dataPoints: metricData.dataPoints.map((dp) => ({
+          ...dp,
+          attributes: sanitizeAttributes(dp.attributes as Record<string, unknown>, { forMetric: true }),
+        })),
+      } as MetricData)),
+    })),
+  };
+}
+
+function sanitizingMetricExporter(exporter: PushMetricExporter): PushMetricExporter {
+  const selectAggregationTemporality = exporter.selectAggregationTemporality?.bind(exporter);
+  const selectAggregation = exporter.selectAggregation?.bind(exporter);
+  return {
+    export: (metrics, resultCallback) => exporter.export(sanitizeResourceMetrics(metrics), resultCallback),
+    forceFlush: () => exporter.forceFlush(),
+    shutdown: () => exporter.shutdown(),
+    ...(selectAggregationTemporality ? { selectAggregationTemporality } : {}),
+    ...(selectAggregation ? { selectAggregation } : {}),
+  };
+}
+
+function sanitizeLogRecord(record: ReadableLogRecord): ReadableLogRecord {
+  const rawAttrs = record.attributes as Record<string, unknown>;
+  const attributes: Attributes = sanitizeAttributes(rawAttrs);
+
+  const attrTraceId = sanitizeTraceId(rawAttrs['trace_id']);
+  if (attrTraceId) attributes['trace_id'] = attrTraceId;
+  const attrSpanId = sanitizeSpanId(rawAttrs['span_id']);
+  if (attrSpanId) attributes['span_id'] = attrSpanId;
+
+  const error = sanitizeSafeErrorInfo({
+    type: rawAttrs['error.type'],
+    code: rawAttrs['error.code'],
+    frames: rawAttrs['error.frames'],
+  });
+  if (error) {
+    attributes['error.type'] = error.type;
+    attributes['error.code'] = error.code;
+    if (error.frames) attributes['error.frames'] = error.frames;
+  } else {
+    const safeFrames = sanitizeFrames(rawAttrs['error.frames']);
+    if (safeFrames) attributes['error.frames'] = safeFrames;
+  }
+
+  const contextTraceId = sanitizeTraceId(record.spanContext?.traceId);
+  const contextSpanId = sanitizeSpanId(record.spanContext?.spanId);
+  const spanContext = contextTraceId && contextSpanId && record.spanContext
+    ? { traceId: contextTraceId, spanId: contextSpanId, traceFlags: record.spanContext.traceFlags }
+    : undefined;
+
+  return {
+    hrTime: record.hrTime,
+    hrTimeObserved: record.hrTimeObserved,
+    ...(spanContext ? { spanContext } : {}),
+    ...(record.severityNumber !== undefined ? { severityNumber: record.severityNumber } : {}),
+    severityText: mapSeverityToLevel(record.severityNumber, record.severityText).toUpperCase(),
+    body: sanitizeEventName(record.body ?? record.eventName),
+    ...(record.eventName !== undefined ? { eventName: sanitizeEventName(record.eventName) } : {}),
+    resource: record.resource,
+    instrumentationScope: record.instrumentationScope,
+    attributes,
+    droppedAttributesCount: record.droppedAttributesCount,
+  };
+}
+
+function sanitizingLogRecordExporter(exporter: LogRecordExporter): LogRecordExporter {
+  return {
+    export: (records, resultCallback) => exporter.export(records.map(sanitizeLogRecord), resultCallback),
+    forceFlush: () => exporter.forceFlush(),
+    shutdown: () => exporter.shutdown(),
+  };
+}
+
 function exporterUrl(
   env: NodeJS.ProcessEnv,
   signal: 'TRACES' | 'METRICS' | 'LOGS',
@@ -312,6 +409,7 @@ export function startBackendTelemetry(
         }
       }
       if (otlpMetricExporter) {
+        otlpMetricExporter = sanitizingMetricExporter(otlpMetricExporter);
         metricReaders.push(new PeriodicExportingMetricReader({
           exporter: otlpMetricExporter,
           exportIntervalMillis: config.metricExportIntervalMs,
@@ -344,6 +442,7 @@ export function startBackendTelemetry(
         }
       }
       if (otlpLogExporter) {
+        otlpLogExporter = sanitizingLogRecordExporter(otlpLogExporter);
         logRecordProcessors.push(new BatchLogRecordProcessor({ exporter: otlpLogExporter }));
       }
     }

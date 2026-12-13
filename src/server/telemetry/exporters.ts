@@ -150,7 +150,7 @@ function serviceNameFromResource(resource: Resource, fallback: string): string {
   return typeof raw === 'string' && raw.trim().length > 0 ? redactString(raw) : fallback;
 }
 
-function mapSeverityToLevel(
+export function mapSeverityToLevel(
   severityNumber?: SeverityNumber,
   severityText?: string,
 ): LogTelemetryRecord['level'] {
@@ -167,14 +167,14 @@ function mapSeverityToLevel(
   return 'info';
 }
 
-function sanitizeEventName(raw: unknown): string {
+export function sanitizeEventName(raw: unknown): string {
   if (typeof raw === 'string' && SAFE_EVENT_CODE.test(raw) && !matchesSecretPattern(raw)) {
     return raw;
   }
   return 'UNSAFE_LOG_EVENT';
 }
 
-function sanitizeMetricName(raw: string): string {
+export function sanitizeMetricName(raw: string): string {
   const redacted = redactString(raw);
   if (/[?#]/.test(raw) || !SAFE_METRIC_NAME_PATTERN.test(redacted)) {
     return 'metric';
@@ -191,13 +191,21 @@ function sanitizeSpanEventName(raw: string): string {
   return redacted;
 }
 
-function sanitizeUnit(raw?: string): string | undefined {
+export function sanitizeUnit(raw?: string): string | undefined {
   if (!raw || /[?#]/.test(raw)) return undefined;
   const cleaned = redactString(raw).slice(0, 32);
   return cleaned.length > 0 && cleaned !== '[REDACTED]' ? cleaned : undefined;
 }
 
-function sanitizeFrames(rawFrames: unknown): string[] | undefined {
+export function sanitizeTraceId(raw: unknown): string | undefined {
+  return typeof raw === 'string' && TRACE_ID_PATTERN.test(raw) ? raw : undefined;
+}
+
+export function sanitizeSpanId(raw: unknown): string | undefined {
+  return typeof raw === 'string' && SPAN_ID_PATTERN.test(raw) ? raw : undefined;
+}
+
+export function sanitizeFrames(rawFrames: unknown): string[] | undefined {
   if (!Array.isArray(rawFrames)) return undefined;
   const safe: string[] = [];
   for (const frame of rawFrames) {
@@ -216,7 +224,7 @@ function sanitizeFrames(rawFrames: unknown): string[] | undefined {
   return safe.length > 0 ? safe : undefined;
 }
 
-function sanitizeSafeErrorInfo(raw: {
+export function sanitizeSafeErrorInfo(raw: {
   type?: unknown;
   code?: unknown;
   frames?: unknown;
@@ -405,10 +413,8 @@ export class NdjsonLogRecordExporter implements LogRecordExporter {
     for (const record of records) {
       const rawAttrs = record.attributes as Record<string, unknown>;
       const attrs = sanitizeAttributes(rawAttrs);
-      const rawTraceId = record.spanContext?.traceId ?? rawAttrs['trace_id'];
-      const rawSpanId = record.spanContext?.spanId ?? rawAttrs['span_id'];
-      const traceId = typeof rawTraceId === 'string' && TRACE_ID_PATTERN.test(rawTraceId) ? rawTraceId : undefined;
-      const spanId = typeof rawSpanId === 'string' && SPAN_ID_PATTERN.test(rawSpanId) ? rawSpanId : undefined;
+      const traceId = sanitizeTraceId(record.spanContext?.traceId) ?? sanitizeTraceId(rawAttrs['trace_id']);
+      const spanId = sanitizeSpanId(record.spanContext?.spanId) ?? sanitizeSpanId(rawAttrs['span_id']);
       const error = sanitizeSafeErrorInfo({
         type: rawAttrs['error.type'],
         code: rawAttrs['error.code'],

@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { context, logs, metrics, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { context, logs, metrics, propagation, SeverityNumber, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, type LogRecordExporter, type ReadableLogRecord } from '@opentelemetry/sdk-logs';
 import { AggregationTemporality, InMemoryMetricExporter } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan, type SpanExporter } from '@opentelemetry/sdk-trace';
@@ -238,8 +238,51 @@ it('fans out sanitized records to both local NDJSON sink and OTLP exporters and 
       },
     );
 
-    metrics.getMeter('software-factory').createCounter('factory.dual.count').add(2, {
+    const meter = metrics.getMeter('software-factory');
+    meter.createCounter('factory.dual.count', {
+      unit: '1',
+      description: 'Dual fanout counter',
+    }).add(2, {
       'provider.name': 'github',
+      'run.id': 'run-99',
+      authorization: 'Bearer metric-secret-canary',
+    });
+    meter.createCounter('bad metric?token=metric-name-canary', {
+      unit: 'ms?secret=unit-canary',
+      description: 'Bearer metric-desc-canary',
+    }).add(1, {
+      'operation.outcome': 'success',
+      'session.id': 'session-99',
+    });
+
+    const directTraceId = '1'.repeat(32);
+    const directSpanId = '2'.repeat(16);
+    logs.getLogger('software-factory').emit({
+      severityNumber: SeverityNumber.WARN,
+      severityText: 'Bearer severity-canary',
+      body: 'raw prompt ghp_1234567890abcdef direct-log-body-canary',
+      eventName: 'bad event?token=event-name-canary',
+      attributes: {
+        'provider.name': 'github',
+        'run.id': 'run-99',
+        prompt: 'direct-prompt-canary',
+        authorization: 'Bearer direct-auth-canary',
+        'unknown.attr': 'dropped-canary',
+        trace_id: directTraceId,
+        span_id: directSpanId,
+        'error.type': 'ApiFailure',
+        'error.code': 'RATE_LIMITED',
+        'error.frames': ['src/server/telemetry/sdk.ts:42', '/Users/alice/secret.ts:10'],
+      },
+    });
+    logs.getLogger('software-factory').emit({
+      severityNumber: SeverityNumber.INFO,
+      body: 'DIRECT_FRAMES_ONLY',
+      attributes: {
+        trace_id: 'not-a-trace-id',
+        span_id: 'not-a-span-id',
+        'error.frames': ['src/server/main.ts:10', 'Bearer frame-secret-canary'],
+      },
     });
 
     telemetry.forwardBrowserRecords([{
@@ -294,6 +337,83 @@ it('fans out sanitized records to both local NDJSON sink and OTLP exporters and 
       'exception.message': 'RATE_LIMITED',
     });
 
+    const sinkMetrics = telemetry.sink.query({ signal: 'metric' });
+    const sinkDualMetric = sinkMetrics.find((m) => m.signal === 'metric' && m.name === 'factory.dual.count');
+    expect(sinkDualMetric?.signal).toBe('metric');
+    if (sinkDualMetric?.signal === 'metric') {
+      expect(sinkDualMetric.attrs).toEqual({ 'provider.name': 'github' });
+      expect(sinkDualMetric.unit).toBe('1');
+    }
+    const sinkSanitizedMetric = sinkMetrics.find((m) => m.signal === 'metric' && m.name === 'metric');
+    expect(sinkSanitizedMetric?.signal).toBe('metric');
+    if (sinkSanitizedMetric?.signal === 'metric') {
+      expect(sinkSanitizedMetric.attrs).toEqual({ 'operation.outcome': 'success' });
+      expect(sinkSanitizedMetric.unit).toBeUndefined();
+    }
+
+    const exportedMetrics = otlpMetric.getMetrics().flatMap((rm) => rm.scopeMetrics.flatMap((sm) => sm.metrics));
+    const otlpDualMetric = exportedMetrics.find((m) => m.descriptor.name === 'factory.dual.count');
+    expect(otlpDualMetric).toBeDefined();
+    expect(otlpDualMetric?.descriptor.unit).toBe('1');
+    expect(otlpDualMetric?.descriptor.description).toBe('Dual fanout counter');
+    expect(otlpDualMetric?.dataPoints[0]?.attributes).toEqual({ 'provider.name': 'github' });
+
+    const otlpSanitizedMetric = exportedMetrics.find((m) => m.descriptor.name === 'metric');
+    expect(otlpSanitizedMetric).toBeDefined();
+    expect(otlpSanitizedMetric?.descriptor.unit).toBe('');
+    expect(otlpSanitizedMetric?.descriptor.description).toBe('[REDACTED]');
+    expect(otlpSanitizedMetric?.dataPoints[0]?.attributes).toEqual({ 'operation.outcome': 'success' });
+
+    const sinkLogs = telemetry.sink.query({ signal: 'log' });
+    const sinkDirectLog = sinkLogs.find((l) => l.signal === 'log' && l.event === 'UNSAFE_LOG_EVENT');
+    expect(sinkDirectLog?.signal).toBe('log');
+    if (sinkDirectLog?.signal === 'log') {
+      expect(sinkDirectLog.traceId).toBe(directTraceId);
+      expect(sinkDirectLog.spanId).toBe(directSpanId);
+      expect(sinkDirectLog.attrs).toEqual({
+        'provider.name': 'github',
+        'run.id': 'run-99',
+        'error.type': 'ApiFailure',
+        'error.code': 'RATE_LIMITED',
+      });
+      expect(sinkDirectLog.error).toEqual({
+        type: 'ApiFailure',
+        code: 'RATE_LIMITED',
+        frames: ['src/server/telemetry/sdk.ts:42'],
+      });
+    }
+
+    const otlpDirectLog = otlpLogs.find((l) => l.body === 'UNSAFE_LOG_EVENT');
+    expect(otlpDirectLog).toBeDefined();
+    expect(otlpDirectLog?.eventName).toBe('UNSAFE_LOG_EVENT');
+    expect(otlpDirectLog?.severityText).toBe('WARN');
+    expect(otlpDirectLog?.attributes).toEqual({
+      'provider.name': 'github',
+      'run.id': 'run-99',
+      trace_id: directTraceId,
+      span_id: directSpanId,
+      'error.type': 'ApiFailure',
+      'error.code': 'RATE_LIMITED',
+      'error.frames': ['src/server/telemetry/sdk.ts:42'],
+    });
+
+    const otlpFramesOnlyLog = otlpLogs.find((l) => l.body === 'DIRECT_FRAMES_ONLY');
+    expect(otlpFramesOnlyLog).toBeDefined();
+    expect(otlpFramesOnlyLog?.attributes).toEqual({
+      'error.frames': ['src/server/main.ts:10'],
+    });
+
+    const otlpFailureLog = otlpLogs.find((l) => l.body === 'OPERATION_FAILED');
+    expect(otlpFailureLog).toBeDefined();
+    expect(otlpFailureLog?.attributes).toMatchObject({
+      'provider.name': 'github',
+      'error.type': 'ApiFailure',
+      'error.code': 'RATE_LIMITED',
+    });
+    expect(otlpFailureLog?.attributes['trace_id']).toBe(serverSpan?.spanContext().traceId);
+    expect(otlpFailureLog?.attributes['span_id']).toBe(serverSpan?.spanContext().spanId);
+    expect(Array.isArray(otlpFailureLog?.attributes['error.frames'])).toBe(true);
+
     const serialized = JSON.stringify([
       telemetry.sink.query(),
       otlpSpans,
@@ -304,9 +424,21 @@ it('fans out sanitized records to both local NDJSON sink and OTLP exporters and 
     expect(serialized).not.toContain('cookie-canary');
     expect(serialized).not.toContain('raw-secret-message');
     expect(serialized).not.toContain('ghp_1234567890abcdef');
-
-    expect(otlpMetric.getMetrics().length).toBeGreaterThan(0);
-    expect(otlpLogs.length).toBeGreaterThan(0);
+    expect(serialized).not.toContain('metric-secret-canary');
+    expect(serialized).not.toContain('metric-name-canary');
+    expect(serialized).not.toContain('unit-canary');
+    expect(serialized).not.toContain('metric-desc-canary');
+    expect(serialized).not.toContain('session-99');
+    expect(serialized).not.toContain('severity-canary');
+    expect(serialized).not.toContain('direct-log-body-canary');
+    expect(serialized).not.toContain('event-name-canary');
+    expect(serialized).not.toContain('direct-prompt-canary');
+    expect(serialized).not.toContain('direct-auth-canary');
+    expect(serialized).not.toContain('dropped-canary');
+    expect(serialized).not.toContain('/Users/alice/secret.ts');
+    expect(serialized).not.toContain('frame-secret-canary');
+    expect(serialized).not.toContain('not-a-trace-id');
+    expect(serialized).not.toContain('not-a-span-id');
   } finally {
     await telemetry.shutdown();
   }
