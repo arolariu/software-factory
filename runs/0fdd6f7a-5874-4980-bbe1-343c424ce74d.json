@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-13T17:25:52.721Z"
+    "lastHeartbeatAt": "2026-12-13T17:26:20.820Z"
   },
-  "snapshotVersion": 992,
+  "snapshotVersion": 994,
   "updatedAt": "2026-12-13T17:25:51.932Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
@@ -394,7 +394,7 @@
       "dependsOn": [
         "backend-logging"
       ],
-      "state": "in_review",
+      "state": "ready",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -404,7 +404,7 @@
       "headSha": null,
       "headRef": null,
       "roundsUsed": 2,
-      "openFindings": null,
+      "openFindings": 2,
       "checks": "passed",
       "checksPassed": 1,
       "checksTotal": 1,
@@ -413,7 +413,7 @@
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T17:21:40.141Z"
+      "updatedAt": "2026-12-13T17:26:19.805Z"
     },
     {
       "pieceId": "frontend-otel",
@@ -1255,7 +1255,7 @@
       "attempt": 4,
       "headSha": "fe6c3760c5a3de725b1dfc26ed6e76e0251d5d95",
       "reviewerSession": "4a42a37c-de51-4d6c-97e4-97b577c69112",
-      "state": "posted",
+      "state": "concluded",
       "counted": false,
       "verdict": {
         "schemaVersion": 2,
@@ -1319,7 +1319,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T17:21:47.899Z",
-      "updatedAt": "2026-12-13T17:25:51.933Z"
+      "updatedAt": "2026-12-13T17:26:19.805Z"
     },
     {
       "pieceId": "backend-foundation",
