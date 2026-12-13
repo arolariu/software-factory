@@ -64,6 +64,7 @@ it('exports bounded nested domain operations and correlated safe failures', asyn
     expect(exported[0]?.parentSpanContext?.spanId).toBe(exported[1]?.spanContext().spanId);
     expect(exported[1]?.attributes['run.phase']).toBe('planning');
     expect(exported[2]?.attributes['run.id']).toBe('00000000-0000-4000-8000-000000000001');
+    expect(exported[2]?.attributes['operation.outcome']).toBeUndefined();
     expect(exported.every((span) => span.status.code === 2)).toBe(true);
     expect(logs.getFinishedLogRecords().some((log) =>
       log.attributes['span_id'] === exported[0]?.spanContext().spanId)).toBe(true);

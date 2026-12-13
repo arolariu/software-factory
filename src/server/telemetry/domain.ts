@@ -52,9 +52,12 @@ export async function domainOperation<T>(
       markFailure();
       throw error;
     } finally {
-      span.setAttribute('operation.outcome', outcome);
+      if (operation !== 'run.advance') span.setAttribute('operation.outcome', outcome);
       const { 'run.id': _runId, ...bounded } = safe;
-      const labels = { ...bounded, 'operation.name': operation, 'operation.outcome': outcome };
+      const labels = {
+        ...bounded, 'operation.name': operation,
+        ...(operation !== 'run.advance' && { 'operation.outcome': outcome }),
+      };
       const meter = metrics.getMeter(domainScope);
       meter.createHistogram('factory.domain.duration', { unit: 's' }).record((performance.now() - start) / 1000, labels);
       meter.createCounter('factory.domain.operations').add(1, labels);
