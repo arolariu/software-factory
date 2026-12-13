@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T18:44:05.216Z"
+    "lastHeartbeatAt": "2026-12-13T18:44:33.302Z"
   },
-  "snapshotVersion": 197,
+  "snapshotVersion": 199,
   "updatedAt": "2026-12-13T18:44:05.068Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
@@ -238,7 +238,7 @@
         "The codec proves there is no invented sort parameter and does not expose transient chart or pagination state."
       ],
       "dependsOn": [],
-      "state": "in_review",
+      "state": "ready",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -248,7 +248,7 @@
       "headSha": null,
       "headRef": null,
       "roundsUsed": 1,
-      "openFindings": null,
+      "openFindings": 0,
       "checks": "passed",
       "checksPassed": 1,
       "checksTotal": 1,
@@ -257,7 +257,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T18:40:38.801Z"
+      "updatedAt": "2026-12-13T18:44:33.190Z"
     },
     {
       "pieceId": "bind-page-controls",
@@ -588,7 +588,7 @@
       "attempt": 2,
       "headSha": "f038f5298682121014a9bd3a571ab9b2e0120051",
       "reviewerSession": "a5cce49b-47b8-4c99-88de-a8b4d7eedf16",
-      "state": "posted",
+      "state": "concluded",
       "counted": false,
       "verdict": {
         "schemaVersion": 2,
@@ -635,7 +635,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T18:41:08.288Z",
-      "updatedAt": "2026-12-13T18:44:05.068Z"
+      "updatedAt": "2026-12-13T18:44:33.190Z"
     }
   ],
   "costCheckpoints": [
