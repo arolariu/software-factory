@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T11:19:03.972Z"
+    "lastHeartbeatAt": "2026-12-13T11:28:40.056Z"
   },
-  "snapshotVersion": 13,
-  "updatedAt": "2026-12-13T11:17:56.002Z",
+  "snapshotVersion": 53,
+  "updatedAt": "2026-12-13T11:28:39.016Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
     "login": "arolariu",
@@ -55,15 +55,127 @@
     }
   },
   "status": {
-    "state": "planning",
+    "state": "awaiting_approval",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
-    "pull": null
+    "pull": {
+      "number": 135,
+      "url": "https://github.com/arolariu/software-factory/pull/135",
+      "headSha": "a8b2ecb94b9b7e2cb60c3b43de14d70afa83f062",
+      "draft": true
+    }
   },
-  "revisions": [],
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 131,
+        "summary": "Derive a nullable managed runtime from each run's existing workMode, expose it consistently on overview and paginated run DTOs, and add an accessible Runtime column and single-select URL-backed filter to the Runs page without changing execution or launch behavior.",
+        "goal": "Show and filter every run by GitHub, software-factory or BYOC while handling missing values as Unknown and preserving all existing run behavior.",
+        "nonGoals": [
+          "Do not change runtime selection, scheduling, execution, availability or the run state machine.",
+          "Do not make BYOC a startable agentic-run mode or modify the persisted run schema.",
+          "Do not add server-side pagination or redesign the Runs page."
+        ],
+        "constraints": [
+          "The durable source remains the existing run workMode; the new runtime field is a derived read projection.",
+          "Keep the existing workMode field and start-run response contract backward compatible.",
+          "Use AND semantics with current scope, filters and sorting; unknown runtimes appear only under All.",
+          "Use the repository's Svelte browser tests, TypeBox contracts and pinned npm commands."
+        ],
+        "risks": [
+          {
+            "risk": "A generic three-runtime type could leak into run launch and enable behavior this issue does not implement.",
+            "mitigation": "Keep launch, options and persisted-run types on the existing two-value contract and widen only read/presentation types."
+          },
+          {
+            "risk": "A duplicated UI mapping could drift from the API runtime ids.",
+            "mitigation": "Use one shared canonical runtime tuple and normalizer, with one typed label/options map in the runs presentation module."
+          },
+          {
+            "risk": "An unknown runtime could crash rendering or vanish from the list.",
+            "mitigation": "Normalize unknown and missing input to null, render the neutral text Unknown, and include it only when the All filter is selected."
+          },
+          {
+            "risk": "Runtime URL synchronization could erase another Runs filter or break browser navigation.",
+            "mitigation": "Replace only the runtime query key in the current URL and notify the existing shell navigation state without remounting."
+          }
+        ],
+        "pieces": [
+          {
+            "id": "expose-run-runtime",
+            "title": "Expose a normalized managed runtime in run reads",
+            "scope": "Add a generic shared runtime definition containing github_managed, factory_managed and byoc plus a null-safe normalizer, while retaining an alias/behavior for the jobs schema. Add a nullable runtime field to both the overview run DTO and paginated run-row DTO, derive it only from the existing run.workMode in control-room and paged row builders, and preserve workMode. Keep launch/options/persistence on their existing two values. Extend schema and server read tests for all three normalized values, missing or unknown input, DTO compatibility and proof that startRun still does not accept BYOC.",
+            "targetPaths": [
+              "src/shared/runtimes.ts",
+              "src/shared/runtimes.test.ts",
+              "src/shared/jobs-schema.ts",
+              "src/shared/api/schemas.ts",
+              "src/shared/api/schemas.test.ts",
+              "src/server/runs/control-room.ts",
+              "src/server/runs/control-room.test.ts",
+              "src/server/runs/reads.ts",
+              "src/server/runs/reads.test.ts"
+            ],
+            "acceptanceChecks": [
+              "The overview and paginated run DTOs each expose nullable runtime derived from existing workMode.",
+              "github_managed, factory_managed and byoc normalize to distinct canonical runtime values; missing or unknown input normalizes to null.",
+              "The original workMode field and all existing job/start-run behavior remain valid; startRun still rejects BYOC.",
+              "Shared, schema and server read tests cover all known values, null input, unknown input and both response shapes without a migration."
+            ],
+            "verification": [
+              "npx vitest run src/shared/runtimes.test.ts src/shared/api/schemas.test.ts src/server/runs/control-room.test.ts src/server/runs/reads.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "add-runtime-controls",
+            "title": "Add the Runtime column and Runs filter",
+            "scope": "Use the new DTO contract and shared ids in the runs presentation layer to add typed labels and a neutral Unknown fallback. Add a Runtime scope=col header and text badge to active and recently finished tables, plus a labeled native select with All, GitHub, software-factory and BYOC. Initialize from and replace the runtime URL query key, clear it for All, and apply the predicate with existing scope/search/facets/stage before current sorting and grouping. Reuse the normalized field in the paginated connection list without redesigning that list. Extend focused browser tests for labels, Unknown, AND behavior, sort/filter coexistence, clearing and keyboard/accessibility; capture matching before/after evidence.",
+            "targetPaths": [
+              "src/web/runs/labels.ts",
+              "src/web/runs/labels.test.ts",
+              "src/web/runs/ActiveRuns.svelte",
+              "src/web/runs/ActiveRuns.test.ts",
+              "src/web/runs/RunsPage.svelte",
+              "src/web/runs/RunsPage.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Active and recently finished tables have a properly scoped Runtime header and text-visible GitHub, software-factory or BYOC badge per run.",
+              "Missing and unknown runtime values render Unknown without error and appear only when All is selected.",
+              "The labeled native control lists All, GitHub, software-factory and BYOC, is keyboard operable and can restore the full list when cleared.",
+              "Runtime filtering intersects with scope, search, stage and existing facets, and filtering occurs before the existing sort and grouping behavior.",
+              "Changing the runtime filter preserves unrelated URL parameters; clearing removes only the runtime parameter.",
+              "Component tests cover active/finished rendering, each known label, Unknown, filter composition, URL state and clearing.",
+              "Before and after screenshots from the same viewport and fixture show the added Runtime column and a non-default filtered state, with captioned pull-request evidence."
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/runs/labels.test.ts src/web/runs/ActiveRuns.test.ts src/web/runs/RunsPage.test.ts",
+              "npm run check",
+              "npm test",
+              "npm run coverage && npm run build"
+            ],
+            "dependsOn": [
+              "expose-run-runtime"
+            ],
+            "visualEvidenceRequired": true
+          }
+        ]
+      },
+      "headSha": "a8b2ecb94b9b7e2cb60c3b43de14d70afa83f062",
+      "outsideFiles": 0,
+      "decision": null,
+      "feedback": null,
+      "decidedAt": null,
+      "createdAt": "2026-12-13T11:28:39.015Z"
+    }
+  ],
   "pieces": [],
   "sessions": [
     {
@@ -77,23 +189,69 @@
       "sessionId": "0047d8a1-399b-407a-b043-5cfe0f8ebe8b",
       "sessionUrl": null,
       "headSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
-      "pendingTurnId": "planner_initial",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T11:18:55.756Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T11:28:30.235Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T11:28:30.235Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 40.31442,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T11:18:03.842Z",
-      "updatedAt": "2026-12-13T11:18:55.756Z"
+      "updatedAt": "2026-12-13T11:28:39.015Z"
     }
   ],
   "reviewRounds": [],
-  "costCheckpoints": [],
+  "costCheckpoints": [
+    {
+      "stage": "planning",
+      "runSessionId": "cce30730-791e-4b9e-8cb2-e623ee356468",
+      "source": "sdk",
+      "sourceId": "0047d8a1-399b-407a-b043-5cfe0f8ebe8b",
+      "usage": {
+        "aiCredits": 40.31442,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 40.31442,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797161310235,
+      "createdAt": "2026-12-13T11:28:30.236Z",
+      "updatedAt": "2026-12-13T11:28:30.236Z"
+    }
+  ],
   "conflictStage": null,
   "conflictAttempts": [],
-  "effects": [],
+  "effects": [
+    {
+      "id": "c5f68091-3db3-4d0e-89de-7e071c43f602",
+      "pieceId": null,
+      "kind": "push_branch",
+      "subject": "push:factory/issue-131-f366cec0:a8b2ecb94b9b7e2cb60c3b43de14d70afa83f062",
+      "state": "confirmed",
+      "providerRef": "a8b2ecb94b9b7e2cb60c3b43de14d70afa83f062",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T11:28:35.710Z",
+      "updatedAt": "2026-12-13T11:28:37.269Z"
+    },
+    {
+      "id": "fcdb32f5-1fe6-48e2-abd8-d8fc9c63f55c",
+      "pieceId": null,
+      "kind": "create_pull",
+      "subject": "pull:factory/issue-131-f366cec0",
+      "state": "confirmed",
+      "providerRef": "135",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T11:28:37.416Z",
+      "updatedAt": "2026-12-13T11:28:38.622Z"
+    }
+  ],
   "activity": [
     {
       "pieceId": null,
@@ -142,6 +300,216 @@
       "kind": "tool",
       "label": "Used a tool",
       "occurredAt": "2026-12-13T11:18:55.756Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:19:05.910Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:19:05.911Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:19:05.912Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:19:05.912Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:19:05.913Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:19:22.295Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:19:59.846Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:19:59.848Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:19:59.849Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:20:20.808Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:20:20.809Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:20:27.353Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:22:02.559Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:22:28.413Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:22:31.425Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:22:33.911Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:22:47.001Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:23:02.441Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:23:16.124Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:23:18.539Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:23:25.909Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:23:25.910Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T11:24:54.465Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:25:24.438Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:25:24.439Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:26:04.141Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:27:07.025Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:27:32.061Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:28:03.253Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:28:19.300Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:28:19.300Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T11:28:30.214Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T11:28:37.269Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Opened the pull request",
+      "occurredAt": "2026-12-13T11:28:38.622Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-13T11:28:39.016Z"
     }
   ]
 }
