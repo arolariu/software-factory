@@ -8,12 +8,14 @@
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import { runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
+  import { normalizeRuntime, type Runtime } from '../../shared/runtimes.js';
   import {
     conflictStageLabel, formatCreditsCompact, isMirroredRun, isRunTerminal, mirroredDeviceLabel, pendingFamily,
     pipelineStages, pullStatusChip, readRunsOverview, runPendingHref, runProgressRank, scopeOverview,
     type ControlRoomRun, type RunStage, type RunsOverview,
   } from './control-room-client.js';
   import { createPageLoader } from './page-loader.svelte.js';
+  import { runtimeOptions, runtimeText } from './labels.js';
   import { plural, scopeContextLabel } from '../work/scope-sync.js';
   import PiecesBar from './PiecesBar.svelte';
   import { stopRun } from './run-api.js';
@@ -28,6 +30,7 @@
   let failedChecksOnly = $state(initial.get('checks') === 'failed');
   let maxRoundsOnly = $state(initial.get('rounds') === 'max');
   let query = $state(initial.get('q') ?? '');
+  let runtimeFilter = $state<Runtime | null>(normalizeRuntime(initial.get('runtime')));
   let sortBy = $state<SortKey>('progress');
   let finishedOpen = $state(initial.get('finished') === '1');
 
@@ -66,12 +69,14 @@
   });
 
   const hasActiveFilter = $derived(
-    stageFilter !== null || needsOnly || failedChecksOnly || maxRoundsOnly || query.trim().length > 0,
+    stageFilter !== null || needsOnly || failedChecksOnly || maxRoundsOnly || query.trim().length > 0 ||
+    runtimeFilter !== null,
   );
 
   function filterAndSort(runs: readonly ControlRoomRun[]): ControlRoomRun[] {
     const q = query.trim().toLowerCase();
     const list = runs.filter((run) => {
+      if (runtimeFilter !== null && normalizeRuntime(run.runtime) !== runtimeFilter) return false;
       if (stageFilter !== null && run.stage !== stageFilter) return false;
       if (needsOnly && run.pendingItems.length === 0) return false;
       if (failedChecksOnly && !run.hasFailedChecks) return false;
@@ -116,6 +121,16 @@
     failedChecksOnly = false;
     maxRoundsOnly = false;
     query = '';
+    setRuntimeFilter(null);
+  }
+
+  function setRuntimeFilter(runtime: Runtime | null) {
+    runtimeFilter = runtime;
+    const url = new URL(location.href);
+    if (runtime === null) url.searchParams.delete('runtime');
+    else url.searchParams.set('runtime', runtime);
+    history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    shell.locationChanged();
   }
 
   function toggleSelect(runId: string) {
@@ -262,6 +277,16 @@
           <button type="button" class="quiet-action" onclick={clearFilters}>Clear filters</button>
         {/if}
       </div>
+      <div class="runtime-wrap">
+        <label for={`${uid}-runtime`} class="muted">Runtime</label>
+        <select id={`${uid}-runtime`} value={runtimeFilter ?? ''}
+          onchange={(event) => setRuntimeFilter(normalizeRuntime(event.currentTarget.value))}>
+          <option value="">All</option>
+          {#each runtimeOptions as runtime (runtime.value)}
+            <option value={runtime.value}>{runtime.label}</option>
+          {/each}
+        </select>
+      </div>
       <div class="sort-wrap">
         <label for={`${uid}-sort`} class="muted">Sort</label>
         <select id={`${uid}-sort`} bind:value={sortBy}>
@@ -322,6 +347,7 @@
                   <th scope="col" class="sel-col"><span class="sr-only">Select</span></th>
                   <th scope="col">Run</th>
                   {#if shell.scope === null}<th scope="col">Repository</th>{/if}
+                  <th scope="col">Runtime</th>
                   <th scope="col">State</th>
                   <th scope="col">Pieces</th>
                   <th scope="col">PR</th>
@@ -350,6 +376,7 @@
                       </a>
                     </td>
                     {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
+                    <td><span class="chip runtime-badge" class:unknown={runtimeText(run.runtime) === 'Unknown'}>{runtimeText(run.runtime)}</span></td>
                     <td>
                       <StatusChip status={statusFor(run)} />
                       {#if mirroredActive}
@@ -411,6 +438,7 @@
                   <tr>
                     <th scope="col">Run</th>
                     {#if shell.scope === null}<th scope="col">Repository</th>{/if}
+                    <th scope="col">Runtime</th>
                     <th scope="col">Outcome</th>
                     <th scope="col">Pieces</th>
                     <th scope="col">PR</th>
@@ -428,6 +456,7 @@
                         </a>
                       </td>
                       {#if shell.scope === null}<td class="muted repo-cell">{run.repoName}</td>{/if}
+                      <td><span class="chip runtime-badge" class:unknown={runtimeText(run.runtime) === 'Unknown'}>{runtimeText(run.runtime)}</span></td>
                       <td><StatusChip status={statusFor(run)} /></td>
                       <td><PiecesBar pieces={run.pieces} /></td>
                       <td>
@@ -491,7 +520,8 @@
     font-size: var(--text-label);
   }
   .facet[aria-pressed='true'] { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
-  .sort-wrap { display: inline-flex; align-items: center; gap: var(--space-2); margin-inline-start: auto; font-size: var(--text-label); }
+  .runtime-wrap, .sort-wrap { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-label); }
+  .sort-wrap { margin-inline-start: auto; }
 
   .bulk-bar {
     display: flex;
@@ -545,6 +575,8 @@
   .title-cell a:hover { color: var(--link); text-decoration: underline; }
   .mono { font: var(--text-label)/1.4 var(--mono); color: var(--muted); flex: none; }
   .repo-cell { max-inline-size: 150px; overflow: hidden; text-overflow: ellipsis; }
+  .runtime-badge { color: var(--ink); background: var(--quiet); border-color: var(--line); }
+  .runtime-badge.unknown { color: var(--muted); }
   .more-count { margin-inline-start: var(--space-1); font-size: var(--text-label); }
   .failed-checks { color: var(--red-ink); font-weight: 600; }
   .row-btn { font-size: var(--text-label); padding-inline: var(--space-3); white-space: nowrap; }

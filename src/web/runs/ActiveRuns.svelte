@@ -4,7 +4,7 @@
   import { runStatus } from '../status/families.js';
   import StatusChip from '../status/StatusChip.svelte';
   import { isMirroredRun, mirroredDeviceLabel } from './control-room-client.js';
-  import { usageText, workModeText } from './labels.js';
+  import { runtimeText, usageText } from './labels.js';
   import { readRuns } from './run-api.js';
   import RunView from './RunView.svelte';
   import { listKeys } from '../shell/keys.js';
@@ -65,9 +65,9 @@
               <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></svg>
               <span>{`#${row.workItemKey} ${row.title}`}</span>
             </button>
-            <!-- One cell holds the mode and the chip, so the chip keeps its own width instead of filling a grid column. -->
+            <!-- One cell holds the badges, so each badge keeps its own width instead of filling a grid column. -->
             <span class="meta">
-              <span>{workModeText(row.workMode)}</span>
+              <span class="chip runtime-badge" class:unknown={runtimeText(row.runtime) === 'Unknown'}>{runtimeText(row.runtime)}</span>
               <StatusChip status={runStatus(row.state)} />
               {#if isMirroredRun(row.ownership, row.state)}
                 <span class="chip mirrored-badge">{mirroredDeviceLabel(row.ownership)}</span>
@@ -106,6 +106,8 @@
   .title[aria-expanded='true'] svg { transform: rotate(90deg); }
   .expanded { background: var(--selection); }
   .meta { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+  .runtime-badge { color: var(--ink); background: var(--quiet); border-color: var(--line); }
+  .runtime-badge.unknown { color: var(--muted); }
   .problem { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .65rem var(--space-4); color: var(--danger); }
   .problem p, .loading { margin: 0; }
   .loading { padding: .65rem var(--space-4); }

@@ -1,6 +1,6 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { shellContext } from '../shell/context.js';
 import type { RunsOverview } from './control-room-client.js';
 import RunsPage from './RunsPage.svelte';
@@ -29,7 +29,7 @@ const overview: RunsOverview = {
     {
       runId: 'run-1', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api', workItemKey: '42',
       title: 'Validate manifest schema', issueUrl: 'https://github.com/contoso/catalog-api/issues/42',
-      state: 'awaiting_approval', workMode: 'github_managed', stage: 'approve', attention: null,
+      state: 'awaiting_approval', workMode: 'github_managed', runtime: 'github_managed', stage: 'approve', attention: null,
       pendingItems: [{
         id: 'plan', kind: 'decision', type: 'plan_approval', label: 'Plan approval', detail: 'Plan v1',
         pieceId: null, pieceOrdinal: null, since: '2026-12-03T10:00:00.000Z', actionLabel: 'Review plan', externalUrl: null,
@@ -43,7 +43,7 @@ const overview: RunsOverview = {
     {
       runId: 'run-2', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api', workItemKey: '81',
       title: 'Cache category tree', issueUrl: 'https://github.com/contoso/catalog-api/issues/81',
-      state: 'completed', workMode: 'github_managed', stage: 'done', attention: null, pendingItems: [],
+      state: 'completed', workMode: 'factory_managed', runtime: 'factory_managed', stage: 'done', attention: null, pendingItems: [],
       pull: { number: 88, url: 'https://github.com/contoso/catalog-api/pull/88', status: 'merged' },
       pieces: [{ id: 'p1', ordinal: 1, title: 'Cache', state: 'merged', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0 }],
       liveSessions: 0, plannerModel: 'claude-sonnet-5',
@@ -61,6 +61,129 @@ const overview: RunsOverview = {
     friction: { usedAllReviewRounds: 1, failedChecks: 1, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
   },
 };
+
+it('renders scoped Runtime columns with known and Unknown badges in active and finished tables', async () => {
+  const byoc = {
+    ...overview.runs[0]!,
+    runId: 'run-byoc', workItemKey: '43', title: 'Run on owner compute',
+    workMode: 'byoc' as const, runtime: 'byoc' as const,
+  };
+  const missing = {
+    ...overview.runs[0]!,
+    runId: 'run-missing', workItemKey: '44', title: 'Run with missing runtime',
+  };
+  Reflect.deleteProperty(missing, 'runtime');
+  const unknown = {
+    ...overview.runs[1]!,
+    runId: 'run-unknown', workItemKey: '45', title: 'Run with unknown runtime',
+  };
+  Reflect.set(unknown, 'runtime', 'future_runtime');
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    ...overview,
+    runs: [overview.runs[0]!, byoc, missing, overview.runs[1]!, unknown],
+  })));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+
+  const runtimeHeaders = page.getByRole('columnheader', { name: 'Runtime' });
+  await expect.element(runtimeHeaders).toBeVisible();
+  expect(runtimeHeaders.elements()).toHaveLength(1);
+  await expect.element(page.getByRole('row').filter({ hasText: 'Validate manifest schema' }).getByText('GitHub', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('row').filter({ hasText: 'Run on owner compute' }).getByText('BYOC', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('row').filter({ hasText: 'Run with missing runtime' }).getByText('Unknown', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: /Recently finished/ }).click();
+  expect(page.getByRole('columnheader', { name: 'Runtime' }).elements()).toHaveLength(2);
+  await expect.element(page.getByRole('row').filter({ hasText: 'Cache category tree' }).getByText('software-factory', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('row').filter({ hasText: 'Run with unknown runtime' }).getByText('Unknown', { exact: true })).toBeVisible();
+  for (const header of target.querySelectorAll('th')) {
+    if (header.textContent?.trim() === 'Runtime') expect(header.getAttribute('scope')).toBe('col');
+  }
+});
+
+it('initializes the native Runtime control, preserves URL state, supports keyboard changes, and clears back to All', async () => {
+  history.replaceState(null, '', '/runs?repo=r1&runtime=github_managed&view=compact');
+  const locationChanged = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(overview)));
+  instance = mount(RunsPage, { target, context: shellContext({ locationChanged }) });
+
+  const runtime = page.getByLabelText('Runtime');
+  await expect.element(runtime).toHaveValue('github_managed');
+  expect(runtime.getByRole('option').elements().map((option) => option.textContent)).toEqual([
+    'All', 'GitHub', 'software-factory', 'BYOC',
+  ]);
+  expect(target.querySelector<HTMLSelectElement>('#' + runtime.element().id)?.value).toBe('github_managed');
+  (runtime.element() as HTMLSelectElement).focus();
+  await userEvent.keyboard('{ArrowDown}');
+  await expect.element(runtime).toHaveValue('factory_managed');
+  expect(location.search).toBe('?repo=r1&runtime=factory_managed&view=compact');
+  await expect.element(page.getByText('Validate manifest schema')).not.toBeInTheDocument();
+
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect.element(runtime).toHaveValue('');
+  expect(new URLSearchParams(location.search).get('repo')).toBe('r1');
+  expect(new URLSearchParams(location.search).get('view')).toBe('compact');
+  expect(new URLSearchParams(location.search).has('runtime')).toBe(false);
+  await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
+  expect(locationChanged).toHaveBeenCalledTimes(2);
+});
+
+it('intersects runtime with scope, search, stage and facets before the existing sort', async () => {
+  history.replaceState(null, '', '/runs?runtime=byoc&q=manifest&tab=all');
+  const base = {
+    ...overview.runs[0]!,
+    stage: 'approve' as const,
+    state: 'awaiting_approval' as const,
+    workMode: 'byoc' as const,
+    runtime: 'byoc' as const,
+    hasFailedChecks: true,
+    usedAllReviewRounds: true,
+  };
+  const newer = {
+    ...base, runId: 'runtime-new', workItemKey: '51', title: 'Validate manifest on new BYOC',
+    createdAt: '2026-12-05T10:00:00.000Z', updatedAt: '2026-12-05T10:00:00.000Z',
+    usage: { measured: 3, unmeasuredSessions: 0, premiumRequests: 1 },
+  };
+  const older = {
+    ...base, runId: 'runtime-old', workItemKey: '52', title: 'Validate manifest on old BYOC',
+    createdAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z',
+    usage: { measured: 9, unmeasuredSessions: 0, premiumRequests: 1 },
+  };
+  const filtered: RunsOverview = {
+    ...overview,
+    runs: [
+      newer,
+      older,
+      { ...newer, runId: 'other-runtime', workItemKey: '53', title: 'Validate manifest on GitHub', workMode: 'github_managed', runtime: 'github_managed' },
+      { ...newer, runId: 'other-scope', workItemKey: '54', title: 'Validate manifest outside scope', repoId: 'r2' },
+      { ...newer, runId: 'other-stage', workItemKey: '55', title: 'Validate manifest at another stage', stage: 'build', state: 'working', pendingItems: [] },
+      { ...newer, runId: 'other-search', workItemKey: '56', title: 'Different BYOC task' },
+      { ...newer, runId: 'passing-checks', workItemKey: '57', title: 'Validate manifest with passing checks', hasFailedChecks: false },
+      { ...newer, runId: 'reviews-remain', workItemKey: '58', title: 'Validate manifest with review rounds left', usedAllReviewRounds: false },
+      { ...newer, runId: 'unknown-runtime', workItemKey: '59', title: 'Validate manifest on unknown compute', runtime: null },
+    ],
+  };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(filtered)));
+  instance = mount(RunsPage, {
+    target,
+    context: shellContext({ scope: 'r1', scopeName: 'contoso/catalog-api' }),
+  });
+
+  await page.getByRole('button', { name: /Approve/ }).click();
+  await page.getByRole('button', { name: /Needs you/ }).click();
+  await page.getByRole('button', { name: /Failed checks/ }).click();
+  await page.getByRole('button', { name: /All review rounds/ }).click();
+  const rows = () => [...target.querySelectorAll<HTMLAnchorElement>('.title-cell a')];
+  await vi.waitFor(() => expect(rows().map((link) => link.textContent?.trim())).toEqual([
+    '#51 Validate manifest on new BYOC', '#52 Validate manifest on old BYOC',
+  ]));
+
+  await page.getByLabelText('Sort').selectOptions('credits');
+  await vi.waitFor(() => expect(rows()[0]?.getAttribute('href')).toBe('/runs/runtime-old'));
+  await page.getByLabelText('Sort').selectOptions('updated');
+  await vi.waitFor(() => expect(rows()[0]?.getAttribute('href')).toBe('/runs/runtime-new'));
+  expect(new URLSearchParams(location.search).get('runtime')).toBe('byoc');
+  expect(target.textContent).not.toContain('Unknown');
+});
 
 it('groups runs, filters by search/facets/stages, toggles recently finished, and supports bulk stop', async () => {
   const posts: string[] = [];
