@@ -37,6 +37,7 @@ import {
 } from './config.js';
 import { logEvent } from './logger.js';
 import { isRecordedFailure, recordSafeFailure } from './errors.js';
+import { domainAttributes, domainOperations, domainScope } from './domain.js';
 
 const defaultSamplingRatio = 0.1;
 const sensitiveUrlAttributes = ['http.target', 'http.url', 'url.full', 'url.path', 'url.query'] as const;
@@ -82,6 +83,9 @@ function removeUrlQuery(span: Span): void {
 
 function safeSpan(span: ReadableSpan): ReadableSpan {
   const attributes: Attributes = {};
+  const domain = span.instrumentationScope.name === domainScope
+    && (domainOperations as readonly string[]).includes(span.name);
+  if (domain) Object.assign(attributes, domainAttributes(span.attributes));
   const method = span.attributes['http.request.method'] ?? span.attributes['http.method'];
   if (typeof method === 'string') {
     attributes['http.request.method'] = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']
@@ -99,7 +103,7 @@ function safeSpan(span: ReadableSpan): ReadableSpan {
     traceId: value.traceId, spanId: value.spanId, traceFlags: value.traceFlags,
   });
   return {
-    name: span.kind === SpanKind.SERVER ? 'http.server.request'
+    name: domain ? span.name : span.kind === SpanKind.SERVER ? 'http.server.request'
       : span.kind === SpanKind.CLIENT ? 'http.client.request' : 'operation',
     kind: span.kind,
     spanContext: () => context(span.spanContext()),
