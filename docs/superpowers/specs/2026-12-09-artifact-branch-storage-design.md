@@ -134,6 +134,12 @@ software-factory-artifacts-<owner-alias>   (orphan branch, parents: [])
 ├── manifest.json                          # root metadata & contract version
 ├── attachments/                           # Phase 1 (active): immutable work-item assets
 │   └── <effect-uuid>.<ext>                # e.g., 8f3a...9c12.png
+├── work-items/
+│   ├── schema.json                        # sibling schema for work-item metadata
+│   └── <work-item-key>.json
+├── runs/
+│   ├── schema.json                        # sibling schema for run metadata
+│   └── <run-id>.json
 ├── jobs/                                  # Phase 3 (reserved): scheduled Copilot session specs
 │   └── <job-id>.yaml
 └── workers/                               # Phase 4 (reserved): durable non-secret worker state
@@ -142,6 +148,18 @@ software-factory-artifacts-<owner-alias>   (orphan branch, parents: [])
         └── skills/
             └── <skill-name>/...
 ```
+
+The [metadata sync design](2026-12-10-branch-metadata-sync-design.md) extends
+this original v1 layout: each metadata record discovers `schema.json` in its
+own directory. The schema documents derive from the local TypeBox contracts
+and are reconciled in the existing bounded metadata CAS batch. Changed schemas
+and managed removals belong in that same commit; unchanged bytes cause no
+schema-only commit. Both current paths are required, so removing one from the
+catalog currently fails publication rather than deleting it. An invalid or
+missing required local schema also prevents the write. Readers check untrusted
+published schemas against the local catalog and retain local validation; older
+branches without schemas use the local validator alone
+([issue #124 decision](../../plans/issue-124/adr.md), proposed).
 
 **Root `manifest.json` (schema v1):**
 ```json
