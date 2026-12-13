@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T13:08:05.901Z"
+    "lastHeartbeatAt": "2026-12-13T13:22:18.943Z"
   },
-  "snapshotVersion": 3,
-  "updatedAt": "2026-12-13T13:06:55.049Z",
+  "snapshotVersion": 18,
+  "updatedAt": "2026-12-13T13:22:16.922Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
     "login": "arolariu",
@@ -55,10 +55,10 @@
     }
   },
   "status": {
-    "state": "planning",
-    "resumeState": null,
-    "attentionCode": null,
-    "attentionNote": null,
+    "state": "needs_attention",
+    "resumeState": "planning",
+    "attentionCode": "PLANNING_FAILED",
+    "attentionNote": "Local session was interrupted by a server restart.",
     "pendingFeedback": null,
     "planCorrectionUsed": false,
     "pull": null
@@ -74,19 +74,19 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": "xhigh",
-      "sessionId": null,
+      "sessionId": "5b399c9c-5e8b-4c94-b628-988592f3f038",
       "sessionUrl": null,
       "headSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
       "pendingTurnId": "planner_initial",
-      "providerState": "queued",
-      "observedAt": "2026-12-13T13:07:05.554Z",
+      "providerState": "failed",
+      "observedAt": "2026-12-13T13:22:16.919Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T13:22:16.919Z",
+      "active": false,
       "usageSource": null,
       "usage": null,
       "createdAt": "2026-12-13T13:07:05.553Z",
-      "updatedAt": "2026-12-13T13:07:05.554Z"
+      "updatedAt": "2026-12-13T13:22:16.920Z"
     }
   ],
   "reviewRounds": [],
@@ -94,5 +94,78 @@
   "conflictStage": null,
   "conflictAttempts": [],
   "effects": [],
-  "activity": []
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T13:20:12.763Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:20:22.920Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:20:33.387Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:20:48.493Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:20:48.494Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:20:48.495Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:20:48.496Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:20:48.496Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:21:15.475Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T13:21:15.476Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T13:21:15.477Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-13T13:22:16.922Z"
+    }
+  ]
 }
