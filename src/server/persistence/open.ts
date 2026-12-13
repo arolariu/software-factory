@@ -1,7 +1,8 @@
 import { accessSync, constants } from 'node:fs';
 import SQLite from 'better-sqlite3';
+import { instrumentDatabase, type DbInstance } from '../telemetry/sqlite.js';
 
-export function openDatabase(path: string): SQLite.Database {
+export function openDatabase(path: string, instance?: DbInstance): SQLite.Database {
   const db = new SQLite(path);
   try {
     if (db.pragma('journal_mode = WAL', { simple: true }) !== 'wal') {
@@ -9,7 +10,8 @@ export function openDatabase(path: string): SQLite.Database {
     }
     accessSync(path, constants.W_OK);
     db.pragma('foreign_keys = ON');
-    return db;
+    const resolvedInstance: DbInstance = instance ?? (path.endsWith('credentials.sqlite') ? 'vault' : 'factory');
+    return instrumentDatabase(db, resolvedInstance);
   } catch (error) {
     db.close();
     throw error;

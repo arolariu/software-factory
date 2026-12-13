@@ -4,7 +4,13 @@ import Value from 'typebox/value';
 import { sha256Hex } from '../../digest.js';
 import { ApiFailure } from '../../http/problems.js';
 import { domainOperation } from '../../telemetry/domain.js';
-import { bearerHeaders, record } from '../../provider-http.js';
+import {
+  bearerHeaders,
+  classifyProviderOperation,
+  record,
+  recordProviderRateLimit,
+  recordProviderResponse,
+} from '../../provider-http.js';
 
 export type ApiVersion = '2022-11-28' | '2026-03-10';
 export type ContentMediaType = 'application/vnd.github.object+json';
@@ -125,6 +131,7 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
 
   async function send(method: Method, url: URL, body: unknown, apiVersion: ApiVersion = '2022-11-28',
     acceptedStatuses: readonly number[] = [], accept = 'application/vnd.github+json', ifNoneMatch?: string) {
+    const operation = classifyProviderOperation(method, url.pathname);
     return domainOperation('provider.github.request', {}, async () => {
       let response: Response;
       try {
@@ -142,15 +149,24 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
         throw invalid();
       }
       if (!response.ok) {
-        if (!acceptedStatuses.includes(response.status)) throw await failure(response, now());
+        if (!acceptedStatuses.includes(response.status)) {
+          const classified = await failure(response, now());
+          recordProviderResponse('github', operation, response.status, classified.code === 'RATE_LIMITED', classified.retryAfter);
+          throw classified;
+        }
         if (response.status === 304) {
+          recordProviderResponse('github', operation, 304, false);
           return { status: 304, headers: response.headers, data: undefined as unknown };
         }
         if (response.status === 403) {
           const classified = await failure(response.clone(), now());
-          if (classified.code === 'RATE_LIMITED') throw classified;
+          if (classified.code === 'RATE_LIMITED') {
+            recordProviderResponse('github', operation, response.status, true, classified.retryAfter);
+            throw classified;
+          }
         }
       }
+      recordProviderResponse('github', operation, response.status, false);
       try {
         const text = await response.text();
         return {
@@ -197,7 +213,11 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
     async graphql<T>(query: string, variables: Record<string, unknown>) {
       const { headers, data } = await send('POST', address('/graphql'), { query, variables });
       const { data: result, errors } = record(data);
-      if (Array.isArray(errors) && errors.length > 0) throw graphqlFailure(errors, headers, now());
+      if (Array.isArray(errors) && errors.length > 0) {
+        const err = graphqlFailure(errors, headers, now());
+        if (err.code === 'RATE_LIMITED') recordProviderRateLimit('github', 'graphql', err.retryAfter);
+        throw err;
+      }
       record(result);
       return result as T;
     },

@@ -1,7 +1,12 @@
+import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startBackendTelemetry } from '../../telemetry/sdk.js';
 import {
   getNullHooksPath,
   GitExecError,
@@ -305,5 +310,102 @@ describe('runGit', () => {
         signal: controller.signal,
       }),
     ).rejects.toThrow();
+  });
+
+  it('emits git.exec.<subcommand> spans and metrics, skips leading flags, and records safe GitExecError without auth leaks', async () => {
+    const spans = new InMemorySpanExporter();
+    const logExporter = new InMemoryLogRecordExporter();
+    const metricExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+    const reader = new PeriodicExportingMetricReader({ exporter: metricExporter, exportIntervalMillis: 60_000 });
+    const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+      spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+      logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+      metricReaders: [reader],
+      instrumentations: [],
+    });
+
+    const cwd = makeTempDir('factory-git-otel-');
+    const token = 'ghp_gitTelemetrySecret12345';
+    const encoded = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
+
+    try {
+      await runGit(['rebase', 'origin/main'], {
+        cwd,
+        exec: async () => ({ stdout: 'rebased\n', stderr: '' }),
+      });
+
+      await runGit(['-c', 'user.name=Test', '-C', cwd, 'rev-parse', 'HEAD'], {
+        cwd,
+        exec: async () => ({ stdout: 'deadbeef\n', stderr: '' }),
+      });
+
+      await runGit(['custom-unknown-cmd'], {
+        cwd,
+        exec: async () => ({ stdout: '', stderr: '' }),
+      });
+
+      await probeGit({ exec: async () => ({ stdout: 'git version 2.45.0\n', stderr: '' }) });
+
+      await expect(
+        runGit(['push', 'origin', 'HEAD'], {
+          cwd,
+          auth: { username: 'x-access-token', token },
+          exec: async () => {
+            throw Object.assign(
+              new Error(`fatal: auth failed for ${token} Authorization: Basic ${encoded}`),
+              {
+                code: 128,
+                stdout: `stdout ${token}`,
+                stderr: `stderr Authorization: Basic ${encoded}`,
+              },
+            );
+          },
+        }),
+      ).rejects.toBeInstanceOf(GitExecError);
+
+      const exportedSpans = spans.getFinishedSpans();
+      const rebaseSpan = exportedSpans.find((s) => s.name === 'git.exec.rebase');
+      expect(rebaseSpan?.attributes).toMatchObject({
+        'git.subcommand': 'rebase',
+        'git.exit_code': 0,
+      });
+
+      const revParseSpan = exportedSpans.find((s) => s.name === 'git.exec.rev-parse');
+      expect(revParseSpan?.attributes['git.subcommand']).toBe('rev-parse');
+
+      const otherSpan = exportedSpans.find((s) => s.name === 'git.exec.other');
+      expect(otherSpan?.attributes['git.subcommand']).toBe('other');
+
+      const probeSpan = exportedSpans.find((s) => s.name === 'git.probe');
+      expect(probeSpan).toBeDefined();
+
+      const failedPushSpan = exportedSpans.find((s) => s.name === 'git.exec.push');
+      expect(failedPushSpan?.status.code).toBe(SpanStatusCode.ERROR);
+      expect(failedPushSpan?.status.message).toBe('GIT_EXIT_128');
+      expect(failedPushSpan?.attributes).toMatchObject({
+        'git.subcommand': 'push',
+        'git.exit_code': 128,
+      });
+
+      const collectedMetrics = await reader.collect();
+      const allTelemetry = JSON.stringify({
+        spans: exportedSpans,
+        metrics: collectedMetrics,
+        logs: logExporter.getFinishedLogRecords(),
+      });
+      expect(allTelemetry).toContain('factory.git.exec.count');
+      expect(allTelemetry).toContain('factory.git.exec.duration');
+      expect(allTelemetry).toContain('GitExecError');
+      expect(allTelemetry).toContain('GIT_EXIT_128');
+      expect(allTelemetry).not.toContain(token);
+      expect(allTelemetry).not.toContain(encoded);
+    } finally {
+      await telemetry.shutdown();
+      trace.disable();
+      logs.disable();
+      metrics.disable();
+      propagation.disable();
+      context.disable();
+    }
   });
 });

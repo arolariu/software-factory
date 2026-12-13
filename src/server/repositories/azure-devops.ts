@@ -1,6 +1,6 @@
 import { ApiFailure } from '../http/problems.js';
 import { domainOperation } from '../telemetry/domain.js';
-import { record } from '../provider-http.js';
+import { classifyProviderOperation, rateLimitFailure, record, recordProviderResponse } from '../provider-http.js';
 import { neutralizeGitHubText } from '../runs/instructions.js';
 import {
   createProviderClient, disabled, encoded, id, invalid, list, maxPages, numeric, optionalText, person, pullOrigin, text,
@@ -38,7 +38,13 @@ export function createAzureDevOpsProvider(connection: RepositoryAccess, token: s
   const projectPath = `/${encoded(target.scope)}/${encoded(connection.scope)}/_apis`;
   const git = `${projectPath}/git/repositories/${encoded(connection.repositoryId)}`;
   const client = createProviderClient('https://dev.azure.com', token, (input, init) =>
-    domainOperation('provider.azure.request', {}, () => fetcher(input, init), (response) => !response.ok));
+    domainOperation('provider.azure.request', {}, async () => {
+      const operation = classifyProviderOperation(init?.method ?? 'GET', String(input));
+      const response = await fetcher(input, init);
+      const limited = rateLimitFailure(response);
+      recordProviderResponse('azure_devops', operation, response.status, limited !== undefined, limited?.retryAfter);
+      return response;
+    }, (response) => !response.ok));
 
   const states = new Map<string, Promise<Map<string, string>>>();
   function stateCategory(type: string, state: string) {

@@ -5,6 +5,11 @@ import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetric
 import { afterEach, expect, it, vi } from 'vitest';
 import { createGitHubRest } from '../runs/github/rest.js';
 import {
+  classifyProviderOperation,
+  recordProviderRateLimit,
+  sanitizeProviderOperation,
+} from '../provider-http.js';
+import {
   domainOperation,
   markActiveDomainFailure,
   observeScheduler,
@@ -191,7 +196,54 @@ it('marks accepted GitHub rate-limit responses as provider failures without expo
     const exported = spans.getFinishedSpans();
     expect(exported).toHaveLength(1);
     expect(exported[0]?.status.code).toBe(2);
+    expect(exported[0]?.attributes).toMatchObject({
+      'provider.name': 'github',
+      'provider.operation': 'pulls.post',
+      'http.response.status_code': 403,
+      'provider.rate_limited': true,
+      'provider.retry_after_s': 9,
+    });
     expect(JSON.stringify(exported)).not.toMatch(/ghu_secret_canary|api\.github\.com|org\/repo/);
+  } finally {
+    await telemetry.shutdown();
+  }
+});
+
+it('classifies provider operations safely and records rate-limit telemetry', async () => {
+  const spans = new InMemorySpanExporter();
+  const logExporter = new InMemoryLogRecordExporter();
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 60_000,
+  });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    logRecordProcessors: [new SimpleLogRecordProcessor({ exporter: logExporter })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+  try {
+    expect(sanitizeProviderOperation('issues.list')).toBe('issues.list');
+    expect(sanitizeProviderOperation('invalid operation with spaces')).toBe('other');
+    expect(classifyProviderOperation('POST', 'https://api.github.com/graphql')).toBe('graphql');
+    expect(classifyProviderOperation('GET', 'https://api.github.com/repos/org/repo/git/trees/abc')).toBe('git_trees.get');
+    expect(classifyProviderOperation('GET', 'https://api.github.com/repos/org/repo/git/refs/heads/main')).toBe('git_refs.get');
+    expect(classifyProviderOperation('GET', 'https://api.github.com/repos/org/repo/contents/a.txt')).toBe('git_content.get');
+    expect(classifyProviderOperation('GET', 'https://api.github.com/repos/org/repo/commits')).toBe('git_commits.get');
+    expect(classifyProviderOperation('123', 'http://[invalid')).toBe('rest.other');
+
+    await domainOperation('provider.github.request', {}, async () => {
+      recordProviderRateLimit('github', 'issues.list', 30);
+    });
+    const collected = await reader.collect();
+    expect(JSON.stringify(collected)).toContain('factory.provider.request.rate_limited');
+    const warnLog = logExporter.getFinishedLogRecords().find((r) => r.body === 'PROVIDER_RATE_LIMITED');
+    expect(warnLog?.attributes).toMatchObject({
+      'provider.name': 'github',
+      'provider.operation': 'issues.list',
+      'provider.rate_limited': true,
+      'provider.retry_after_s': 30,
+    });
   } finally {
     await telemetry.shutdown();
   }

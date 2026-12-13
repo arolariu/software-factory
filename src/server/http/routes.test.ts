@@ -1,3 +1,7 @@
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
+import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +17,7 @@ import { migrate } from '../persistence/migrations.js';
 import { createRunStore } from '../persistence/run-store.js';
 import { seedRun } from '../runs/fake-ports.js';
 import { createRuns } from '../runs/module.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { ApiFailure } from './problems.js';
 import type { PortalModules } from './portal-modules.js';
 import { logDraftFailure, registerPortalRoutes } from './routes.js';
@@ -1035,7 +1040,7 @@ it('serves distinct cancellation-aware per-field drafting with classified failur
   });
 });
 
-it('logs only bounded draft failure metadata without provider or response text', () => {
+it('logs only bounded draft failure metadata without provider or response text', async () => {
   const prompt = 'PRIVATE_PROMPT_DETAILS';
   const title = 'PRIVATE_TITLE_DETAILS';
   const body = 'PRIVATE_BODY_DETAILS';
@@ -1046,40 +1051,59 @@ it('logs only bounded draft failure metadata without provider or response text',
     source: new Error(['Bearer', 'sample-secret'].join(' ')),
     response,
   });
+
+  const exporter = new InMemoryLogRecordExporter();
+  const provider = new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] });
+  logs.setGlobalLoggerProvider(provider);
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-  expect(logDraftFailure(error)).toBe('invalid_response');
+  try {
+    expect(logDraftFailure(error)).toBe('invalid_response');
+    expect(warn).not.toHaveBeenCalled();
 
-  const serialized = String(warn.mock.calls[0]![0]);
-  expect(serialized).toContain('WORK_ITEM_DRAFT_FAILED');
-  expect(serialized).toContain('"category":"invalid_response","phase":"validate","attempts":2');
-  for (const privateText of [prompt, title, body, 'sample-secret', response, 'provider output']) {
-    expect(serialized).not.toContain(privateText);
+    const first = exporter.getFinishedLogRecords().at(-1);
+    const serialized = JSON.stringify(first);
+    expect(first?.body).toBe('WORK_ITEM_DRAFT_FAILED');
+    expect(first?.severityText).toBe('WARN');
+    expect(first?.attributes).toMatchObject({ category: 'invalid_response', phase: 'validate', attempts: 2 });
+    for (const privateText of [prompt, title, body, 'sample-secret', response, 'provider output']) {
+      expect(serialized).not.toContain(privateText);
+    }
+    expect(serialized).not.toMatch(/prompt|currentTitle|currentDescription|authorization:\s*Bearer/i);
+
+    exporter.reset();
+    logDraftFailure(new DraftResponseError('INVALID_JSON', {
+      phase: 'validate', attempts: 2, response,
+    }));
+    expect(exporter.getFinishedLogRecords().at(-1)?.attributes).toMatchObject({
+      category: 'invalid_response', phase: 'validate', attempts: 2,
+    });
+
+    exporter.reset();
+    logDraftFailure(new DraftExecutionError('network', {
+      phase: '!!!', attempts: -1, source: { message: 'token=sample-secret\nprovider error' }, response: 'short',
+    }));
+    const networkLog = exporter.getFinishedLogRecords().at(-1);
+    expect(networkLog?.attributes).toMatchObject({ category: 'network', phase: 'service', attempts: 0 });
+    expect(JSON.stringify(networkLog)).not.toContain('short');
+    expect(JSON.stringify(networkLog)).not.toContain('sample-secret');
+
+    exporter.reset();
+    logDraftFailure('opaque failure');
+    expect(exporter.getFinishedLogRecords().at(-1)?.attributes).toMatchObject({
+      category: 'unknown', phase: 'service', attempts: 0,
+    });
+
+    exporter.reset();
+    logDraftFailure({ code: 'ETIMEDOUT' });
+    expect(exporter.getFinishedLogRecords().at(-1)?.attributes).toMatchObject({
+      category: 'timeout', phase: 'service', attempts: 0,
+    });
+  } finally {
+    warn.mockRestore();
+    logs.disable();
+    await provider.shutdown();
   }
-  expect(serialized).not.toMatch(/prompt|currentTitle|currentDescription|authorization:\s*Bearer/i);
-
-  warn.mockClear();
-  logDraftFailure(new DraftResponseError('INVALID_JSON', {
-    phase: 'validate', attempts: 2, response,
-  }));
-  expect(warn.mock.calls[0]?.[0]).toContain('"category":"invalid_response","phase":"validate","attempts":2');
-
-  warn.mockClear();
-  logDraftFailure(new DraftExecutionError('network', {
-    phase: '!!!', attempts: -1, source: { message: 'token=sample-secret\nprovider error' }, response: 'short',
-  }));
-  expect(warn.mock.calls[0]?.[0]).toContain('"category":"network","phase":"service","attempts":0');
-  expect(JSON.stringify(warn.mock.calls)).not.toContain('short');
-  expect(JSON.stringify(warn.mock.calls)).not.toContain('sample-secret');
-
-  warn.mockClear();
-  logDraftFailure('opaque failure');
-  expect(warn.mock.calls[0]?.[0]).toContain('"category":"unknown","phase":"service","attempts":0');
-
-  warn.mockClear();
-  logDraftFailure({ code: 'ETIMEDOUT' });
-  expect(warn.mock.calls[0]?.[0]).toContain('"category":"timeout","phase":"service","attempts":0');
-  warn.mockRestore();
 });
 
 it('serves optional task cloud-status, record-cloud-outcome, runs overview, and guards unavailable optional ports', async () => {
@@ -1688,5 +1712,97 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
     await openStreamRes.text();
   } finally {
     await app.close();
+  }
+});
+
+it('emits sse.console.stream span events and tracks factory.sse.streams.active observable gauge', async () => {
+  const spans = new InMemorySpanExporter();
+  const metricExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+  const reader = new PeriodicExportingMetricReader({ exporter: metricExporter, exportIntervalMillis: 60_000 });
+  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
+    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    metricReaders: [reader],
+    instrumentations: [],
+  });
+
+  const { createConsoleEventBus } = await import('../runs/factory-managed/console-bus.js');
+  const bus = createConsoleEventBus();
+  const base = runFixtures();
+  const consoleStream = vi.fn(
+    (_req, runId: string): import('./portal-modules.js').RunConsoleStreamHandle => ({
+      initial: [{
+        seq: 1,
+        sessionRowId: 'sess-1',
+        kind: 'status' as const,
+        occurredAt: '2026-12-12T10:00:00.000Z',
+        payload: { summary: 'Started' },
+      }],
+      live: true,
+      terminalState: null,
+      subscribe: (listener) => bus.subscribe(runId, listener),
+      trackStream: (close) => bus.trackStream(close),
+    }),
+  );
+
+  const app = await server({
+    ...fixtures(),
+    runs: { ...base, consoleStream },
+  });
+
+  try {
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    const res = await fetch(`${address}/api/runs/run-sse-1/console/stream`, { headers: { cookie } });
+    expect(res.status).toBe(200);
+    const bodyReader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('id: 1')) {
+      const chunk = await bodyReader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+
+    const activeMetrics = await reader.collect();
+    const activeGauge = activeMetrics.resourceMetrics.scopeMetrics
+      .flatMap((sm) => sm.metrics)
+      .find((m) => m.descriptor.name === 'factory.sse.streams.active');
+    expect(activeGauge?.dataPoints[0]?.value).toBe(1);
+
+    bus.notifyDone('run-sse-1', 'completed');
+    while (!text.includes('event: done')) {
+      const chunk = await bodyReader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    await bodyReader.cancel();
+
+    const closedMetrics = await reader.collect();
+    const closedGauge = closedMetrics.resourceMetrics.scopeMetrics
+      .flatMap((sm) => sm.metrics)
+      .find((m) => m.descriptor.name === 'factory.sse.streams.active');
+    expect(closedGauge?.dataPoints[0]?.value).toBe(0);
+
+    const sseSpan = spans.getFinishedSpans().find((s) => s.name === 'sse.console.stream');
+    expect(sseSpan).toBeDefined();
+    expect(sseSpan?.attributes).toMatchObject({
+      'run.id': 'run-sse-1',
+      'sse.state': 'closed',
+      'sse.replayed_count': 1,
+    });
+    const eventNames = sseSpan?.events.map((e) => e.name) ?? [];
+    expect(eventNames).toContain('sse.connected');
+    expect(eventNames).toContain('sse.replayed');
+    expect(eventNames).toContain('sse.closed');
+    const replayedEvent = sseSpan?.events.find((e) => e.name === 'sse.replayed');
+    expect(replayedEvent?.attributes?.['sse.replayed_count']).toBe(1);
+  } finally {
+    bus.closeAllStreams();
+    await app.close();
+    await telemetry.shutdown();
+    trace.disable();
+    logs.disable();
+    metrics.disable();
+    propagation.disable();
+    context.disable();
   }
 });
