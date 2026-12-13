@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T14:10:08.336Z"
+    "lastHeartbeatAt": "2026-12-13T14:40:33.637Z"
   },
-  "snapshotVersion": 379,
+  "snapshotVersion": 385,
   "updatedAt": "2026-12-13T14:09:41.857Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
@@ -279,7 +279,7 @@
       "dependsOn": [
         "add-factory-merger"
       ],
-      "state": "in_review",
+      "state": "ready",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -289,16 +289,16 @@
       "headSha": null,
       "headRef": null,
       "roundsUsed": 1,
-      "openFindings": null,
+      "openFindings": 0,
       "checks": "passed",
-      "checksPassed": 1,
-      "checksTotal": 1,
+      "checksPassed": 2,
+      "checksTotal": 2,
       "checksWaitStartedAt": null,
       "assignedAt": "2026-12-13T13:46:51.164Z",
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T14:06:39.187Z"
+      "updatedAt": "2026-12-13T14:40:32.580Z"
     }
   ],
   "sessions": [
@@ -921,7 +921,7 @@
       "attempt": 2,
       "headSha": "e4100cebc7126f17b043e68aabd66e164ad6ac5c",
       "reviewerSession": "f1f154e3-9611-4b00-8b15-6f07012cac3d",
-      "state": "posted",
+      "state": "concluded",
       "counted": false,
       "verdict": {
         "schemaVersion": 2,
@@ -955,15 +955,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": "pending",
+      "apiReviewStatus": "skipped",
       "apiReviewHeadSha": "ad6d8d405ca69cbe767ac74b5f7f82bfa4e1c691",
       "apiReviewProviderRef": "RR_kwDOV9a3Y878VjO7",
       "apiReviewRequestedAt": "2026-12-13T14:10:06.913Z",
-      "apiReviewCompletedAt": null,
-      "apiReviewReason": null,
+      "apiReviewCompletedAt": "2026-12-13T14:40:31.274Z",
+      "apiReviewReason": "TIMEOUT",
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T14:07:09.558Z",
-      "updatedAt": "2026-12-13T14:10:07.659Z"
+      "updatedAt": "2026-12-13T14:40:32.580Z"
     }
   ],
   "costCheckpoints": [
@@ -1553,6 +1553,18 @@
       "kind": "note",
       "label": "Copilot API review: scheduled",
       "occurredAt": "2026-12-13T14:10:07.659Z"
+    },
+    {
+      "pieceId": "document-skill-set",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-13T14:40:31.274Z"
+    },
+    {
+      "pieceId": "document-skill-set",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-13T14:40:31.274Z"
     }
   ]
 }
