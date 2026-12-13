@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { normalizeRuntime } from '../../shared/runtimes.js';
 import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { RunEffects } from '../persistence/run-effects.js';
@@ -167,7 +168,8 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
   const pieceCounts: Row['pieceCounts'] = {};
   for (const { state } of pieces) pieceCounts[state] = (pieceCounts[state] ?? 0) + 1;
   return {
-    runId: run.id, workItemKey: run.workItemKey, title: run.title, issueUrl: run.issueUrl, state: run.state, workMode: run.workMode,
+    runId: run.id, workItemKey: run.workItemKey, title: run.title, issueUrl: run.issueUrl, state: run.state,
+    workMode: run.workMode, runtime: normalizeRuntime(run.workMode),
     pieceCounts,
     liveSessions: sessions.filter(({ active, providerState }) => active && providerState !== null && liveStates.has(providerState))
       .length,

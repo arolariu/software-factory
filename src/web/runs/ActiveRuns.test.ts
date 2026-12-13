@@ -30,13 +30,13 @@ const closed = { available: false, reasonCode: 'NOT_AWAITING_APPROVAL' } as cons
 function row(runId: string, patch: Partial<Row> = {}): Row {
   return {
     runId, workItemKey: '42', title: 'Fix pagination on large imports', issueUrl: 'https://github.com/org/repo/issues/42',
-    state: 'working', workMode: 'factory_managed', pieceCounts: { ready: 1, implementing: 2 }, liveSessions: 2,
+    state: 'working', workMode: 'factory_managed', runtime: 'factory_managed', pieceCounts: { ready: 1, implementing: 2 }, liveSessions: 2,
     usage: { measured: 41.2, unmeasuredSessions: 0 }, updatedAt: at, ...patch,
   };
 }
 
 const searchRun = row('run-2', {
-  workItemKey: '43', title: 'Index search', state: 'awaiting_approval', workMode: 'github_managed',
+  workItemKey: '43', title: 'Index search', state: 'awaiting_approval', workMode: 'github_managed', runtime: 'github_managed',
   usage: { measured: 3, unmeasuredSessions: 1 },
 });
 
@@ -83,18 +83,40 @@ async function expectState(mode: string, label: string, family: Family) {
   await expect.element(chip).toHaveAttribute('data-family', family);
 }
 
-it('lists runs with work mode, state and usage', async () => {
+it('lists runs with runtime, state and usage', async () => {
   list([{ items: [row('run-1'), searchRun], nextCursor: null }]);
   const pagination = runItem('#42 Fix pagination on large imports');
-  await expectState('Factory-managed', 'Working', 'working');
+  await expectState('software-factory', 'Working', 'working');
   await expect.element(pagination.getByText('41.2 credits')).toBeVisible();
   const search = runItem('#43 Index search');
-  await expectState('GitHub-managed', 'Awaiting your approval', 'decision');
+  await expectState('GitHub', 'Awaiting your approval', 'decision');
   await expect.element(search.getByText('3 credits (1 session not measured)')).toBeVisible();
   await expect.element(runButton('#42 Fix pagination on large imports')).toHaveAttribute('aria-expanded', 'false');
   await expect.element(runButton('#43 Index search')).toHaveAttribute('aria-expanded', 'false');
   expect(page.getByRole('list', { name: 'Active runs' }).getByRole('listitem').elements()).toHaveLength(2);
   expect(target.textContent).not.toContain('Load more');
+});
+
+it('shows every normalized runtime and Unknown for missing or unknown values', async () => {
+  const missing = row('run-missing', { workItemKey: '44', title: 'Missing runtime' });
+  Reflect.deleteProperty(missing, 'runtime');
+  const unknown = row('run-unknown', { workItemKey: '45', title: 'Unknown runtime' });
+  Reflect.set(unknown, 'runtime', 'future_runtime');
+  list([{
+    items: [
+      row('run-github', { workItemKey: '46', title: 'GitHub runtime', runtime: 'github_managed' }),
+      row('run-factory', { workItemKey: '47', title: 'Factory runtime', runtime: 'factory_managed' }),
+      row('run-byoc', { workItemKey: '48', title: 'BYOC runtime', workMode: 'byoc', runtime: 'byoc' }),
+      missing,
+      unknown,
+    ],
+    nextCursor: null,
+  }]);
+  await expect.element(runItem('GitHub runtime').getByText('GitHub', { exact: true })).toBeVisible();
+  await expect.element(runItem('Factory runtime').getByText('software-factory', { exact: true })).toBeVisible();
+  await expect.element(runItem('BYOC runtime').getByText('BYOC', { exact: true })).toBeVisible();
+  await expect.element(runItem('Missing runtime').getByText('Unknown', { exact: true })).toBeVisible();
+  await expect.element(runItem('Unknown runtime').getByText('Unknown', { exact: true })).toBeVisible();
 });
 
 it('shows Usage not measured instead of zero', async () => {
@@ -105,7 +127,7 @@ it('shows Usage not measured instead of zero', async () => {
 
 it('lists a run that needs attention as the neutral Needs you', async () => {
   list([{ items: [row('run-1', { state: 'needs_attention' })], nextCursor: null }]);
-  await expectState('Factory-managed', 'Needs you', 'action');
+  await expectState('software-factory', 'Needs you', 'action');
 });
 
 it('expands a run inline', async () => {

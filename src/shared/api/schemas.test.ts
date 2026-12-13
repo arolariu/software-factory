@@ -1,6 +1,7 @@
 import Value from 'typebox/value';
 import { expect, expectTypeOf, it } from 'vitest';
 import { ATTACHMENT_MAX_COUNT } from '../attachments.js';
+import type { Runtime } from '../runtimes.js';
 import { InstanceSettings, UpdateInstanceSettings } from './management-schemas.js';
 import { ApiSchemas as s, type ApiDto } from './schemas.js';
 
@@ -202,6 +203,7 @@ it('run schemas accept the documented shapes', () => {
   expect(Value.Check(s.planDecision, { requestId: 'decision-1', revision: 2, decision: 'request_changes' })).toBe(false);
   expect(Value.Check(s.planDecision, { requestId: 'decision-1', revision: 2, decision: 'request_changes', feedback: '   \n\t  ' })).toBe(false);
   expect(Value.Check(s.startRun, { ...startRun, workMode: 'hybrid' })).toBe(false);
+  expect(Value.Check(s.startRun, { ...startRun, workMode: 'byoc' })).toBe(false);
   expect(Value.Check(s.runAction, { requestId: 'action-1', action: 'retry_piece' })).toBe(false);
 });
 
@@ -214,6 +216,11 @@ it('carries the run row, operations, session owners and issue runs in the shapes
   const runs = (item: object) => Value.Check(s.runs, { items: [item], nextCursor: null });
   expect(runs(row)).toBe(true);
   expect(runs({ ...row, pieceCounts: {} })).toBe(true);
+  for (const runtime of ['github_managed', 'factory_managed', 'byoc', null] as const) {
+    expect(runs({ ...row, workMode: runtime ?? row.workMode, runtime })).toBe(true);
+  }
+  expect(runs({ ...row, runtime: 'unknown' })).toBe(false);
+  expectTypeOf<ApiDto<'runs'>['items'][number]['runtime']>().toEqualTypeOf<Runtime | null | undefined>();
   for (const changed of [
     { pieceCounts: { landed: 1 } }, { pieceCounts: { filed: -1 } }, { liveSessions: -1 },
     { usage: { measured: 0, unmeasuredSessions: 0, premiumRequests: 1 } }, { usage: { aiCredits: 1, unmeasuredSessions: 0 } },
@@ -529,7 +536,7 @@ it('validates cross-device ownership, createdInFactory, takeoverPreview, and tak
     createdAt: '2026-12-10T10:00:00Z', updatedAt: '2026-12-10T10:05:00Z',
     ownership,
   };
-  expect(Value.Check(s.runsOverview, {
+  const overview = {
     days: 7, repositories: [], unchecked: [], runs: [controlRun],
     summary: {
       runsInFlight: 1, activeSessions: 1, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null,
@@ -542,7 +549,20 @@ it('validates cross-device ownership, createdInFactory, takeoverPreview, and tak
         planRevisionsRequested: 0, strayChanges: 0, retries: 0,
       },
     },
-  })).toBe(true);
+  };
+  expect(Value.Check(s.runsOverview, overview)).toBe(true);
+  for (const runtime of ['github_managed', 'factory_managed', 'byoc', null] as const) {
+    expect(Value.Check(s.runsOverview, {
+      ...overview,
+      runs: [{ ...controlRun, workMode: runtime ?? controlRun.workMode, runtime }],
+    })).toBe(true);
+  }
+  expect(Value.Check(s.runsOverview, {
+    ...overview,
+    runs: [{ ...controlRun, runtime: 'unknown' }],
+  })).toBe(false);
+  expectTypeOf<ApiDto<'runsOverview'>['runs'][number]['runtime']>()
+    .toEqualTypeOf<Runtime | null | undefined>();
 
   const unavailable = { available: false, reasonCode: 'ACTION_UNAVAILABLE' };
   const detailWithOwnership = {

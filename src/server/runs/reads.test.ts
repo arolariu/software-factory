@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import Value from 'typebox/value';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiSchemas, type ApiDto } from '../../shared/api/schemas.js';
+import { runtimes } from '../../shared/runtimes.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from '../persistence/run-store.js';
@@ -112,7 +113,8 @@ it('pages active runs with a signed cursor', () => {
   expect(first.items.map(({ runId }) => runId)).toEqual([newest, tied[0]]);
   expect(first.items[0]).toEqual({
     runId: newest, workItemKey: '44', title: 'Issue 44', issueUrl: 'https://github.com/org/repo/issues/44', state: 'planning',
-    workMode: 'factory_managed', pieceCounts: {}, liveSessions: 0, usage: { measured: null, unmeasuredSessions: 0 },
+    workMode: 'factory_managed', runtime: 'factory_managed', pieceCounts: {}, liveSessions: 0,
+    usage: { measured: null, unmeasuredSessions: 0 },
     updatedAt: '1970-01-01T00:00:03.000Z',
     ownership: { syncMode: 'owned', deviceId: null, deviceName: null, epoch: 1 },
   });
@@ -122,6 +124,26 @@ it('pages active runs with a signed cursor', () => {
   expect(second).toMatchObject({ nextCursor: null });
   expect(second.items.map(({ runId }) => runId)).toEqual([tied[1], oldest]);
   expect(reads.list(alice, 'conn', { state: 'active' }).items).toHaveLength(4);
+});
+
+it('projects normalized runtimes on paged rows while preserving workMode', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(41, 1_000);
+  const candidate = { ...store.run(runId)! };
+  vi.spyOn(store, 'runs').mockReturnValue([candidate]);
+
+  for (const runtime of runtimes) {
+    Reflect.set(candidate, 'workMode', runtime);
+    const page = reads.list(alice, 'conn', { state: 'active' });
+    expect(page.items[0]).toMatchObject({ workMode: runtime, runtime });
+    expect(Value.Check(ApiSchemas.runs, page)).toBe(true);
+  }
+  for (const workMode of [null, 'future_runtime']) {
+    Reflect.set(candidate, 'workMode', workMode);
+    expect(reads.list(alice, 'conn', { state: 'active' }).items[0]?.runtime).toBeNull();
+  }
+  Reflect.deleteProperty(candidate, 'workMode');
+  expect(reads.list(alice, 'conn', { state: 'active' }).items[0]?.runtime).toBeNull();
 });
 
 it('rejects a tampered cursor', () => {

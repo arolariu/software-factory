@@ -1,6 +1,19 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { normalizeRuntime, type Runtime } from '../../shared/runtimes.js';
 
 export const workModeLabel = { github_managed: 'GitHub-managed', factory_managed: 'Factory-managed' } as const;
+
+export const runtimeLabels: Record<Runtime, string> = {
+  github_managed: 'GitHub',
+  factory_managed: 'software-factory',
+  byoc: 'BYOC',
+};
+
+export const runtimeOptions: readonly { value: Runtime; label: string }[] = [
+  { value: 'github_managed', label: runtimeLabels.github_managed },
+  { value: 'factory_managed', label: runtimeLabels.factory_managed },
+  { value: 'byoc', label: runtimeLabels.byoc },
+];
 
 const reasons = new Map(Object.entries({
   RUNS_DISABLED: 'Team runs are turned off for this Factory.',
@@ -71,6 +84,11 @@ export function mergeReasonText(code: string): string {
 
 export function workModeText(mode: string): string {
   return mode === 'github_managed' || mode === 'factory_managed' ? workModeLabel[mode] : 'Unknown work mode';
+}
+
+export function runtimeText(runtime: unknown): string {
+  const normalized = normalizeRuntime(runtime);
+  return normalized === null ? 'Unknown' : runtimeLabels[normalized];
 }
 
 export function pullStatus(state: ApiDto<'runDetail'>['run']['state'], attentionCode: string | null,

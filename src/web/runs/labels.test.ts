@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
+import { pullStatus, reasonText, runtimeOptions, runtimeText, usageText, workModeText } from './labels.js';
 
 it('maps every reason code', () => {
   const reasons = {
@@ -40,6 +40,18 @@ it('says when it does not recognize a reason or a work mode, without the raw val
     .toEqual(['Unavailable · reason not recognized', 'Unavailable · reason not recognized']);
   expect([workModeText('github_managed'), workModeText('factory_managed'), workModeText('byoc'), workModeText('toString')])
     .toEqual(['GitHub-managed', 'Factory-managed', 'Unknown work mode', 'Unknown work mode']);
+});
+
+it('labels every managed runtime and falls back to Unknown', () => {
+  expect(runtimeOptions).toEqual([
+    { value: 'github_managed', label: 'GitHub' },
+    { value: 'factory_managed', label: 'software-factory' },
+    { value: 'byoc', label: 'BYOC' },
+  ]);
+  expect([
+    runtimeText('github_managed'), runtimeText('factory_managed'), runtimeText('byoc'),
+    runtimeText(null), runtimeText(undefined), runtimeText('future_runtime'), runtimeText('toString'),
+  ]).toEqual(['GitHub', 'software-factory', 'BYOC', 'Unknown', 'Unknown', 'Unknown', 'Unknown']);
 });
 
 it('reports measured credits apart from the sessions without a measurement', () => {

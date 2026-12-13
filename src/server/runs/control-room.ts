@@ -1,4 +1,5 @@
 import type { ApiDto } from '../../shared/api/schemas.js';
+import { normalizeRuntime } from '../../shared/runtimes.js';
 import {
   analyticsTimeWindowSpecs, type AnalyticsTimeRange,
 } from '../../shared/analytics.js';
@@ -453,6 +454,7 @@ export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
     issueUrl: run.issueUrl,
     state: run.state,
     workMode: run.workMode,
+    runtime: normalizeRuntime(run.workMode),
     stage: runStage(run, pieces),
     conflictStage: conflictStage ? {
       outcome: conflictStage.outcome, attempts: conflictStage.attempts, maxAttempts: conflictStage.maxAttempts,
