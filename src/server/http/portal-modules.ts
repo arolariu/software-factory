@@ -4,8 +4,10 @@ import type { ConsoleStreamMessage } from '../runs/factory-managed/console-bus.j
 
 export interface RunConsoleStreamHandle {
   initial: ApiDto<'runConsoleEvent'>[];
+  replayMore?: () => Iterable<ApiDto<'runConsoleEvent'>[]>;
   live: boolean;
   terminalState: string | null;
+  isAuthorized?: () => boolean;
   subscribe(listener: (msg: ConsoleStreamMessage) => void): () => void;
   trackStream(close: () => void): () => void;
 }

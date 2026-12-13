@@ -145,7 +145,7 @@ export interface LocalTurnLaunch {
   reasoningEffort: string | null;
   prompt: string;
   promptSummary?: string;
-  prepareRetry?: () => Promise<void>;
+  prepareRetry?: (signal: AbortSignal) => Promise<void>;
   copilotToken: () => Promise<string>;
 }
 
@@ -191,6 +191,48 @@ interface ClassifiedFailure {
   retryable: boolean;
   exitCode: number | null;
   exitSignal: string | null;
+}
+
+const MAX_PAYLOAD_JSON_CHARS = 16_000;
+const PAYLOAD_TRUNCATION_SUFFIX = '\n… [truncated]';
+
+function shrinkFieldToFit(
+  payload: Record<string, unknown>,
+  key: 'detail' | 'summary',
+  maxJsonChars: number,
+): void {
+  const value = payload[key];
+  if (typeof value !== 'string') return;
+  let lo = 0;
+  let hi = value.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    payload[key] = mid === 0 ? PAYLOAD_TRUNCATION_SUFFIX : `${value.slice(0, mid)}${PAYLOAD_TRUNCATION_SUFFIX}`;
+    if (JSON.stringify(payload).length <= maxJsonChars) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  payload[key] = lo === 0 ? PAYLOAD_TRUNCATION_SUFFIX : `${value.slice(0, lo)}${PAYLOAD_TRUNCATION_SUFFIX}`;
+}
+
+// Guarantees serialized payload_json always satisfies migration v37's length(payload_json) <= 16384 CHECK
+// even when detail/summary contains control/NUL characters that expand 6x under JSON escaping.
+function fitConsolePayload(payload: Record<string, unknown>): Record<string, unknown> {
+  if (JSON.stringify(payload).length <= MAX_PAYLOAD_JSON_CHARS) return payload;
+  const bounded: Record<string, unknown> = { ...payload, truncated: true };
+  if (typeof bounded['detail'] === 'string') {
+    if (bounded['originalChars'] === undefined) {
+      bounded['originalChars'] = bounded['detail'].length;
+    }
+    shrinkFieldToFit(bounded, 'detail', MAX_PAYLOAD_JSON_CHARS);
+  }
+  if (JSON.stringify(bounded).length > MAX_PAYLOAD_JSON_CHARS) {
+    delete bounded['detail'];
+    shrinkFieldToFit(bounded, 'summary', MAX_PAYLOAD_JSON_CHARS);
+  }
+  return bounded;
 }
 
 function buildStrippedEnv(ephemeralHome: string): NodeJS.ProcessEnv {
@@ -735,7 +777,7 @@ export function createLocalSessionSupervisor(deps: {
             runId: input.runId,
             sessionRowId: input.sessionRowId,
             kind,
-            payload,
+            payload: fitConsolePayload(payload),
             occurredAt: opts?.at ?? now(),
           });
           consoleBus?.publish(recorded);
@@ -890,6 +932,7 @@ export function createLocalSessionSupervisor(deps: {
 
           let ephemeralHome: ReturnType<typeof mkdtempDisposableSync> | null = null;
           let unsubscribe: (() => void) | null = null;
+          let pendingStart: { client: LocalSdkClient; starting: Promise<void>; settled: boolean } | null = null;
           let stallTimer: ReturnType<typeof setTimeout> | undefined;
           let stalled = false;
           let turnStarted = false;
@@ -901,7 +944,7 @@ export function createLocalSessionSupervisor(deps: {
           const guardRejectedToolCallIds = new Set<string>();
           let lastHeartbeatAt = now();
 
-          const teardownAttempt = async (): Promise<boolean> => {
+          const teardownAttempt = async (confirmForRetry = false): Promise<boolean> => {
             let clientStopped = true;
             unsubscribe?.();
             unsubscribe = null;
@@ -909,10 +952,35 @@ export function createLocalSessionSupervisor(deps: {
               await boundedIgnore(() => entry.session!.disconnect(), CLEANUP_TIMEOUT_MS);
               entry.session = null;
             }
+            if (pendingStart) {
+              const pending = pendingStart;
+              pendingStart = null;
+              const settled =
+                pending.settled ||
+                (confirmForRetry &&
+                  (await boundedConfirm(
+                    () => pending.starting.then(() => undefined, () => undefined),
+                    CLEANUP_TIMEOUT_MS,
+                  )));
+              if (settled) {
+                clientStopped = await boundedConfirm(
+                  () => pending.client.forceStop(),
+                  CLEANUP_TIMEOUT_MS,
+                );
+              } else {
+                clientStopped = false;
+                // Stop late-settling start() without racing the spawning child or blocking terminal slot release.
+                void pending.starting.then(
+                  () => boundedIgnore(() => pending.client.forceStop(), CLEANUP_TIMEOUT_MS),
+                  () => boundedIgnore(() => pending.client.forceStop(), CLEANUP_TIMEOUT_MS),
+                );
+              }
+            }
             if (entry.client) {
               const client = entry.client;
               entry.client = null;
-              clientStopped = await boundedConfirm(() => client.forceStop(), CLEANUP_TIMEOUT_MS);
+              const stopped = await boundedConfirm(() => client.forceStop(), CLEANUP_TIMEOUT_MS);
+              clientStopped = clientStopped && stopped;
             }
             if (ephemeralHome) {
               try {
@@ -971,33 +1039,33 @@ export function createLocalSessionSupervisor(deps: {
             const client = await raceWithSignal(createdClient, attemptController.signal);
 
             const starting = client.start();
-            try {
-              await raceWithSignal(starting, attemptController.signal);
-            } catch (error) {
-              // Stop the client only after an in-flight start() settles so we do not race a spawning child.
-              void starting.then(
-                () => boundedIgnore(() => client.forceStop(), CLEANUP_TIMEOUT_MS),
-                () => undefined,
-              );
-              throw error;
-            }
+            const startTrack = { client, starting, settled: false };
+            void starting.then(
+              () => { startTrack.settled = true; },
+              () => { startTrack.settled = true; },
+            );
+            pendingStart = startTrack;
+            await raceWithSignal(starting, attemptController.signal);
+            pendingStart = null;
             entry.client = client;
 
             const onPermissionDecision = (decisionEvent: PermissionDecisionEvent): void => {
               resetStallTimer();
-              const targetSummary = decisionEvent.target ?? decisionEvent.kind;
+              const redactedTarget = decisionEvent.target
+                ? redactAndTruncate(decisionEvent.target, { maxChars: 200, knownSecrets }).text
+                : decisionEvent.kind;
               const reason = decisionEvent.reason ?? decisionEvent.decision;
               const summary =
                 decisionEvent.decision === 'reject'
                   ? `Denied ${decisionEvent.kind}: ${reason}`
                   : decisionEvent.decision === 'no-result'
                     ? `Deferred ${decisionEvent.kind} (managed approval)`
-                    : `Allowed ${decisionEvent.kind}: ${targetSummary}`;
+                    : `Allowed ${decisionEvent.kind}: ${redactedTarget}`;
               const detail = JSON.stringify({
                 kind: decisionEvent.kind,
                 decision: decisionEvent.decision,
                 ...(decisionEvent.reason ? { reason: decisionEvent.reason } : {}),
-                ...(decisionEvent.target ? { target: decisionEvent.target } : {}),
+                ...(decisionEvent.target ? { target: redactedTarget } : {}),
               });
               recordConsoleEvent('permission', summary, {
                 toolName: decisionEvent.kind,
@@ -1125,6 +1193,16 @@ export function createLocalSessionSupervisor(deps: {
                       }
                     }
                   }
+                } else if (event.type === 'session.error') {
+                  const errInfo = extractToolErrorInfo(data.error ?? data);
+                  const errText =
+                    errInfo.message ||
+                    stringifyCompact(data['message'] ?? data) ||
+                    'Copilot SDK session reported an error.';
+                  recordConsoleEvent('error', errText, {
+                    detail: errText,
+                    extra: { ...(errInfo.code ? { errorCode: errInfo.code } : {}) },
+                  });
                 } else if (isRootEvent(event)) {
                   if (event.type === 'assistant.turn_start' && !turnStartedRecorded) {
                     turnStartedRecorded = true;
@@ -1317,7 +1395,7 @@ export function createLocalSessionSupervisor(deps: {
                 });
               }
 
-              const clientStopped = await teardownAttempt();
+              const clientStopped = await teardownAttempt(true);
               if (!clientStopped) {
                 recordTerminalFailure(
                   {
@@ -1376,7 +1454,14 @@ export function createLocalSessionSupervisor(deps: {
               try {
                 await waitBackoff(delayMs, outerController.signal);
                 if (turnStarted && input.prepareRetry) {
-                  await raceWithSignal(input.prepareRetry(), outerController.signal);
+                  const prepPromise = input.prepareRetry(outerController.signal);
+                  try {
+                    await raceWithSignal(prepPromise, outerController.signal);
+                  } finally {
+                    // Wait for prepareRetry settlement before releasing the live handle so stopLocal() never deletes
+                    // the workspace while git reset/clean is still running.
+                    await prepPromise.catch(() => undefined);
+                  }
                 }
               } catch (retryError) {
                 const endedAt = now();

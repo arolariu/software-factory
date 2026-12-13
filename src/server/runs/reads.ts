@@ -341,14 +341,21 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
       const run = store.run(runId);
       if (!visible(requester, run)) throw new ApiFailure('NOT_FOUND');
       const limit = Math.min(500, Math.max(1, Number(query.limit ?? 200)));
+      const useTail = query.tail !== undefined || query.beforeSeq !== undefined;
+      const beforeSeq = query.beforeSeq !== undefined ? Number(query.beforeSeq) : undefined;
       const afterSeq = Number(query.afterSeq ?? 0);
       const fetched = store.localSessionEvents(runId, {
         ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
-        afterSeq,
+        ...(useTail
+          ? { tail: true, ...(beforeSeq !== undefined ? { beforeSeq } : {}) }
+          : { afterSeq }),
         limit: limit + 1,
       });
-      const hasMore = fetched.length > limit;
-      const page = hasMore ? fetched.slice(0, limit) : fetched;
+      const overflow = fetched.length > limit;
+      // For tail/beforeSeq reads, fetched is in ascending order and overflow is the earliest extra row.
+      const page = overflow ? (useTail ? fetched.slice(fetched.length - limit) : fetched.slice(0, limit)) : fetched;
+      const hasEarlier = useTail ? overflow : afterSeq > 0;
+      const hasMore = useTail ? false : overflow;
       const sessions = store.sessions(runId);
       const localTurns = new Map(store.localTurnsForRun(runId).map((turn) => [turn.sessionRowId, turn]));
       return {
@@ -370,7 +377,9 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
           };
         }),
         events: page.map(toConsoleEventDto),
+        firstSeq: page[0]?.seq ?? null,
         nextSeq: page.at(-1)?.seq ?? (afterSeq > 0 ? afterSeq : null),
+        hasEarlier,
         hasMore,
       };
     },

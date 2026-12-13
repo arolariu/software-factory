@@ -361,7 +361,8 @@ function summarizeTarget(request: GuardPermissionRequest): string | undefined {
   const raw = request.fileName ?? request.path ?? request.fullCommandText ?? request['url'];
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
-  return trimmed.length === 0 ? undefined : trimmed.slice(0, 200);
+  // Preserve full target so downstream secret redaction sees complete PEM/token/header boundaries before truncating.
+  return trimmed.length === 0 ? undefined : trimmed;
 }
 
 export function createPermissionGuard(
@@ -370,8 +371,7 @@ export function createPermissionGuard(
 ): (request: GuardPermissionRequest) => GuardPermissionResult {
   const canonicalRoot = realpathSync(resolve(workspaceRoot));
 
-  const decide = (request: GuardPermissionRequest): GuardPermissionResult => {
-    if (request.managedApprovalRequired === true) return NO_RESULT;
+  const evaluatePolicy = (request: GuardPermissionRequest): GuardPermissionResult => {
     if (request.requestSandboxBypass) return DENY_SANDBOX_BYPASS;
     switch (request.kind) {
       case 'read':
@@ -384,6 +384,14 @@ export function createPermissionGuard(
       default:
         return DENY_UNSUPPORTED_KIND;
     }
+  };
+
+  const decide = (request: GuardPermissionRequest): GuardPermissionResult => {
+    // Always enforce Factory workspace and ADR 0030 restrictions first; only defer requests that policy would approve.
+    const policy = evaluatePolicy(request);
+    if (policy.kind === 'reject') return policy;
+    if (request.managedApprovalRequired === true) return NO_RESULT;
+    return policy;
   };
 
   return (request: GuardPermissionRequest): GuardPermissionResult => {

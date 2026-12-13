@@ -1122,7 +1122,7 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
       reasoningEffort: launched.run.implementer.reasoningEffort,
       prompt: rendered.text,
       promptSummary: `Capture before/after visual evidence for PR #${pull.number}`,
-      prepareRetry: () => ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal),
+      prepareRetry: (retrySignal) => ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, retrySignal),
       copilotToken: ctx.copilotToken,
     });
   };

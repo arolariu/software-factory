@@ -533,18 +533,34 @@ export function createRuns(deps: {
         }
       });
 
-      const initial: ApiDto<'runConsoleEvent'>[] = [];
-      for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
+      const readPage = (): ApiDto<'runConsoleEvent'>[] => {
         const page = store.localSessionEvents(runId, {
           ...(query.sessionId !== undefined ? { sessionRowId: query.sessionId } : {}),
           afterSeq: cursor,
           limit: 500,
         });
-        for (const ev of page) {
-          initial.push(toConsoleEventDto(ev));
-          cursor = ev.seq;
+        const dtos = page.map(toConsoleEventDto);
+        const last = page.at(-1);
+        if (last) cursor = last.seq;
+        return dtos;
+      };
+
+      const firstPage = readPage();
+      let hasMorePages = firstPage.length === 500;
+
+      function* replayMore(): Iterable<ApiDto<'runConsoleEvent'>[]> {
+        while (hasMorePages) {
+          const nextPage = readPage();
+          if (nextPage.length === 0) {
+            hasMorePages = false;
+            break;
+          }
+          yield nextPage;
+          if (nextPage.length < 500) {
+            hasMorePages = false;
+            break;
+          }
         }
-        if (page.length < 500) break;
       }
 
       const latestRun = store.run(runId);
@@ -556,9 +572,18 @@ export function createRuns(deps: {
       }
 
       return {
-        initial,
+        initial: firstPage,
+        replayMore,
         live: !terminal,
         terminalState,
+        isAuthorized() {
+          const current = store.run(runId);
+          return (
+            current !== undefined &&
+            current.requesterId === requester.id &&
+            identity.readGrant(current.connectionId, requester) !== 'denied'
+          );
+        },
         subscribe(listener) {
           if (busUnsubscribed) return () => {};
           liveListener = listener;

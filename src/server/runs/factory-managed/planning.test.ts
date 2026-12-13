@@ -1112,7 +1112,7 @@ describe('factoryPlanning', () => {
 
       // Executing prepareRetry resets workspace and re-ensures docs/plans/issue-42/
       rmSync(join(realWsPath, 'docs', 'plans', 'issue-42'), { recursive: true, force: true });
-      await launch1.prepareRetry!();
+      await launch1.prepareRetry!(new AbortController().signal);
       expect(existsSync(join(realWsPath, 'docs', 'plans', 'issue-42'))).toBe(true);
 
       // Complete planner_initial with missing plan.md -> triggers planner_fix WITHOUT prepareRetry and records validation telemetry
@@ -1150,6 +1150,24 @@ describe('factoryPlanning', () => {
       });
       expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
       expect(published.length).toBeGreaterThan(0);
+
+      // Thread 9 regression: WORKSPACE_ESCAPE from ensureDirectory holds WORKSPACE_ERROR and retains workspace
+      const fBadDir = fixture();
+      const badCtx: LocalPhaseContext = {
+        ...fBadDir.ctx(),
+        workspace: {
+          ...fBadDir.mockWs.workspace,
+          ensureDirectory: vi.fn(async () => {
+            throw new Error('WORKSPACE_ESCAPE: Refusing to traverse non-directory or symlink "docs".');
+          }),
+        },
+      };
+      await factoryPlanning(badCtx);
+      expect(fBadDir.current()).toMatchObject({
+        state: 'needs_attention',
+        attentionCode: 'WORKSPACE_ERROR',
+      });
+      expect(fBadDir.store.workspace(fBadDir.run.id)?.state).toBe('retained');
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

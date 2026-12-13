@@ -344,6 +344,8 @@ const consoleAfterSeq = Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]{0
 const runConsoleQuery = object({
   sessionId: Type.Optional(id),
   afterSeq: consoleAfterSeq,
+  beforeSeq: consoleAfterSeq,
+  tail: Type.Optional(names('1', 'true')),
   limit: consoleLimit,
 });
 const runConsole = object({
@@ -362,7 +364,9 @@ const runConsole = object({
     endedAt: nullable(at),
   })),
   events: Type.Array(runConsoleEvent, { maxItems: 500 }),
+  firstSeq: Type.Optional(nullable(count)),
   nextSeq: nullable(count),
+  hasEarlier: Type.Optional(Type.Boolean()),
   hasMore: Type.Boolean(),
 });
 

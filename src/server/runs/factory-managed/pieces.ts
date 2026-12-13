@@ -362,7 +362,7 @@ function launchPieceTurn(
     reasoningEffort: launched.choice.reasoningEffort,
     prompt: input.prompt,
     promptSummary: launched.promptSummary,
-    prepareRetry: () => ctx.workspace.resetToHead(input.workspacePath, input.snapshot.headSha, ctx.signal),
+    prepareRetry: (retrySignal) => ctx.workspace.resetToHead(input.workspacePath, input.snapshot.headSha, retrySignal),
     copilotToken: ctx.copilotToken,
   });
 }

@@ -730,6 +730,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const localSessionEventsBySession = db.prepare<[string, string, number, number], LocalSessionEventRow>(
     'SELECT * FROM run_local_session_events WHERE run_id=? AND session_row_id=? AND seq>? ORDER BY seq ASC LIMIT ?',
   );
+  const localSessionEventsTailByRun = db.prepare<[string, number, number], LocalSessionEventRow>(
+    'SELECT * FROM run_local_session_events WHERE run_id=? AND seq<? ORDER BY seq DESC LIMIT ?',
+  );
+  const localSessionEventsTailBySession = db.prepare<[string, string, number, number], LocalSessionEventRow>(
+    'SELECT * FROM run_local_session_events WHERE run_id=? AND session_row_id=? AND seq<? ORDER BY seq DESC LIMIT ?',
+  );
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -1552,10 +1558,17 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     localSessionEvents(
       runId: string,
-      options?: { sessionRowId?: string; afterSeq?: number; limit?: number },
+      options?: { sessionRowId?: string; afterSeq?: number; beforeSeq?: number; tail?: boolean; limit?: number },
     ): LocalSessionEventRecord[] {
-      const afterSeq = options?.afterSeq ?? 0;
       const limit = Math.min(501, Math.max(1, options?.limit ?? 200));
+      if (options?.tail || options?.beforeSeq !== undefined) {
+        const beforeSeq = options.beforeSeq ?? Number.MAX_SAFE_INTEGER;
+        const descRows = options.sessionRowId === undefined
+          ? localSessionEventsTailByRun.all(runId, beforeSeq, limit)
+          : localSessionEventsTailBySession.all(runId, options.sessionRowId, beforeSeq, limit);
+        return descRows.reverse().map(toLocalSessionEvent);
+      }
+      const afterSeq = options?.afterSeq ?? 0;
       const rows = options?.sessionRowId === undefined
         ? localSessionEventsByRun.all(runId, afterSeq, limit)
         : localSessionEventsBySession.all(runId, options.sessionRowId, afterSeq, limit);

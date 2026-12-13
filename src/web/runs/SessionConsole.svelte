@@ -38,6 +38,8 @@
 
   let events = $state<ConsoleEvent[]>([]);
   let trimmedCount = $state(0);
+  let hasEarlier = $state(false);
+  let loadingEarlier = $state(false);
   let loading = $state(false);
   let loadError = $state('');
   let streamState = $state<ConsoleConnectionState>('closed');
@@ -48,6 +50,8 @@
   let autoScroll = $state(true);
   let logEl = $state<HTMLDivElement | null>(null);
 
+  // Primitive $derived flags isolate $effect from parent 8-second poll object refreshes.
+  const isFactoryManaged = $derived(workMode === 'factory_managed');
   const activeSessionFilter = $derived(selectedSessionId ?? localSessionFilter);
   const isTerminalRun = $derived(TERMINAL_STATES.has(runState));
 
@@ -82,7 +86,7 @@
   );
 
   const badgeText = $derived.by(() => {
-    if (workMode !== 'factory_managed') return 'Cloud-hosted';
+    if (!isFactoryManaged) return 'Cloud-hosted';
     if (!isLiveRun || isTerminalRun) return 'Persisted transcript';
     if (streamState === 'live') return 'Live';
     if (streamState === 'reconnecting') return 'Reconnecting…';
@@ -207,63 +211,96 @@
     return s.pieceId ? `${pass} · ${s.pieceId}` : pass;
   }
 
+  async function loadEarlier(): Promise<void> {
+    const oldest = events[0]?.seq;
+    if (loadingEarlier || !hasEarlier || oldest === undefined) return;
+    loadingEarlier = true;
+    const ac = new AbortController();
+    try {
+      const page = await readRunConsole(
+        runId,
+        { sessionId: activeSessionFilter, beforeSeq: oldest, limit: 500 },
+        ac.signal,
+      );
+      const existing = new Set(events.map((e) => e.seq));
+      const fresh = page.events.filter((e) => !existing.has(e.seq));
+      if (fresh.length > 0) {
+        const combined = [...fresh, ...events];
+        if (combined.length > maxEvents) {
+          const overflow = combined.length - maxEvents;
+          trimmedCount += overflow;
+          events = combined.slice(overflow);
+          hasEarlier = true;
+        } else {
+          events = combined;
+          hasEarlier = Boolean(page.hasEarlier);
+        }
+      } else {
+        hasEarlier = false;
+      }
+    } catch {
+      loadError = 'Could not load earlier console output.';
+    } finally {
+      loadingEarlier = false;
+    }
+  }
+
   $effect(() => {
-    if (workMode !== 'factory_managed') {
+    const enabled = isFactoryManaged;
+    const terminal = isTerminalRun;
+    const targetRunId = runId;
+    const filterId = activeSessionFilter;
+
+    if (!enabled) {
       events = [];
+      hasEarlier = false;
       isLiveRun = false;
       streamState = 'closed';
       return;
     }
 
-    const filterId = activeSessionFilter;
     const ac = new AbortController();
     let streamHandle: { close(): void } | null = null;
     loading = true;
     loadError = '';
     events = [];
     trimmedCount = 0;
+    hasEarlier = false;
 
     void (async () => {
       try {
-        let collected: ConsoleEvent[] = [];
-        let omitted = 0;
-        let afterSeq = 0;
-        let latestLive = false;
+        // Bounded tail read loads the latest events in one request; older pages load on demand.
+        const snapshot = await readRunConsole(
+          targetRunId,
+          { sessionId: filterId, tail: true, limit: Math.min(500, maxEvents) },
+          ac.signal,
+        );
+        if (ac.signal.aborted) return;
 
-        for (let pageIdx = 0; pageIdx < 50; pageIdx += 1) {
-          const snapshot = await readRunConsole(
-            runId,
-            { sessionId: filterId, afterSeq, limit: 500 },
-            ac.signal,
-          );
-          if (ac.signal.aborted) return;
-          latestLive = snapshot.live;
-          if (snapshot.events.length > 0) {
-            collected = [...collected, ...snapshot.events];
-            if (collected.length > maxEvents) {
-              const overflow = collected.length - maxEvents;
-              omitted += overflow;
-              collected = collected.slice(overflow);
-            }
-          }
-          if (snapshot.nextSeq !== null && snapshot.nextSeq > afterSeq) {
-            afterSeq = snapshot.nextSeq;
-          }
-          if (!snapshot.hasMore || snapshot.events.length === 0) break;
+        let collected = snapshot.events;
+        let omitted = 0;
+        if (collected.length > maxEvents) {
+          omitted = collected.length - maxEvents;
+          collected = collected.slice(omitted);
         }
 
         events = collected;
         trimmedCount = omitted;
-        isLiveRun = latestLive;
+        hasEarlier = Boolean(snapshot.hasEarlier) || omitted > 0;
+        isLiveRun = snapshot.live;
         loading = false;
         if (autoScroll) {
           await tick();
+          if (ac.signal.aborted) return;
           scrollToBottom();
         }
-        if (latestLive && !TERMINAL_STATES.has(runState)) {
-          streamHandle = openRunConsoleStream(runId, {
+        // Recheck cancellation right before opening EventSource (handles cleanup during await tick()).
+        if (ac.signal.aborted) return;
+
+        if (snapshot.live && !terminal) {
+          streamHandle = openRunConsoleStream(targetRunId, {
             sessionId: filterId,
-            afterSeq,
+            afterSeq: snapshot.nextSeq ?? 0,
             onEvent: appendEvent,
             onDone: () => {
               isLiveRun = false;
@@ -355,6 +392,17 @@
         bind:this={logEl}
         onscroll={handleScroll}
       >
+        {#if hasEarlier && !loading && events.length > 0}
+          <button
+            type="button"
+            class="detail-toggle"
+            disabled={loadingEarlier}
+            onclick={() => { void loadEarlier(); }}
+          >
+            {loadingEarlier ? 'Loading earlier…' : 'Load earlier events'}
+          </button>
+        {/if}
+
         {#if trimmedCount > 0}
           <p class="trimmed-note">{`Earlier output trimmed (${trimmedCount} lines omitted from view).`}</p>
         {/if}

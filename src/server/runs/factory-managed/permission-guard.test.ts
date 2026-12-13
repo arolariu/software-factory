@@ -513,16 +513,27 @@ describe('createPermissionGuard', () => {
     const guard = createPermissionGuard(root, { onDecision: (entry) => decisions.push(entry) });
 
     expect(guard({ kind: 'read', path: 'src/app.ts', managedApprovalRequired: true })).toEqual({ kind: 'no-result' });
+    // Policy denials ALWAYS win even when managedApprovalRequired is true (Thread 4)
+    expect(guard({ kind: 'read', path: '../outside.txt', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'write', path: '.git/config', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'shell', fullCommandText: 'git push origin main', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'mcp', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'url', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'read', path: 'src/app.ts', requestSandboxBypass: true, managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+
+    // Full target (>200 chars, e.g. PEM key) is preserved intact for downstream redaction (Thread 3)
+    const longPemCmd = `echo "-----BEGIN PRIVATE KEY-----\n${'A'.repeat(240)}\n-----END PRIVATE KEY-----"`;
+    expect(guard({ kind: 'shell', fullCommandText: longPemCmd, toolCallId: 'tc-pem' })).toEqual({ kind: 'approve-once' });
+    expect(decisions.at(-1)).toMatchObject({ toolCallId: 'tc-pem', target: longPemCmd });
+
     expect(guard({ kind: 'write', fileName: 'src/app.ts', toolCallId: 'tc-1' })).toEqual({ kind: 'approve-once' });
     expect(guard({ kind: 'shell', fullCommandText: 'git push origin main', toolCallId: 'tc-2' })).toEqual({
       kind: 'reject',
       feedback: expect.stringContaining('Software Factory'),
     });
 
-    expect(decisions).toEqual([
-      expect.objectContaining({ kind: 'read', decision: 'no-result' }),
-      expect.objectContaining({ kind: 'write', decision: 'approve-once', toolCallId: 'tc-1', target: 'src/app.ts' }),
-      expect.objectContaining({ kind: 'shell', decision: 'reject', toolCallId: 'tc-2', reason: expect.any(String) }),
-    ]);
+    expect(decisions).toContainEqual(expect.objectContaining({ kind: 'read', decision: 'no-result' }));
+    expect(decisions).toContainEqual(expect.objectContaining({ kind: 'write', decision: 'approve-once', toolCallId: 'tc-1', target: 'src/app.ts' }));
+    expect(decisions).toContainEqual(expect.objectContaining({ kind: 'shell', decision: 'reject', toolCallId: 'tc-2', reason: expect.any(String) }));
   });
 });

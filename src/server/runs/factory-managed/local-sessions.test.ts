@@ -1496,7 +1496,7 @@ describe('createLocalSessionSupervisor', () => {
     await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
     const h1 = handles[0]!;
     expect(h1.sessionConfig.onPermissionRequest({ kind: 'read', path: 'README.md', toolCallId: 'r1' })).toEqual({ kind: 'approve-once' });
-    expect(h1.sessionConfig.onPermissionRequest({ kind: 'shell', managedApprovalRequired: true, toolCallId: 'm1' })).toEqual({ kind: 'no-result' });
+    expect(h1.sessionConfig.onPermissionRequest({ kind: 'shell', fullCommandText: 'npm test', managedApprovalRequired: true, toolCallId: 'm1' })).toEqual({ kind: 'no-result' });
     h1.emit({ type: 'tool.execution_start', data: { toolCallId: 'big', toolName: 'view', arguments: { path: 'x'.repeat(4_500) } } });
     h1.emit({ type: 'tool.execution_complete', data: { toolCallId: 'big', toolName: 'view', success: true, result: { ok: true } } });
     h1.emit({ type: 'tool.execution_complete', data: { success: true } });
@@ -1657,5 +1657,76 @@ describe('createLocalSessionSupervisor', () => {
     const events8 = store.localSessionEvents(t8.runId);
     expect(events8.some((e) => e.kind === 'truncated')).toBe(true);
     expect(events8.some((e) => e.kind === 'error')).toBe(true);
+
+    // 5. Round-2 PR review tests:
+    // (a) Full PEM key >200 chars in permission target redacted before truncation (Thread 3)
+    // (b) 4,000 NUL control chars (~24KB JSON) bounded to <=16KB payload_json instead of dropped (Thread 6)
+    // (c) session.error SDK event persisted explicitly as kind: 'error' (Thread 8)
+    const { factory: f9, handles: h9 } = createFakeClientFactory();
+    const sup9 = createLocalSessionSupervisor({ store, createClient: f9, now: () => (clock.now += 10) });
+    const t9 = seedTurn(store, 986);
+    sup9.enqueue(t9);
+    await waitFor(() => h9.length === 1 && h9[0]!.sendPrompt !== null);
+    const pemCmd = `echo "-----BEGIN PRIVATE KEY-----\n${'K'.repeat(240)}\n-----END PRIVATE KEY-----"`;
+    h9[0]!.sessionConfig.onPermissionRequest({ kind: 'shell', fullCommandText: pemCmd, toolCallId: 'pem-1' });
+    h9[0]!.emit({ type: 'tool.execution_complete', data: { toolCallId: 'nul-1', toolName: 'powershell', success: true, result: '\u0000'.repeat(4_000) } });
+    h9[0]!.emit({ type: 'session.error', data: { error: { code: 'SDK_ERR', message: 'SDK reported stream error' } } });
+    h9[0]!.finish();
+    await waitFor(() => !sup9.isLive(t9.sessionRowId));
+    const events9 = store.localSessionEvents(t9.runId);
+    expect(JSON.stringify(events9)).not.toContain('KKKKKK');
+    expect(events9.some((e) => e.kind === 'tool_result' && e.payload['truncated'] === true)).toBe(true);
+    expect(events9.some((e) => e.kind === 'error' && String(e.payload['summary']).includes('SDK reported stream error'))).toBe(true);
+
+    // (d) client.start() rejecting after spawning still calls forceStop() and blocks retry if forceStop() fails (Thread 7)
+    let startRejectForceStopped = 0;
+    const startRejectFactory: LocalClientFactory = async () => ({
+      start: async () => { throw Object.assign(new Error('connect ECONNRESET after spawn'), { code: 'ECONNRESET' }); },
+      forceStop: async () => {
+        startRejectForceStopped += 1;
+        throw new Error('Cannot terminate child');
+      },
+      createSession: async () => { throw new Error('unused'); },
+    });
+    const supStart = createLocalSessionSupervisor({
+      store, createClient: startRejectFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+    });
+    const tStartFail = seedTurn(store, 987);
+    supStart.enqueue(tStartFail);
+    await waitFor(() => !supStart.isLive(tStartFail.sessionRowId));
+    expect(startRejectForceStopped).toBe(1);
+    expect(store.localTurn(tStartFail.sessionRowId)).toMatchObject({ status: 'failed', errorCode: 'LOCAL_CLEANUP_FAILED' });
+
+    // (e) abortForRun() passes AbortSignal to prepareRetry and awaits its settlement before returning (Thread 2)
+    const { factory: fPrep, handles: hPrep } = createFakeClientFactory();
+    const supPrep = createLocalSessionSupervisor({
+      store, createClient: fPrep, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+    });
+    let prepSignal: AbortSignal | null = null;
+    let prepSettled = false;
+    const prepGate = Promise.withResolvers<void>();
+    const prepStarted = Promise.withResolvers<void>();
+    const tPrepWait = seedTurn(store, 988);
+    supPrep.enqueue({
+      ...tPrepWait,
+      prepareRetry: async (sig) => {
+        prepSignal = sig;
+        prepStarted.resolve();
+        await prepGate.promise;
+        prepSettled = true;
+      },
+    });
+    await waitFor(() => hPrep.length === 1 && hPrep[0]!.sendPrompt !== null);
+    hPrep[0]!.fail(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+    await prepStarted.promise;
+    const abortPromise = supPrep.abortForRun(tPrepWait.runId);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(prepSignal!.aborted).toBe(true);
+    expect(prepSettled).toBe(false);
+    expect(supPrep.isLive(tPrepWait.sessionRowId)).toBe(true);
+    prepGate.resolve();
+    await abortPromise;
+    expect(prepSettled).toBe(true);
+    expect(supPrep.isLive(tPrepWait.sessionRowId)).toBe(false);
   });
 });

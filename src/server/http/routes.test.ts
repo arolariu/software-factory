@@ -1531,19 +1531,24 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
     hasMore: false,
   };
   const consoleRead = vi.fn(() => consolePayload);
-  const consoleStream = vi.fn((_req, runId: string, query: { afterSeq?: string; sessionId?: string }) => {
-    if (runId === 'missing') throw new ApiFailure('NOT_FOUND');
-    const afterSeq = Number(query.afterSeq ?? 0);
-    const initial = consolePayload.events.filter((e) => e.seq > afterSeq);
-    return {
-      initial,
-      live: true,
-      terminalState: null as string | null,
-      subscribe: (listener: (msg: import('../runs/factory-managed/console-bus.js').ConsoleStreamMessage) => void) =>
-        bus.subscribe(runId, listener),
-      trackStream: (close: () => void) => bus.trackStream(close),
-    };
-  });
+  const consoleStream = vi.fn(
+    (
+      _req,
+      runId: string,
+      query: { afterSeq?: string; sessionId?: string },
+    ): import('./portal-modules.js').RunConsoleStreamHandle => {
+      if (runId === 'missing') throw new ApiFailure('NOT_FOUND');
+      const afterSeq = Number(query.afterSeq ?? 0);
+      const initial = consolePayload.events.filter((e) => e.seq > afterSeq);
+      return {
+        initial,
+        live: true,
+        terminalState: null,
+        subscribe: (listener) => bus.subscribe(runId, listener),
+        trackStream: (close) => bus.trackStream(close),
+      };
+    },
+  );
 
   const app = await server({
     ...fixtures(),
@@ -1641,6 +1646,26 @@ it('serves GET /api/runs/:id/console and streams SSE /api/runs/:id/console/strea
     expect(syncDoneRes.status).toBe(200);
     expect(await syncDoneRes.text()).toContain('event: done');
     expect(syncDoneUnsub).toHaveBeenCalledOnce();
+
+    // Thread 1 regression: revoking authorization (grant denied) stops further event delivery and closes the open stream
+    let authorized = true;
+    consoleStream.mockReturnValueOnce({
+      initial: [],
+      live: true,
+      terminalState: null,
+      isAuthorized: () => authorized,
+      subscribe: (listener) => bus.subscribe('run-auth-check', listener),
+      trackStream: (close) => bus.trackStream(close),
+    });
+    const authRes = await fetch(`${address}/api/runs/run-auth-check/console/stream`, { headers: { cookie } });
+    expect(authRes.status).toBe(200);
+    authorized = false;
+    bus.publish({
+      seq: 10, runId: 'run-auth-check', sessionRowId: 'sess-1', kind: 'status',
+      occurredAt: 4_000, payload: { summary: 'MUST_NOT_LEAK_AFTER_REVOKE' },
+    });
+    const authText = await authRes.text();
+    expect(authText).not.toContain('MUST_NOT_LEAK_AFTER_REVOKE');
 
     const closePromise = app.close();
     await Promise.race([

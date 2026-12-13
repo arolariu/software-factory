@@ -193,9 +193,18 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     }
     return reply.redirect(target, 303);
   });
+  const activeConsoleStreams = new Set<{ sessionId: string | undefined; close: () => void }>();
+  app.addHook('preClose', async () => {
+    for (const entry of [...activeConsoleStreams]) entry.close();
+  });
+
   route('POST', '/api/auth/logout', { body: 'empty' }, async (request, reply) => {
     const principal = await requester(request);
-    await modules().identity.logout(principal, await verifyUnsafe(request));
+    const sid = await verifyUnsafe(request);
+    await modules().identity.logout(principal, sid);
+    for (const entry of [...activeConsoleStreams]) {
+      if (entry.sessionId === sid) entry.close();
+    }
     reply.clearCookie(cookieName, cookieOptionsFor(secureCookies));
     return reply.code(204).send();
   });
@@ -260,13 +269,9 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     if (!readConsole) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return readConsole(p, r.params.id, r.query);
   });
-  const activeConsoleStreams = new Set<() => void>();
-  app.addHook('preClose', async () => {
-    for (const close of [...activeConsoleStreams]) close();
-  });
-
   route('GET', '/api/runs/:id/console/stream', { params: 'byId', querystring: 'runConsoleQuery' }, async (request, reply) => {
     const principal = await requester(request);
+    const streamSessionId = sessionId(request);
     const openConsoleStream = runs(modules()).consoleStream;
     if (!openConsoleStream) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     const rawLastEventId = request.headers['last-event-id'];
@@ -292,11 +297,24 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     const closeStream = (): void => {
       if (closed) return;
       closed = true;
-      activeConsoleStreams.delete(closeStream);
+      activeConsoleStreams.delete(streamEntry);
       clearInterval(keepalive);
       unsubscribe();
       untrack();
       if (!raw.writableEnded) raw.end();
+    };
+    const streamEntry = { sessionId: streamSessionId, close: closeStream };
+
+    const stillAuthorized = async (): Promise<boolean> => {
+      if (closed) return false;
+      try {
+        const current = await requester(request);
+        if (current.id !== principal.id) return false;
+      } catch {
+        return false;
+      }
+      if (stream.isAuthorized && !stream.isAuthorized()) return false;
+      return true;
     };
 
     if (request.raw.destroyed || raw.destroyed) {
@@ -326,15 +344,23 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       closeStream();
     };
 
-    activeConsoleStreams.add(closeStream);
+    activeConsoleStreams.add(streamEntry);
     request.raw.on('close', closeStream);
     raw.on('close', closeStream);
     raw.on('error', closeStream);
     untrack = stream.trackStream(closeStream);
 
-    // Flush ALL SQLite replay rows BEFORE attaching the live subscriber (which drains buffered live messages).
+    // Flush ALL persisted SQLite replay pages (through exhaustion) BEFORE attaching the live subscriber.
     for (const event of stream.initial) {
       writeEvent(event);
+    }
+    if (stream.replayMore) {
+      for (const page of stream.replayMore()) {
+        if (closed) break;
+        for (const event of page) {
+          writeEvent(event);
+        }
+      }
     }
 
     if (!stream.live) {
@@ -342,17 +368,31 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       return;
     }
 
+    let deliveryChain = Promise.resolve();
+    const enqueueAuthorized = (deliver: () => void): void => {
+      deliveryChain = deliveryChain.then(async () => {
+        if (closed) return;
+        if (!(await stillAuthorized())) {
+          closeStream();
+          return;
+        }
+        deliver();
+      });
+    };
+
     const nextUnsubscribe = stream.subscribe((msg) => {
-      if (msg.type === 'done') {
-        writeDone(msg.state);
-        return;
-      }
-      writeEvent({
-        seq: msg.event.seq,
-        sessionRowId: msg.event.sessionRowId,
-        kind: msg.event.kind,
-        occurredAt: new Date(msg.event.occurredAt).toISOString(),
-        payload: msg.event.payload,
+      enqueueAuthorized(() => {
+        if (msg.type === 'done') {
+          writeDone(msg.state);
+          return;
+        }
+        writeEvent({
+          seq: msg.event.seq,
+          sessionRowId: msg.event.sessionRowId,
+          kind: msg.event.kind,
+          occurredAt: new Date(msg.event.occurredAt).toISOString(),
+          payload: msg.event.payload,
+        });
       });
     });
 
@@ -363,9 +403,11 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     unsubscribe = nextUnsubscribe;
 
     keepalive = setInterval(() => {
-      if (!closed && !raw.writableEnded) {
-        raw.write(': keepalive\n\n');
-      }
+      enqueueAuthorized(() => {
+        if (!closed && !raw.writableEnded) {
+          raw.write(': keepalive\n\n');
+        }
+      });
     }, 15_000);
     keepalive.unref();
   });

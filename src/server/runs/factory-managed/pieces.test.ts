@@ -1611,7 +1611,7 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
 
     // Calling prepareRetry resets the workspace to base HEAD
     const resetsBefore = f.mockWs.resetCalls.length;
-    await launch.prepareRetry!();
+    await launch.prepareRetry!(new AbortController().signal);
     expect(f.mockWs.resetCalls.length).toBe(resetsBefore + 1);
 
     // Completing implementer with no changes records failureCategory = 'validation' while keeping status = 'completed'

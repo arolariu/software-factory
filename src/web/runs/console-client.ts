@@ -6,6 +6,8 @@ export type ConsoleConnectionState = 'connecting' | 'live' | 'reconnecting' | 'c
 export interface ReadRunConsoleOptions {
   sessionId?: string | null | undefined;
   afterSeq?: number | undefined;
+  beforeSeq?: number | undefined;
+  tail?: boolean | undefined;
   limit?: number | undefined;
 }
 
@@ -23,6 +25,10 @@ function buildConsoleQuery(options: ReadRunConsoleOptions): string {
   if (options.afterSeq !== undefined && options.afterSeq > 0) {
     params.set('afterSeq', String(options.afterSeq));
   }
+  if (options.beforeSeq !== undefined && options.beforeSeq > 0) {
+    params.set('beforeSeq', String(options.beforeSeq));
+  }
+  if (options.tail) params.set('tail', '1');
   if (options.limit !== undefined) params.set('limit', String(options.limit));
   const qs = params.toString();
   return qs ? `?${qs}` : '';

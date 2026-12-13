@@ -117,6 +117,13 @@ async function ensurePlanDir(ctx: LocalPhaseContext, workspacePath: string, issu
   await ctx.workspace.ensureDirectory?.(workspacePath, documentPaths(issueNumber).directory);
 }
 
+function isWorkspaceValidationError(error: unknown): error is Error {
+  return (
+    error instanceof Error &&
+    (error.message.includes('WORKSPACE_ESCAPE') || error.message.includes('FORBIDDEN_PATH_MODIFIED'))
+  );
+}
+
 function localPlanProblemNote(
   problem: PlanDocumentProblem,
   diagnostics: Parameters<typeof planProblemNote>[1],
@@ -152,7 +159,7 @@ function launchPlannerTurn(
     workspacePath: string;
     baseSha: string;
     prompt: string;
-    prepareRetry?: () => Promise<void>;
+    prepareRetry?: (signal: AbortSignal) => Promise<void>;
     workspace?: WorkspaceSnapshot;
     retirePrevious?: SessionRecord;
     markCorrectionUsed?: boolean;
@@ -263,7 +270,15 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   }
 
   await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
-  await ensurePlanDir(ctx, ensured.workspacePath, run.parentIssueNumber);
+  try {
+    await ensurePlanDir(ctx, ensured.workspacePath, run.parentIssueNumber);
+  } catch (error) {
+    if (isWorkspaceValidationError(error)) {
+      holdStartFailure(ctx, workspace, 'WORKSPACE_ERROR', clipNote(error.message));
+      return;
+    }
+    throw error;
+  }
 
   const visualEvidence = ctx.visualEvidenceEnabled !== false;
   let passKind: 'planner_initial' | 'planner_revise' | 'planner_replan';
@@ -326,8 +341,8 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     workspacePath: ensured.workspacePath,
     baseSha: ensured.headSha,
     prompt: rendered.text,
-    prepareRetry: async () => {
-      await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
+    prepareRetry: async (retrySignal) => {
+      await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, retrySignal);
       await ensurePlanDir(ctx, ensured.workspacePath, run.parentIssueNumber);
     },
     workspace,
@@ -420,7 +435,17 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
         detail: detail || null,
       });
       if (!run.planCorrectionUsed) {
-        await ensurePlanDir(ctx, wsPath, run.parentIssueNumber);
+        try {
+          await ensurePlanDir(ctx, wsPath, run.parentIssueNumber);
+        } catch (error) {
+          if (isWorkspaceValidationError(error)) {
+            await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
+            giveUp(ctx, planner, 'WORKSPACE_ERROR', clipNote(error.message));
+            await retainOrCleanupWorkspace(ctx, 'retain');
+            return;
+          }
+          throw error;
+        }
         const fixRendered = renderLocalInstruction({
           pass: 'planner_fix',
           issueNumber: run.parentIssueNumber,

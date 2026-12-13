@@ -2264,13 +2264,18 @@ it('exposes console and consoleStream on runs.port, closes streams on close(), a
     runId: runIdMany, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
     modelSource: 'configured', reasoningEffort: null, sessionId: 'sdk-89', headSha: null, pendingTurnId: 'planner_initial',
   });
-  for (let i = 1; i <= 520; i += 1) {
+  for (let i = 1; i <= 1_050; i += 1) {
     store.appendLocalSessionEvent({
       runId: runIdMany, sessionRowId: sessMany.id, kind: 'status', payload: { summary: `Event ${i}` },
     });
   }
   const bigStream = await runs.port.consoleStream!(alice, runIdMany, {});
-  expect(bigStream.initial).toHaveLength(520);
+  const replayed = [...bigStream.initial];
+  for (const page of bigStream.replayMore!()) {
+    replayed.push(...page);
+  }
+  expect(replayed).toHaveLength(1_050);
+  expect(bigStream.isAuthorized!()).toBe(true);
   const onClose2 = vi.fn();
   bigStream.trackStream(onClose2);
   runs.closeStreams();

@@ -1235,5 +1235,19 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
   const page2 = reads.console(alice, localRunId, { afterSeq: String(page1.nextSeq), limit: '10' });
   expect(page2.events).toHaveLength(1);
   expect(page2.hasMore).toBe(false);
+
+  // Bounded tail read returns latest events in ascending order + hasEarlier / beforeSeq
+  const tailPage = reads.console(alice, localRunId, { tail: '1', limit: '1' });
+  expect(Value.Check(ApiSchemas.runConsole, tailPage)).toBe(true);
+  expect(tailPage.events).toHaveLength(1);
+  expect(tailPage.events[0]?.seq).toBe(page2.events[0]?.seq);
+  expect(tailPage.hasEarlier).toBe(true);
+  expect(tailPage.firstSeq).toBe(tailPage.events[0]?.seq);
+
+  const earlierPage = reads.console(alice, localRunId, { beforeSeq: String(tailPage.firstSeq), limit: '5' });
+  expect(earlierPage.events).toHaveLength(1);
+  expect(earlierPage.events[0]?.seq).toBe(page1.events[0]?.seq);
+  expect(earlierPage.hasEarlier).toBe(false);
+
   expect(() => reads.console({ id: 'bob' }, localRunId, {})).toThrowError();
 });

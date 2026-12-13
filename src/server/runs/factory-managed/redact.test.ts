@@ -16,6 +16,8 @@ describe('redactSecrets (Review Focus #4)', () => {
       `header2: Authorization: Basic dXNlcjpwYXNz`,
       `jsonBasic: {"Authorization":"Basic am9objpzZWNyZXQ="}`,
       `jsonBearer: {"authorization": "Bearer json-bearer-secret", "ok": true}`,
+      `escapedJsonBasic: {\\"Authorization\\":\\"Basic ZXNjYXBlZDpwYXNz\\"}`,
+      `escapedShellHeader: {"command":"curl -H \\"Authorization: Bearer escaped-bearer-secret\\" https://example.test"}`,
       `singleQuoted: {'Authorization': 'token single-quoted-secret'}`,
       `jwt: ${jwt}`,
       `pem: ${pem}`,
@@ -33,6 +35,8 @@ describe('redactSecrets (Review Focus #4)', () => {
     expect(output).not.toContain('dXNlcjpwYXNz');
     expect(output).not.toContain('am9objpzZWNyZXQ=');
     expect(output).not.toContain('json-bearer-secret');
+    expect(output).not.toContain('ZXNjYXBlZDpwYXNz');
+    expect(output).not.toContain('escaped-bearer-secret');
     expect(output).not.toContain('single-quoted-secret');
     expect(output).not.toContain('eyJhbGci');
     expect(output).not.toContain('MIIEvQIBADAN');
