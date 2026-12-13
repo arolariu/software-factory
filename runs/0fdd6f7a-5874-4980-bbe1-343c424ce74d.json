@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-13T12:40:53.350Z"
+    "lastHeartbeatAt": "2026-12-13T12:41:25.467Z"
   },
-  "snapshotVersion": 936,
-  "updatedAt": "2026-12-13T12:22:55.113Z",
+  "snapshotVersion": 941,
+  "updatedAt": "2026-12-13T12:41:23.554Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 123,
       "url": "https://github.com/arolariu/software-factory/pull/123",
-      "headSha": "0bfa89c12be5ed1df3258161042407476c3c4134",
+      "headSha": "957282ba2922b52d9e6ad4ba7d293dd413b5c924",
       "draft": true
     }
   },
@@ -394,7 +394,7 @@
       "dependsOn": [
         "backend-logging"
       ],
-      "state": "revising",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -413,7 +413,7 @@
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T12:23:26.154Z"
+      "updatedAt": "2026-12-13T12:41:23.554Z"
     },
     {
       "pieceId": "frontend-otel",
@@ -950,19 +950,19 @@
       "sessionId": "16c30cc3-e222-4c19-b352-d1fe7962c37d",
       "sessionUrl": null,
       "headSha": "0bfa89c12be5ed1df3258161042407476c3c4134",
-      "pendingTurnId": "mention:fix:backend-domain:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T12:40:52.446Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T12:41:23.180Z",
       "readMarker": 1797164645431,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T12:41:23.180Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 406.10632035,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T12:23:25.432Z",
-      "updatedAt": "2026-12-13T12:40:52.446Z"
+      "updatedAt": "2026-12-13T12:41:23.554Z"
     }
   ],
   "reviewRounds": [
@@ -1952,9 +1952,9 @@
         "aiCredits": 406.10632035,
         "premiumRequests": null
       },
-      "observationMarker": 1797165647958,
+      "observationMarker": 1797165678438,
       "createdAt": "2026-12-13T12:23:55.956Z",
-      "updatedAt": "2026-12-13T12:40:52.446Z"
+      "updatedAt": "2026-12-13T12:41:23.180Z"
     }
   ],
   "conflictStage": null,
