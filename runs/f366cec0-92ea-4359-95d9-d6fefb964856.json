@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T11:44:16.709Z"
+    "lastHeartbeatAt": "2026-12-13T11:44:24.738Z"
   },
-  "snapshotVersion": 56,
+  "snapshotVersion": 61,
   "updatedAt": "2026-12-13T11:44:15.679Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -189,7 +189,7 @@
         "Shared, schema and server read tests cover all known values, null input, unknown input and both response shapes without a migration."
       ],
       "dependsOn": [],
-      "state": "pending",
+      "state": "implementing",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -204,11 +204,11 @@
       "checksPassed": null,
       "checksTotal": null,
       "checksWaitStartedAt": null,
-      "assignedAt": null,
-      "attempts": 0,
+      "assignedAt": "2026-12-13T11:44:22.887Z",
+      "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:44:15.679Z"
+      "updatedAt": "2026-12-13T11:44:22.888Z"
     },
     {
       "pieceId": "add-runtime-controls",
@@ -274,6 +274,28 @@
       },
       "createdAt": "2026-12-13T11:18:03.842Z",
       "updatedAt": "2026-12-13T11:28:39.015Z"
+    },
+    {
+      "id": "28d0d512-942c-4578-b13a-c5f20f99fdce",
+      "pieceId": "expose-run-runtime",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "86fa5be6-4ae0-44c0-b212-8ca6a1c2d7e0",
+      "sessionUrl": null,
+      "headSha": "a8b2ecb94b9b7e2cb60c3b43de14d70afa83f062",
+      "pendingTurnId": "implement_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T11:44:23.802Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T11:44:22.888Z",
+      "updatedAt": "2026-12-13T11:44:23.803Z"
     }
   ],
   "reviewRounds": [],
