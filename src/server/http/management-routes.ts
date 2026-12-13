@@ -6,6 +6,7 @@ import type { AuthorizationService } from '../management/authorization.js';
 import type { SetupStore } from '../management/setup.js';
 import type { ManagementSettings } from '../management/settings.js';
 import type { ByocModule } from '../byoc/module.js';
+import type { AgentGenerator } from '../capabilities/agent-generation.js';
 import type { CapabilityStores } from '../capabilities/module.js';
 import type { SkillGenerator } from '../capabilities/skill-generation.js';
 import { registerByocRoutes } from './byoc-routes.js';
@@ -21,6 +22,7 @@ export interface ManagementRoutes {
   settings?: ManagementSettings | undefined;
   stores?: CapabilityStores | undefined;
   generateSkill?: SkillGenerator | undefined;
+  generateAgent?: AgentGenerator | undefined;
   disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
   syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
   nativeSetup?: true | undefined;
@@ -142,7 +144,7 @@ export function registerManagementRoutes(app: FastifyInstance, management: Manag
   if (management.stores) registerCapabilityRoutes(app, management.stores, {
     read: async (request) => principal(session(request)),
     write: async (request) => principal(await verified(request)),
-  }, management.generateSkill);
+  }, management.generateSkill, management.generateAgent);
   if (management.byoc) registerByocRoutes(app, { origin: management.origin, byoc: management.byoc, identity });
   app.delete<{ Params: ApiDto<'byId'> }>('/api/connections/:id/authorization', {
     schema: { params: ApiSchemas.byId }, errorHandler: sendProblem,

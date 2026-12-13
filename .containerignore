@@ -24,6 +24,8 @@ src/shared/api/**
 !src/shared/api/job-schemas.ts
 !src/shared/api/job-schemas.test.ts
 !src/shared/api/schemas.test.ts
+!src/shared/agent-format.ts
+!src/shared/agent-format.test.ts
 !src/shared/analytics.ts
 !src/shared/analytics.test.ts
 !src/shared/work-item-draft.ts
@@ -104,6 +106,7 @@ src/server/persistence/**
 !src/server/persistence/20261211130000-runs-factory-managed-local.sql
 !src/server/persistence/20261212120000-runs-local-session-telemetry.sql
 !src/server/persistence/20261213151500-management-local-concurrency.sql
+!src/server/persistence/20261213153000-capabilities-agents.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/
@@ -166,6 +169,12 @@ src/server/byoc/**
 !src/server/byoc/worker-artifacts.test.ts
 !src/server/capabilities/
 src/server/capabilities/**
+!src/server/capabilities/agent-generation.ts
+!src/server/capabilities/agent-generation.test.ts
+!src/server/capabilities/agent-git.ts
+!src/server/capabilities/agent-git.test.ts
+!src/server/capabilities/agent-store.ts
+!src/server/capabilities/agent-store.test.ts
 !src/server/capabilities/audit.ts
 !src/server/capabilities/audit.test.ts
 !src/server/capabilities/builtins.ts
@@ -488,6 +497,10 @@ src/web/settings/**
 !src/web/settings/capability-client.test.ts
 !src/web/settings/line-diff.ts
 !src/web/settings/line-diff.test.ts
+!src/web/settings/AgentDetail.svelte
+!src/web/settings/AgentEditor.svelte
+!src/web/settings/AgentsPage.svelte
+!src/web/settings/AgentsPage.test.ts
 !src/web/settings/SkillsPage.svelte
 !src/web/settings/SkillsPage.test.ts
 !src/web/settings/SkillDetail.svelte
