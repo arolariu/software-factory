@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-13T11:56:33.350Z"
+    "lastHeartbeatAt": "2026-12-13T11:58:07.554Z"
   },
-  "snapshotVersion": 537,
-  "updatedAt": "2026-12-13T11:54:27.273Z",
+  "snapshotVersion": 547,
+  "updatedAt": "2026-12-13T11:58:05.558Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 125,
       "url": "https://github.com/arolariu/software-factory/pull/125",
-      "headSha": "67a61fc50cc3e4a583bfe06f156f1c696229016e",
+      "headSha": "d2c62f762fcf898e0eae07f1bbba587796751fbc",
       "draft": true
     }
   },
@@ -698,19 +698,19 @@
       "sessionId": "594621fc-80de-407b-a831-27f05e5ef456",
       "sessionUrl": null,
       "headSha": "67a61fc50cc3e4a583bfe06f156f1c696229016e",
-      "pendingTurnId": "mention:review:consume-schema-read:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T11:56:33.097Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T11:58:04.964Z",
       "readMarker": 1797162936185,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T11:58:04.964Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 98.5393545,
+        "aiCredits": 102.616193,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T11:55:01.083Z",
-      "updatedAt": "2026-12-13T11:56:33.097Z"
+      "updatedAt": "2026-12-13T11:58:05.558Z"
     }
   ],
   "reviewRounds": [
@@ -777,9 +777,38 @@
       "attempt": 2,
       "headSha": "67a61fc50cc3e4a583bfe06f156f1c696229016e",
       "reviewerSession": "241b6a38-1eda-4047-b464-ac280eb76ef3",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "consume-schema-read",
+        "round": 2,
+        "headSha": "67a61fc50cc3e4a583bfe06f156f1c696229016e",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Hydration compiles present sibling schemas and uses their validators for both metadata kinds. Reordered object keys are accepted, with parser and fast-forward regressions."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Absent schema entries leave existing local metadata parsers in use; focused legacy hydration and fast-forward tests pass."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Schema bytes are bounded, checked against the trusted local catalog and compiled before use; malformed and mismatched schemas are rejected and local validation remains the final boundary."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Hydration filters managed schema paths out of changed metadata and synced blob records; tests cover both namespaces."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -790,7 +819,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T11:55:01.817Z",
-      "updatedAt": "2026-12-13T11:55:01.817Z"
+      "updatedAt": "2026-12-13T11:58:05.559Z"
     },
     {
       "pieceId": "define-schema-artifacts",
@@ -1172,23 +1201,6 @@
     },
     {
       "stage": "review",
-      "runSessionId": "cec6a2f5-d2c0-4f75-8489-4740172a1f25",
-      "source": "tasks_api",
-      "sourceId": "c6fdbd9a-d4a7-4c8c-80d1-c1a01a7983d8",
-      "usage": {
-        "aiCredits": 28.777649999999994,
-        "premiumRequests": null
-      },
-      "sourceCoverage": {
-        "aiCredits": 195.9198985,
-        "premiumRequests": null
-      },
-      "observationMarker": 1797161940472,
-      "createdAt": "2026-12-12T14:46:52.714Z",
-      "updatedAt": "2026-12-13T11:39:01.889Z"
-    },
-    {
-      "stage": "review",
       "runSessionId": "35d8ffc5-0b87-4a31-8aa2-0480ac66a0d0",
       "source": "tasks_api",
       "sourceId": "f8d0c084-a25d-4958-bcbb-f581ef41d5bc",
@@ -1257,20 +1269,37 @@
     },
     {
       "stage": "review",
+      "runSessionId": "cec6a2f5-d2c0-4f75-8489-4740172a1f25",
+      "source": "tasks_api",
+      "sourceId": "c6fdbd9a-d4a7-4c8c-80d1-c1a01a7983d8",
+      "usage": {
+        "aiCredits": 28.777649999999994,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 195.9198985,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797163039878,
+      "createdAt": "2026-12-12T14:46:52.714Z",
+      "updatedAt": "2026-12-13T11:57:21.011Z"
+    },
+    {
+      "stage": "review",
       "runSessionId": "241b6a38-1eda-4047-b464-ac280eb76ef3",
       "source": "tasks_api",
       "sourceId": "594621fc-80de-407b-a831-27f05e5ef456",
       "usage": {
-        "aiCredits": 8.773378000000008,
+        "aiCredits": 12.850216500000002,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 98.5393545,
+        "aiCredits": 102.616193,
         "premiumRequests": null
       },
-      "observationMarker": 1797162987952,
+      "observationMarker": 1797163079943,
       "createdAt": "2026-12-13T11:55:31.792Z",
-      "updatedAt": "2026-12-13T11:56:33.098Z"
+      "updatedAt": "2026-12-13T11:58:04.965Z"
     }
   ],
   "conflictStage": null,
