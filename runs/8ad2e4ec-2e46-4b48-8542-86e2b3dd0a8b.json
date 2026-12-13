@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T11:16:41.451Z"
+    "lastHeartbeatAt": "2026-12-13T11:17:51.704Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 14,
   "updatedAt": "2026-12-13T11:16:40.009Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
@@ -65,11 +65,89 @@
   },
   "revisions": [],
   "pieces": [],
-  "sessions": [],
+  "sessions": [
+    {
+      "id": "8725e613-64b6-4841-8432-b3da9c3fc213",
+      "pieceId": null,
+      "role": "planner",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "238d9d36-d50c-4c17-828d-f3f76d9d6b86",
+      "sessionUrl": null,
+      "headSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
+      "pendingTurnId": "planner_initial",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T11:17:44.070Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T11:16:50.110Z",
+      "updatedAt": "2026-12-13T11:17:44.070Z"
+    }
+  ],
   "reviewRounds": [],
   "costCheckpoints": [],
   "conflictStage": null,
   "conflictAttempts": [],
   "effects": [],
-  "activity": []
+  "activity": [
+    {
+      "pieceId": null,
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T11:16:52.806Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:17:03.580Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:17:13.138Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:17:20.647Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:17:20.649Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:17:33.811Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:17:44.068Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:17:44.069Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:17:44.070Z"
+    }
+  ]
 }
