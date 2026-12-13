@@ -135,7 +135,7 @@ export function openRunActivityStream(
       for (const event of response.events) {
         emitEvent(event);
       }
-      if (response.finalized) {
+      if (response.finalized && (!response.hasMore || response.events.length === 0)) {
         options.onDone?.(null);
         close();
         return;
@@ -180,7 +180,7 @@ export function openRunActivityStream(
   });
 
   es.addEventListener('done', (raw: MessageEvent) => {
-    if (closed) return;
+    if (closed || polling) return;
     let state: string | null = null;
     try {
       const parsed = JSON.parse(String(raw.data)) as { state?: unknown };

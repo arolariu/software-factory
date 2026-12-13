@@ -300,6 +300,8 @@ describe('openRunActivityStream', () => {
     es.onopen?.();
     es.onerror?.();
     es.emit('activity', makeEvent(999));
+    es.emit('done', { runId: 'run-1', state: 'completed', finalized: true });
+    expect(doneStates).toEqual([]);
     expect(states.at(-1)).toBe('polling');
 
     // Flush microtasks for poll 1
@@ -334,6 +336,123 @@ describe('openRunActivityStream', () => {
     // Further timer advances must NOT trigger any more polls
     await vi.advanceTimersByTimeAsync(5_000);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('continues polling across multiple pages when finalized === true && hasMore === true, and terminates on final or empty finalized page', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    const pollResponses: ApiDto<'runActivity'>[] = [
+      // Page 1: finalized=true, hasMore=true with events -> MUST keep polling with updated afterSeq
+      makeActivityResponse({
+        live: false,
+        finalized: true,
+        hasMore: true,
+        events: [makeEvent(21), makeEvent(22)],
+        firstSeq: 21,
+        nextSeq: 22,
+      }),
+      // Page 2: finalized=true, hasMore=false with trailing event -> deliver, invoke onDone, close
+      makeActivityResponse({
+        live: false,
+        finalized: true,
+        hasMore: false,
+        events: [makeEvent(23)],
+        firstSeq: 23,
+        nextSeq: 23,
+      }),
+    ];
+    let pollIdx = 0;
+    const fetchMock = vi.fn(async () => {
+      const next = pollResponses[pollIdx++];
+      if (!next) throw new Error('unexpected extra poll');
+      return mockJsonResponse(next);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const events: ApiDto<'runActivityEvent'>[] = [];
+    const states: ActivityConnectionState[] = [];
+    const doneStates: (string | null)[] = [];
+
+    openRunActivityStream('run-multi', {
+      pollIntervalMs: 250,
+      onEvent: (ev) => events.push(ev),
+      onDone: (state) => doneStates.push(state),
+      onStateChange: (state) => states.push(state),
+    });
+
+    const es = FakeEventSource.instances[0]!;
+    es.onerror?.();
+    es.onerror?.();
+    es.onerror?.();
+
+    // Flush page 1
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/runs/run-multi/activity',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(events.map((e) => e.seq)).toEqual([21, 22]);
+    expect(doneStates).toEqual([]);
+    expect(states.at(-1)).toBe('polling');
+
+    // Late SSE done frame while draining finalized pages must be ignored
+    es.emit('done', { runId: 'run-multi', state: 'completed', finalized: true });
+    expect(doneStates).toEqual([]);
+    expect(states.at(-1)).toBe('polling');
+
+    // Advance 250ms -> page 2 fetches afterSeq=22 and completes the stream
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/runs/run-multi/activity?afterSeq=22',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(events.map((e) => e.seq)).toEqual([21, 22, 23]);
+    expect(doneStates).toEqual([null]);
+    expect(states.at(-1)).toBe('closed');
+
+    // No further polls after final page
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Defensive termination: finalized=true, hasMore=true, events=[] terminates instead of looping forever
+    const emptyDone: (string | null)[] = [];
+    const emptyStates: ActivityConnectionState[] = [];
+    const fetchMockEmpty = vi.fn(async () =>
+      mockJsonResponse(
+        makeActivityResponse({
+          live: false,
+          finalized: true,
+          hasMore: true,
+          events: [],
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMockEmpty);
+
+    openRunActivityStream('run-empty-final', {
+      pollIntervalMs: 250,
+      onEvent: () => {},
+      onDone: (state) => emptyDone.push(state),
+      onStateChange: (state) => emptyStates.push(state),
+    });
+    const esEmpty = FakeEventSource.instances[1]!;
+    esEmpty.onerror?.();
+    esEmpty.onerror?.();
+    esEmpty.onerror?.();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMockEmpty).toHaveBeenCalledTimes(1);
+    expect(emptyDone).toEqual([null]);
+    expect(emptyStates.at(-1)).toBe('closed');
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fetchMockEmpty).toHaveBeenCalledTimes(1);
   });
 
   it('aborts in-flight poll requests and clears scheduled timers when close() is called', async () => {
