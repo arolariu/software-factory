@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T13:02:22.095Z"
+    "lastHeartbeatAt": "2026-12-13T13:03:22.484Z"
   },
-  "snapshotVersion": 212,
-  "updatedAt": "2026-12-13T13:00:17.118Z",
+  "snapshotVersion": 219,
+  "updatedAt": "2026-12-13T13:03:21.007Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 134,
       "url": "https://github.com/arolariu/software-factory/pull/134",
-      "headSha": "a7ab8850d82dc10053eb89fdaec48fd7ed909c0a",
+      "headSha": "731d33d776ca83db75a0636701820798e2ca331f",
       "draft": true
     }
   },
@@ -462,19 +462,19 @@
       "sessionId": "f74c3782-bd33-4dbb-a290-29c816f85e04",
       "sessionUrl": null,
       "headSha": "a7ab8850d82dc10053eb89fdaec48fd7ed909c0a",
-      "pendingTurnId": "mention:review:add-factory-merger:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T13:02:20.012Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T13:03:20.420Z",
       "readMarker": 1797166888856,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T13:03:20.420Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 43.4228802,
+        "aiCredits": 48.2449177,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T13:00:48.076Z",
-      "updatedAt": "2026-12-13T13:02:20.012Z"
+      "updatedAt": "2026-12-13T13:03:21.007Z"
     }
   ],
   "reviewRounds": [
@@ -557,9 +557,47 @@
       "attempt": 2,
       "headSha": "a7ab8850d82dc10053eb89fdaec48fd7ed909c0a",
       "reviewerSession": "3bfd6264-9ad0-468f-9e56-756dc30db652",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "add-factory-merger",
+        "round": 2,
+        "headSha": "a7ab8850d82dc10053eb89fdaec48fd7ed909c0a",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "The release seed list registers the parseable built-in; capability module and Settings/API tests cover its listing."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "Head tracking records the synchronization result before conflict resolution, so a conflicted merge or rebase cannot yet supply the final expected head for the later recheck."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The skill forbids force-pushing the base, bypassing required checks and discarding unrelated or uncommitted changes."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "The piece changes the built-in and scoped tests, not role schemas or orchestration; the loadout test selects merger in the implementer role."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/server/capabilities/builtins.ts",
+            "line": 147,
+            "summary": "The expected result SHA is recorded before synchronization conflicts are resolved.",
+            "suggestion": "Record the original base and PR heads before starting, resolve conflicts and finish the authorized synchronization first, then record its actual resulting head as the expected own update before comparing it with the live PR head. Add a regression assertion for the conflicted synchronization sequence."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -570,7 +608,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T13:00:48.841Z",
-      "updatedAt": "2026-12-13T13:00:48.841Z"
+      "updatedAt": "2026-12-13T13:03:21.007Z"
     },
     {
       "pieceId": "consolidate-role-skills",
@@ -731,16 +769,16 @@
       "source": "tasks_api",
       "sourceId": "f74c3782-bd33-4dbb-a290-29c816f85e04",
       "usage": {
-        "aiCredits": 6.122707500000004,
+        "aiCredits": 10.944745000000005,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 43.4228802,
+        "aiCredits": 48.2449177,
         "premiumRequests": null
       },
-      "observationMarker": 1797166935843,
+      "observationMarker": 1797166996955,
       "createdAt": "2026-12-13T13:01:17.906Z",
-      "updatedAt": "2026-12-13T13:02:20.013Z"
+      "updatedAt": "2026-12-13T13:03:20.421Z"
     }
   ],
   "conflictStage": null,
