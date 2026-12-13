@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-13T13:44:50.104Z"
+    "lastHeartbeatAt": "2026-12-13T13:44:54.110Z"
   },
-  "snapshotVersion": 636,
-  "updatedAt": "2026-12-13T13:44:48.516Z",
+  "snapshotVersion": 639,
+  "updatedAt": "2026-12-13T13:44:51.932Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "resolving_conflicts",
+    "state": "ready_for_review",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -1436,7 +1436,7 @@
     }
   ],
   "conflictStage": {
-    "outcome": "running",
+    "outcome": "skipped",
     "attempts": 0,
     "maxAttempts": 3,
     "expectedBaseSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
@@ -1446,8 +1446,8 @@
     "startedAt": "2026-12-13T13:44:48.516Z",
     "deadlineAt": "2026-12-13T14:14:48.516Z",
     "problemCode": null,
-    "manualRecheck": true,
-    "updatedAt": "2026-12-13T13:44:48.516Z"
+    "manualRecheck": false,
+    "updatedAt": "2026-12-13T13:44:51.932Z"
   },
   "conflictAttempts": [],
   "effects": [
@@ -1986,6 +1986,18 @@
       "kind": "note",
       "label": "Pull request needs conflict validation again",
       "occurredAt": "2026-12-13T13:44:48.517Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-13T13:44:51.932Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-13T13:44:51.932Z"
     }
   ]
 }
