@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T18:44:33.302Z"
+    "lastHeartbeatAt": "2026-12-13T18:45:09.488Z"
   },
-  "snapshotVersion": 199,
+  "snapshotVersion": 204,
   "updatedAt": "2026-12-13T18:44:05.068Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
@@ -274,7 +274,7 @@
       "dependsOn": [
         "define-url-state"
       ],
-      "state": "pending",
+      "state": "implementing",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -289,11 +289,11 @@
       "checksPassed": null,
       "checksTotal": null,
       "checksWaitStartedAt": null,
-      "assignedAt": null,
-      "attempts": 0,
+      "assignedAt": "2026-12-13T18:45:07.901Z",
+      "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T17:55:56.713Z"
+      "updatedAt": "2026-12-13T18:45:07.902Z"
     },
     {
       "pieceId": "move-drills-to-url",
@@ -517,6 +517,28 @@
       },
       "createdAt": "2026-12-13T18:41:08.287Z",
       "updatedAt": "2026-12-13T18:44:05.068Z"
+    },
+    {
+      "id": "feb2cdf6-b912-4bc4-8dad-9eb58fa68850",
+      "pieceId": "bind-page-controls",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "57b7a6bf-3573-406c-ab5c-d00338e21f53",
+      "sessionUrl": null,
+      "headSha": "a35c515f1165a38b96b02289db3db9f7f36db6a4",
+      "pendingTurnId": "implement_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T18:45:08.919Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T18:45:07.901Z",
+      "updatedAt": "2026-12-13T18:45:08.919Z"
     }
   ],
   "reviewRounds": [
