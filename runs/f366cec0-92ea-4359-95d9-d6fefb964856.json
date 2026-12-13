@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T11:58:59.762Z"
+    "lastHeartbeatAt": "2026-12-13T11:59:13.805Z"
   },
-  "snapshotVersion": 109,
+  "snapshotVersion": 114,
   "updatedAt": "2026-12-13T11:58:59.604Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -189,7 +189,7 @@
         "Shared, schema and server read tests cover all known values, null input, unknown input and both response shapes without a migration."
       ],
       "dependsOn": [],
-      "state": "pending",
+      "state": "implementing",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -204,11 +204,11 @@
       "checksPassed": null,
       "checksTotal": null,
       "checksWaitStartedAt": null,
-      "assignedAt": "2026-12-13T11:44:22.887Z",
-      "attempts": 1,
+      "assignedAt": "2026-12-13T11:59:12.793Z",
+      "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:58:59.604Z"
+      "updatedAt": "2026-12-13T11:59:12.794Z"
     },
     {
       "pieceId": "add-runtime-controls",
@@ -296,6 +296,28 @@
       "usage": null,
       "createdAt": "2026-12-13T11:44:22.888Z",
       "updatedAt": "2026-12-13T11:57:07.315Z"
+    },
+    {
+      "id": "b9582c5d-1586-490c-ac91-e876d3ef1307",
+      "pieceId": "expose-run-runtime",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "f7057ea5-dbf5-48ff-8a55-27d8678295d4",
+      "sessionUrl": null,
+      "headSha": "a8b2ecb94b9b7e2cb60c3b43de14d70afa83f062",
+      "pendingTurnId": "implement_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T11:59:13.643Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T11:59:12.794Z",
+      "updatedAt": "2026-12-13T11:59:13.643Z"
     }
   ],
   "reviewRounds": [],
