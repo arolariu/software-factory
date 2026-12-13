@@ -78,20 +78,73 @@ const SHELL_WRAPPERS = new Set([
   'pwsh.exe',
 ]);
 
-const REDIRECT_TOKENS = new Set(['>', '>>', '>|', '>&']);
+const REDIRECT_TOKENS = new Set(['>', '>>', '>|', '>&', '<>']);
+
+const INPUT_REDIRECT_TOKENS = new Set(['<', '<<', '<<-', '<<<', '<&']);
+
+const ALL_REDIRECT_TOKENS = new Set([...REDIRECT_TOKENS, ...INPUT_REDIRECT_TOKENS]);
 
 const COMMAND_PREFIX_WRAPPERS = new Set(['sudo', 'env', 'command', 'nohup', 'time']);
 
+const PREFIX_WRAPPER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  env: new Set(['-u', '--unset', '-C', '--chdir', '-P', '-a', '--argv0']),
+  sudo: new Set([
+    '-u',
+    '--user',
+    '-g',
+    '--group',
+    '-h',
+    '--host',
+    '-p',
+    '--prompt',
+    '-r',
+    '--role',
+    '-t',
+    '--type',
+    '-C',
+    '-D',
+    '--chdir',
+    '-R',
+    '--chroot',
+    '-T',
+    '-U',
+  ]),
+  time: new Set(['-f', '--format', '-o', '--output']),
+};
+
+const POWERSHELL_VALUE_FLAGS = new Set([
+  '-executionpolicy',
+  '-ep',
+  '-windowstyle',
+  '-w',
+  '-inputformat',
+  '-if',
+  '-outputformat',
+  '-of',
+  '-workingdirectory',
+  '-wd',
+  '-configurationname',
+  '-config',
+  '-custompipename',
+  '-settingsfile',
+]);
+
 const MUTATING_SHELL_COMMANDS = new Set([
   'tee',
+  'tee-object',
   'rm',
   'mv',
   'cp',
+  'copy',
+  'move',
+  'ren',
+  'rename',
   'chmod',
   'chown',
   'touch',
   'mkdir',
   'rmdir',
+  'rd',
   'del',
   'erase',
   'set-content',
@@ -103,6 +156,14 @@ const MUTATING_SHELL_COMMANDS = new Set([
   'copy-item',
   'new-item',
   'rename-item',
+  'ri',
+  'mi',
+  'cpi',
+  'ni',
+  'ac',
+  'sc',
+  'clc',
+  'rni',
 ]);
 
 interface AllowedReadRoots {
@@ -162,12 +223,28 @@ function normalizedCommandName(token: string): string {
   return name.endsWith('.exe') ? name.slice(0, -4) : name;
 }
 
+function isShellTokenBoundary(ch: string | undefined): boolean {
+  return (
+    ch === undefined ||
+    /\s/.test(ch) ||
+    ch === ';' ||
+    ch === '|' ||
+    ch === '&' ||
+    ch === '>' ||
+    ch === '<' ||
+    ch === '(' ||
+    ch === ')' ||
+    ch === '`'
+  );
+}
+
 function tokenizeShellSegments(text: string): string[][] {
   const segments: string[][] = [];
   let currentSegment: string[] = [];
   let currentToken = '';
   let hasToken = false;
   let quote: '"' | "'" | null = null;
+  let inEscapedQuote = false;
 
   const pushToken = () => {
     if (!hasToken) return;
@@ -188,14 +265,23 @@ function tokenizeShellSegments(text: string): string[][] {
     if (quote !== null) {
       if (quote === '"' && ch === '\\' && i + 1 < text.length) {
         const next = text[i + 1]!;
-        if (next === '"' || next === '\\') {
+        if (next === '\\') {
           currentToken += next;
+          i += 1;
+          continue;
+        }
+        // Preserve Windows trailing directory backslashes (e.g. "C:\path\plugin\") at token boundaries
+        // while keeping POSIX \"...\" escaped inner quotes intact.
+        if (next === '"' && (inEscapedQuote || !isShellTokenBoundary(text[i + 2]))) {
+          currentToken += next;
+          inEscapedQuote = !inEscapedQuote;
           i += 1;
           continue;
         }
       }
       if (ch === quote) {
         quote = null;
+        inEscapedQuote = false;
       } else {
         currentToken += ch;
       }
@@ -204,6 +290,7 @@ function tokenizeShellSegments(text: string): string[][] {
 
     if (ch === '"' || ch === "'") {
       quote = ch;
+      inEscapedQuote = false;
       hasToken = true;
       continue;
     }
@@ -215,6 +302,23 @@ function tokenizeShellSegments(text: string): string[][] {
         if (next === '>' || next === '|' || next === '&') {
           op += next;
           i += 1;
+        }
+      }
+      currentSegment.push(op);
+      continue;
+    }
+    if (ch === '<') {
+      pushToken();
+      let op = '<';
+      if (i + 1 < text.length) {
+        const next = text[i + 1]!;
+        if (next === '<' || next === '>' || next === '&') {
+          op += next;
+          i += 1;
+          if (op === '<<' && i + 1 < text.length && (text[i + 1] === '<' || text[i + 1] === '-')) {
+            op += text[i + 1]!;
+            i += 1;
+          }
         }
       }
       currentSegment.push(op);
@@ -397,17 +501,135 @@ function findCommandIndex(segment: readonly string[]): number {
   let idx = 0;
   while (idx < segment.length) {
     const token = segment[idx]!;
-    if (REDIRECT_TOKENS.has(token)) {
+    if (ALL_REDIRECT_TOKENS.has(token)) {
       idx += 2;
       continue;
     }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || COMMAND_PREFIX_WRAPPERS.has(normalizedCommandName(token))) {
+    if (/^(?:\d+|\*)$/.test(token) && idx + 1 < segment.length && ALL_REDIRECT_TOKENS.has(segment[idx + 1]!)) {
+      idx += 3;
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
       idx += 1;
+      continue;
+    }
+    const wrapperName = normalizedCommandName(token);
+    if (COMMAND_PREFIX_WRAPPERS.has(wrapperName)) {
+      idx += 1;
+      const valueFlags = PREFIX_WRAPPER_VALUE_FLAGS[wrapperName];
+      while (idx < segment.length) {
+        const opt = segment[idx]!;
+        if (opt === '--') {
+          idx += 1;
+          break;
+        }
+        if (opt === '-' && wrapperName === 'env') {
+          idx += 1;
+          continue;
+        }
+        if (!opt.startsWith('-') || opt === '-') break;
+        idx += valueFlags?.has(opt) ? 2 : 1;
+      }
       continue;
     }
     return idx;
   }
   return -1;
+}
+
+function findShellWrapperTailIndex(segment: readonly string[], cmdIdx: number, wrapperName: string): number {
+  let idx = cmdIdx + 1;
+  if (wrapperName === 'cmd') {
+    while (idx < segment.length) {
+      const opt = segment[idx]!;
+      const lower = opt.toLowerCase();
+      if (lower === '/c' || lower === '/k') return idx + 1;
+      if (opt.startsWith('/')) {
+        idx += 1;
+        continue;
+      }
+      break;
+    }
+    return idx;
+  }
+
+  if (wrapperName === 'powershell' || wrapperName === 'pwsh') {
+    while (idx < segment.length) {
+      const opt = segment[idx]!;
+      const lower = opt.toLowerCase();
+      if (lower === '-command' || lower === '-c' || lower === '--') return idx + 1;
+      if (POWERSHELL_VALUE_FLAGS.has(lower)) {
+        idx += 2;
+        continue;
+      }
+      if (opt.startsWith('-')) {
+        idx += 1;
+        continue;
+      }
+      break;
+    }
+    return idx;
+  }
+
+  while (idx < segment.length) {
+    const opt = segment[idx]!;
+    if (opt === '--' || opt === '-c' || /^-[a-zA-Z]*c$/.test(opt)) return idx + 1;
+    if (opt === '-o' || opt === '+o') {
+      idx += 2;
+      continue;
+    }
+    if (opt.startsWith('-') || opt.startsWith('+')) {
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+  return idx;
+}
+
+function inspectMutatingSegment(
+  segment: readonly string[],
+  readRoots: AllowedReadRoots,
+  shellBaseDir: string,
+  depth: number,
+): boolean {
+  for (let i = 0; i < segment.length; i += 1) {
+    if (REDIRECT_TOKENS.has(segment[i]!)) {
+      const target = segment[i + 1];
+      if (target !== undefined && tokenTargetsReadRoot(target, readRoots, shellBaseDir)) {
+        return true;
+      }
+    }
+  }
+
+  const cmdIdx = findCommandIndex(segment);
+  if (cmdIdx < 0) return false;
+  const rawExe = executableName(segment[cmdIdx]!);
+  const cmdName = normalizedCommandName(segment[cmdIdx]!);
+
+  if (MUTATING_SHELL_COMMANDS.has(cmdName)) {
+    for (let k = cmdIdx + 1; k < segment.length; k += 1) {
+      if (tokenTargetsReadRoot(segment[k]!, readRoots, shellBaseDir)) {
+        return true;
+      }
+    }
+  }
+
+  if (depth < 2 && SHELL_WRAPPERS.has(rawExe)) {
+    for (let k = cmdIdx + 1; k < segment.length; k += 1) {
+      if (hasMutatingReadRootCommand(segment[k]!, readRoots, shellBaseDir, depth + 1)) {
+        return true;
+      }
+    }
+    const tailIdx = findShellWrapperTailIndex(segment, cmdIdx, cmdName);
+    if (tailIdx < segment.length) {
+      if (inspectMutatingSegment(segment.slice(tailIdx), readRoots, shellBaseDir, depth + 1)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 function hasMutatingReadRootCommand(
@@ -418,34 +640,8 @@ function hasMutatingReadRootCommand(
 ): boolean {
   if (readRoots.canonical.length === 0) return false;
   for (const segment of tokenizeShellSegments(text)) {
-    for (let i = 0; i < segment.length; i += 1) {
-      if (REDIRECT_TOKENS.has(segment[i]!)) {
-        const target = segment[i + 1];
-        if (target !== undefined && tokenTargetsReadRoot(target, readRoots, shellBaseDir)) {
-          return true;
-        }
-      }
-    }
-
-    const cmdIdx = findCommandIndex(segment);
-    if (cmdIdx < 0) continue;
-    const rawExe = executableName(segment[cmdIdx]!);
-    const cmdName = normalizedCommandName(segment[cmdIdx]!);
-
-    if (MUTATING_SHELL_COMMANDS.has(cmdName)) {
-      for (let k = cmdIdx + 1; k < segment.length; k += 1) {
-        if (tokenTargetsReadRoot(segment[k]!, readRoots, shellBaseDir)) {
-          return true;
-        }
-      }
-    }
-
-    if (depth < 2 && SHELL_WRAPPERS.has(rawExe)) {
-      for (let k = cmdIdx + 1; k < segment.length; k += 1) {
-        if (hasMutatingReadRootCommand(segment[k]!, readRoots, shellBaseDir, depth + 1)) {
-          return true;
-        }
-      }
+    if (inspectMutatingSegment(segment, readRoots, shellBaseDir, depth)) {
+      return true;
     }
   }
   return false;

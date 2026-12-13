@@ -660,6 +660,62 @@ describe('createPermissionGuard', () => {
         resolvedWorkingDirectory: workspace,
       }),
     ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `powershell -NoProfile -Command node "${scriptPath}" --plan plan.md`,
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `cmd /c node "${scriptPath}" --plan plan.md`,
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'cmd /d echo ok',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -o errexit echo ok',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: `2> log.txt env -i node "${scriptPath}" --plan plan.md`,
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: '< plan.md command -p cat',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'copy a.txt b.txt && ri temp.txt',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -c "git.exe -C \\"a b\\" status"',
+        resolvedWorkingDirectory: workspace,
+      }),
+    ).toEqual(approved);
 
     // 4. Shell cwd inside allowedReadRoot or forbidden paths inside allowedReadRoot are rejected
     expect(
@@ -729,6 +785,47 @@ describe('createPermissionGuard', () => {
       `FOO=1 command rm "${skillPath}"`,
       `bash -c 'rm "${slashSkill}"'`,
       `powershell -Command "Set-Content '${winVariantSkill}' 'x'"`,
+      // Finding 1: unquoted SHELL_WRAPPERS invocations
+      `powershell -Command Remove-Item -Force "${skillPath}"`,
+      `pwsh -NoProfile -Command Set-Content "${skillPath}" "pwn"`,
+      `powershell -NoLogo -ExecutionPolicy Bypass -Command Remove-Item "${skillPath}"`,
+      `powershell -NoProfile Remove-Item "${skillPath}"`,
+      `cmd /c del "${skillPath}"`,
+      `cmd.exe /d /s /c copy .\\evil.md "${skillPath}"`,
+      `cmd /c powershell -Command Remove-Item "${skillPath}"`,
+      `bash -lc rm "${slashSkill}"`,
+      `bash -l -o errexit -c rm "${slashSkill}"`,
+      // Finding 2: command-position bypasses (fd redirects, input redirects, prefix wrapper flags)
+      `2> log.txt rm "${skillPath}"`,
+      `*> log.txt Remove-Item "${skillPath}"`,
+      `< evil.md tee "${skillPath}"`,
+      `0<evil.md tee "${skillPath}"`,
+      `<<< "pwn" tee "${skillPath}"`,
+      `<> "${skillPath}"`,
+      `env -i rm "${skillPath}"`,
+      `env -u HOME -C . rm "${skillPath}"`,
+      `env - -- rm "${skillPath}"`,
+      `command -p rm "${skillPath}"`,
+      `sudo -u root rm "${skillPath}"`,
+      // Finding 3: Windows trailing-backslash double-quoted directory paths
+      `Remove-Item "${pluginDir}\\"`,
+      `Copy-Item .\\evil.md "${pluginDir}\\"`,
+      `Remove-Item "${pluginDir}\\" -Recurse -Force`,
+      `Copy-Item "${pluginDir}\\" "${workspace}\\"`,
+      `Remove-Item "${pluginDir}\\\\"`,
+      `powershell -Command Remove-Item "${pluginDir}\\"`,
+      // Finding 4: PowerShell / Windows built-in equivalents and standard aliases
+      `echo x | Tee-Object "${skillPath}"`,
+      `copy .\\evil.md "${skillPath}"`,
+      `move "${skillPath}" .\\moved.md`,
+      `ren "${skillPath}" evil.md`,
+      `rename "${skillPath}" evil.md`,
+      `ri "${skillPath}"`,
+      `mi "${skillPath}" .\\moved.md`,
+      `cpi .\\evil.md "${skillPath}"`,
+      `ni "${join(pluginDir, 'alias-new.md')}"`,
+      `ac "${skillPath}" "pwn"`,
+      `sc "${skillPath}" "pwn"`,
     ];
     for (const fullCommandText of mutatingCommands) {
       expect(
