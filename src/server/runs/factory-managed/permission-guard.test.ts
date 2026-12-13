@@ -240,6 +240,26 @@ describe('createPermissionGuard', () => {
     expect(guard({ kind: 'shell', fullCommandText: 'git.exe -C "a b" config --global user.name x' })).toEqual(denied);
     expect(guard({ kind: 'shell', fullCommandText: 'git --no-pager remote' })).toEqual(denied);
     expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git.exe -C \\"a b\\" push"' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git -c a=\\" \\" push"' })).toEqual(denied);
+    expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git -c a=\\" foo\\" push"' })).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -c "C:\\Program Files\\Git\\bin\\git.exe -c a.b=c\\" \\\\ \\" push"',
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -c "C:\\Program Files\\Git\\bin\\git.exe -c a.b=c\\" \\" push"',
+      }),
+    ).toEqual(denied);
+    expect(
+      guard({
+        kind: 'shell',
+        fullCommandText: 'bash -c "C:\\Program Files\\Git\\bin\\git.exe -c a=\\" \\" push"',
+      }),
+    ).toEqual(denied);
     expect(
       guard({
         kind: 'shell',
@@ -249,6 +269,7 @@ describe('createPermissionGuard', () => {
     ).toEqual(denied);
     // Benign git commands with spaces / commit message mentioning push remain approved
     expect(guard({ kind: 'shell', fullCommandText: 'git -C "a b" status' })).toEqual(approved);
+    expect(guard({ kind: 'shell', fullCommandText: 'bash -c "git -c a=\\" \\" status"' })).toEqual(approved);
     expect(guard({ kind: 'shell', fullCommandText: 'git.exe diff --stat' })).toEqual(approved);
     expect(guard({ kind: 'shell', fullCommandText: 'git commit -m "do not push"' })).toEqual(approved);
     expect(
@@ -807,13 +828,24 @@ describe('createPermissionGuard', () => {
       `env - -- rm "${skillPath}"`,
       `command -p rm "${skillPath}"`,
       `sudo -u root rm "${skillPath}"`,
-      // Finding 3: Windows trailing-backslash double-quoted directory paths
-      `Remove-Item "${pluginDir}\\"`,
-      `Copy-Item .\\evil.md "${pluginDir}\\"`,
-      `Remove-Item "${pluginDir}\\" -Recurse -Force`,
-      `Copy-Item "${pluginDir}\\" "${workspace}\\"`,
+      // Finding 3: Windows trailing-backslash double-quoted directory paths and escaped inner quotes
       `Remove-Item "${pluginDir}\\\\"`,
-      `powershell -Command Remove-Item "${pluginDir}\\"`,
+      `bash -c "rm \\" \\" \\"${slashSkill}\\""`,
+      `bash -c "rm \\";\\" ${slashSkill}"`,
+      `bash -c "rm \\" \\" \\"${skillPath}\\""`,
+      `rm -f "C:\\foo\\\";" "${skillPath}"`,
+      ...(process.platform === 'win32'
+        ? [
+            `Remove-Item "${pluginDir}\\"`,
+            `Copy-Item .\\evil.md "${pluginDir}\\"`,
+            `Remove-Item "${pluginDir}\\" -Recurse -Force`,
+            `Copy-Item "${pluginDir}\\" "${workspace}\\"`,
+            `powershell -Command Remove-Item "${pluginDir}\\"`,
+            `Remove-Item "..\\plugin\\"`,
+            `Set-Content -Path:"${pluginDir}\\" -Value "pwn"`,
+            `Set-Content "FileSystem::${pluginDir}\\" "pwn"`,
+          ]
+        : []),
       // Finding 4: PowerShell / Windows built-in equivalents and standard aliases
       `echo x | Tee-Object "${skillPath}"`,
       `copy .\\evil.md "${skillPath}"`,

@@ -238,6 +238,56 @@ function isShellTokenBoundary(ch: string | undefined): boolean {
   );
 }
 
+function looksLikeWindowsTrailingBackslashPath(token: string): boolean {
+  let candidate = token;
+  if (candidate.startsWith('-')) {
+    const sep = candidate.search(/[=:]/);
+    if (sep > 1) candidate = candidate.slice(sep + 1);
+  }
+  const providerSep = candidate.indexOf('::');
+  if (providerSep >= 0) {
+    candidate = candidate.slice(providerSep + 2);
+  }
+  return (
+    candidate.length > 0 &&
+    !/[\s=]$/.test(candidate) &&
+    /^(?:[a-zA-Z]:(?:\\|$)|\\|\.{1,2}(?:\\|$))/.test(candidate)
+  );
+}
+
+function hasEscapedQuoteContinuation(text: string, start: number): boolean {
+  let innerOpen = true;
+  let remainingDoubleQuotes = 0;
+  let closedInnerBeforeOuter = false;
+  let sawOuterClose = false;
+
+  for (let j = start; j < text.length; j += 1) {
+    const ch = text[j]!;
+    if (!sawOuterClose && ch === '\\' && j + 1 < text.length) {
+      const next = text[j + 1]!;
+      if (next === '\\') {
+        j += 1;
+        continue;
+      }
+      if (next === '"') {
+        innerOpen = !innerOpen;
+        remainingDoubleQuotes += 1;
+        j += 1;
+        continue;
+      }
+    }
+    if (ch === '"') {
+      if (!sawOuterClose) {
+        sawOuterClose = true;
+        closedInnerBeforeOuter = !innerOpen;
+      }
+      remainingDoubleQuotes += 1;
+    }
+  }
+
+  return closedInnerBeforeOuter || remainingDoubleQuotes % 2 === 1;
+}
+
 function tokenizeShellSegments(text: string): string[][] {
   const segments: string[][] = [];
   let currentSegment: string[] = [];
@@ -270,13 +320,20 @@ function tokenizeShellSegments(text: string): string[][] {
           i += 1;
           continue;
         }
-        // Preserve Windows trailing directory backslashes (e.g. "C:\path\plugin\") at token boundaries
-        // while keeping POSIX \"...\" escaped inner quotes intact.
-        if (next === '"' && (inEscapedQuote || !isShellTokenBoundary(text[i + 2]))) {
-          currentToken += next;
-          inEscapedQuote = !inEscapedQuote;
-          i += 1;
-          continue;
+        // Only treat \" as a Windows trailing directory backslash + closing outer quote
+        // when the token looks like a Windows/UNC path at a token boundary with no escaped-quote continuation.
+        if (next === '"') {
+          const isWindowsTrailingPathClose =
+            !inEscapedQuote &&
+            isShellTokenBoundary(text[i + 2]) &&
+            looksLikeWindowsTrailingBackslashPath(currentToken) &&
+            !hasEscapedQuoteContinuation(text, i + 2);
+          if (!isWindowsTrailingPathClose) {
+            currentToken += next;
+            inEscapedQuote = !inEscapedQuote;
+            i += 1;
+            continue;
+          }
         }
       }
       if (ch === quote) {
