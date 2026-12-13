@@ -376,7 +376,7 @@ Captures the complete, self-contained structured state of a run—strictly exclu
 
 1. **GitHub-signed multi-file CAS commits (`createCommitOnBranch`):**
    - For metadata batch writes (`work-items/`, `runs/`, and optional `manifest.json` v1 → v2 upgrade), use GitHub's GraphQL `createCommitOnBranch` mutation with `expectedHeadOid: lastFactoryCommitSha` and `fileChanges` additions and managed deletions.
-   - Reconcile the complete local schema catalog in that same bounded commit: add or update changed schema bytes, omit unchanged schemas, and include obsolete managed paths as deletions. The current publisher requires both registered paths; removing either from the catalog currently fails validation rather than deleting it. A missing or invalid required local schema defers the outbox before a branch write. Schema additions and deletions count against the file bound; addition bytes count against the byte bound. Unchanged metadata and schemas do not create a commit.
+   - Reconcile the complete local schema catalog in that same bounded commit: add or update changed schema bytes, omit unchanged schemas, and include obsolete managed paths as deletions. A missing or invalid registered local schema defers the outbox before a branch write. Schema additions and deletions count against the file bound; addition bytes count against the byte bound. Unchanged metadata and schemas do not create a commit.
    - **Why `createCommitOnBranch` over REST Git Data API here:**
      1. Performs multi-file blob upload, tree creation, commit creation, and atomic CAS ref advance in **one single API call** instead of `N + 3` calls.
      2. Produces **GitHub-signed commits (`verification.verified === true`)** cryptographically bound by GitHub to the authenticated owner's token—preventing collaborators with push access from spoofing the owner's Git commit author email.
@@ -412,7 +412,7 @@ When `inspectBranch` or a CAS mismatch sees `remote.sha !== last_factory_commit_
 2. Compare `last_factory_commit_sha...remote.sha` via GitHub's Compare API (`GET /repos/{owner}/{repo}/compare/{base}...{head}`):
    - Verify linear fast-forward ancestry (`status === 'ahead'` and `base_commit.sha === last_factory_commit_sha`; if diverged or truncated > 250 commits/300 files → fall back to **`drifted (EXTERNAL_COMMITS_DETECTED)`**).
    - Inspect every changed file path in the compare diff:
-     - **Safe auto-sync paths:** `work-items/<key>.json`, `runs/<run-id>.json`, their managed `schema.json` siblings, `attachments/<uuid>.<ext>` (added only; never modified/deleted), and strictly a valid `manifest.json` v1 → v2 upgrade (same `ownerAlias`/`provider`/`repositoryId`/`createdAt`). Required schema removals are rejected.
+     - **Safe auto-sync paths:** `work-items/<key>.json`, `runs/<run-id>.json`, their managed `schema.json` siblings, `attachments/<uuid>.<ext>` (added only; never modified/deleted), and strictly a valid `manifest.json` v1 → v2 upgrade (same `ownerAlias`/`provider`/`repositoryId`/`createdAt`). Registered schema removals are rejected; obsolete managed schema removals are allowed.
      - **Restricted paths (ALWAYS drift):** ANY addition, modification, or deletion under `jobs/`, `workers/`, any attachment modification/deletion, any unexpected manifest edit, or any path outside the allowed namespaces.
    - Validate every added/modified JSON file in `work-items/` and `runs/` against strict TypeBox schemas + size caps. If any file fails validation → **`drifted (EXTERNAL_COMMITS_DETECTED)`**.
 3. If all checks pass:

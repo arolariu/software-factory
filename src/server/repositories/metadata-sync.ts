@@ -52,6 +52,7 @@ export interface HydrateConnectionResult {
   workItemsHydrated: number;
   runsHydrated: number;
   skippedInvalid: number;
+  schemaRejected?: true;
 }
 
 export interface MetadataSyncService {
@@ -78,7 +79,7 @@ export interface MetadataSyncService {
     connectionId: string,
     headSha: string,
   ): Promise<HydrateConnectionResult>;
-  refreshConnection(requester: Requester, connectionId: string): Promise<void>;
+  refreshConnection(requester: Requester, connectionId: string): Promise<HydrateConnectionResult | undefined>;
   flushDueOutbox(signal?: AbortSignal): Promise<void>;
   pollBranches(signal?: AbortSignal): Promise<void>;
   start(): void;
@@ -340,15 +341,15 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       const schema = schemas[0]!;
       const maxBytes = schemaPath === WORK_ITEM_METADATA_SCHEMA_PATH
         ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
-      const bytes = schemas.length === 1 && schema.size <= maxBytes
-        ? await artifacts.readBlobBySha(requester, connectionId, schema.blobSha, maxBytes)
-        : null;
       try {
+        const bytes = schemas.length === 1 && schema.size <= maxBytes
+          ? await artifacts.readBlobBySha(requester, connectionId, schema.blobSha, maxBytes)
+          : null;
         if (!bytes) throw new TypeError('Unreadable metadata schema.');
         schemaValidators.set(schemaPath, compileBranchMetadataSchemaArtifact(schemaPath, bytes));
       } catch {
         console.warn('Skipped invalid artifact metadata schema.', { connectionId, repositoryPath: schemaPath });
-        return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 };
+        return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1, schemaRejected: true };
       }
     }
     const synced = metadata.listSyncedBlobs(connectionId);
@@ -523,14 +524,15 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     return { workItemsHydrated, runsHydrated, skippedInvalid };
   }
 
-  async function refreshConnection(requester: Requester, connectionId: string): Promise<void> {
+  async function refreshConnection(requester: Requester, connectionId: string): Promise<HydrateConnectionResult | undefined> {
     const delta = await artifacts.inspectBranchWithDelta(requester, connectionId);
     if (delta.status.state === 'ready' && delta.headSha) {
       const branch = branches.getForUser(connectionId, requester.id);
       if (delta.headChanged || branch?.lastHydratedCommitSha !== delta.headSha) {
-        await hydrateConnection(requester, connectionId, delta.headSha);
+        return hydrateConnection(requester, connectionId, delta.headSha);
       }
     }
+    return undefined;
   }
 
   async function flushDueOutbox(signal?: AbortSignal): Promise<void> {
@@ -586,9 +588,8 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
         const schemas = getBranchMetadataSchemaArtifacts();
         const paths = new Set(schemas.map((schema) => schema.repositoryPath));
         if (paths.size !== schemas.length
-          || ([WORK_ITEM_METADATA_SCHEMA_PATH, RUN_METADATA_SCHEMA_PATH] as const).some((path) => !paths.has(path))
           || schemas.some((schema) => !branchMetadataSchemaPaths.some((path) => path === schema.repositoryPath))) {
-          throw new Error('Missing required metadata schema.');
+          throw new Error('Invalid metadata schema catalog.');
         }
         for (const schema of schemas) parseBranchMetadataSchemaArtifact(schema.repositoryPath, schema.bytes);
         schemaBytes = schemas.reduce((sum, schema) => sum + schema.bytes.length, 0);

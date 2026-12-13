@@ -323,7 +323,9 @@ function validateMetadataFiles(files: PutMetadataFile[]): PutMetadataFile[] {
   let totalBytes = 0;
   for (const file of files) {
     const classified = classifyMetadataPath(file.repositoryPath);
-    if (!classified || seen.has(file.repositoryPath)) {
+    if (!classified
+      || branchMetadataSchemaPaths.some((path) => path === file.repositoryPath)
+      || seen.has(file.repositoryPath)) {
       throw new ApiFailure('INVALID_REQUEST');
     }
     const maxBytes = classified.namespace === 'work-items' ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
@@ -1185,6 +1187,24 @@ export function createArtifactGitHubService({
     }
 
     return results.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  async function metadataBatchTreeAt(api: ApiClient, commitSha: string) {
+    const recursive = await api.tree(commitSha, true);
+    if (!recursive.truncated) return recursive.entries;
+
+    const root = await api.tree(commitSha);
+    if (root.truncated) throw new Error('Truncated metadata root tree.');
+    const entries: typeof root.entries = [];
+    for (const dir of ['work-items', 'runs'] as const) {
+      const namespace = root.entries.find((entry) => entry.path === dir);
+      if (!namespace) continue;
+      if (namespace.type !== 'tree' || !sha(namespace.sha)) throw new Error('Invalid metadata namespace tree entry.');
+      const subtree = await api.tree(namespace.sha);
+      if (subtree.truncated) throw new Error('Truncated metadata subtree.');
+      entries.push(...subtree.entries.map((entry) => ({ ...entry, path: `${dir}/${entry.path}` })));
+    }
+    return entries;
   }
 
   async function validateAllJobsAt(
@@ -3519,9 +3539,8 @@ export function createArtifactGitHubService({
       const schemas = getBranchMetadataSchemaArtifacts();
       const schemaPaths = new Set(schemas.map((schema) => schema.repositoryPath));
       if (schemaPaths.size !== schemas.length
-        || ([WORK_ITEM_METADATA_SCHEMA_PATH, RUN_METADATA_SCHEMA_PATH] as const).some((path) => !schemaPaths.has(path))
         || schemas.some((schema) => !branchMetadataSchemaPaths.some((path) => path === schema.repositoryPath))) {
-        throw new Error('Missing required metadata schema.');
+        throw new Error('Invalid metadata schema catalog.');
       }
       for (const schema of schemas) parseBranchMetadataSchemaArtifact(schema.repositoryPath, schema.bytes);
 
@@ -3551,15 +3570,22 @@ export function createArtifactGitHubService({
           const ownerAlias = currentBranch.ownerAlias!;
           const expectedHeadOid = currentBranch.lastFactoryCommitSha!;
 
+          let tree: Awaited<ReturnType<typeof metadataBatchTreeAt>>;
+          try {
+            tree = await metadataBatchTreeAt(api, expectedHeadOid);
+          } catch (error) {
+            throw providerFailure(error);
+          }
+          const entries = new Map(tree.map((entry) => [entry.path, entry]));
           let additions: PutMetadataFile[] = [];
           for (const file of activeFiles) {
-            const existing = await api.pathBlob(file.repositoryPath, expectedHeadOid);
-            if (!existing || existing.kind !== 'file' || existing.sha !== gitBlob(file.bytes)) additions.push(file);
+            const existing = entries.get(file.repositoryPath);
+            if (!existing || existing.type !== 'blob' || existing.sha !== gitBlob(file.bytes)) additions.push(file);
           }
           const deletions: Array<{ path: string }> = [];
           for (const path of branchMetadataSchemaPaths) {
-            const existing = await api.pathBlob(path, expectedHeadOid);
-            if (existing?.kind === 'other') {
+            const existing = entries.get(path);
+            if (existing && existing.type !== 'blob') {
               branches.markDrifted(connectionId, {
                 reasonCode: 'FOREIGN_BRANCH_CONTENT',
                 observedHeadSha: expectedHeadOid,

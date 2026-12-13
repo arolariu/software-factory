@@ -234,6 +234,43 @@ it('completes outbox entries when the publisher reports an already matching blob
   expect(metadata.listSyncedBlobs('conn-1').get('work-items/42.json')?.commitSha).toBe(head);
 });
 
+it('publishes metadata when the managed schema catalog contains only a subset of registered paths', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
+  const schemas = getBranchMetadataSchemaArtifacts();
+  const putMetadataBatch = vi.fn(async (_req: unknown, _conn: string, input: PutMetadataBatchInput) => ({
+    commitSha: sha('b'),
+    headEtag: '"etag-2"',
+    blobs: input.files.map((file) => ({ repositoryPath: file.repositoryPath, blobSha: gitBlob(file.bytes) })),
+  }));
+  const artifacts = makeArtifactsMock({ putMetadataBatch });
+  const sync = createMetadataSyncService({
+    db, metadata, branches, artifacts, instance,
+    resolveConnection: (id) => id === 'conn-1' ? connection : undefined,
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '42',
+    issueUrl: 'https://github.com/octo/widgets/issues/42',
+    title: 'Work item',
+    origin: 'composer',
+    createdAt: clock,
+  });
+
+  const catalogSpy = vi.spyOn(branchMetadata, 'getBranchMetadataSchemaArtifacts')
+    .mockReturnValueOnce(schemas.slice(0, 1));
+  try {
+    await sync.flushDueOutbox();
+  } finally {
+    catalogSpy.mockRestore();
+  }
+
+  expect(putMetadataBatch).toHaveBeenCalledOnce();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
 it('reserves schema and manifest capacity in metadata batches and defers when branch is degraded', async () => {
   const branches = seedReadyBranch(1, sha('a'));
   const metadata = createMetadataStore(db, () => clock);
@@ -411,12 +448,17 @@ it('validates sibling schemas before hydrating and never records them as metadat
     schemaBytes = invalid;
     schemaSize = invalid?.length ?? 1;
     expect(await sync.hydrateConnection(requester, 'conn-1', sha('d')))
-      .toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 });
+      .toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1, schemaRejected: true });
     expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(sha('c'));
   }
   schemaSize = WORK_ITEM_METADATA_MAX_BYTES + 1;
   expect(await sync.hydrateConnection(requester, 'conn-1', sha('d')))
-    .toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 });
+    .toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1, schemaRejected: true });
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(sha('c'));
+  schemaSize = 1;
+  vi.mocked(artifacts.readBlobBySha).mockRejectedValueOnce(new Error('schema read unavailable'));
+  expect(await sync.hydrateConnection(requester, 'conn-1', sha('d')))
+    .toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1, schemaRejected: true });
   expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(sha('c'));
   warn.mockRestore();
 });

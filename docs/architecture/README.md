@@ -133,10 +133,11 @@ reconciles `work-items/schema.json` and `runs/schema.json`, derived from the
 local TypeBox contracts, beside the metadata. Readers discover `schema.json`
 in the metadata file's directory, verify it against the trusted local catalog
 and still apply local validation; branches without a sibling schema use local
-validation alone. Invalid published schemas block hydration, and invalid
+validation alone. Invalid published schemas block hydration and pause run
+writes until ownership can be verified, and invalid
 required local schemas defer publication. Unchanged bytes do not cause a
-schema-only commit. Managed removals are intended to share the same bounded
-CAS commit, although both current paths remain required by the publisher
+schema-only commit. Obsolete managed schema removals share the same bounded
+CAS commit
 ([issue #124 decision](../plans/issue-124/adr.md), proposed). Metadata hydrates
 read-only into other installations (**Mirror + explicit Take over**): active runs owned
 by another device display *"Active on `<device>`"* until the owner explicitly

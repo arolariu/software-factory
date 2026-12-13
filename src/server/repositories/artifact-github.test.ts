@@ -3397,7 +3397,7 @@ describe('artifact-github', () => {
     };
   }
 
-  it('replaces stale schemas atomically and rejects missing or invalid required schemas before dispatch', async () => {
+  it('replaces stale schemas atomically, removes schemas omitted from the catalog, and rejects invalid schemas before dispatch', async () => {
     const f = createFixture();
     const schemas = branchMetadata.getBranchMetadataSchemaArtifacts();
     f.seedBranch(branchName, {
@@ -3417,17 +3417,55 @@ describe('artifact-github', () => {
     expect(f.blobs.get(f.commits.get(result.commitSha)!.files.get(schemas[0]!.repositoryPath)!))
       .toEqual(Buffer.from(schemas[0]!.bytes));
 
-    const writes = f.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/graphql')).length;
     const spy = vi.spyOn(branchMetadata, 'getBranchMetadataSchemaArtifacts');
     try {
       spy.mockReturnValueOnce(schemas.slice(0, 1));
-      await expect(f.service.putMetadataBatch(alice, 'conn-1', input)).rejects.toThrow('Missing required metadata schema');
+      const withoutRunSchema = await f.service.putMetadataBatch(alice, 'conn-1', input);
+      const deletionRequest = f.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/graphql')).at(-1)!;
+      const deletionInput = (deletionRequest.body?.['variables'] as {
+        input: { fileChanges: { deletions: Array<{ path: string }> } };
+      }).input;
+      expect(deletionInput.fileChanges.deletions).toEqual([{ path: schemas[1]!.repositoryPath }]);
+      expect(f.commits.get(withoutRunSchema.commitSha)!.files.has(schemas[1]!.repositoryPath)).toBe(false);
+
+      const writesAfterRemoval = f.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/graphql')).length;
       spy.mockReturnValueOnce([{ ...schemas[0]!, bytes: Buffer.from('{}') }, schemas[1]!]);
       await expect(f.service.putMetadataBatch(alice, 'conn-1', input)).rejects.toThrow();
-      expect(f.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/graphql'))).toHaveLength(writes);
+      expect(f.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/graphql')))
+        .toHaveLength(writesAfterRemoval);
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('compares batch blobs with one tree read and safely handles truncated trees', async () => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+    const files = Array.from({ length: 23 }, (_, index) => {
+      const key = String(index + 1);
+      return { repositoryPath: `work-items/${key}.json`, bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata(key))) };
+    });
+    const first = await f.service.putMetadataBatch(alice, 'conn-1', { files, commitMessage: 'First' });
+    const start = f.requests.length;
+    const unchanged = await f.service.putMetadataBatch(alice, 'conn-1', { files, commitMessage: 'Repeat' });
+    expect(unchanged.commitSha).toBe(first.commitSha);
+    const reads = f.requests.slice(start);
+    expect(reads.filter((request) => request.path === `/git/trees/${first.commitSha}` && request.url.includes('recursive=1'))).toHaveLength(1);
+    expect(reads.filter((request) => request.path.startsWith('/contents/work-items/') || request.path.startsWith('/contents/runs/'))).toHaveLength(0);
+
+    f.hooks.onGetTree = (treeSha, recursive) => recursive && treeSha === first.commitSha
+      ? Response.json({ sha: treeSha, truncated: true, tree: [] })
+      : undefined;
+    const walked = await f.service.putMetadataBatch(alice, 'conn-1', { files, commitMessage: 'Repeat' });
+    expect(walked.commitSha).toBe(first.commitSha);
+    const writes = f.requests.filter((request) => request.method === 'POST' && request.path === '/graphql').length;
+    f.hooks.onGetTree = (treeSha, recursive) => recursive || treeSha !== first.commitSha
+      ? Response.json({ sha: treeSha, truncated: true, tree: [] })
+      : undefined;
+    await expect(f.service.putMetadataBatch(alice, 'conn-1', { files, commitMessage: 'Repeat' })).rejects.toThrow();
+    f.hooks.onGetTree = (treeSha) => Response.json({ sha: treeSha, truncated: true, tree: [] });
+    await expect(f.service.putMetadataBatch(alice, 'conn-1', { files, commitMessage: 'Repeat' })).rejects.toThrow();
+    expect(f.requests.filter((request) => request.method === 'POST' && request.path === '/graphql')).toHaveLength(writes);
   });
 
   it('suppresses identical metadata commits and checks for a concurrent head change', async () => {
@@ -4195,6 +4233,12 @@ describe('artifact-github', () => {
       files: [{ repositoryPath: 'jobs/evil.yaml', bytes: wiBytes }],
       commitMessage: 'Bad namespace',
     })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    for (const repositoryPath of branchMetadataSchemaPaths) {
+      await expect(f.service.putMetadataBatch(alice, 'conn-1', {
+        files: [{ repositoryPath, bytes: wiBytes }],
+        commitMessage: 'Managed schema collision',
+      })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
     await expect(f.service.putMetadataBatch(alice, 'conn-1', {
       files: [{ repositoryPath: 'work-items/../escape.json', bytes: wiBytes }],
       commitMessage: 'Traversal',
