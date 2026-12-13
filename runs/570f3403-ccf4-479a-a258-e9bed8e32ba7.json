@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T12:04:46.897Z"
+    "lastHeartbeatAt": "2026-12-13T12:34:53.903Z"
   },
-  "snapshotVersion": 105,
+  "snapshotVersion": 111,
   "updatedAt": "2026-12-13T12:04:17.597Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
@@ -209,7 +209,7 @@
         "The combined rendered role-skill body size is measurably below a recorded pre-change baseline, with safety assertions still passing."
       ],
       "dependsOn": [],
-      "state": "in_review",
+      "state": "ready",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -219,16 +219,16 @@
       "headSha": null,
       "headRef": null,
       "roundsUsed": 0,
-      "openFindings": null,
-      "checks": null,
-      "checksPassed": null,
-      "checksTotal": null,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
       "checksWaitStartedAt": null,
       "assignedAt": "2026-12-13T11:45:35.837Z",
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:53:45.684Z"
+      "updatedAt": "2026-12-13T12:34:51.980Z"
     },
     {
       "pieceId": "add-factory-merger",
@@ -383,7 +383,7 @@
       "attempt": 1,
       "headSha": "e43b472a57516674096722dc6e6b1f075e009400",
       "reviewerSession": "20368ee0-0880-4cfc-ba0d-234df6b460e4",
-      "state": "posted",
+      "state": "concluded",
       "counted": false,
       "verdict": {
         "schemaVersion": 2,
@@ -417,15 +417,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": "pending",
+      "apiReviewStatus": "skipped",
       "apiReviewHeadSha": "e37624cf999a641f70f07c335287305ee2a1b58d",
       "apiReviewProviderRef": "RR_kwDOV9a3Y878Uy6c",
       "apiReviewRequestedAt": "2026-12-13T12:04:44.692Z",
-      "apiReviewCompletedAt": null,
-      "apiReviewReason": null,
+      "apiReviewCompletedAt": "2026-12-13T12:34:51.077Z",
+      "apiReviewReason": "TIMEOUT",
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T11:54:17.881Z",
-      "updatedAt": "2026-12-13T12:04:45.557Z"
+      "updatedAt": "2026-12-13T12:34:51.980Z"
     }
   ],
   "costCheckpoints": [
@@ -593,6 +593,18 @@
       "kind": "note",
       "label": "Copilot API review: scheduled",
       "occurredAt": "2026-12-13T12:04:45.557Z"
+    },
+    {
+      "pieceId": "consolidate-role-skills",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-13T12:34:51.077Z"
+    },
+    {
+      "pieceId": "consolidate-role-skills",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-13T12:34:51.077Z"
     }
   ]
 }
