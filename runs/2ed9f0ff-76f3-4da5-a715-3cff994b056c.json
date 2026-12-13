@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T12:04:04.858Z",
-    "lastHeartbeatAt": "2026-12-13T17:24:24.216Z"
+    "lastHeartbeatAt": "2026-12-13T17:24:30.226Z"
   },
-  "snapshotVersion": 71,
+  "snapshotVersion": 76,
   "updatedAt": "2026-12-13T17:24:23.220Z",
   "createdAt": "2026-12-13T12:04:04.858Z",
   "requester": {
@@ -267,7 +267,7 @@
         "The normalized API schema accepts TypeBox-validated events and rejects oversized or secret-bearing fields"
       ],
       "dependsOn": [],
-      "state": "pending",
+      "state": "implementing",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -282,11 +282,11 @@
       "checksPassed": null,
       "checksTotal": null,
       "checksWaitStartedAt": null,
-      "assignedAt": "2026-12-13T13:03:52.753Z",
-      "attempts": 1,
+      "assignedAt": "2026-12-13T17:24:28.485Z",
+      "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T17:24:23.220Z"
+      "updatedAt": "2026-12-13T17:24:28.486Z"
     },
     {
       "pieceId": "ingest-runtime-activity",
@@ -448,6 +448,28 @@
       "usage": null,
       "createdAt": "2026-12-13T13:03:52.754Z",
       "updatedAt": "2026-12-13T13:22:16.920Z"
+    },
+    {
+      "id": "fa2f818b-67a7-4b84-9c3f-f9e24c467466",
+      "pieceId": "normalize-activity",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "4d15be5d-7c6c-4ece-9102-51b2b123809a",
+      "sessionUrl": null,
+      "headSha": "aa4b90c1bfd5b68d8512ddcddd760454b23572dd",
+      "pendingTurnId": "implement_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T17:24:29.930Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T17:24:28.485Z",
+      "updatedAt": "2026-12-13T17:24:29.930Z"
     }
   ],
   "reviewRounds": [],
