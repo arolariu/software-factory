@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T18:41:08.571Z"
+    "lastHeartbeatAt": "2026-12-13T18:44:05.216Z"
   },
-  "snapshotVersion": 180,
-  "updatedAt": "2026-12-13T18:40:38.801Z",
+  "snapshotVersion": 197,
+  "updatedAt": "2026-12-13T18:44:05.068Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 141,
       "url": "https://github.com/arolariu/software-factory/pull/141",
-      "headSha": "f038f5298682121014a9bd3a571ab9b2e0120051",
+      "headSha": "a35c515f1165a38b96b02289db3db9f7f36db6a4",
       "draft": true
     }
   },
@@ -501,19 +501,22 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": null,
-      "sessionId": null,
+      "sessionId": "b9fb642c-6cdc-4497-81e6-2b1c64c990db",
       "sessionUrl": null,
       "headSha": "f038f5298682121014a9bd3a571ab9b2e0120051",
-      "pendingTurnId": "review_piece",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T18:41:08.289Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T18:44:00.596Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T18:44:00.596Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 4.13871,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T18:41:08.287Z",
-      "updatedAt": "2026-12-13T18:41:08.289Z"
+      "updatedAt": "2026-12-13T18:44:05.068Z"
     }
   ],
   "reviewRounds": [
@@ -585,9 +588,43 @@
       "attempt": 2,
       "headSha": "f038f5298682121014a9bd3a571ab9b2e0120051",
       "reviewerSession": "a5cce49b-47b8-4c99-88de-a8b4d7eedf16",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "define-url-state",
+        "round": 2,
+        "headSha": "f038f5298682121014a9bd3a571ab9b2e0120051",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "The typed state and owned-key list cover range, metric, Unknown exclusion, every existing filter, and inspected run; code documents each as the stable contract."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Serialization omits defaults, normalizes malformed and duplicate owned values, rejects inverted timestamps at full fraction precision, and preserves repo, path, unrelated params, and hash."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Tests round-trip all dimensions together, preserving model text, exact paired timestamp values, enums, and multi-filter meaning."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Parsing reads only the explicit owned keys while serialization clones the current URL and preserves unknown and repeated unrelated query parameters."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Code and tests explicitly prove there is no sort, cursor, chart, or lens parameter; run is documented as the only client ordering state."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -598,7 +635,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T18:41:08.288Z",
-      "updatedAt": "2026-12-13T18:41:08.288Z"
+      "updatedAt": "2026-12-13T18:44:05.068Z"
     }
   ],
   "costCheckpoints": [
@@ -669,6 +706,23 @@
       "observationMarker": 1797187230473,
       "createdAt": "2026-12-13T18:40:30.473Z",
       "updatedAt": "2026-12-13T18:40:30.473Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "a5cce49b-47b8-4c99-88de-a8b4d7eedf16",
+      "source": "sdk",
+      "sourceId": "b9fb642c-6cdc-4497-81e6-2b1c64c990db",
+      "usage": {
+        "aiCredits": 4.13871,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 4.13871,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797187440596,
+      "createdAt": "2026-12-13T18:44:00.597Z",
+      "updatedAt": "2026-12-13T18:44:00.597Z"
     }
   ],
   "conflictStage": null,
@@ -733,75 +787,21 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T18:40:37.210Z",
       "updatedAt": "2026-12-13T18:40:38.800Z"
+    },
+    {
+      "id": "c99941ff-6272-478d-a1ed-1b7236d47f81",
+      "pieceId": "define-url-state",
+      "kind": "push_branch",
+      "subject": "push:factory/issue-138-be524ad3:a35c515f1165a38b96b02289db3db9f7f36db6a4",
+      "state": "confirmed",
+      "providerRef": "a35c515f1165a38b96b02289db3db9f7f36db6a4",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T18:44:03.064Z",
+      "updatedAt": "2026-12-13T18:44:04.849Z"
     }
   ],
   "activity": [
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T17:27:27.426Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T17:27:27.426Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T17:27:27.427Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T17:28:03.822Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T17:28:08.415Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T17:28:39.820Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T17:28:46.300Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T17:30:16.495Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T17:30:40.506Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T17:30:40.525Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T17:31:04.722Z"
-    },
     {
       "pieceId": null,
       "kind": "tool",
@@ -1335,6 +1335,72 @@
       "kind": "effect",
       "label": "Pushed the run branch",
       "occurredAt": "2026-12-13T18:40:38.801Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T18:41:10.999Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:41:22.115Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:41:22.117Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:41:32.649Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:41:39.902Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:43:34.780Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T18:43:46.760Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:43:57.901Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:43:57.904Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T18:44:00.591Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T18:44:04.849Z"
     }
   ]
 }
