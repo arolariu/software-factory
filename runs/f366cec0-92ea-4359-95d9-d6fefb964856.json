@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T11:28:40.056Z"
+    "lastHeartbeatAt": "2026-12-13T11:44:16.709Z"
   },
-  "snapshotVersion": 53,
-  "updatedAt": "2026-12-13T11:28:39.016Z",
+  "snapshotVersion": 56,
+  "updatedAt": "2026-12-13T11:44:15.679Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "awaiting_approval",
+    "state": "working",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -170,13 +170,85 @@
       },
       "headSha": "a8b2ecb94b9b7e2cb60c3b43de14d70afa83f062",
       "outsideFiles": 0,
-      "decision": null,
+      "decision": "approve",
       "feedback": null,
-      "decidedAt": null,
+      "decidedAt": "2026-12-13T11:44:15.679Z",
       "createdAt": "2026-12-13T11:28:39.015Z"
     }
   ],
-  "pieces": [],
+  "pieces": [
+    {
+      "pieceId": "expose-run-runtime",
+      "ordinal": 1,
+      "title": "Expose a normalized managed runtime in run reads",
+      "scope": "Add a generic shared runtime definition containing github_managed, factory_managed and byoc plus a null-safe normalizer, while retaining an alias/behavior for the jobs schema. Add a nullable runtime field to both the overview run DTO and paginated run-row DTO, derive it only from the existing run.workMode in control-room and paged row builders, and preserve workMode. Keep launch/options/persistence on their existing two values. Extend schema and server read tests for all three normalized values, missing or unknown input, DTO compatibility and proof that startRun still does not accept BYOC.",
+      "acceptanceChecks": [
+        "The overview and paginated run DTOs each expose nullable runtime derived from existing workMode.",
+        "github_managed, factory_managed and byoc normalize to distinct canonical runtime values; missing or unknown input normalizes to null.",
+        "The original workMode field and all existing job/start-run behavior remain valid; startRun still rejects BYOC.",
+        "Shared, schema and server read tests cover all known values, null input, unknown input and both response shapes without a migration."
+      ],
+      "dependsOn": [],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-13T11:44:15.679Z"
+    },
+    {
+      "pieceId": "add-runtime-controls",
+      "ordinal": 2,
+      "title": "Add the Runtime column and Runs filter",
+      "scope": "Use the new DTO contract and shared ids in the runs presentation layer to add typed labels and a neutral Unknown fallback. Add a Runtime scope=col header and text badge to active and recently finished tables, plus a labeled native select with All, GitHub, software-factory and BYOC. Initialize from and replace the runtime URL query key, clear it for All, and apply the predicate with existing scope/search/facets/stage before current sorting and grouping. Reuse the normalized field in the paginated connection list without redesigning that list. Extend focused browser tests for labels, Unknown, AND behavior, sort/filter coexistence, clearing and keyboard/accessibility; capture matching before/after evidence.",
+      "acceptanceChecks": [
+        "Active and recently finished tables have a properly scoped Runtime header and text-visible GitHub, software-factory or BYOC badge per run.",
+        "Missing and unknown runtime values render Unknown without error and appear only when All is selected.",
+        "The labeled native control lists All, GitHub, software-factory and BYOC, is keyboard operable and can restore the full list when cleared.",
+        "Runtime filtering intersects with scope, search, stage and existing facets, and filtering occurs before the existing sort and grouping behavior.",
+        "Changing the runtime filter preserves unrelated URL parameters; clearing removes only the runtime parameter.",
+        "Component tests cover active/finished rendering, each known label, Unknown, filter composition, URL state and clearing.",
+        "Before and after screenshots from the same viewport and fixture show the added Runtime column and a non-default filtered state, with captioned pull-request evidence."
+      ],
+      "dependsOn": [
+        "expose-run-runtime"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-13T11:44:15.679Z"
+    }
+  ],
   "sessions": [
     {
       "id": "cce30730-791e-4b9e-8cb2-e623ee356468",
@@ -510,6 +582,12 @@
       "kind": "state",
       "label": "Awaiting approval",
       "occurredAt": "2026-12-13T11:28:39.016Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-13T11:44:15.679Z"
     }
   ]
 }
