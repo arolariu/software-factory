@@ -9,17 +9,139 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-13T09:45:17.709Z
 startedAt: 2026-12-13T09:00:17.709Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-13T09:01:06.464Z
+durationSec: 49
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 12.7648
+outcome: needs_decision
+summary: "Desktop CI is the first priority: it failed on the supplied main head and four earlier commits. Three
+  investigation drafts cover Desktop, BYOC Runner, and Cargo dependency updates. Source files and run logs were
+  unavailable, so no code-level refactor is asserted."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (d3c29f3): 13 open PRs, 18 open issues, 10 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 15710559e8256700c64e58362522f5d2f50982546b085d116e57cd11b6cfe3d8
+output:
+  reportMarkdown: >-
+    # Daily groomer — 2026-12-13
+
+
+    **Start with Desktop CI.** It accounts for 5 of the 10 listed failures, including the [run on main head
+    `d3c29f36647c`](https://github.com/arolariu/software-factory/actions/runs/49028355745). Desktop also failed before
+    PR #130 changed workflow triggers; reverting that change is not justified by the run history alone.
+
+
+    | Area | Evidence | Recommended work |
+
+    |---|---|---|
+
+    | Desktop build | Five failures on distinct commits, Dec 10–12 | Compare the first failing step on main with an
+    earlier run before changing the workflow. |
+
+    | BYOC Runner | Two failures on distinct commits on Dec 11 | Compare runner errors and check whether
+    runtime-hardening PR #129 already covers the confirmed cause. |
+
+    | Dependency automation | Three failed `glib` update jobs for `/src-tauri` | Identify what prevents the update job
+    from completing. One run shares a commit with a Desktop failure, but that does not establish a shared cause. |
+
+
+    **Application refactors:** Frontend run-status updates (#90), conflict-timeout reconciliation (#105, draft PR #106),
+    and factory-managed session work (#117 and #126, PR #129) already have tracking. The snapshot gives no source-level
+    evidence for a separate refactor in those areas.
+
+
+    **Scope:** This was a metadata review of `arolariu/software-factory` at the supplied main head. No checkout or
+    workflow logs were available; latest main was not pulled, and a project-by-project source audit could not be
+    completed. The drafts name @​arolariu as proposed assignee; no issues were created or assigned.
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Restore the Desktop workflow on main
+    summary: Identify the first failing step on the current main head, compare it with an earlier Desktop failure, and fix
+      the confirmed cause without weakening CI.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      The [Desktop run on `d3c29f36647c`](https://github.com/arolariu/software-factory/actions/runs/49028355745) failed.
+      An [earlier run on `efdae23455e9`](https://github.com/arolariu/software-factory/actions/runs/48988049320) failed
+      before the main-only trigger change in #130.
+
+
+      - [ ] Record the affected job, platform, first failing step, and relevant error from each run. Distinguish a
+      shared failure from unrelated errors.
+
+      - [ ] Fix the cause demonstrated on main. If an earlier run failed differently, keep that failure out of this fix.
+
+      - [ ] Link a successful Desktop run on the corrected main revision with the affected job and step still enabled.
+    labels:
+      - bug
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
+  - id: draft-2
+    kind: issue
+    title: Determine why BYOC Runner failed on two December 11 revisions
+    summary: "Compare the two failed jobs and check the result against PR #129 before starting a separate runner fix."
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      BYOC Runner failed on [`7c77f193ecff`](https://github.com/arolariu/software-factory/actions/runs/48790093266) and
+      [`0d7d40d31e62`](https://github.com/arolariu/software-factory/actions/runs/48874676773). The run summaries do not
+      distinguish a runner setup failure from a failure in the code being checked.
+
+
+      - [ ] Compare the first failing step and error in each run. Identify which component owns each failure.
+
+      - [ ] Check the confirmed cause against #126 and PR #129. If covered, link the existing fix rather than
+      duplicating it; otherwise correct the failing component.
+
+      - [ ] Link a successful execution of the previously failing BYOC step on the revision containing the fix.
+    labels:
+      - bug
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
+  - id: draft-3
+    kind: issue
+    title: Unblock the Cargo glib dependency update for /src-tauri
+    summary: Diagnose three failed Cargo update jobs and establish whether glib can be updated or a specific compatibility
+      constraint blocks it.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      Three `glib` update jobs failed for `/src-tauri`: [Dec
+      10](https://github.com/arolariu/software-factory/actions/runs/48515220336), [Dec 11 at 13:14
+      UTC](https://github.com/arolariu/software-factory/actions/runs/48790110175), and [Dec 11 at 13:39
+      UTC](https://github.com/arolariu/software-factory/actions/runs/48794126570).
+
+
+      - [ ] Compare the first actionable error in all three logs. Establish whether the updater failed before dependency
+      resolution, during resolution, or while preparing the update.
+
+      - [ ] Correct the evidenced blocker. If resolution is blocked by compatibility, identify the exact dependency
+      constraint and the prerequisite for lifting it rather than suppressing `glib` updates.
+
+      - [ ] Link a completed updater run with its outcome, or document the verified constraint and link the prerequisite
+      work.
+    labels:
+      - dependencies
+      - automation
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
