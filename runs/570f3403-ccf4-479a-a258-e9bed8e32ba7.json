@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T13:14:23.368Z"
+    "lastHeartbeatAt": "2026-12-13T13:15:21.581Z"
   },
-  "snapshotVersion": 261,
-  "updatedAt": "2026-12-13T13:12:17.403Z",
+  "snapshotVersion": 268,
+  "updatedAt": "2026-12-13T13:15:21.222Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 134,
       "url": "https://github.com/arolariu/software-factory/pull/134",
-      "headSha": "d9ec0c3751324479a0686950618bcc000809555f",
+      "headSha": "119d875204174ce786315898fa45acfd5232a0c4",
       "draft": true
     }
   },
@@ -512,19 +512,19 @@
       "sessionId": "f74c3782-bd33-4dbb-a290-29c816f85e04",
       "sessionUrl": null,
       "headSha": "d9ec0c3751324479a0686950618bcc000809555f",
-      "pendingTurnId": "mention:review:add-factory-merger:3",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T13:14:20.374Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T13:15:20.551Z",
       "readMarker": 1797167613240,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T13:15:20.551Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 113.8638452,
+        "aiCredits": 133.5492312,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T13:12:48.643Z",
-      "updatedAt": "2026-12-13T13:14:20.375Z"
+      "updatedAt": "2026-12-13T13:15:21.222Z"
     }
   ],
   "reviewRounds": [
@@ -665,9 +665,38 @@
       "attempt": 3,
       "headSha": "d9ec0c3751324479a0686950618bcc000809555f",
       "reviewerSession": "7c70be3c-7dea-47c9-b8b6-1df637e5b25c",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "add-factory-merger",
+        "round": 3,
+        "headSha": "d9ec0c3751324479a0686950618bcc000809555f",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "builtInSkills registers factory-merger through the existing parsed, versioned release seed path; module and HTTP tests assert release metadata and Settings/API listings."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The skill covers policy-based sync, both-side conflict analysis, validation, escalation and owner-merge verification. Result-head recording now follows conflict resolution and synchronization completion, with ordering assertions."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The Never section explicitly prohibits force-pushing the base, bypassing required checks and discarding unrelated or uncommitted changes."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Only the built-in and scoped tests implement the piece; no schema, transition or provider-write changes occur. The loadout test selects merger in the implementer role while retaining exactly three roles."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -678,7 +707,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T13:12:49.376Z",
-      "updatedAt": "2026-12-13T13:12:49.376Z"
+      "updatedAt": "2026-12-13T13:15:21.222Z"
     },
     {
       "pieceId": "consolidate-role-skills",
@@ -873,16 +902,16 @@
       "source": "tasks_api",
       "sourceId": "f74c3782-bd33-4dbb-a290-29c816f85e04",
       "usage": {
-        "aiCredits": 44.506412999999995,
+        "aiCredits": 64.191799,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 113.8638452,
+        "aiCredits": 133.5492312,
         "premiumRequests": null
       },
-      "observationMarker": 1797167656359,
+      "observationMarker": 1797167717303,
       "createdAt": "2026-12-13T13:13:19.198Z",
-      "updatedAt": "2026-12-13T13:14:20.375Z"
+      "updatedAt": "2026-12-13T13:15:20.552Z"
     }
   ],
   "conflictStage": null,
