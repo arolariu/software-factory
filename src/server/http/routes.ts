@@ -309,8 +309,12 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
       if (closed) return;
       closed = true;
       activeActivityStreams.delete(streamEntry);
+      request.raw.off('close', closeStream);
+      raw.off('close', closeStream);
+      raw.off('error', closeStream);
       clearInterval(keepalive);
       unsubscribe();
+      stream.dispose?.();
       untrack();
       for (const wake of [...drainWaiters]) wake();
       drainWaiters.clear();
@@ -358,7 +362,6 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     };
 
     if (request.raw.destroyed || raw.destroyed) {
-      unsubscribe = stream.subscribe(() => {});
       closeStream();
       return;
     }
@@ -395,13 +398,19 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
 
     // Flush ALL persisted SQLite replay pages (honoring socket backpressure) BEFORE attaching the live subscriber.
     for (const event of stream.initial) {
-      if (!(await writeEvent(event))) return;
+      if (!(await writeEvent(event))) {
+        closeStream();
+        return;
+      }
     }
     if (stream.replayMore) {
       for (const page of stream.replayMore()) {
         if (closed) return;
         for (const event of page) {
-          if (!(await writeEvent(event))) return;
+          if (!(await writeEvent(event))) {
+            closeStream();
+            return;
+          }
         }
       }
     }

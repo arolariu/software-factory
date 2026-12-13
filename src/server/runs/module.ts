@@ -19,7 +19,7 @@ import type { ArtifactGitHubService, PutMetadataBatchResult } from '../repositor
 import type { MetadataStore } from '../repositories/metadata-store.js';
 import type { MetadataSyncService } from '../repositories/metadata-sync.js';
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
-import { createActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
+import { createActivityEventBus, type ActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
 import { levelToNumber } from './activity/types.js';
 import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
@@ -93,6 +93,7 @@ export function createRuns(deps: {
   metadata?: Pick<MetadataStore, 'recordSyncedBlobs' | 'cancelOutbox'>;
   metadataSync?: RunMetadataSync;
   verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down' | 'unverified'>;
+  activityBus?: ActivityEventBus;
   now?: () => number;
 }) {
   const { db, options, cursorKey, identity, catalog, artifacts, metadata, metadataSync, now = Date.now } = deps;
@@ -101,7 +102,7 @@ export function createRuns(deps: {
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher });
   const requestKey = createHmac('sha256', cursorKey).update('software-factory/run-requests/v1').digest();
-  const activityBus = createActivityEventBus();
+  const activityBus = deps.activityBus ?? createActivityEventBus();
   const activityIngest = createActivityIngest({ store, bus: activityBus, now });
   const workspacesRoot = deps.workspacesRoot ?? options.workspacesRoot;
   const workspace = deps.workspace ?? (workspacesRoot ? createGitWorkspacePort({ workspacesRoot }) : undefined);
@@ -549,6 +550,7 @@ export function createRuns(deps: {
 
       // Subscribe BEFORE querying SQLite so zero live events or `done` signals can slip past the replay boundary.
       const unsubBus = activityBus.subscribe(runId, (msg) => {
+        if (busUnsubscribed) return;
         if (!matchesLiveMessage(msg)) return;
         if (liveListener) {
           liveListener(msg);
@@ -556,6 +558,14 @@ export function createRuns(deps: {
           buffered.push(msg);
         }
       });
+
+      const releaseBus = (): void => {
+        if (busUnsubscribed) return;
+        busUnsubscribed = true;
+        liveListener = null;
+        buffered.length = 0;
+        unsubBus();
+      };
 
       const readPage = (): ApiDto<'runActivityEvent'>[] => {
         const page = store.activityEvents(runId, {
@@ -597,8 +607,7 @@ export function createRuns(deps: {
         latestRun !== undefined && latestRun.syncMode === 'owned' && !terminalAndFinalized;
       const terminalState = terminalAndFinalized ? latestRun.state : null;
       if (!canStream) {
-        busUnsubscribed = true;
-        unsubBus();
+        releaseBus();
       }
 
       return {
@@ -623,14 +632,13 @@ export function createRuns(deps: {
             if (busUnsubscribed) break;
             listener(msg);
           }
-          return () => {
-            if (busUnsubscribed) return;
-            busUnsubscribed = true;
-            liveListener = null;
-            unsubBus();
-          };
+          return releaseBus;
         },
-        trackStream: (close) => activityBus.trackStream(close),
+        trackStream: (close) => activityBus.trackStream(() => {
+          releaseBus();
+          close();
+        }),
+        dispose: releaseBus,
       };
     },
     async pull(requester, runId) {

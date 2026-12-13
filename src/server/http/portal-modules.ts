@@ -11,6 +11,7 @@ export interface RunActivityStreamHandle {
   isAuthorized?: () => boolean;
   subscribe(listener: (msg: ActivityStreamMessage) => void): () => void;
   trackStream(close: () => void): () => void;
+  dispose?: () => void;
 }
 
 export interface Requester { id: string }

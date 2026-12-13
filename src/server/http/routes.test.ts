@@ -1796,3 +1796,163 @@ it('serves GET /api/runs/:id/activity, streams SSE /api/runs/:id/activity/stream
     await app.close();
   }
 });
+
+it('disposes live SSE activityStream and releases activityBus when client disconnects or logs out mid-replay before subscribe() runs', async () => {
+  const { createActivityEventBus } = await import('../runs/activity/bus.js');
+  const bus = createActivityEventBus();
+  const base = runFixtures();
+  const largePayload = 'z'.repeat(64 * 1024);
+  const sampleEvent = {
+    seq: 1,
+    eventId: 'tool:tc-1',
+    parentEventId: null,
+    pieceId: 'piece-1',
+    sessionRowId: 'sess-1',
+    runtimeSource: 'factory_managed' as const,
+    sdkType: 'tool.execution_complete',
+    category: 'tool' as const,
+    level: 'info' as const,
+    status: 'succeeded' as const,
+    title: 'Started',
+    occurredAt: '2026-12-13T10:00:00.000Z',
+    payload: { summary: 'Started' },
+  };
+
+  interface TrackedHandle {
+    handle: import('./portal-modules.js').RunActivityStreamHandle;
+    replayStarted: Promise<void>;
+    buffered: import('../runs/activity/bus.js').ActivityStreamMessage[];
+    busListenerSpy: ReturnType<typeof vi.fn>;
+    unsubBusSpy: ReturnType<typeof vi.fn>;
+    subscribeSpy: ReturnType<typeof vi.fn>;
+    disposeSpy: ReturnType<typeof vi.fn>;
+  }
+
+  const makeBackpressuredLiveHandle = (runId: string): TrackedHandle => {
+    const buffered: import('../runs/activity/bus.js').ActivityStreamMessage[] = [];
+    let released = false;
+    let markReplayStarted!: () => void;
+    const replayStarted = new Promise<void>((resolve) => { markReplayStarted = resolve; });
+
+    const busListenerSpy = vi.fn((msg: import('../runs/activity/bus.js').ActivityStreamMessage) => {
+      if (released) return;
+      buffered.push(msg);
+    });
+    const realUnsub = bus.subscribe(runId, busListenerSpy);
+    const unsubBusSpy = vi.fn(realUnsub);
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      buffered.length = 0;
+      unsubBusSpy();
+    };
+    const disposeSpy = vi.fn(release);
+    const subscribeSpy = vi.fn(() => release);
+
+    const handle: import('./portal-modules.js').RunActivityStreamHandle = {
+      initial: [sampleEvent],
+      *replayMore() {
+        markReplayStarted();
+        for (let page = 0; page < 200; page += 1) {
+          yield [
+            {
+              ...sampleEvent,
+              seq: page + 2,
+              eventId: `tool:bp-${page + 2}`,
+              payload: { summary: largePayload },
+            },
+          ];
+        }
+      },
+      live: true,
+      finalized: false,
+      terminalState: null,
+      subscribe: subscribeSpy,
+      trackStream: (close) => bus.trackStream(() => {
+        release();
+        close();
+      }),
+      dispose: disposeSpy,
+    };
+    return { handle, replayStarted, buffered, busListenerSpy, unsubBusSpy, subscribeSpy, disposeSpy };
+  };
+
+  const trackedByRun = new Map<string, TrackedHandle>();
+  const activityStream = vi.fn((_req, runId: string) => {
+    const tracked = makeBackpressuredLiveHandle(runId);
+    trackedByRun.set(runId, tracked);
+    return tracked.handle;
+  });
+
+  const app = await server({
+    ...fixtures(),
+    runs: { ...base, activityStream },
+  });
+  const address = await app.listen({ host: '127.0.0.1', port: 0 });
+  const publishLive = (runId: string, seq: number): void => {
+    bus.publish({
+      seq,
+      runId,
+      pieceId: 'piece-1',
+      sessionRowId: 'sess-1',
+      runtimeSource: 'factory_managed',
+      eventId: `live:${seq}`,
+      sourceVersion: null,
+      parentEventId: null,
+      sdkType: 'supervisor.status',
+      category: 'lifecycle',
+      level: 3,
+      status: 'info',
+      title: `Live ${seq}`,
+      payload: {},
+      occurredAt: 2_000 + seq,
+    });
+  };
+
+  try {
+    // 1. Client disconnects mid-replay while server is paused on backpressured writeEvent
+    const disconnectRes = await fetch(`${address}/api/runs/run-mid-disconnect/activity/stream`, { headers: { cookie } });
+    expect(disconnectRes.status).toBe(200);
+    const t1 = trackedByRun.get('run-mid-disconnect')!;
+    await t1.replayStarted;
+    publishLive('run-mid-disconnect', 1000);
+    expect(t1.buffered).toHaveLength(1);
+    await disconnectRes.body!.cancel();
+
+    await vi.waitFor(() => {
+      expect(t1.disposeSpy).toHaveBeenCalledOnce();
+    });
+    expect(t1.subscribeSpy).not.toHaveBeenCalled();
+    expect(t1.unsubBusSpy).toHaveBeenCalledOnce();
+    expect(t1.buffered).toHaveLength(0);
+    expect(bus.activeStreamCount()).toBe(0);
+    publishLive('run-mid-disconnect', 1001);
+    expect(t1.busListenerSpy).toHaveBeenCalledTimes(1);
+    expect(t1.buffered).toHaveLength(0);
+
+    // 2. Owner logs out mid-replay while server is paused on backpressured writeEvent
+    const logoutStreamRes = await fetch(`${address}/api/runs/run-mid-logout/activity/stream`, { headers: { cookie } });
+    expect(logoutStreamRes.status).toBe(200);
+    const t2 = trackedByRun.get('run-mid-logout')!;
+    await t2.replayStarted;
+    publishLive('run-mid-logout', 2000);
+    expect(t2.buffered).toHaveLength(1);
+
+    const logoutRes = await app.inject({ method: 'POST', url: '/api/auth/logout', headers });
+    expect(logoutRes.statusCode).toBe(204);
+
+    await vi.waitFor(() => {
+      expect(t2.disposeSpy).toHaveBeenCalledOnce();
+    });
+    expect(t2.subscribeSpy).not.toHaveBeenCalled();
+    expect(t2.unsubBusSpy).toHaveBeenCalledOnce();
+    expect(t2.buffered).toHaveLength(0);
+    expect(bus.activeStreamCount()).toBe(0);
+    publishLive('run-mid-logout', 2001);
+    expect(t2.busListenerSpy).toHaveBeenCalledTimes(1);
+    expect(t2.buffered).toHaveLength(0);
+    await logoutStreamRes.body!.cancel();
+  } finally {
+    await app.close();
+  }
+});

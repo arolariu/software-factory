@@ -765,7 +765,7 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   vi.restoreAllMocks();
 });
 
-function syncFixture() {
+function syncFixture(extra?: { activityBus?: import('./activity/bus.js').ActivityEventBus }) {
   const db = new SQLite(':memory:');
   databases.push(db);
   db.pragma('foreign_keys=ON');
@@ -855,6 +855,7 @@ function syncFixture() {
     access,
     instance,
     metadataSync,
+    ...(extra?.activityBus ? { activityBus: extra.activityBus } : {}),
     now: () => clock.now,
   });
   const store = createRunStore(db, () => clock.now);
@@ -2346,6 +2347,94 @@ it('exposes activity and activityStream on runs.port for both factory_managed an
   bigStream.trackStream(onClose2);
   runs.closeStreams();
   expect(onClose2).toHaveBeenCalledOnce();
+});
+
+it('releases activityBus subscription and clears buffered events when an activityStream closes before subscribe() runs', async () => {
+  const { createActivityEventBus } = await import('./activity/bus.js');
+  const realBus = createActivityEventBus();
+  const subscriptions: Array<{
+    listenerSpy: ReturnType<typeof vi.fn>;
+    unsubSpy: ReturnType<typeof vi.fn>;
+  }> = [];
+  const trackedBus: import('./activity/bus.js').ActivityEventBus = {
+    publish: (event) => realBus.publish(event),
+    notifyFinalized: (id, state) => realBus.notifyFinalized(id, state),
+    subscribe: (id, listener) => {
+      const listenerSpy = vi.fn(listener);
+      const realUnsub = realBus.subscribe(id, listenerSpy);
+      const unsubSpy = vi.fn(realUnsub);
+      subscriptions.push({ listenerSpy, unsubSpy });
+      return unsubSpy;
+    },
+    trackStream: (closeFn) => realBus.trackStream(closeFn),
+    closeAllStreams: () => realBus.closeAllStreams(),
+    activeStreamCount: () => realBus.activeStreamCount(),
+  };
+
+  const { runs, store } = syncFixture({ activityBus: trackedBus });
+  const runId = store.createRun({
+    requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+    copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+    requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '91', parentIssueNumber: 91, title: 'Leak check run',
+    issueUrl: 'https://github.com/org/repo/issues/91', workMode: 'factory_managed',
+    planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
+    reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5', reasoningEffort: null },
+  });
+
+  const publishLive = (seq: number): void => {
+    trackedBus.publish({
+      seq,
+      runId,
+      pieceId: null,
+      sessionRowId: 'sess-91',
+      runtimeSource: 'factory_managed',
+      eventId: `ev:${seq}`,
+      sourceVersion: null,
+      parentEventId: null,
+      sdkType: 'supervisor.status',
+      category: 'lifecycle',
+      level: 3,
+      status: 'info',
+      title: `Live ${seq}`,
+      payload: {},
+      occurredAt: 1_000 + seq,
+    });
+  };
+
+  // 1. Explicit dispose() before subscribe() (e.g. mid-replay client disconnect or logout)
+  const s1 = await runs.port.activityStream!(alice, runId, {});
+  expect(s1.live).toBe(true);
+  expect(subscriptions).toHaveLength(1);
+  publishLive(1);
+  expect(subscriptions[0]!.listenerSpy).toHaveBeenCalledTimes(1);
+  expect(subscriptions[0]!.unsubSpy).not.toHaveBeenCalled();
+
+  s1.dispose!();
+  expect(subscriptions[0]!.unsubSpy).toHaveBeenCalledOnce();
+  publishLive(2);
+  expect(subscriptions[0]!.listenerSpy).toHaveBeenCalledTimes(1);
+  const lateListener1 = vi.fn();
+  s1.subscribe(lateListener1)();
+  expect(lateListener1).not.toHaveBeenCalled();
+
+  // 2. trackStream close callback via runs.closeStreams() before subscribe() (e.g. server close mid-replay)
+  const s2 = await runs.port.activityStream!(alice, runId, {});
+  expect(s2.live).toBe(true);
+  expect(subscriptions).toHaveLength(2);
+  const onClose = vi.fn();
+  s2.trackStream(onClose);
+  publishLive(3);
+  expect(subscriptions[1]!.listenerSpy).toHaveBeenCalledTimes(1);
+
+  runs.closeStreams();
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(subscriptions[1]!.unsubSpy).toHaveBeenCalledOnce();
+  publishLive(4);
+  expect(subscriptions[1]!.listenerSpy).toHaveBeenCalledTimes(1);
+  const lateListener2 = vi.fn();
+  s2.subscribe(lateListener2)();
+  expect(lateListener2).not.toHaveBeenCalled();
 });
 
 
