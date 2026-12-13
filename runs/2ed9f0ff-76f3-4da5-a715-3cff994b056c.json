@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "kind": "software-factory-run",
+  "runId": "2ed9f0ff-76f3-4da5-a715-3cff994b056c",
+  "provider": "github",
+  "repository": {
+    "repositoryId": "1473689443",
+    "owner": "arolariu",
+    "name": "software-factory",
+    "defaultBranch": "main"
+  },
+  "ownership": {
+    "deviceId": "5500cb62-9ca4-4061-8369-1a7a9612b46d",
+    "deviceName": "aolariu-devbox",
+    "epoch": 1,
+    "claimedAt": "2026-12-13T12:04:04.858Z",
+    "lastHeartbeatAt": "2026-12-13T12:04:06.797Z"
+  },
+  "snapshotVersion": 1,
+  "updatedAt": "2026-12-13T12:04:04.858Z",
+  "createdAt": "2026-12-13T12:04:04.858Z",
+  "requester": {
+    "login": "arolariu",
+    "githubId": "56928070"
+  },
+  "workItem": {
+    "key": "137",
+    "parentIssueNumber": 137,
+    "title": "Surface full Copilot session activity in the run page Activity tab",
+    "issueUrl": "https://github.com/arolariu/software-factory/issues/137"
+  },
+  "config": {
+    "workMode": "factory_managed",
+    "customInstructions": null,
+    "planner": {
+      "model": "mai-code-2",
+      "reasoningEffort": "xhigh"
+    },
+    "implementer": {
+      "model": "mai-code-2",
+      "reasoningEffort": "xhigh"
+    },
+    "reviewer": {
+      "model": "mai-code-2",
+      "reasoningEffort": null,
+      "sameFamily": true
+    },
+    "merger": {
+      "model": "mai-code-2",
+      "reasoningEffort": null
+    },
+    "conflictLimits": {
+      "maxAttempts": 3,
+      "timeoutMs": 1800000
+    }
+  },
+  "status": {
+    "state": "planning",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
+    "pendingFeedback": null,
+    "planCorrectionUsed": false,
+    "pull": null
+  },
+  "revisions": [],
+  "pieces": [],
+  "sessions": [],
+  "reviewRounds": [],
+  "costCheckpoints": [],
+  "conflictStage": null,
+  "conflictAttempts": [],
+  "effects": [],
+  "activity": []
+}
