@@ -119,9 +119,12 @@
 }}>
   {#if allowGeneration}
   <section class="generation" aria-label="Generate a skill with AI">
-    <h4>Generate with AI</h4>
+    <div class="gen-head">
+      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4z" /></svg>
+      <h4>Generate with AI</h4>
+    </div>
     <label for={`${id}-description`}>Describe the skill you want Copilot to create</label>
-    <textarea id={`${id}-description`} bind:value={description} rows="3" maxlength="8000" disabled={saving}></textarea>
+    <textarea id={`${id}-description`} class="prompt-area" bind:value={description} rows="3" maxlength="8000" disabled={saving}></textarea>
     <p class="muted">Copilot returns a validated proposal. Nothing is saved until you choose Save.</p>
     <div class="controls">
       <button type="button" class="primary" disabled={saving || generating || !description.trim()} onclick={() => void generate()}>
@@ -176,8 +179,18 @@
 </form>
 
 <style>
-  .editor { display: grid; gap: .5rem; }
-  .generation { display: grid; gap: .5rem; padding-block-end: .75rem; border-bottom: 1px solid var(--line); }
+  .editor { display: grid; gap: var(--space-3); }
+  .generation {
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-4);
+    border: 1px solid color-mix(in srgb, var(--action) 30%, var(--line));
+    border-radius: var(--radius);
+    background: var(--canvas);
+  }
+  .gen-head { display: flex; align-items: center; gap: var(--space-2); color: var(--action-hover); }
+  .gen-head svg { inline-size: 16px; block-size: 16px; flex: none; }
+  .gen-head h4 { margin: 0; font-size: var(--text-section); color: var(--action-hover); }
   .generation p { margin: 0; }
   label { color: var(--muted); font-weight: 600; }
   textarea {
@@ -189,6 +202,7 @@
     font: var(--text-body)/1.5 var(--mono);
     resize: vertical;
   }
+  .prompt-area { min-block-size: 5.5rem; font: var(--text-body)/1.5 var(--font-ui); }
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
   .preview { padding: .65rem .9rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); overflow-wrap: anywhere; }
   h4 { margin: .5rem 0 0; font-size: var(--text-roomy); }
