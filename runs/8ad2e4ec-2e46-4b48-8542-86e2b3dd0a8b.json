@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T11:48:27.555Z"
+    "lastHeartbeatAt": "2026-12-13T11:54:56.979Z"
   },
-  "snapshotVersion": 74,
-  "updatedAt": "2026-12-13T11:47:19.042Z",
+  "snapshotVersion": 87,
+  "updatedAt": "2026-12-13T11:54:55.243Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
     "login": "arolariu",
@@ -55,16 +55,16 @@
     }
   },
   "status": {
-    "state": "planning",
+    "state": "awaiting_approval",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
-    "pendingFeedback": "I'm wondering, how will we be able to also resume attached screenshots in the draft? How would we persist attachments for example?",
+    "pendingFeedback": null,
     "planCorrectionUsed": false,
     "pull": {
       "number": 136,
       "url": "https://github.com/arolariu/software-factory/pull/136",
-      "headSha": "94a1df607827a303746727a65e61a8169642358b",
+      "headSha": "f154e9e1fc13d3f6871ca002822b1303692c69ac",
       "draft": true
     }
   },
@@ -231,6 +231,180 @@
       "feedback": "I'm wondering, how will we be able to also resume attached screenshots in the draft? How would we persist attachments for example?",
       "decidedAt": "2026-12-13T11:47:19.041Z",
       "createdAt": "2026-12-13T11:29:28.659Z"
+    },
+    {
+      "revision": 2,
+      "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 132,
+        "summary": "Persist one connection- and owner-scoped Issues composer snapshot in factory.sqlite, retain confirmed screenshot bytes in the existing artifact branch, rehydrate owned receipt metadata through draft APIs, add serialized debounced autosave, and provide an accessible Resume draft or Start new dialog.",
+        "goal": "Make unfinished new work-item text and confirmed screenshots survive navigation, reload, and backend restart without copying attachment bytes into the draft or blocking normal creation on draft failures.",
+        "nonGoals": [
+          "No versioned draft history, conversations, collaboration, real-time sync, cross-device sync, or multiple drafts for the same owner and connection.",
+          "No replacement of ADR 0014's proposed drafting subsystem or change to screenshot upload and provider issue-publication semantics.",
+          "No screenshot bytes, base64 payloads, preview bytes, or unconfirmed upload/recovery commands in the draft row."
+        ],
+        "constraints": [
+          "Use better-sqlite3 in factory.sqlite, one repositories-owned forward-only timestamped migration, and existing TypeBox/Fastify conventions.",
+          "Scope every read and write to the authenticated owner and connection; keep draft text out of logs and events.",
+          "Keep screenshot bytes in the existing repositories-owned artifact branch; persist only batch and confirmed receipt references plus composer fields.",
+          "Preserve attachment ownership, active-batch, confirmation, body-reference, and receipt-ID validation through the existing issue-publication boundary.",
+          "Keep draft API and UI failures non-blocking; retain the live form and never report a confirmed external create as failed because cleanup failed."
+        ],
+        "risks": [
+          {
+            "risk": "Out-of-order autosaves can persist an older composer snapshot.",
+            "mitigation": "Serialize requests, queue only the latest pending snapshot, and test rapid updates and stale responses with controlled timers."
+          },
+          {
+            "risk": "Navigation or reload can occur before the debounce fires.",
+            "mitigation": "Flush on composer close and teardown, register unload hooks, and verify the flush with browser tests."
+          },
+          {
+            "risk": "Saved labels or attachments can become unavailable before resume.",
+            "mitigation": "Return ordered resolved receipts plus unavailable IDs, preserve body text, block only dependent publication, and never hydrate a foreign receipt."
+          },
+          {
+            "risk": "Opening the resume prompt could discard the saved draft prematurely.",
+            "mitigation": "Make load, Resume, Escape, and backdrop close read-only; delete only on explicit Start new, discard, or successful create."
+          },
+          {
+            "risk": "Draft data may be mistaken for ADR 0014 versioned drafts.",
+            "mitigation": "Use an explicit issue_composer_drafts table, repositories ownership, one-row replacement semantics, and a separate data-model entry."
+          },
+          {
+            "risk": "Attachment batches could be abandoned by navigation or left active after start-new or discard.",
+            "mitigation": "Keep active batches across navigation and resume, and couple explicit draft deletion with idempotent abandonment of only the still-active referenced batch."
+          }
+        ],
+        "pieces": [
+          {
+            "id": "draft-storage",
+            "title": "Add repositories-owned composer draft persistence",
+            "scope": "Add a timestamped repositories migration and register it in the existing migrations runner. Create issue_composer_drafts with one row per owner/connection, strict owner/connection and optional attachment-batch foreign keys, bounded text/JSON fields for title, body, labels, AI prompt and ordered confirmed receipt IDs, and UTC created/updated times. Implement a narrow repositories-owned store with owner-scoped get/upsert/delete and delete-on-empty semantics. Explicit deletion removes the row and abandons only its still-active batch; published or already-abandoned batches remain unchanged. Add migration-upgrade and store tests, including restart/durability, replacement, empty removal, isolation, valid/foreign attachment references and batch cleanup; document ownership, reference-only storage and retention in the data-model reference. Do not expose routes or change the portal yet.",
+            "targetPaths": [
+              "src/server/persistence/20261213120000-repositories-issue-drafts.sql",
+              "src/server/persistence/migrations.ts",
+              "src/server/persistence/migrations.test.ts",
+              "src/server/repositories/issue-drafts.ts",
+              "src/server/repositories/issue-drafts.test.ts",
+              "docs/architecture/data-model.md"
+            ],
+            "acceptanceChecks": [
+              "A new migration applies cleanly to an existing database and readiness recognizes issue_composer_drafts",
+              "A connection/owner can have at most one snapshot and cannot read another owner's snapshot",
+              "Upsert preserves title, body, labels, prompt, batch ID and ordered receipt IDs exactly, updates timestamps and deletes an empty draft",
+              "Screenshot bytes and base64 upload data never enter issue_composer_drafts; existing artifact receipt and batch records are referenced instead",
+              "A reopened database returns the same snapshot after process/store recreation",
+              "The data-model reference states repositories ownership and delete-on-submit/discard retention"
+            ],
+            "verification": [
+              "npx vitest run src/server/persistence/migrations.test.ts",
+              "npx vitest run src/server/repositories/issue-drafts.test.ts"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "draft-api",
+            "title": "Expose validated issue draft CRUD endpoints",
+            "scope": "Add strict shared TypeBox DTOs for a current composer snapshot and save input, including resolved AttachmentUploadResponse items and an unavailable receipt-ID list. Extend PortalModules and the configured portal with repositories-owned get/upsert/delete draft operations that resolve the authenticated owner and active connection. PUT verifies the active batch and confirmed receipt ownership, connection, batch association and order; GET converts saved IDs through the existing attachment receipt mapping without fetching provider bytes, reporting unavailable IDs without erasing the draft or leaking foreign records. Register GET, PUT and DELETE /api/connections/:id/issue-draft with existing no-store, auth, origin, CSRF and problem conventions; GET is 404 only when absent, PUT returns 204 for an empty delete and a typed DTO otherwise, and DELETE is idempotent 204 and triggers active-batch abandonment. Add schema, route, attachment conversion and portal integration tests for bounds, extra fields, auth/CSRF, isolation, 404, replacement, deletion and valid, missing, stale, foreign and wrong-batch receipts.",
+            "targetPaths": [
+              "src/shared/api/schemas.ts",
+              "src/shared/api/schemas.test.ts",
+              "src/server/http/portal-modules.ts",
+              "src/server/http/routes.ts",
+              "src/server/http/routes.test.ts",
+              "src/server/identity/portal.ts",
+              "src/server/identity/portal.test.ts",
+              "src/server/repositories/artifact-attachments.ts",
+              "src/server/repositories/artifact-attachments.test.ts"
+            ],
+            "acceptanceChecks": [
+              "GET returns a typed saved draft only for the requesting owner and connection and 404 when none exists",
+              "PUT validates bounds and exact fields, saves or replaces one draft, and deletes on an empty snapshot with 204",
+              "DELETE is authenticated, CSRF protected, idempotent and connection scoped",
+              "PUT rejects missing, foreign, unconfirmed or wrong-batch attachment references without exposing receipt data",
+              "GET restores each valid screenshot as an authenticated receipt DTO in saved order and reports unavailable saved IDs without deleting the snapshot",
+              "Route and portal tests prove authorization, validation, no-store responses, replacement, receipt hydration and persistence"
+            ],
+            "verification": [
+              "npx vitest run src/shared/api/schemas.test.ts src/server/http/routes.test.ts",
+              "npx vitest run src/server/identity/portal.test.ts src/server/repositories/artifact-attachments.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [
+              "draft-storage"
+            ],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "composer-autosave",
+            "title": "Add debounced autosave and draft cleanup",
+            "scope": "Create an isolated issue-draft client/service that normalizes empty snapshots, serializes PUTs, keeps the latest unsaved value, debounces ordinary edits, exposes non-blocking load/save/delete errors and supports explicit flush. Wire it into IssuesPage without changing issue AI, upload or publication contracts. Capture the selected connection, title, body, labels, AI prompt and only confirmed attachment batch/receipt IDs; exclude upload placeholders, base64 and in-flight recovery commands. On load, validate and reconstitute the receipt collection and preview map from resolved DTOs, retaining body and an unavailable warning for missing references. Flush on Close, component teardown and browser pagehide/beforeunload, while ordinary navigation/unmount never abandons the batch. Delete after explicit Cancel/discard and after confirmed issue creation; preserve live form state and create controls after draft failures and retry cleanup without changing the issue result. Add focused client and WorkPages browser tests for debounce, rapid edits, screenshot round-trip, unavailable receipts, empty deletion, navigation flush, page reload, upload-in-progress exclusion, save/load failure and create/cancel cleanup.",
+            "targetPaths": [
+              "src/web/work/issue-draft-client.ts",
+              "src/web/work/issue-draft-client.test.ts",
+              "src/web/work/IssuesPage.svelte",
+              "src/web/work/WorkPages.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Meaningful edits reach the draft API after one debounce and repeated rapid edits persist only in serialized order",
+              "Closing the composer or leaving the page flushes the latest snapshot, while an all-empty snapshot deletes the row",
+              "All persistable composer fields round-trip; confirmed screenshots regain their batch, ordered receipt DTOs, Markdown URLs and authenticated previews, while pending upload bytes are never persisted",
+              "An unavailable saved receipt preserves the body, displays a warning, prevents dependent publication and never exposes another owner's receipt",
+              "Save/load/cleanup failures show a non-blocking error and leave issue creation and the in-memory form usable",
+              "Successful creation and explicit Cancel/discard request draft deletion and do not expose provider or draft text in errors"
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/work/issue-draft-client.test.ts src/web/work/WorkPages.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [
+              "draft-api"
+            ],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "resume-dialog",
+            "title": "Add accessible resume-or-start-new decision",
+            "scope": "Add IssueDraftDialog using the existing native dialog and UI styling. Change the New work item action to load the selected connection's draft before opening the composer: no draft opens blank immediately; a saved draft opens a labelled focus-trapped modal with Resume draft and Start new. Resume hydrates all persisted composer values and restored screenshot receipts; Start new deletes and abandons the old active batch only after that choice, then opens a blank form; Escape, backdrop and close return focus and keep the draft and attachments. Include optional relative last-saved text, announced loading/error and unavailable-attachment status, keyboard-operable controls and no-data-loss failure behavior. Add dedicated dialog accessibility tests plus WorkPages tests for both choices, no-draft skipping, Escape, focus restoration and exact text/screenshot preview restoration across remount/reload; capture fixture-only before/after evidence for the closed composer and resume dialog, and distinguish reference-only composer recovery from versioned drafting in the S4 sequence.",
+            "targetPaths": [
+              "src/web/work/IssueDraftDialog.svelte",
+              "src/web/work/IssueDraftDialog.test.ts",
+              "src/web/work/IssuesPage.svelte",
+              "src/web/work/WorkPages.test.ts",
+              "docs/architecture/diagrams/s4-draft-and-publish-a-work-item.md"
+            ],
+            "acceptanceChecks": [
+              "New work item opens blank directly only when the selected connection has no saved draft",
+              "A saved draft shows the dialog; Resume restores all persisted fields, batch association, receipt order, Markdown links and authenticated screenshot previews",
+              "Start new opens a blank composer, removes the old snapshot and abandons its still-active attachment batch only after the explicit choice",
+              "Escape, backdrop close and keyboard dismissal preserve the draft, restore trigger focus and do not open a blank composer",
+              "The modal has accessible naming, keyboard-operable buttons, visible focus and browser-mode focus-trap tests",
+              "The S4 architecture sequence shows composer snapshot recovery separately from ADR 0014 versioned drafts",
+              "Fixture-only before/after screenshots show the prior direct-open state and the resume decision, and the implementation passes existing lint, tests and build"
+            ],
+            "verification": [
+              "npx vitest run --config vitest.ui.config.ts src/web/work/IssueDraftDialog.test.ts src/web/work/WorkPages.test.ts",
+              "npm run check",
+              "npm test",
+              "npm run test:browser",
+              "npm run build"
+            ],
+            "dependsOn": [
+              "composer-autosave"
+            ],
+            "visualEvidenceRequired": true
+          }
+        ]
+      },
+      "headSha": "f154e9e1fc13d3f6871ca002822b1303692c69ac",
+      "outsideFiles": 0,
+      "decision": null,
+      "feedback": null,
+      "decidedAt": null,
+      "createdAt": "2026-12-13T11:54:55.242Z"
     }
   ],
   "pieces": [],
@@ -271,16 +445,19 @@
       "sessionId": "970b3526-9eb4-4b18-8abf-6d96462f05dd",
       "sessionUrl": null,
       "headSha": "94a1df607827a303746727a65e61a8169642358b",
-      "pendingTurnId": "planner_revise",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T11:48:12.891Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T11:54:51.024Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T11:54:51.024Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 23.96051,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T11:47:25.680Z",
-      "updatedAt": "2026-12-13T11:48:12.891Z"
+      "updatedAt": "2026-12-13T11:54:55.243Z"
     }
   ],
   "reviewRounds": [],
@@ -301,6 +478,23 @@
       "observationMarker": 1797161362821,
       "createdAt": "2026-12-13T11:29:22.822Z",
       "updatedAt": "2026-12-13T11:29:22.822Z"
+    },
+    {
+      "stage": "planning",
+      "runSessionId": "749c7d99-0513-4d33-8114-cab21c518a24",
+      "source": "sdk",
+      "sourceId": "970b3526-9eb4-4b18-8abf-6d96462f05dd",
+      "usage": {
+        "aiCredits": 23.96051,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 23.96051,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797162891024,
+      "createdAt": "2026-12-13T11:54:51.025Z",
+      "updatedAt": "2026-12-13T11:54:51.025Z"
     }
   ],
   "conflictStage": null,
@@ -329,6 +523,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T11:29:27.056Z",
       "updatedAt": "2026-12-13T11:29:28.165Z"
+    },
+    {
+      "id": "9183a95c-1f57-49ee-95fa-36b7f430e0ad",
+      "pieceId": null,
+      "kind": "push_branch",
+      "subject": "push:factory/issue-132-8ad2e4ec:f154e9e1fc13d3f6871ca002822b1303692c69ac",
+      "state": "confirmed",
+      "providerRef": "f154e9e1fc13d3f6871ca002822b1303692c69ac",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T11:54:53.089Z",
+      "updatedAt": "2026-12-13T11:54:54.641Z"
     }
   ],
   "activity": [
@@ -685,6 +891,54 @@
       "kind": "tool",
       "label": "Ran a command",
       "occurredAt": "2026-12-13T11:48:12.891Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T11:49:29.479Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:50:47.185Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:50:47.187Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T11:51:19.370Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:52:15.056Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T11:54:51.015Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T11:54:54.641Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-13T11:54:55.243Z"
     }
   ]
 }
