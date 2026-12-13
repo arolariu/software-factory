@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-13T15:51:07.228Z"
+    "lastHeartbeatAt": "2026-12-13T15:53:01.765Z"
   },
-  "snapshotVersion": 646,
-  "updatedAt": "2026-12-13T15:51:06.502Z",
+  "snapshotVersion": 650,
+  "updatedAt": "2026-12-13T15:53:00.196Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "ready_for_review",
+    "state": "completed",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -65,7 +65,7 @@
       "number": 125,
       "url": "https://github.com/arolariu/software-factory/pull/125",
       "headSha": "70674152c1ffad7a3f667d284c6e4927c9107f46",
-      "draft": true
+      "draft": false
     }
   },
   "revisions": [
@@ -1702,6 +1702,30 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T12:42:12.961Z",
       "updatedAt": "2026-12-13T12:42:13.684Z"
+    },
+    {
+      "id": "5c67f680-122b-403f-9ff2-cd8827fac983",
+      "pieceId": null,
+      "kind": "mark_ready",
+      "subject": "ready:125:482bfbf8-d727-4bcd-bd19-26e5304ba64f",
+      "state": "confirmed",
+      "providerRef": "ready",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T15:52:55.894Z",
+      "updatedAt": "2026-12-13T15:52:57.053Z"
+    },
+    {
+      "id": "daa9818b-a488-480f-ba87-35e8272014f7",
+      "pieceId": null,
+      "kind": "merge_pull",
+      "subject": "merge:125:70674152c1ffad7a3f667d284c6e4927c9107f46",
+      "state": "confirmed",
+      "providerRef": "merged",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T15:52:57.328Z",
+      "updatedAt": "2026-12-13T15:53:00.195Z"
     }
   ],
   "activity": [
@@ -2022,6 +2046,24 @@
       "kind": "note",
       "label": "Conflict validation refreshed",
       "occurredAt": "2026-12-13T15:51:06.502Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Marked the pull request ready for review",
+      "occurredAt": "2026-12-13T15:52:57.054Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "effect",
+      "label": "Merged the pull request",
+      "occurredAt": "2026-12-13T15:53:00.195Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Completed",
+      "occurredAt": "2026-12-13T15:53:00.196Z"
     }
   ]
 }
