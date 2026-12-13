@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T12:04:10.811Z"
+    "lastHeartbeatAt": "2026-12-13T12:04:18.818Z"
   },
-  "snapshotVersion": 96,
-  "updatedAt": "2026-12-13T11:53:45.684Z",
+  "snapshotVersion": 101,
+  "updatedAt": "2026-12-13T12:04:17.597Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 134,
       "url": "https://github.com/arolariu/software-factory/pull/134",
-      "headSha": "e43b472a57516674096722dc6e6b1f075e009400",
+      "headSha": "e37624cf999a641f70f07c335287305ee2a1b58d",
       "draft": true
     }
   },
@@ -362,19 +362,19 @@
       "sessionId": "014d8825-4843-44c3-9d92-b3ad02a6ce19",
       "sessionUrl": null,
       "headSha": "e43b472a57516674096722dc6e6b1f075e009400",
-      "pendingTurnId": "mention:review:consolidate-role-skills:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T12:03:40.519Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T12:04:16.859Z",
       "readMarker": 1797162898432,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T12:04:16.859Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 65.20277,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T11:54:17.140Z",
-      "updatedAt": "2026-12-13T12:03:40.519Z"
+      "updatedAt": "2026-12-13T12:04:17.597Z"
     }
   ],
   "reviewRounds": [
@@ -383,9 +383,38 @@
       "attempt": 1,
       "headSha": "e43b472a57516674096722dc6e6b1f075e009400",
       "reviewerSession": "20368ee0-0880-4cfc-ba0d-234df6b460e4",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "consolidate-role-skills",
+        "round": 1,
+        "headSha": "e43b472a57516674096722dc6e6b1f075e009400",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "All three skills render valid, self-contained SKILL.md bodies and tests verify each skill's exact factory tool names and preserved format."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "roleSkill, stopWhen and shared tool definitions contain the common layout, trust, tool and stop guidance once while preserving independent output."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Every role has explicit Input and Output entries, a completion condition, and missing-context, ambiguity or tool-failure handling."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "The test compares rendered bodies to the 6,089-byte baseline; the new bodies total 4,529 bytes and all safety and format assertions pass."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -396,7 +425,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T11:54:17.881Z",
-      "updatedAt": "2026-12-13T11:54:17.881Z"
+      "updatedAt": "2026-12-13T12:04:17.597Z"
     }
   ],
   "costCheckpoints": [
@@ -447,9 +476,9 @@
         "aiCredits": 65.20277,
         "premiumRequests": null
       },
-      "observationMarker": 1797163417675,
+      "observationMarker": 1797163453772,
       "createdAt": "2026-12-13T11:54:46.882Z",
-      "updatedAt": "2026-12-13T12:03:40.519Z"
+      "updatedAt": "2026-12-13T12:04:16.859Z"
     }
   ],
   "conflictStage": null,
