@@ -958,6 +958,49 @@ describe('GET /api/telemetry/stream', () => {
     expect(simulatedBackpressure).toBe(true);
     expect(body).toContain('"event":"DRAIN_EVENT"');
   });
+
+  it('drains active SSE clients promptly via preClose when app.close() is called without manual closeAllStreams()', { timeout: 5_000 }, async () => {
+    const { app, telemetry } = await createClaimedFixture();
+    telemetry.sink.write({
+      signal: 'log',
+      ts: '2026-12-13T12:00:00.000Z',
+      source: 'server',
+      service: 'software-factory',
+      level: 'info',
+      event: 'PRECLOSE_CONNECTED',
+      attrs: {},
+    });
+
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+
+    let markConnected!: () => void;
+    const connected = new Promise<void>((resolve) => {
+      markConnected = resolve;
+    });
+    const chunks: string[] = [];
+
+    const streamEnded = new Promise<void>((resolve, reject) => {
+      const req = httpGet(`${address}/api/telemetry/stream?afterSeq=0`, {
+        headers: { cookie: OWNER_COOKIE },
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          chunks.push(chunk);
+          if (chunks.join('').includes('PRECLOSE_CONNECTED')) {
+            markConnected();
+          }
+        });
+        res.on('end', () => resolve());
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+    });
+
+    await connected;
+    await Promise.all([app.close(), streamEnded]);
+    expect(chunks.join('')).toContain('"event":"PRECLOSE_CONNECTED"');
+  });
 });
 
 describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () => {

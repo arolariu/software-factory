@@ -19,6 +19,10 @@ context.disable();
 
 const spanExporter = new InMemorySpanExporter();
 const metricExporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+const metricReader = new PeriodicExportingMetricReader({
+  exporter: metricExporter,
+  exportIntervalMillis: 60_000,
+});
 const { startBackendTelemetry } = await import('./sdk.js');
 const telemetry = startBackendTelemetry({
   NODE_ENV: 'test',
@@ -27,10 +31,7 @@ const telemetry = startBackendTelemetry({
   OTEL_TRACES_SAMPLER: 'always_on',
 }, {
   spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })],
-  metricReaders: [new PeriodicExportingMetricReader({
-    exporter: metricExporter,
-    exportIntervalMillis: 60_000,
-  })],
+  metricReaders: [metricReader],
 });
 const { default: Fastify } = await import('fastify');
 const { isTelemetryExcludedPath, registerFastifyTelemetry } = await import('./fastify.js');
@@ -136,7 +137,7 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
     });
     expect(descendantsOfServer).toBe(true);
 
-    await telemetry.shutdown();
+    await metricReader.forceFlush();
     const metrics = metricExporter.getMetrics().flatMap((resource) =>
       resource.scopeMetrics.flatMap((scope) => scope.metrics));
     const requestMetric = metrics.find(({ descriptor }) =>
@@ -175,6 +176,55 @@ it('propagates a W3C trace through a Fastify request and outbound fetch', async 
     await app.close();
     await new Promise<void>((resolve, reject) =>
       upstream.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+it('decrements http.server.request.active back to 0 after a hijacked route completes', async () => {
+  const app = Fastify();
+  registerFastifyTelemetry(app);
+
+  let releaseStream!: () => void;
+  const streamReady = new Promise<void>((resolve) => {
+    app.get('/hijacked-stream', (_request, reply) => {
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      reply.raw.write('data: hello\n\n');
+      resolve();
+      releaseStream = () => {
+        reply.raw.end();
+      };
+    });
+  });
+
+  try {
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const responsePromise = fetch(`${app.listeningOrigin}/hijacked-stream`);
+    await streamReady;
+
+    await metricReader.forceFlush();
+    const inFlightBatch = metricExporter.getMetrics().at(-1)?.scopeMetrics.flatMap((scope) => scope.metrics) ?? [];
+    const inFlightActive = inFlightBatch.find(({ descriptor }) => descriptor.name === 'http.server.request.active');
+    const inFlightPoint = inFlightActive?.dataPoints.find((dp) => dp.attributes['http.route'] === '/hijacked-stream');
+    expect(inFlightPoint?.value).toBe(1);
+
+    releaseStream();
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('data: hello\n\n');
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await metricReader.forceFlush();
+
+    const finalBatch = metricExporter.getMetrics().at(-1)?.scopeMetrics.flatMap((scope) => scope.metrics) ?? [];
+    const finalActive = finalBatch.find(({ descriptor }) => descriptor.name === 'http.server.request.active');
+    const finalPoint = finalActive?.dataPoints.find((dp) => dp.attributes['http.route'] === '/hijacked-stream');
+    expect(finalPoint?.value).toBe(0);
+    expect(finalActive?.dataPoints.every((dp) => dp.value === 0)).toBe(true);
+  } finally {
+    await app.close();
   }
 });
 

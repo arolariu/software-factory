@@ -1,11 +1,13 @@
 import { metrics, type Attributes } from '@opentelemetry/api';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 const requestState = Symbol('telemetry.request.state');
 interface RequestTelemetryState {
   started: number;
   activeAttrs: Attributes;
   active: boolean;
+  rawReply: FastifyReply['raw'];
+  onClose: () => void;
 }
 type TimedRequest = FastifyRequest & { [requestState]?: RequestTelemetryState };
 
@@ -65,20 +67,27 @@ export function registerFastifyTelemetry(app: FastifyInstance): void {
     const state = (request as TimedRequest)[requestState];
     if (!state || !state.active) return;
     state.active = false;
+    state.rawReply.off('close', state.onClose);
     active.add(-1, state.activeAttrs);
   }
 
-  app.addHook('onRequest', async (request) => {
+  app.addHook('onRequest', async (request, reply) => {
     if (isTelemetryExcludedPath(request.url)) return;
     const activeAttrs: Attributes = {
       'http.request.method': method(request.method),
       'http.route': routeTemplate(request),
     };
+    const onClose = (): void => {
+      decrementActive(request);
+    };
     (request as TimedRequest)[requestState] = {
       started: performance.now(),
       activeAttrs,
       active: true,
+      rawReply: reply.raw,
+      onClose,
     };
+    reply.raw.once('close', onClose);
     active.add(1, activeAttrs);
   });
 

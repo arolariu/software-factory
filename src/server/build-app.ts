@@ -57,6 +57,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     }));
   });
   registerFastifyTelemetry(app);
+  app.addHook('preClose', async () => {
+    telemetry.sink.closeAllStreams();
+  });
   app.addHook('onClose', async () => {
     telemetry.sink.closeAllStreams();
   });
