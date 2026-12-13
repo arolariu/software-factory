@@ -41,11 +41,17 @@ const EXPORT_SUCCESS = { code: 0 } as const;
 const MAX_EVENTS = 64;
 const MAX_ERROR_FRAMES = 6;
 const SAFE_EVENT_CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/;
+const SAFE_METRIC_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,159}$/;
+const SAFE_SPAN_EVENT_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,119}$/;
 const SAFE_ERROR_TYPE_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
 const SAFE_ERROR_CODE_PATTERN = /^[A-Z0-9_:-]{1,64}$/;
 const SAFE_FRAME_PATTERN = /^(?:node:[A-Za-z0-9_./-]+|(?:assets|src|dist)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+):\d+(?::\d+)?$/;
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const SPAN_ID_PATTERN = /^[0-9a-f]{16}$/;
+const UNIX_NANO_PATTERN = /^\d{1,22}$/;
+const MIN_ISO_DATE_MS = 0; // 1970-01-01T00:00:00.000Z
+const MAX_ISO_DATE_MS = 253_402_300_799_999; // 9999-12-31T23:59:59.999Z
+const MAX_EPOCH_SECONDS = 253_402_300_799n;
 
 const SPAN_KIND_TO_WIRE: Record<SpanKind, TraceTelemetryRecord['kind']> = {
   [SpanKind.INTERNAL]: 'internal',
@@ -82,26 +88,51 @@ const LEVEL_TO_SEVERITY: Record<LogTelemetryRecord['level'], SeverityNumber> = {
   error: SeverityNumber.ERROR,
 };
 
+function isValidEpochMs(ms: number): boolean {
+  return Number.isFinite(ms) && ms >= MIN_ISO_DATE_MS && ms <= MAX_ISO_DATE_MS;
+}
+
+function msToHrTime(ms: number): HrTime {
+  const safeMs = isValidEpochMs(ms) ? ms : Date.now();
+  const seconds = Math.floor(safeMs / 1_000);
+  const nanos = Math.round((safeMs - seconds * 1_000) * 1_000_000);
+  return [seconds, nanos];
+}
+
 function hrTimeToIso(hrTime: HrTime): string {
-  const ms = hrTime[0] * 1_000 + Math.floor(hrTime[1] / 1_000_000);
-  return new Date(ms).toISOString();
+  const [seconds, nanos] = hrTime;
+  const ms = seconds * 1_000 + Math.floor(nanos / 1_000_000);
+  return new Date(isValidEpochMs(ms) ? ms : Date.now()).toISOString();
 }
 
 function hrTimeToMs(hrTime: HrTime): number {
   const ms = hrTime[0] * 1_000 + hrTime[1] / 1_000_000;
-  return ms > 0 ? Math.round(ms * 1_000) / 1_000 : 0;
+  return Number.isFinite(ms) && ms > 0 ? Math.round(ms * 1_000) / 1_000 : 0;
 }
 
 function unixNanoToHrTime(unixNano: string): HrTime {
-  const ns = BigInt(unixNano);
-  return [Number(ns / 1_000_000_000n), Number(ns % 1_000_000_000n)];
+  if (UNIX_NANO_PATTERN.test(unixNano)) {
+    const ns = BigInt(unixNano);
+    const seconds = ns / 1_000_000_000n;
+    if (seconds <= MAX_EPOCH_SECONDS) {
+      return [Number(seconds), Number(ns % 1_000_000_000n)];
+    }
+  }
+  return msToHrTime(Date.now());
 }
 
 function isoToHrTime(iso?: string): HrTime {
-  const ms = iso ? Date.parse(iso) : Date.now();
-  const seconds = Math.floor(ms / 1_000);
-  const nanos = Math.round((ms - seconds * 1_000) * 1_000_000);
-  return [seconds, nanos];
+  return msToHrTime(iso !== undefined ? Date.parse(iso) : Date.now());
+}
+
+function sanitizeIsoTimestamp(iso: string | undefined, fallbackHrTime?: HrTime): string {
+  if (iso !== undefined) {
+    const ms = Date.parse(iso);
+    if (isValidEpochMs(ms)) {
+      return new Date(ms).toISOString();
+    }
+  }
+  return fallbackHrTime ? hrTimeToIso(fallbackHrTime) : new Date().toISOString();
 }
 
 function durationHrTime(start: HrTime, end: HrTime): HrTime {
@@ -143,10 +174,27 @@ function sanitizeEventName(raw: unknown): string {
   return 'UNSAFE_LOG_EVENT';
 }
 
+function sanitizeMetricName(raw: string): string {
+  const redacted = redactString(raw);
+  if (/[?#]/.test(raw) || !SAFE_METRIC_NAME_PATTERN.test(redacted)) {
+    return 'metric';
+  }
+  return redacted;
+}
+
+function sanitizeSpanEventName(raw: string): string {
+  const redacted = redactString(raw);
+  if (redacted.length === 0) return 'event';
+  if (/[?#]/.test(raw) || !SAFE_SPAN_EVENT_NAME_PATTERN.test(redacted)) {
+    return '[REDACTED]';
+  }
+  return redacted;
+}
+
 function sanitizeUnit(raw?: string): string | undefined {
-  if (!raw) return undefined;
+  if (!raw || /[?#]/.test(raw)) return undefined;
   const cleaned = redactString(raw).slice(0, 32);
-  return cleaned.length > 0 ? cleaned : undefined;
+  return cleaned.length > 0 && cleaned !== '[REDACTED]' ? cleaned : undefined;
 }
 
 function sanitizeFrames(rawFrames: unknown): string[] | undefined {
@@ -210,7 +258,7 @@ function sanitizeSpanEvents(events: readonly TimedEvent[]): NonNullable<TraceTel
   for (const event of events) {
     if (out.length >= MAX_EVENTS) break;
     if (event.name === 'exception') continue;
-    const name = redactString(event.name).slice(0, 120) || 'event';
+    const name = sanitizeSpanEventName(event.name);
     const attrs = event.attributes
       ? sanitizeAttributes(event.attributes as Record<string, unknown>)
       : {};
@@ -287,7 +335,7 @@ export class NdjsonMetricExporter implements PushMetricExporter {
 
     for (const scopeMetrics of metrics.scopeMetrics) {
       for (const metricData of scopeMetrics.metrics) {
-        const name = redactString(metricData.descriptor.name) || 'metric';
+        const name = sanitizeMetricName(metricData.descriptor.name);
         const unit = sanitizeUnit(metricData.descriptor.unit);
 
         if (metricData.dataPointType === DataPointType.SUM || metricData.dataPointType === DataPointType.GAUGE) {
@@ -398,10 +446,10 @@ function browserServiceName(serviceName: string): string {
 function resolveBrowserTimestamp(ts?: string, timeUnixNano?: string): { ts: string; hrTime: HrTime } {
   if (timeUnixNano) {
     const hrTime = unixNanoToHrTime(timeUnixNano);
-    return { ts: ts ?? hrTimeToIso(hrTime), hrTime };
+    return { ts: sanitizeIsoTimestamp(ts, hrTime), hrTime };
   }
   const hrTime = isoToHrTime(ts);
-  return { ts: ts ?? hrTimeToIso(hrTime), hrTime };
+  return { ts: hrTimeToIso(hrTime), hrTime };
 }
 
 export function sanitizeBrowserIngestRecord(
@@ -415,16 +463,17 @@ export function sanitizeBrowserIngestRecord(
     const startTime = unixNanoToHrTime(record.startTimeUnixNano);
     const error = record.error ? sanitizeSafeErrorInfo(record.error) : undefined;
     const events = (record.events ?? []).slice(0, MAX_EVENTS).map((event) => {
-      const name = redactString(event.name).slice(0, 120) || 'event';
+      const name = sanitizeSpanEventName(event.name);
       const attrs = event.attrs ? sanitizeAttributes(event.attrs) : {};
+      const eventTs = sanitizeIsoTimestamp(event.ts);
       return Object.keys(attrs).length > 0
-        ? { ts: event.ts, name, attrs }
-        : { ts: event.ts, name };
+        ? { ts: eventTs, name, attrs }
+        : { ts: eventTs, name };
     });
 
     return {
       signal: 'trace',
-      ts: record.ts ?? hrTimeToIso(startTime),
+      ts: sanitizeIsoTimestamp(record.ts, startTime),
       source: 'browser',
       service,
       traceId: record.traceId,
@@ -433,7 +482,7 @@ export function sanitizeBrowserIngestRecord(
       name: sanitizeSpanName(record.name, spanKind),
       kind: record.kind,
       status: record.status,
-      durationMs: Math.max(0, record.durationMs),
+      durationMs: Number.isFinite(record.durationMs) ? Math.max(0, record.durationMs) : 0,
       attrs: sanitizeAttributes(record.attrs),
       ...(events.length > 0 ? { events } : {}),
       ...(error ? { error } : {}),
@@ -451,7 +500,7 @@ export function sanitizeBrowserIngestRecord(
       service,
       ...(record.traceId ? { traceId: record.traceId } : {}),
       ...(record.spanId ? { spanId: record.spanId } : {}),
-      name: redactString(record.name) || 'metric',
+      name: sanitizeMetricName(record.name),
       kind: record.kind,
       ...(unit ? { unit } : {}),
       attrs: sanitizeAttributes(record.attrs, { forMetric: true }),
@@ -514,7 +563,7 @@ export function forwardBrowserRecordsToOtlp(
       const endTime = unixNanoToHrTime(record.endTimeUnixNano);
       const safeError = record.error ? sanitizeSafeErrorInfo(record.error) : undefined;
       const events: TimedEvent[] = (record.events ?? []).slice(0, MAX_EVENTS).map((event) => ({
-        name: redactString(event.name).slice(0, 120) || 'event',
+        name: sanitizeSpanEventName(event.name),
         time: isoToHrTime(event.ts),
         attributes: event.attrs ? sanitizeAttributes(event.attrs) : {},
       }));
@@ -556,7 +605,7 @@ export function forwardBrowserRecordsToOtlp(
     } else if (record.signal === 'metric' && exporters.metric) {
       const { hrTime: endTime } = resolveBrowserTimestamp(record.ts, record.timeUnixNano);
       const descriptor = {
-        name: redactString(record.name) || 'metric',
+        name: sanitizeMetricName(record.name),
         description: '',
         unit: sanitizeUnit(record.unit) ?? '',
         valueType: ValueType.DOUBLE,

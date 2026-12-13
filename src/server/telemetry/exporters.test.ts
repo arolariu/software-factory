@@ -991,4 +991,286 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
       expect(Value.Check(TelemetryRecordSchema, written)).toBe(true);
     }
   });
+
+  it('rejects relative URL query strings and fragments in metric names, span event names, and units', () => {
+    const sink = createTelemetrySink();
+    const spanExporter = new NdjsonSpanExporter(sink);
+    const metricExporter = new NdjsonMetricExporter(sink);
+
+    spanExporter.export([
+      {
+        name: 'run.advance',
+        kind: SpanKind.INTERNAL,
+        spanContext: () => ({ traceId: '1'.repeat(32), spanId: '2'.repeat(16), traceFlags: 1 }),
+        startTime: [1_700_000_000, 0],
+        endTime: [1_700_000_000, 1_000_000],
+        duration: [0, 1_000_000],
+        status: { code: SpanStatusCode.OK },
+        attributes: {},
+        links: [],
+        events: [
+          { name: '/runs?state=abc', time: [1_700_000_000, 0] },
+          { name: '/runs#secret-fragment', time: [1_700_000_000, 500_000] },
+        ],
+        ended: true,
+        resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
+        instrumentationScope: { name: 'test' },
+        droppedAttributesCount: 0,
+        droppedEventsCount: 0,
+        droppedLinksCount: 0,
+      },
+    ], () => undefined);
+
+    metricExporter.export({
+      resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
+      scopeMetrics: [{
+        scope: { name: 'test' },
+        metrics: [
+          {
+            descriptor: { name: '/api/runs?code=secret', description: '', unit: 'ms?leak=1', valueType: ValueType.INT },
+            aggregationTemporality: AggregationTemporality.CUMULATIVE,
+            dataPointType: DataPointType.SUM,
+            isMonotonic: true,
+            dataPoints: [{ startTime: [1_700_000_000, 0], endTime: [1_700_000_000, 0], attributes: {}, value: 1 }],
+          },
+          {
+            descriptor: { name: '/api/runs#frag', description: '', unit: '', valueType: ValueType.INT },
+            aggregationTemporality: AggregationTemporality.CUMULATIVE,
+            dataPointType: DataPointType.GAUGE,
+            dataPoints: [{ startTime: [1_700_000_000, 0], endTime: [1_700_000_000, 0], attributes: {}, value: 2 }],
+          },
+        ],
+      }],
+    }, () => undefined);
+
+    const browserRecords: BrowserIngestRecord[] = [
+      {
+        signal: 'trace',
+        startTimeUnixNano: '1700000000000000000',
+        endTimeUnixNano: '1700000000100000000',
+        traceId: '3'.repeat(32),
+        spanId: '4'.repeat(16),
+        name: 'ui.navigate',
+        kind: 'client',
+        status: 'ok',
+        durationMs: 100,
+        attrs: {},
+        events: [
+          { ts: '2026-12-13T12:00:00.000Z', name: '/runs?state=abc' },
+          { ts: '2026-12-13T12:00:00.050Z', name: '/runs#secret-fragment' },
+        ],
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000000000000000',
+        name: '/api/runs?code=secret',
+        kind: 'counter',
+        unit: '1?x=y',
+        attrs: {},
+        value: 1,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '1700000000000000000',
+        name: '/api/runs#frag',
+        kind: 'gauge',
+        attrs: {},
+        value: 1,
+      },
+    ];
+
+    for (const rec of browserRecords) {
+      const written = sink.write(sanitizeBrowserIngestRecord(rec));
+      expect(Value.Check(TelemetryRecordSchema, written)).toBe(true);
+    }
+
+    const exportedSpans: ReadableSpan[] = [];
+    const exportedMetrics: ResourceMetrics[] = [];
+    forwardBrowserRecordsToOtlp(
+      browserRecords,
+      { serviceName: 'software-factory', serviceVersion: '0.1.0', deploymentEnvironment: 'test' },
+      {
+        trace: { export: (s, cb) => { exportedSpans.push(...s); cb({ code: 0 }); }, shutdown: async () => undefined },
+        metric: { export: (m, cb) => { exportedMetrics.push(m); cb({ code: 0 }); }, forceFlush: async () => undefined, shutdown: async () => undefined },
+      },
+    );
+
+    const allSinkRecords = sink.query();
+    const serializedAll = JSON.stringify({ allSinkRecords, exportedSpans, exportedMetrics });
+    expect(serializedAll).not.toContain('?code=secret');
+    expect(serializedAll).not.toContain('?state=abc');
+    expect(serializedAll).not.toContain('#secret-fragment');
+    expect(serializedAll).not.toContain('#frag');
+    expect(serializedAll).not.toContain('?leak=1');
+    expect(serializedAll).not.toContain('?x=y');
+
+    const traceRecords = sink.query({ signal: 'trace' });
+    expect(traceRecords).toHaveLength(2);
+    for (const rec of traceRecords) {
+      if (rec.signal !== 'trace') throw new Error('expected trace');
+      expect(rec.events?.map((e) => e.name)).toEqual(['[REDACTED]', '[REDACTED]']);
+    }
+
+    const metricRecords = sink.query({ signal: 'metric' });
+    expect(metricRecords).toHaveLength(4);
+    for (const rec of metricRecords) {
+      if (rec.signal !== 'metric') throw new Error('expected metric');
+      expect(rec.name).toBe('metric');
+      expect(rec.unit).toBeUndefined();
+    }
+
+    expect(exportedSpans[0]!.events.map((e) => e.name)).toEqual(['[REDACTED]', '[REDACTED]']);
+    expect(exportedMetrics[0]!.scopeMetrics[0]!.metrics.map((m) => m.descriptor.name)).toEqual(['metric', 'metric']);
+    expect(exportedMetrics[0]!.scopeMetrics[0]!.metrics[0]!.descriptor.unit).toBe('');
+  });
+
+  it('guards against out-of-range unixNano and unparseable ISO timestamps without throwing or aborting batches', () => {
+    const sink = createTelemetrySink();
+    const spanExporter = new NdjsonSpanExporter(sink);
+
+    // Server span with out-of-range startTime and non-finite duration
+    expect(() => {
+      spanExporter.export([
+        {
+          name: 'run.advance',
+          kind: SpanKind.INTERNAL,
+          spanContext: () => ({ traceId: '5'.repeat(32), spanId: '6'.repeat(16), traceFlags: 1 }),
+          startTime: [9_999_999_999_999, 0],
+          endTime: [9_999_999_999_999, 0],
+          duration: [Number.NaN, 0],
+          status: { code: SpanStatusCode.OK },
+          attributes: {},
+          links: [],
+          events: [{ name: 'attempt.start', time: [Number.POSITIVE_INFINITY, 0] }],
+          ended: true,
+          resource: resourceFromAttributes({ 'service.name': 'software-factory' }),
+          instrumentationScope: { name: 'test' },
+          droppedAttributesCount: 0,
+          droppedEventsCount: 0,
+          droppedLinksCount: 0,
+        },
+      ], () => undefined);
+    }).not.toThrow();
+
+    const serverTrace = sink.query({ signal: 'trace' })[0]!;
+    expect(Value.Check(TelemetryRecordSchema, serverTrace)).toBe(true);
+    if (serverTrace.signal !== 'trace') throw new Error('expected trace');
+    expect(serverTrace.durationMs).toBe(0);
+
+    // Schema-valid 22-digit / 21-digit unixNano & unparseable ISO timestamps in browser batch
+    const browserRecords: BrowserIngestRecord[] = [
+      {
+        signal: 'trace',
+        startTimeUnixNano: '9999999999999999999999',
+        endTimeUnixNano: '9999999999999999999999',
+        traceId: '7'.repeat(32),
+        spanId: '8'.repeat(16),
+        name: 'ui.navigate',
+        kind: 'client',
+        status: 'ok',
+        durationMs: Number.NaN,
+        attrs: {},
+        events: [{ ts: '9999-99-99T99:99:99Z', name: 'ui.click' }],
+      },
+      {
+        signal: 'trace',
+        ts: '9999-99-99T99:99:99Z',
+        startTimeUnixNano: 'not-numeric',
+        endTimeUnixNano: '1700000000100000000',
+        traceId: '7'.repeat(32),
+        spanId: '9'.repeat(16),
+        name: 'ui.action.submit',
+        kind: 'internal',
+        status: 'ok',
+        durationMs: 12,
+        attrs: {},
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '9999999999999999999999',
+        name: 'ui.http.request.duration',
+        kind: 'counter',
+        attrs: {},
+        value: 1,
+      },
+      {
+        signal: 'metric',
+        timeUnixNano: '999999999999999999999',
+        name: 'ui.navigation.count',
+        kind: 'counter',
+        attrs: {},
+        value: 1,
+      },
+      {
+        signal: 'metric',
+        ts: '9999-99-99T99:99:99Z',
+        name: 'ui.sse.active',
+        kind: 'gauge',
+        attrs: {},
+        value: 1,
+      },
+      {
+        signal: 'log',
+        ts: 'not-a-timestamp',
+        level: 'info',
+        event: 'UI_BOOT',
+        attrs: {},
+      },
+      {
+        signal: 'log',
+        timeUnixNano: '9999999999999999999999',
+        level: 'warn',
+        event: 'UI_CLOCK_SKEW',
+        attrs: {},
+      },
+    ];
+
+    for (const rec of browserRecords) {
+      const sanitized = sanitizeBrowserIngestRecord(rec);
+      const written = sink.write(sanitized);
+      expect(Value.Check(TelemetryRecordSchema, written)).toBe(true);
+    }
+
+    const exportedSpans: ReadableSpan[] = [];
+    const exportedMetrics: ResourceMetrics[] = [];
+    const exportedLogs: ReadableLogRecord[] = [];
+
+    expect(() => {
+      forwardBrowserRecordsToOtlp(
+        browserRecords,
+        { serviceName: 'software-factory', serviceVersion: '0.1.0', deploymentEnvironment: 'test' },
+        {
+          trace: { export: (s, cb) => { exportedSpans.push(...s); cb({ code: 0 }); }, shutdown: async () => undefined },
+          metric: { export: (m, cb) => { exportedMetrics.push(m); cb({ code: 0 }); }, forceFlush: async () => undefined, shutdown: async () => undefined },
+          log: { export: (l, cb) => { exportedLogs.push(...l); cb({ code: 0 }); }, forceFlush: async () => undefined, shutdown: async () => undefined },
+        },
+      );
+    }).not.toThrow();
+
+    expect(exportedSpans).toHaveLength(2);
+    for (const span of exportedSpans) {
+      expect(Number.isFinite(span.startTime[0])).toBe(true);
+      expect(Number.isFinite(span.startTime[1])).toBe(true);
+      expect(Number.isFinite(span.endTime[0])).toBe(true);
+      expect(Number.isFinite(span.endTime[1])).toBe(true);
+      for (const ev of span.events) {
+        expect(Number.isFinite(ev.time[0])).toBe(true);
+        expect(Number.isFinite(ev.time[1])).toBe(true);
+      }
+    }
+
+    expect(exportedMetrics).toHaveLength(1);
+    const metricsOut = exportedMetrics[0]!.scopeMetrics[0]!.metrics;
+    expect(metricsOut).toHaveLength(3);
+    for (const m of metricsOut) {
+      expect(Number.isFinite(m.dataPoints[0]!.endTime[0])).toBe(true);
+      expect(Number.isFinite(m.dataPoints[0]!.endTime[1])).toBe(true);
+    }
+
+    expect(exportedLogs).toHaveLength(2);
+    for (const l of exportedLogs) {
+      expect(Number.isFinite(l.hrTime[0])).toBe(true);
+      expect(Number.isFinite(l.hrTime[1])).toBe(true);
+    }
+  });
 });
