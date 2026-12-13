@@ -193,9 +193,18 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     }
     return reply.redirect(target, 303);
   });
+  const activeConsoleStreams = new Set<{ sessionId: string | undefined; close: () => void }>();
+  app.addHook('preClose', async () => {
+    for (const entry of [...activeConsoleStreams]) entry.close();
+  });
+
   route('POST', '/api/auth/logout', { body: 'empty' }, async (request, reply) => {
     const principal = await requester(request);
-    await modules().identity.logout(principal, await verifyUnsafe(request));
+    const sid = await verifyUnsafe(request);
+    await modules().identity.logout(principal, sid);
+    for (const entry of [...activeConsoleStreams]) {
+      if (entry.sessionId === sid) entry.close();
+    }
     reply.clearCookie(cookieName, cookieOptionsFor(secureCookies));
     return reply.code(204).send();
   });
@@ -255,6 +264,185 @@ export function registerPortalRoutes(app: FastifyInstance, options?: PortalOptio
     return readInsightsRuns(p, r.query);
   });
   read('/api/runs/:id', { params: 'byId' }, 'runDetail', (m, p, r) => runs(m).detail(p, r.params.id));
+  read('/api/runs/:id/console', { params: 'byId', querystring: 'runConsoleQuery' }, 'runConsole', (m, p, r) => {
+    const readConsole = runs(m).console;
+    if (!readConsole) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return readConsole(p, r.params.id, r.query);
+  });
+  route('GET', '/api/runs/:id/console/stream', { params: 'byId', querystring: 'runConsoleQuery' }, async (request, reply) => {
+    const principal = await requester(request);
+    const streamSessionId = sessionId(request);
+    const openConsoleStream = runs(modules()).consoleStream;
+    if (!openConsoleStream) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const rawLastEventId = request.headers['last-event-id'];
+    const lastEventHeader = Array.isArray(rawLastEventId) ? rawLastEventId[0] : rawLastEventId;
+    const resumedAfterSeq =
+      typeof lastEventHeader === 'string' && /^(?:0|[1-9][0-9]{0,14})$/.test(lastEventHeader.trim())
+        ? lastEventHeader.trim()
+        : undefined;
+    const query: ApiDto<'runConsoleQuery'> = {
+      ...request.query,
+      ...(resumedAfterSeq !== undefined ? { afterSeq: resumedAfterSeq } : {}),
+    };
+    const stream = await openConsoleStream(principal, request.params.id, query);
+
+    reply.hijack();
+    const raw = reply.raw;
+    let closed = false;
+    let lastSentSeq = Number(query.afterSeq ?? 0);
+    let unsubscribe = () => {};
+    let untrack = () => {};
+    let keepalive: ReturnType<typeof setInterval> | undefined;
+    const drainWaiters = new Set<() => void>();
+
+    const closeStream = (): void => {
+      if (closed) return;
+      closed = true;
+      activeConsoleStreams.delete(streamEntry);
+      clearInterval(keepalive);
+      unsubscribe();
+      untrack();
+      for (const wake of [...drainWaiters]) wake();
+      drainWaiters.clear();
+      if (!raw.writableEnded) raw.end();
+    };
+    const streamEntry = { sessionId: streamSessionId, close: closeStream };
+
+    const writeChunk = async (chunk: string): Promise<boolean> => {
+      if (closed || raw.writableEnded || raw.destroyed) return false;
+      if (raw.write(chunk)) return true;
+      return await new Promise<boolean>((resolveDrain) => {
+        const cleanup = (): void => {
+          raw.off('drain', onDrain);
+          raw.off('close', onStop);
+          raw.off('error', onStop);
+          request.raw.off('close', onStop);
+          drainWaiters.delete(onStop);
+        };
+        const onDrain = (): void => {
+          cleanup();
+          resolveDrain(!closed);
+        };
+        const onStop = (): void => {
+          cleanup();
+          resolveDrain(false);
+        };
+        drainWaiters.add(onStop);
+        raw.once('drain', onDrain);
+        raw.once('close', onStop);
+        raw.once('error', onStop);
+        request.raw.once('close', onStop);
+      });
+    };
+
+    const stillAuthorized = async (): Promise<boolean> => {
+      if (closed) return false;
+      try {
+        const current = await requester(request);
+        if (current.id !== principal.id) return false;
+      } catch {
+        return false;
+      }
+      if (stream.isAuthorized && !stream.isAuthorized()) return false;
+      return true;
+    };
+
+    if (request.raw.destroyed || raw.destroyed) {
+      unsubscribe = stream.subscribe(() => {});
+      closeStream();
+      return;
+    }
+
+    raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    raw.flushHeaders();
+
+    const writeEvent = async (event: ApiDto<'runConsoleEvent'>): Promise<boolean> => {
+      if (closed || event.seq <= lastSentSeq) return !closed;
+      if (query.sessionId !== undefined && event.sessionRowId !== query.sessionId) return !closed;
+      lastSentSeq = event.seq;
+      return await writeChunk(`id: ${event.seq}\nevent: console\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+
+    const writeDone = async (state: string | null): Promise<void> => {
+      if (closed) return;
+      await writeChunk(`event: done\ndata: ${JSON.stringify({ runId: request.params.id, state })}\n\n`);
+      closeStream();
+    };
+
+    activeConsoleStreams.add(streamEntry);
+    request.raw.on('close', closeStream);
+    raw.on('close', closeStream);
+    raw.on('error', closeStream);
+    untrack = stream.trackStream(closeStream);
+
+    // Flush ALL persisted SQLite replay pages (honoring socket backpressure) BEFORE attaching the live subscriber.
+    for (const event of stream.initial) {
+      if (!(await writeEvent(event))) return;
+    }
+    if (stream.replayMore) {
+      for (const page of stream.replayMore()) {
+        if (closed) return;
+        for (const event of page) {
+          if (!(await writeEvent(event))) return;
+        }
+      }
+    }
+
+    if (closed) return;
+
+    if (!stream.live) {
+      await writeDone(stream.terminalState);
+      return;
+    }
+
+    let deliveryChain = Promise.resolve();
+    const enqueueAuthorized = (deliver: () => Promise<void>): void => {
+      deliveryChain = deliveryChain.then(async () => {
+        if (closed) return;
+        if (!(await stillAuthorized())) {
+          closeStream();
+          return;
+        }
+        await deliver();
+      });
+    };
+
+    const nextUnsubscribe = stream.subscribe((msg) => {
+      enqueueAuthorized(async () => {
+        if (msg.type === 'done') {
+          await writeDone(msg.state);
+          return;
+        }
+        await writeEvent({
+          seq: msg.event.seq,
+          sessionRowId: msg.event.sessionRowId,
+          kind: msg.event.kind,
+          occurredAt: new Date(msg.event.occurredAt).toISOString(),
+          payload: msg.event.payload,
+        });
+      });
+    });
+
+    if (closed) {
+      nextUnsubscribe();
+      return;
+    }
+    unsubscribe = nextUnsubscribe;
+
+    keepalive = setInterval(() => {
+      enqueueAuthorized(async () => {
+        if (!closed && !raw.writableEnded) {
+          await writeChunk(': keepalive\n\n');
+        }
+      });
+    }, 15_000);
+    keepalive.unref();
+  });
   read('/api/runs/:id/pull', { params: 'byId' }, 'runPull', (m, p, r) => {
     const readPull = runs(m).pull;
     if (!readPull) throw new ApiFailure('CAPABILITY_UNAVAILABLE');

@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { createByocModule, type ByocModule } from '../byoc/module.js';
 import { parseAdvertiseAddresses, type GatewaySpawnFn } from '../byoc/gateway-supervisor.js';
+import { createAgentGenerator } from '../capabilities/agent-generation.js';
 import { createCapabilityStores } from '../capabilities/module.js';
 import { createSkillGenerator } from '../capabilities/skill-generation.js';
 import { openCredentialVault } from '../identity/credentials.js';
@@ -97,7 +98,11 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
       ...options, signal: AbortSignal.any([lifecycle.signal, ...(options?.signal ? [options.signal] : [])]),
     });
     const settings = githubClientId ? createManagementSettings(db, githubClientId, copilotEnabled) : undefined;
-    const stores = githubClientId ? createCapabilityStores({ db, vault, release: options.release ?? 'development' }) : undefined;
+    const stores = githubClientId
+      ? createCapabilityStores({
+        db, vault, release: options.release ?? 'development', agentsGitDir: join(dataDir, 'agents-git'),
+      })
+      : undefined;
     // Team runs follow the owner's setting; the cloud trial never serves them.
     const teamRuns = settings && !trialTarget
       ? { settings: settings.teamRuns, workspacesRoot: join(dataDir, 'workspaces') }
@@ -150,6 +155,13 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         return configured.identity.readCopilotToken(account.id, requester);
       },
     }) : undefined;
+    const generateAgent = configured ? createAgentGenerator({
+      async token(requester) {
+        const account = configured.identity.copilotLaunchAccount(requester);
+        if (!account) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        return configured.identity.readCopilotToken(account.id, requester);
+      },
+    }) : undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let pending: Promise<void> | undefined;
     const stop = () => { clearInterval(timer); lifecycle.abort(); byoc?.stop(); configured?.stop(); };
@@ -159,7 +171,7 @@ export function openManagementRuntime(db: SQLite.Database, dataDir: string, opti
         }
       : undefined;
     return {
-      origin, setup, authorization, portal: configured?.portal, settings, stores, generateSkill, byoc,
+      origin, setup, authorization, portal: configured?.portal, settings, stores, generateSkill, generateAgent, byoc,
       disconnectRepository: configured?.identity.disconnectRepository,
       syncConnection,
       initializeArtifactBranch: configured?.initializeArtifactBranch,

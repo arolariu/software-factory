@@ -4,17 +4,22 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import type { CredentialVault } from '../identity/credentials.js';
 import { assertInstanceOwner } from '../management/owner.js';
-import { builtInSkills } from './builtins.js';
+import { createAgentGitMirror, type AgentGitMirror } from './agent-git.js';
+import { createAgentStore, type AgentStore } from './agent-store.js';
+import { builtInAgents, builtInSkills } from './builtins.js';
 import { createLoadoutStore, type LoadoutStore } from './loadouts.js';
 import { listRemoteTools, ListingFailure, type HttpTransport, type ListingReason } from './mcp-listing.js';
 import { createMcpServerStore, type McpServerStore } from './mcp-store.js';
 import { createGuardedTransport } from './network-guard.js';
+import { createPluginStore, type PluginStore } from './plugin-store.js';
 import { createSkillStore, type SkillStore } from './skill-store.js';
 
 export interface CapabilityStores {
   assertOwner(requester: Requester): void;
   skills: SkillStore;
+  agents: AgentStore;
   servers: McpServerStore;
+  plugins: PluginStore;
   loadouts: LoadoutStore;
   // Lists a remote server's tools now and records the listing, unless the server moved to another target meanwhile.
   listTools(requester: Requester, serverId: string): Promise<ToolListing>;
@@ -27,24 +32,32 @@ function listingProblem(reason: ListingReason): ApiFailure {
   return new ApiFailure(code, undefined, [{ field: 'listing', code: reason }]);
 }
 
-// Creates the stores on one database and clock, and seeds the release's built-in skills and server.
+// Creates the stores on one database and clock, and seeds the release's built-in skills, agents, and server.
 export function createCapabilityStores(options: {
   db: SQLite.Database;
   vault: CredentialVault;
   release: string;
   clock?: () => number;
   transport?: HttpTransport;
+  agentsGitDir?: string;
+  agentsGit?: AgentGitMirror;
 }): CapabilityStores {
-  const { db, vault, release, clock = Date.now, transport = createGuardedTransport() } = options;
+  const { db, vault, release, clock = Date.now, transport = createGuardedTransport(), agentsGitDir, agentsGit } = options;
   const skills = createSkillStore(db, { clock });
+  const git = agentsGit ?? (agentsGitDir ? createAgentGitMirror(agentsGitDir) : undefined);
+  const agents = createAgentStore(db, { clock, ...(git ? { git } : {}) });
   const servers = createMcpServerStore(db, vault, { clock });
+  const plugins = createPluginStore(db, vault, servers, { clock });
   const loadouts = createLoadoutStore(db, skills, servers, { clock });
   skills.seedBuiltIns(builtInSkills, release);
+  agents.seedBuiltIns(builtInAgents, release);
   servers.seedBuiltIn(release);
   return {
     assertOwner: (requester) => assertInstanceOwner(db, requester),
     skills,
+    agents,
     servers,
+    plugins,
     loadouts,
     async listTools(requester, serverId) {
       const endpoint = servers.listingEndpoint(requester, serverId);

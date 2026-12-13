@@ -1,5 +1,9 @@
 import { ApiFailure } from '../../http/problems.js';
-import { planProblemNote, validatePlanDocuments } from '../../instructions/plan-v2.js';
+import {
+  planProblemNote,
+  validatePlanDocuments,
+  type PlanDocumentProblem,
+} from '../../instructions/plan-v2.js';
 import { proceed, refusal } from '../effects-runner.js';
 import { classifyChanges, documentPaths } from '../github-managed/documents.js';
 import { marker, neutralizeGitHubText } from '../instructions.js';
@@ -12,6 +16,7 @@ import {
   pullMarkerSubject,
   pullSubject,
   recordLocalHead,
+  recordPostTurnValidationFailure,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
   retireLocalSession,
@@ -108,6 +113,45 @@ function holdStartFailure(
   });
 }
 
+async function ensurePlanDir(ctx: LocalPhaseContext, workspacePath: string, issueNumber: number): Promise<void> {
+  await ctx.workspace.ensureDirectory?.(workspacePath, documentPaths(issueNumber).directory);
+}
+
+function isWorkspaceValidationError(error: unknown): error is Error {
+  return (
+    error instanceof Error &&
+    (error.message.includes('WORKSPACE_ESCAPE') || error.message.includes('FORBIDDEN_PATH_MODIFIED'))
+  );
+}
+
+function localPlanProblemNote(
+  problem: PlanDocumentProblem,
+  diagnostics: Parameters<typeof planProblemNote>[1],
+  planDir: string,
+): string {
+  const base = planProblemNote(problem, diagnostics);
+  if (problem === 'PLAN_FILE_MISSING') {
+    return base.replace('The pull request has no plan.md.', `The local planner did not produce ${planDir}/plan.md.`);
+  }
+  if (problem === 'ADR_FILE_MISSING') {
+    return base.replace('The pull request has no adr.md.', `The local planner did not produce ${planDir}/adr.md.`);
+  }
+  return base;
+}
+
+function plannerPromptSummary(passKind: LocalPassKind, issueNumber: number): string {
+  switch (passKind) {
+    case 'planner_revise':
+      return `Revise implementation plan for issue #${issueNumber}`;
+    case 'planner_fix':
+      return `Fix plan documents for issue #${issueNumber}`;
+    case 'planner_replan':
+      return `Replan issue #${issueNumber}`;
+    default:
+      return `Create implementation plan and ADR for issue #${issueNumber}`;
+  }
+}
+
 function launchPlannerTurn(
   ctx: LocalPhaseContext,
   input: {
@@ -115,6 +159,7 @@ function launchPlannerTurn(
     workspacePath: string;
     baseSha: string;
     prompt: string;
+    prepareRetry?: (signal: AbortSignal) => Promise<void>;
     workspace?: WorkspaceSnapshot;
     retirePrevious?: SessionRecord;
     markCorrectionUsed?: boolean;
@@ -152,13 +197,15 @@ function launchPlannerTurn(
       headSha: input.baseSha,
       pendingTurnId: input.passKind,
     });
+    const promptSummary = plannerPromptSummary(input.passKind, current.parentIssueNumber);
     ctx.store.addLocalTurn({
       sessionRowId: created.id,
       runId: current.id,
       passKind: input.passKind,
       baseSha: input.baseSha,
+      promptSummary,
     });
-    return { session: created, run: current };
+    return { session: created, run: current, promptSummary };
   });
 
   if (launched === null) return;
@@ -172,6 +219,8 @@ function launchPlannerTurn(
     model: launched.run.planner.model,
     reasoningEffort: launched.run.planner.reasoningEffort,
     prompt: input.prompt,
+    promptSummary: launched.promptSummary,
+    ...(input.prepareRetry !== undefined && { prepareRetry: input.prepareRetry }),
     copilotToken: ctx.copilotToken,
   });
 }
@@ -221,6 +270,15 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   }
 
   await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
+  try {
+    await ensurePlanDir(ctx, ensured.workspacePath, run.parentIssueNumber);
+  } catch (error) {
+    if (isWorkspaceValidationError(error)) {
+      holdStartFailure(ctx, workspace, 'WORKSPACE_ERROR', clipNote(error.message));
+      return;
+    }
+    throw error;
+  }
 
   const visualEvidence = ctx.visualEvidenceEnabled !== false;
   let passKind: 'planner_initial' | 'planner_revise' | 'planner_replan';
@@ -239,6 +297,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
       issueNumber: run.parentIssueNumber,
       baseBranch: run.defaultBranch,
       repository: `${run.repoOwner}/${run.repoName}`,
+      workspacePath: ensured.workspacePath,
       issue: {
         title: issue.title,
         body: issue.body,
@@ -254,6 +313,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
       pass: 'planner_revise',
       issueNumber: run.parentIssueNumber,
       baseBranch: run.defaultBranch,
+      workspacePath: ensured.workspacePath,
       feedback: run.pendingFeedback.trim(),
       visualEvidence,
       customInstructions: run.customInstructions,
@@ -264,6 +324,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
       pass: 'planner_replan',
       issueNumber: run.parentIssueNumber,
       baseBranch: run.defaultBranch,
+      workspacePath: ensured.workspacePath,
       visualEvidence,
       customInstructions: run.customInstructions,
     };
@@ -280,6 +341,10 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     workspacePath: ensured.workspacePath,
     baseSha: ensured.headSha,
     prompt: rendered.text,
+    prepareRetry: async (retrySignal) => {
+      await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, retrySignal);
+      await ensurePlanDir(ctx, ensured.workspacePath, run.parentIssueNumber);
+    },
     workspace,
   });
 }
@@ -342,8 +407,10 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
   if (resultSha === null) {
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
     if (!valid.ok) {
+      const note = formatForbiddenPathsNote(valid.code, valid.paths);
+      recordPostTurnValidationFailure(ctx, planner.id, { code: valid.code, summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      giveUp(ctx, planner, 'PLANNING_FAILED', formatForbiddenPathsNote(valid.code, valid.paths));
+      giveUp(ctx, planner, 'PLANNING_FAILED', note);
       await retainOrCleanupWorkspace(ctx, 'retain');
       return;
     }
@@ -360,11 +427,30 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
     });
 
     if (!parsed.ok) {
+      const note = localPlanProblemNote(parsed.problem, parsed.diagnostics, paths.directory);
+      const detail = parsed.diagnostics.map((d) => `${d.code} (${d.path}): ${d.message}`).join('\n');
+      recordPostTurnValidationFailure(ctx, planner.id, {
+        code: 'PLAN_INVALID',
+        summary: note,
+        detail: detail || null,
+      });
       if (!run.planCorrectionUsed) {
+        try {
+          await ensurePlanDir(ctx, wsPath, run.parentIssueNumber);
+        } catch (error) {
+          if (isWorkspaceValidationError(error)) {
+            await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
+            giveUp(ctx, planner, 'WORKSPACE_ERROR', clipNote(error.message));
+            await retainOrCleanupWorkspace(ctx, 'retain');
+            return;
+          }
+          throw error;
+        }
         const fixRendered = renderLocalInstruction({
           pass: 'planner_fix',
           issueNumber: run.parentIssueNumber,
           baseBranch: run.defaultBranch,
+          workspacePath: wsPath,
           problem: parsed.problem,
           diagnostics: parsed.diagnostics,
           visualEvidence: ctx.visualEvidenceEnabled !== false,
@@ -377,6 +463,7 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
           return;
         }
         // Keep the draft files in place so planner_fix can repair them directly (validateChanges already passed).
+        // Intentionally omit prepareRetry so transient retries do not wipe draft plan.md/adr.md.
         launchPlannerTurn(ctx, {
           passKind: 'planner_fix',
           workspacePath: wsPath,
@@ -389,7 +476,7 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
       }
 
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      giveUp(ctx, planner, 'PLAN_INVALID', planProblemNote(parsed.problem, parsed.diagnostics));
+      giveUp(ctx, planner, 'PLAN_INVALID', note);
       await retainOrCleanupWorkspace(ctx, 'retain');
       return;
     }
@@ -404,6 +491,10 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
       ...signalOpt(ctx.signal),
     });
     if (committed === null) {
+      recordPostTurnValidationFailure(ctx, planner.id, {
+        code: 'PLAN_UNCHANGED',
+        summary: 'Local planner produced no working-tree changes.',
+      });
       giveUp(ctx, planner, 'PLAN_UNCHANGED', null);
       await retainOrCleanupWorkspace(ctx, 'retain');
       return;
@@ -453,7 +544,9 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
     planDirectory: paths.directory,
   });
   if (!committedParsed.ok) {
-    giveUp(ctx, planner, 'PLAN_INVALID', planProblemNote(committedParsed.problem, committedParsed.diagnostics));
+    const note = localPlanProblemNote(committedParsed.problem, committedParsed.diagnostics, paths.directory);
+    recordPostTurnValidationFailure(ctx, planner.id, { code: 'PLAN_INVALID', summary: note });
+    giveUp(ctx, planner, 'PLAN_INVALID', note);
     await retainOrCleanupWorkspace(ctx, 'retain');
     return;
   }

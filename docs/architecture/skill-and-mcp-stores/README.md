@@ -10,6 +10,8 @@ These diagrams show how the factory keeps skills and MCP servers, and how they w
 
 The decision behind the diagrams is recorded in [ADR 0006](../../adr/0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md), and the Built elements implement the [stores design](../../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md). The [whole-system diagrams](../software-factory/README.md) show the factory these stores live in, and [GitHub team runs](../github-team-runs/README.md) shows the two GitHub-hosted work modes.
 
+The release skills are `factory-planner`, `factory-implementer`, `factory-reviewer` and `factory-merger`. Factory skills reach BYOC sessions only. The optional merger skill can be selected in an implementer loadout and is suitable for a future BYOC resolver; BYOC runs and resolver loadout delivery are not yet implemented. It adds no loadout role and does not merge automatically. The owner controls the final merge.
+
 The editable source is [`skill-and-mcp-stores-c4.excalidraw`](skill-and-mcp-stores-c4.excalidraw), which the Excalidraw extension for VS Code opens directly. Each PNG renders one frame of that file, so update the PNGs whenever you change the source.
 
 ## 1. System context

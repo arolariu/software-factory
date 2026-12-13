@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../http/problems.js';
 import { migrate } from '../../persistence/migrations.js';
 import { createRunStore, type NewRun, type RunStore } from '../../persistence/run-store.js';
+import { createConsoleEventBus, type ConsoleStreamMessage } from './console-bus.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
@@ -306,6 +307,13 @@ describe('createLocalSessionSupervisor', () => {
       expect(handle.clientOptions.env['FACTORY_SECRET_TEST']).toBeUndefined();
       expect(handle.clientOptions.env['GITHUB_TOKEN']).toBeUndefined();
       expect(handle.clientOptions.env['GH_TOKEN']).toBeUndefined();
+      expect(handle.clientOptions.env['GIT_PAGER']).toBe('cat');
+      expect(handle.clientOptions.env['PAGER']).toBe('cat');
+      expect(handle.clientOptions.env['GIT_TERMINAL_PROMPT']).toBe('0');
+      if (process.platform === 'win32') {
+        expect(handle.clientOptions.env['PATHEXT']).toContain('.EXE');
+        expect(handle.clientOptions.env['ComSpec']).toBeTruthy();
+      }
       const ephemeralHome = handle.clientOptions.env['HOME'] as string;
       expect(ephemeralHome).toBeTruthy();
       expect(handle.clientOptions.baseDirectory).toBe(ephemeralHome);
@@ -319,16 +327,24 @@ describe('createLocalSessionSupervisor', () => {
       expect(handle.sessionConfig.workingDirectory).toBe(workspace);
       expect(handle.sessionConfig.customAgentsLocalOnly).toBe(true);
       expect(handle.sessionConfig.mcpServers).toEqual({});
-      expect(handle.sessionConfig.availableTools).toEqual(['builtin:*']);
+      if (process.platform === 'win32') {
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', 'custom:powershell']);
+        expect(handle.sessionConfig.excludedTools).toContain('builtin:write_powershell');
+        expect(handle.sessionConfig.tools?.[0]?.name).toBe('powershell');
+        expect(handle.sessionConfig.tools?.[0]?.overridesBuiltInTool).toBe(true);
+      } else {
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*']);
+        expect(handle.sessionConfig.tools).toBeUndefined();
+      }
       expect('onUserInputRequest' in handle.sessionConfig).toBe(false);
       // Permission guard wired to workspacePath
       expect(handle.sessionConfig.onPermissionRequest({ kind: 'mcp' })).toEqual({
-        kind: 'denied-by-rules',
-        rules: [],
+        kind: 'reject',
+        feedback: expect.any(String),
       });
       expect(handle.sessionConfig.onPermissionRequest({ kind: 'read', path: '../outside.txt' })).toEqual({
-        kind: 'denied-by-rules',
-        rules: [],
+        kind: 'reject',
+        feedback: expect.any(String),
       });
 
       // Emit root + tool + sub-agent events (with duplicate consecutive tool categories)
@@ -1250,5 +1266,494 @@ describe('createLocalSessionSupervisor', () => {
     handles[1]!.finish();
     handles[2]!.finish();
     await waitFor(() => !supervisor.isLive(turn2.sessionRowId) && !supervisor.isLive(turn3.sessionRowId));
+  });
+
+  it('separates guard-rejected calls from runtime tool errors and trips tool_error / permission_denied circuit breakers (Review Focus #1)', async () => {
+    const { store, clock } = createTestStore();
+    const bus = createConsoleEventBus();
+    const { factory, handles } = createFakeClientFactory();
+    const logs: unknown[] = [];
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      consoleBus: bus,
+      maxConsecutiveToolFailures: 5,
+      maxConsecutivePermissionDenials: 5,
+      log: (entry) => logs.push(entry),
+      now: () => (clock.now += 10),
+    });
+
+    // 1. A single guard-rejected git push does NOT increment runtime tool failures; session succeeds
+    const turn1 = seedTurn(store, 940);
+    const busEvents1: ConsoleStreamMessage[] = [];
+    bus.subscribe(turn1.runId, (m) => busEvents1.push(m));
+    supervisor.enqueue({ ...turn1, promptSummary: 'Plan issue #940' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const h1 = handles[0]!;
+    h1.emit({ type: 'tool.execution_start', data: { toolCallId: 'tc-push', toolName: 'powershell' } });
+    expect(h1.sessionConfig.onPermissionRequest({ kind: 'shell', toolCallId: 'tc-push', fullCommandText: 'git push' })).toMatchObject({ kind: 'reject' });
+    h1.emit({ type: 'tool.execution_complete', data: { toolCallId: 'tc-push', toolName: 'powershell', success: false, error: { code: 'denied', message: 'Blocked' } } });
+    // 4 runtime failures (below threshold 5) + 1 success resets counter
+    for (let i = 0; i < 4; i += 1) {
+      h1.emit({ type: 'tool.execution_start', data: { toolCallId: `rt-${i}`, toolName: 'powershell' } });
+      h1.emit({ type: 'tool.execution_complete', data: { toolCallId: `rt-${i}`, toolName: 'powershell', success: false, error: { code: 'failure', message: 'exit 1' } } });
+    }
+    h1.emit({ type: 'tool.execution_start', data: { toolCallId: 'rt-ok', toolName: 'powershell' } });
+    h1.emit({ type: 'tool.execution_complete', data: { toolCallId: 'rt-ok', toolName: 'powershell', success: true, result: { content: 'ok' } } });
+    h1.emit({ type: 'assistant.message', data: { content: 'All done!' } });
+    h1.finish();
+    await waitFor(() => !supervisor.isLive(turn1.sessionRowId));
+
+    const t1 = store.localTurn(turn1.sessionRowId)!;
+    expect(t1.status).toBe('completed');
+    expect(t1.failureCategory).toBeNull();
+    expect(t1.toolCallCount).toBe(6);
+    expect(t1.failedToolCount).toBe(4);
+    expect(t1.lastOutputExcerpt).toContain('All done!');
+    expect(busEvents1.some((m) => m.type === 'event' && m.event.kind === 'permission')).toBe(true);
+    expect(busEvents1.some((m) => m.type === 'event' && m.event.kind === 'assistant_message')).toBe(true);
+
+    // 2. One native permission-orchestrator internal error trips tool_error immediately without retry
+    const turn2 = seedTurn(store, 941);
+    supervisor.enqueue(turn2);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    handles[1]!.emit({ type: 'tool.execution_start', data: { toolCallId: 'tc-bug', toolName: 'powershell' } });
+    handles[1]!.emit({
+      type: 'tool.execution_complete',
+      data: {
+        toolCallId: 'tc-bug',
+        toolName: 'powershell',
+        success: false,
+        error: { code: 'failure', message: 'native tool permission flow failed: permission orchestrator internal error' },
+      },
+    });
+    await waitFor(() => !supervisor.isLive(turn2.sessionRowId));
+    expect(store.localTurn(turn2.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'tool_error',
+      retryCount: 0,
+    });
+    expect(store.localTurn(turn2.sessionRowId)!.errorDetail).toContain('permission orchestrator internal error');
+
+    // 3. 5 consecutive guard policy denials trip permission_denied immediately without retry
+    const turn3 = seedTurn(store, 942);
+    supervisor.enqueue(turn3);
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    for (let i = 0; i < 5; i += 1) {
+      handles[2]!.sessionConfig.onPermissionRequest({ kind: 'mcp', toolCallId: `mcp-${i}` });
+    }
+    await waitFor(() => !supervisor.isLive(turn3.sessionRowId));
+    expect(store.localTurn(turn3.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'permission_denied',
+      retryCount: 0,
+    });
+    expect(logs.length).toBeGreaterThan(0);
+  });
+
+  it('retries transient startup and mid-turn failures with backoff on the same session row, respects prepareRetry, and cancels during backoff (Review Focus #3 & #5)', async () => {
+    const { store, clock } = createTestStore();
+    let startupCalls = 0;
+    const { factory: baseFactory, handles } = createFakeClientFactory();
+    const flakyFactory: LocalClientFactory = async (opts) => {
+      startupCalls += 1;
+      if (startupCalls === 1) throw new Error('ECONNRESET spawn failed');
+      return baseFactory(opts);
+    };
+
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: flakyFactory,
+      maxTransientRetries: 2,
+      retryBackoffMs: [5, 10],
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Transient startup error retries automatically even without prepareRetry and succeeds on attempt 2
+    const tStart = seedTurn(store, 950, { passKind: 'planner_fix' });
+    supervisor.enqueue(tStart);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    handles[0]!.finish();
+    await waitFor(() => !supervisor.isLive(tStart.sessionRowId));
+    expect(store.localTurn(tStart.sessionRowId)).toMatchObject({ status: 'completed', retryCount: 1 });
+    expect(store.sessions(tStart.runId)).toHaveLength(1);
+    expect(store.localSessionEvents(tStart.runId).some((e) => e.kind === 'retry')).toBe(true);
+
+    // 2. Non-recoverable MODEL_UNAVAILABLE fails immediately with zero retries
+    const tModel = seedTurn(store, 951);
+    supervisor.enqueue(tModel);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    handles[1]!.fail(new Error('Execution failed: Model "gpt-4.1" is not available.'));
+    await waitFor(() => !supervisor.isLive(tModel.sessionRowId));
+    expect(store.localTurn(tModel.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'startup',
+      errorCode: 'MODEL_UNAVAILABLE',
+      retryCount: 0,
+    });
+
+    // 3. Mid-turn process_exit retries ONLY when prepareRetry is provided (Review Focus #5)
+    const prepareRetry = vi.fn(async () => {});
+    const tWithPrep = seedTurn(store, 952);
+    supervisor.enqueue({ ...tWithPrep, prepareRetry });
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    const exitErr = Object.assign(new Error('Child process exited unexpectedly with code 137'), { exitCode: 137, signal: 'SIGKILL' });
+    handles[2]!.fail(exitErr);
+    await waitFor(() => handles.length === 4 && handles[3]!.sendPrompt !== null);
+    expect(prepareRetry).toHaveBeenCalledOnce();
+    handles[3]!.finish();
+    await waitFor(() => !supervisor.isLive(tWithPrep.sessionRowId));
+    expect(store.localTurn(tWithPrep.sessionRowId)).toMatchObject({ status: 'completed', retryCount: 1 });
+
+    // Without prepareRetry (e.g., resolve_conflicts), process_exit records exitCode/signal and does NOT retry
+    const tNoPrep = seedTurn(store, 953, { role: 'resolver', passKind: 'resolve_conflicts' });
+    supervisor.enqueue(tNoPrep);
+    await waitFor(() => handles.length === 5 && handles[4]!.sendPrompt !== null);
+    handles[4]!.fail(exitErr);
+    await waitFor(() => !supervisor.isLive(tNoPrep.sessionRowId));
+    expect(store.localTurn(tNoPrep.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'process_exit',
+      exitCode: 137,
+      exitSignal: 'SIGKILL',
+      retryCount: 0,
+    });
+
+    // 4. Aborting during retry backoff cancels immediately without starting another attempt (Review Focus #3)
+    const slowBackoffSup = createLocalSessionSupervisor({
+      store,
+      createClient: async () => { throw new Error('ECONNRESET spawn failed'); },
+      maxTransientRetries: 2,
+      retryBackoffMs: [60_000, 60_000],
+      now: () => (clock.now += 10),
+    });
+    const tBackoff = seedTurn(store, 954);
+    slowBackoffSup.enqueue(tBackoff);
+    await waitFor(() => store.localSessionEvents(tBackoff.runId).some((e) => e.kind === 'retry'));
+    await slowBackoffSup.abortForRun(tBackoff.runId);
+    expect(store.localTurn(tBackoff.sessionRowId)?.status).toBe('aborted');
+  });
+
+  it('aborts stalled sessions via heartbeat watchdog, redacts secrets from events and logs (Review Focus #4), and caps events per turn', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const secretToken = 'ghu_LiveEphemeralSecretToken999888777';
+    const logged: unknown[] = [];
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      stallTimeoutMs: 60,
+      maxTransientRetries: 0,
+      maxEventsPerTurn: 6,
+      log: (entry) => logged.push(entry),
+      now: () => (clock.now += 10),
+    });
+
+    // 1. Stall watchdog aborts silent session with failureCategory = 'stalled'
+    const tStall = seedTurn(store, 960, { copilotToken: async () => secretToken });
+    supervisor.enqueue(tStall);
+    await waitFor(() => !supervisor.isLive(tStall.sessionRowId), 2_000);
+    expect(store.localTurn(tStall.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'stalled',
+      errorCode: 'LOCAL_SESSION_STALLED',
+    });
+
+    // 2. Secret redaction across tool results, errors, and logs + maxEventsPerTurn truncation cap
+    const tRedact = seedTurn(store, 961, { copilotToken: async () => secretToken });
+    supervisor.enqueue(tRedact);
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    const h = handles[1]!;
+    for (let i = 0; i < 8; i += 1) {
+      h.emit({
+        type: 'tool.execution_complete',
+        data: {
+          toolCallId: `c-${i}`,
+          toolName: 'powershell',
+          success: true,
+          result: { content: `output ${i} leaked ${secretToken} and ghp_1234567890abcdefghijklmnop` },
+        },
+      });
+    }
+    h.fail(new Error(`boom with ${secretToken} and Authorization: Bearer secret-jwt-value`));
+    await waitFor(() => !supervisor.isLive(tRedact.sessionRowId));
+
+    const events = store.localSessionEvents(tRedact.runId);
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain(secretToken);
+    expect(serialized).not.toContain('ghp_1234567890');
+    expect(serialized).toContain('[REDACTED]');
+    expect(events.some((e) => e.kind === 'truncated')).toBe(true);
+    expect(store.localTurn(tRedact.sessionRowId)!.errorDetail).not.toContain(secretToken);
+    expect(store.localTurn(tRedact.sessionRowId)!.errorDetail).not.toContain('secret-jwt-value');
+    expect(JSON.stringify(logged)).not.toContain(secretToken);
+  });
+
+  it('covers 5-tool-failure circuit breaker, prepareRetry errors, auth/orchestrator errors, managed approval, and oversized detail truncation', async () => {
+    const { store, clock } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      createClient: factory,
+      maxTransientRetries: 2,
+      retryBackoffMs: [1, 1],
+      maxConsecutiveToolFailures: 5,
+      log: () => {
+        throw new Error('logger failure is ignored');
+      },
+      now: () => (clock.now += 10),
+    });
+
+    // 1. 5 consecutive runtime tool failures trip LOCAL_TOOL_ERROR_LOOP
+    const tLoop = seedTurn(store, 970);
+    supervisor.enqueue({ ...tLoop, promptSummary: 'Implement feature #970' });
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const h1 = handles[0]!;
+    expect(h1.sessionConfig.onPermissionRequest({ kind: 'read', path: 'README.md', toolCallId: 'r1' })).toEqual({ kind: 'approve-once' });
+    expect(h1.sessionConfig.onPermissionRequest({ kind: 'shell', fullCommandText: 'npm test', managedApprovalRequired: true, toolCallId: 'm1' })).toEqual({ kind: 'no-result' });
+    h1.emit({ type: 'tool.execution_start', data: { toolCallId: 'big', toolName: 'view', arguments: { path: 'x'.repeat(4_500) } } });
+    h1.emit({ type: 'tool.execution_complete', data: { toolCallId: 'big', toolName: 'view', success: true, result: { ok: true } } });
+    h1.emit({ type: 'tool.execution_complete', data: { success: true } });
+    h1.emit({ type: 'tool.execution_complete', data: { success: false, error: { code: 'denied' } } });
+    for (let i = 0; i < 5; i += 1) {
+      h1.emit({ type: 'tool.execution_start', data: { toolCallId: `f-${i}`, toolName: 'powershell' } });
+      h1.emit({ type: 'tool.execution_complete', data: { toolCallId: `f-${i}`, toolName: 'powershell', success: false, error: i === 4 ? undefined : `cmd failed ${i}` } });
+    }
+    await waitFor(() => !supervisor.isLive(tLoop.sessionRowId));
+    expect(store.localTurn(tLoop.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'tool_error',
+      errorCode: 'LOCAL_TOOL_ERROR_LOOP',
+    });
+    const loopEvents = store.localSessionEvents(tLoop.runId);
+    expect(loopEvents.some((e) => e.kind === 'prompt')).toBe(true);
+    expect(loopEvents.some((e) => e.payload['truncated'] === true)).toBe(true);
+
+    // 2. prepareRetry error fails cleanly without looping
+    const tPrepFail = seedTurn(store, 971);
+    supervisor.enqueue({
+      ...tPrepFail,
+      prepareRetry: async () => {
+        throw new Error('git reset --hard failed');
+      },
+    });
+    await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
+    handles[1]!.fail(Object.assign(new Error('process exited'), { exitCode: 1 }));
+    await waitFor(() => !supervisor.isLive(tPrepFail.sessionRowId));
+    expect(store.localTurn(tPrepFail.sessionRowId)).toMatchObject({
+      status: 'failed',
+      retryCount: 1,
+    });
+
+    // 3. Auth error from SDK message & native orchestrator error thrown directly
+    const tAuth = seedTurn(store, 972);
+    supervisor.enqueue(tAuth);
+    await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
+    handles[2]!.fail(new Error('HTTP 401 unauthorized token expired'));
+    await waitFor(() => !supervisor.isLive(tAuth.sessionRowId));
+    expect(store.localTurn(tAuth.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'auth',
+      errorCode: 'COPILOT_REAUTH_REQUIRED',
+    });
+
+    const tOrch = seedTurn(store, 973);
+    supervisor.enqueue(tOrch);
+    await waitFor(() => handles.length === 4 && handles[3]!.sendPrompt !== null);
+    handles[3]!.fail(new Error('native tool permission flow failed: unexpected response'));
+    await waitFor(() => !supervisor.isLive(tOrch.sessionRowId));
+    expect(store.localTurn(tOrch.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'tool_error',
+      errorCode: 'LOCAL_PERMISSION_ORCHESTRATOR_ERROR',
+    });
+
+    // 4. ApiFailure AUTH_REQUIRED & ACCESS_DENIED classify as 'auth'
+    const tApiAuth = seedTurn(store, 974, {
+      copilotToken: async () => { throw new ApiFailure('AUTH_REQUIRED'); },
+    });
+    supervisor.enqueue(tApiAuth);
+    await waitFor(() => !supervisor.isLive(tApiAuth.sessionRowId));
+    expect(store.localTurn(tApiAuth.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'auth',
+      errorCode: 'AUTH_REQUIRED',
+    });
+  });
+
+  it('addresses PR review hardening: takeover-removed queued abort, failed forceStop blocks retry, transport retries, lifecycle events past cap, and retried attempt cost checkpoints', async () => {
+    const { db, store, clock } = createTestStore();
+
+    // 1. Thread 2: queued session deleted before abortForRun (ownership hydration) does not reject or block remaining aborts
+    const { factory: fQ, handles: hQ } = createFakeClientFactory();
+    const supQ = createLocalSessionSupervisor({ store, createClient: fQ, maxConcurrent: 1, now: () => (clock.now += 10) });
+    const q1 = seedTurn(store, 980);
+    const q2 = seedTurn(store, 981);
+    const q3 = seedTurn(store, 982);
+    supQ.enqueue(q1);
+    supQ.enqueue(q2);
+    supQ.enqueue(q3);
+    await waitFor(() => hQ.length === 1 && hQ[0]!.sendPrompt !== null);
+    // Simulate hydration deleting q2's run_sessions row (cascading run_local_turns)
+    db.prepare('DELETE FROM run_sessions WHERE id = ?').run(q2.sessionRowId);
+    await expect(supQ.abortForRun(q2.runId)).resolves.toBeUndefined();
+    await expect(supQ.abortAll()).resolves.toBeUndefined();
+    expect(store.localTurn(q3.sessionRowId)?.status).toBe('aborted');
+
+    // 2. Thread 3: failed forceStop during retry teardown refuses prepareRetry and fails safely with LOCAL_CLEANUP_FAILED
+    const { factory: baseF3, handles: h3 } = createFakeClientFactory();
+    const failingForceStopFactory: LocalClientFactory = async (opts) => {
+      const client = await baseF3(opts);
+      return {
+        ...client,
+        forceStop: async () => { throw new Error('EPERM cannot kill child'); },
+      };
+    };
+    const sup3 = createLocalSessionSupervisor({
+      store, createClient: failingForceStopFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+    });
+    const prepNeverCalled = vi.fn(async () => {});
+    const t3 = seedTurn(store, 983);
+    sup3.enqueue({ ...t3, prepareRetry: prepNeverCalled });
+    await waitFor(() => h3.length === 1 && h3[0]!.sendPrompt !== null);
+    h3[0]!.fail(Object.assign(new Error('Child process exited unexpectedly'), { exitCode: 1 }));
+    await waitFor(() => !sup3.isLive(t3.sessionRowId));
+    expect(prepNeverCalled).not.toHaveBeenCalled();
+    expect(h3).toHaveLength(1);
+    expect(store.localTurn(t3.sessionRowId)).toMatchObject({
+      status: 'failed',
+      failureCategory: 'process_exit',
+      errorCode: 'LOCAL_CLEANUP_FAILED',
+    });
+
+    // 3. Thread 7 & Thread 9: startup ETIMEDOUT retries, mid-turn ECONNRESET retries with prepareRetry AND preserves failed attempt's SDK usage checkpoint!
+    let startAttempts = 0;
+    const { factory: baseF7, handles: h7 } = createFakeClientFactory({
+      metrics: { aiCreditsStatus: 'complete', totalNanoAiu: 2_000_000_000, totalPremiumRequestCost: 1 },
+    });
+    const transportFactory: LocalClientFactory = async (opts) => {
+      startAttempts += 1;
+      if (startAttempts === 1) throw Object.assign(new Error('connect ETIMEDOUT 1.2.3.4:443'), { code: 'ETIMEDOUT' });
+      return baseF7(opts);
+    };
+    const sup7 = createLocalSessionSupervisor({
+      store, createClient: transportFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+    });
+    const prepTransport = vi.fn(async () => {});
+    const t7 = seedTurn(store, 984);
+    sup7.enqueue({ ...t7, prepareRetry: prepTransport });
+    // Attempt 1 failed startup ETIMEDOUT -> retried into handle 0; fail handle 0 mid-turn with ECONNRESET -> retried into handle 1!
+    await waitFor(() => h7.length === 1 && h7[0]!.sendPrompt !== null);
+    h7[0]!.fail(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+    await waitFor(() => h7.length === 2 && h7[1]!.sendPrompt !== null);
+    h7[1]!.finish();
+    await waitFor(() => !sup7.isLive(t7.sessionRowId));
+    expect(prepTransport).toHaveBeenCalledOnce();
+    expect(store.localTurn(t7.sessionRowId)).toMatchObject({ status: 'completed', retryCount: 2 });
+    // Both failed attempt (session 1) AND final attempt (session 2) SDK usage checkpoints persisted!
+    const checkpoints = store.costCheckpoints(t7.runId);
+    expect(checkpoints).toHaveLength(2);
+    expect(new Set(checkpoints.map((c) => c.sourceId)).size).toBe(2);
+
+    // 4. Thread 8: lifecycle events (error, status) STILL persist after output event cap + truncated marker
+    const { factory: f8, handles: h8 } = createFakeClientFactory();
+    const sup8 = createLocalSessionSupervisor({
+      store, createClient: f8, maxEventsPerTurn: 3, maxTransientRetries: 0, now: () => (clock.now += 10),
+    });
+    const t8 = seedTurn(store, 985);
+    sup8.enqueue(t8);
+    await waitFor(() => h8.length === 1 && h8[0]!.sendPrompt !== null);
+    for (let i = 0; i < 6; i += 1) {
+      h8[0]!.emit({ type: 'tool.execution_complete', data: { toolCallId: `cap-${i}`, toolName: 'view', success: true, result: 'ok' } });
+    }
+    h8[0]!.fail(new Error('Terminal failure after cap'));
+    await waitFor(() => !sup8.isLive(t8.sessionRowId));
+    const events8 = store.localSessionEvents(t8.runId);
+    expect(events8.some((e) => e.kind === 'truncated')).toBe(true);
+    expect(events8.some((e) => e.kind === 'error')).toBe(true);
+
+    // 5. Round-2 PR review tests:
+    // (a) Full PEM key >200 chars in permission target redacted before truncation (Thread 3)
+    // (b) 4,000 NUL control chars (~24KB JSON) bounded to <=16KB payload_json instead of dropped (Thread 6)
+    // (c) session.error SDK event persisted explicitly as kind: 'error' (Thread 8)
+    const { factory: f9, handles: h9 } = createFakeClientFactory();
+    const sup9 = createLocalSessionSupervisor({ store, createClient: f9, now: () => (clock.now += 10) });
+    const t9 = seedTurn(store, 986);
+    sup9.enqueue(t9);
+    await waitFor(() => h9.length === 1 && h9[0]!.sendPrompt !== null);
+    const pemCmd = `echo "-----BEGIN PRIVATE KEY-----\n${'K'.repeat(240)}\n-----END PRIVATE KEY-----"`;
+    h9[0]!.sessionConfig.onPermissionRequest({ kind: 'shell', fullCommandText: pemCmd, toolCallId: 'pem-1' });
+    h9[0]!.emit({ type: 'tool.execution_complete', data: { toolCallId: 'nul-1', toolName: 'powershell', success: true, result: '\u0000'.repeat(4_000) } });
+    h9[0]!.emit({ type: 'session.error', data: { error: { code: 'SDK_ERR', message: 'SDK reported stream error' } } });
+    h9[0]!.finish();
+    await waitFor(() => !sup9.isLive(t9.sessionRowId));
+    const events9 = store.localSessionEvents(t9.runId);
+    expect(JSON.stringify(events9)).not.toContain('KKKKKK');
+    expect(events9.some((e) => e.kind === 'tool_result' && e.payload['truncated'] === true)).toBe(true);
+    expect(events9.some((e) => e.kind === 'error' && String(e.payload['summary']).includes('SDK reported stream error'))).toBe(true);
+
+    // (d) client.start() rejecting after spawning still calls forceStop() and blocks retry if forceStop() fails (Thread 7)
+    let startRejectForceStopped = 0;
+    const startRejectFactory: LocalClientFactory = async () => ({
+      start: async () => { throw Object.assign(new Error('connect ECONNRESET after spawn'), { code: 'ECONNRESET' }); },
+      forceStop: async () => {
+        startRejectForceStopped += 1;
+        throw new Error('Cannot terminate child');
+      },
+      createSession: async () => { throw new Error('unused'); },
+    });
+    const supStart = createLocalSessionSupervisor({
+      store, createClient: startRejectFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+    });
+    const tStartFail = seedTurn(store, 987);
+    supStart.enqueue(tStartFail);
+    await waitFor(() => !supStart.isLive(tStartFail.sessionRowId));
+    expect(startRejectForceStopped).toBe(1);
+    expect(store.localTurn(tStartFail.sessionRowId)).toMatchObject({ status: 'failed', errorCode: 'LOCAL_CLEANUP_FAILED' });
+
+    // (e) abortForRun() passes AbortSignal to prepareRetry and awaits its settlement before returning (Thread 2)
+    const { factory: fPrep, handles: hPrep } = createFakeClientFactory();
+    const supPrep = createLocalSessionSupervisor({
+      store, createClient: fPrep, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+    });
+    let prepSignal: AbortSignal | null = null;
+    let prepSettled = false;
+    const prepGate = Promise.withResolvers<void>();
+    const prepStarted = Promise.withResolvers<void>();
+    const tPrepWait = seedTurn(store, 988);
+    supPrep.enqueue({
+      ...tPrepWait,
+      prepareRetry: async (sig) => {
+        prepSignal = sig;
+        prepStarted.resolve();
+        await prepGate.promise;
+        prepSettled = true;
+      },
+    });
+    await waitFor(() => hPrep.length === 1 && hPrep[0]!.sendPrompt !== null);
+    hPrep[0]!.fail(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+    await prepStarted.promise;
+    const abortPromise = supPrep.abortForRun(tPrepWait.runId);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(prepSignal!.aborted).toBe(true);
+    expect(prepSettled).toBe(false);
+    expect(supPrep.isLive(tPrepWait.sessionRowId)).toBe(true);
+    prepGate.resolve();
+    await abortPromise;
+    expect(prepSettled).toBe(true);
+    expect(supPrep.isLive(tPrepWait.sessionRowId)).toBe(false);
+
+    // (f) POSIX platform leaves built-in shell tools untouched without custom powershell override
+    const { factory: fLinux, handles: hLinux } = createFakeClientFactory();
+    const supLinux = createLocalSessionSupervisor({ store, createClient: fLinux, platform: 'linux', now: () => (clock.now += 10) });
+    const tLinux = seedTurn(store, 989);
+    supLinux.enqueue(tLinux);
+    await waitFor(() => hLinux.length === 1 && hLinux[0]!.sendPrompt !== null);
+    expect(hLinux[0]!.sessionConfig.availableTools).toEqual(['builtin:*']);
+    expect(hLinux[0]!.sessionConfig.tools).toBeUndefined();
+    expect(hLinux[0]!.sessionConfig.excludedTools).toBeUndefined();
+    hLinux[0]!.finish();
+    await waitFor(() => !supLinux.isLive(tLinux.sessionRowId));
   });
 });

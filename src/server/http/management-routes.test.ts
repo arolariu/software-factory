@@ -192,6 +192,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     expect(info.json()).toEqual({
       version: 0, repositoryEnabled: true, githubClientId: 'factory-client', copilotEnabled: true, teamRuns: 'all',
       visualEvidenceEnabled: false,
+      factoryManagedMaxConcurrent: 2,
       instanceId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
       deviceLabel: expect.stringMatching(/\S/),
     });
@@ -205,7 +206,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     expect((await app.inject({ url: '/api/settings/instance', headers: foreign })).statusCode).toBe(401);
     const skills = await app.inject({ url: '/api/settings/skills', headers: signed });
     expect(skills.json().items.map((skill: { name: string }) => skill.name))
-      .toEqual(['factory-implementer', 'factory-planner', 'factory-reviewer']);
+      .toEqual(['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer']);
     const createSkill = (headers: Record<string, string>) => app.inject({
       method: 'POST', url: '/api/settings/skills', headers,
       payload: { files: [{ path: 'SKILL.md', text: '---\nname: pdf-tools\ndescription: Work with PDFs.\n---\nBody' }] },
@@ -443,6 +444,7 @@ it('accepts team runs, visual evidence, and device label settings', async () => 
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toEqual({
       version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed', visualEvidenceEnabled: true,
+      factoryManagedMaxConcurrent: 2,
       instanceId: initial.instanceId, deviceLabel: 'Work-Desktop',
     });
     expect((await owner.read()).json()).toEqual(saved.json());

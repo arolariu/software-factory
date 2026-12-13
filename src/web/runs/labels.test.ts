@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { pullStatus, reasonText, usageText, workModeText } from './labels.js';
+import { failureCategoryText, formatDurationMs, passKindText, pullStatus, reasonText, usageText, workModeText } from './labels.js';
 
 it('maps every reason code', () => {
   const reasons = {
@@ -71,4 +71,23 @@ it('describes a pull request status from the run state and attention code', () =
   ]).toEqual(['Draft', 'Draft', 'Draft', 'Ready for review', 'Merged', 'Closed', 'Draft']);
   expect(pullStatus('ready_for_review', null, true)).toBe('Draft');
   expect(pullStatus('ready_for_review', null, undefined)).toBe('Draft');
+});
+
+it('maps local failure categories and hardened session reason codes', () => {
+  expect(reasonText('MODEL_UNAVAILABLE')).toContain('model');
+  expect(reasonText('LOCAL_SESSION_STALLED')).toContain('stalled');
+  expect(failureCategoryText('auth')).toBe('Authentication');
+  expect(failureCategoryText('permission_denied')).toBe('Permission denied');
+  expect(failureCategoryText('tool_error')).toBe('Tool error');
+  expect(failureCategoryText('stalled')).toBe('Stalled');
+  expect(failureCategoryText('validation')).toBe('Validation');
+  expect(failureCategoryText('unknown')).toBe('Unexpected error');
+  expect(failureCategoryText('nonexistent')).toBe('Unexpected error');
+  expect(passKindText('planner_initial')).toBe('Initial plan');
+  expect(passKindText('custom_pass')).toBe('custom_pass');
+  expect(formatDurationMs(null)).toBe('—');
+  expect(formatDurationMs(450)).toBe('450ms');
+  expect(formatDurationMs(12_000)).toBe('12s');
+  expect(formatDurationMs(120_000)).toBe('2m');
+  expect(formatDurationMs(125_000)).toBe('2m 5s');
 });

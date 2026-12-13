@@ -45,6 +45,10 @@ const migrations: readonly Migration[] = [
   { version: 34, sql: readMigration('./20261211120100-repositories-branch-metadata-sync.sql') },
   { version: 35, sql: readMigration('./20261211120200-runs-cross-device-ownership.sql') },
   { version: 36, sql: readMigration('./20261211130000-runs-factory-managed-local.sql') },
+  { version: 37, sql: readMigration('./20261212120000-runs-local-session-telemetry.sql') },
+  { version: 38, sql: readMigration('./20261213151500-management-local-concurrency.sql') },
+  { version: 39, sql: readMigration('./20261213153000-capabilities-agents.sql') },
+  { version: 40, sql: readMigration('./20261213180000-capabilities-plugins.sql') },
 ];
 
 const requiredTables = [
@@ -56,13 +60,14 @@ const requiredTables = [
   'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
   'run_review_rounds', 'run_effects', 'run_requests', 'run_takeover_intents', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
-  'run_cost_checkpoints', 'run_workspaces', 'run_local_turns',
+  'run_cost_checkpoints', 'run_workspaces', 'run_local_turns', 'run_local_session_events',
   'repository_issue_updates',
   'artifact_branches', 'artifact_effects', 'attachment_batches',
   'work_item_metadata', 'synced_artifact_blobs', 'artifact_metadata_outbox',
   'job_instance_meta', 'job_branch_sync', 'job_records', 'job_versions', 'job_runs',
   'job_draft_publish_effects', 'job_github_launch_effects', 'job_pending_completions',
-  'skills', 'skill_versions', 'skill_files', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
+  'skills', 'skill_versions', 'skill_files', 'agents', 'agent_versions', 'mcp_servers', 'mcp_server_versions', 'mcp_server_secrets', 'mcp_tool_listings',
+  'plugins', 'plugin_versions', 'plugin_files',
   'default_loadout_settings', 'default_loadout_skills', 'default_loadout_tools',
   'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows', 'runner_artifact_publications', 'runner_artifact_snapshots', 'runner_copilot_grants',
 ];
@@ -74,12 +79,13 @@ const requiredIndexes = [
   'one_active_resolver', 'run_conflict_attempts_by_run', 'run_session_run_identity', 'run_cost_checkpoints_by_run',
   'run_sessions_insights_window', 'run_cost_checkpoints_by_session',
   'runs_insights_scope', 'run_sessions_insights_scope', 'run_sessions_insights_order',
-  'run_local_turns_active',
+  'run_local_turns_active', 'run_local_session_events_by_run', 'run_local_session_events_by_session',
   'repository_issue_updates_unsettled',
   'artifact_effects_unsettled',
   'artifact_metadata_outbox_due',
   'one_default_runner_per_user', 'one_active_copilot_flow_per_runner',
   'job_runs_active',
+  'plugins_unique_name', 'mcp_servers_by_owner_plugin',
 ];
 
 export const schemaVersion = migrations.length;

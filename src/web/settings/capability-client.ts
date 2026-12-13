@@ -59,6 +59,27 @@ export async function generateSkill(description: string, signal: AbortSignal): P
   return result.skillMd;
 }
 
+export async function generateAgent(description: string, signal: AbortSignal): Promise<string> {
+  const result = await sendStore<unknown>('/api/settings/agents/generate', 'POST', { description }, signal);
+  if (typeof result !== 'object' || result === null || Object.keys(result).length !== 1 || !('agentMd' in result) ||
+    typeof result.agentMd !== 'string' || !result.agentMd.trim() || result.agentMd.length > 262_144) {
+    throw new PortalReadError('GENERATION_RESPONSE_INVALID', 502);
+  }
+  return result.agentMd;
+}
+
+export function downloadTextFile(filename: string, text: string): void {
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 // What operating systems and version control leave in a folder. None of it belongs to a skill.
 const clutter = new Set(['.git', '.DS_Store', 'Thumbs.db', 'desktop.ini', '__MACOSX']);
 // The server's skill limits that the files' sizes can show before any is read.
@@ -133,14 +154,19 @@ function entrySubject(role: string, kind: 'skills' | 'tools', index: number, nam
 
 const fieldMessages: Record<string, (subject: string) => string> = {
   MISSING_SKILL_MD: () => 'Add a SKILL.md file at the top of the skill.',
-  FRONTMATTER_MISSING: () => 'SKILL.md must start with frontmatter: a --- line, the name and description, then another --- line.',
+  FRONTMATTER_MISSING: () => 'Start with YAML frontmatter: a --- line, name and description, then another --- line.',
+  FRONTMATTER_INVALID: () => 'Frontmatter YAML could not be parsed. Check syntax and avoid YAML anchors or aliases.',
   FRONTMATTER_UNSUPPORTED: () => 'SKILL.md has frontmatter the factory can\'t read. Quote values that contain ": " or start with a ' +
     'special character, such as [, {, &, * or !. Lists, anchors and tags aren\'t supported for name, description, license, ' +
     'compatibility, metadata or allowed-tools.',
   NAME_INVALID: () => 'The name must be 1 to 64 lowercase letters, digits and hyphens, with no hyphen at the start or end and none ' +
     'doubled.',
-  NAME_MISMATCH: () => 'The name in SKILL.md must stay the skill\'s name. To use another name, create a new skill.',
+  NAME_MISMATCH: () => 'The name in frontmatter must stay unchanged. To use another name, create or duplicate an entry.',
   DESCRIPTION_INVALID: () => 'The description must be 1 to 1,024 characters.',
+  PHASE_INVALID: () => 'Phase must be planning, implementation, review, merging, or general.',
+  MODEL_INVALID: () => 'Model must be factory-default or a valid model identifier (up to 128 characters, no spaces).',
+  SKILLS_INVALID: () => 'Skills must be a list of up to 50 valid skill slugs.',
+  TOOLS_INVALID: () => 'Tools must be a list of up to 100 valid tool identifiers.',
   COMPATIBILITY_TOO_LONG: () => 'The compatibility note can be at most 500 characters.',
   METADATA_INVALID: () => 'The metadata must map each key, once, to a text value.',
   ALLOWED_TOOLS_INVALID: () => 'The allowed-tools value must be text, such as tool names separated by spaces.',

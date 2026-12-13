@@ -69,9 +69,9 @@ it("lists the rail's entries in order", async () => {
   show('/settings');
   await expect.element(rail()).toBeVisible();
   expect(rail().getByRole('link').elements().map((link) => link.textContent?.trim()))
-    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Skills', 'MCP servers', 'Runners', 'Settings']);
+    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Runners', 'Settings']);
   expect(rail().element().textContent?.replace(/\s+/g, ' ').trim())
-    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Skills MCP servers Runners Settings');
+    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Runners Settings');
 });
 
 it.each([
@@ -86,9 +86,11 @@ it.each([
   ['/active-sessions', 'Runs', 'Active Sessions'],
   ['/information', 'Information', 'Information'],
   ['/jobs', 'Jobs', 'Jobs'],
+  ['/settings/plugins', 'Plugins', 'Plugins'],
   ['/statistics', 'Insights', 'Insights'],
   ['/setup', 'Settings', 'Settings'],
   ['/settings/copilot', 'Settings', 'Settings'],
+  ['/settings/agents', 'Agents', 'Agents'],
   ['/settings/skills', 'Skills', 'Skills'],
   ['/settings/mcp-servers', 'MCP servers', 'MCP servers'],
   ['/settings/runners', 'Runners', 'Runners'],
@@ -141,7 +143,7 @@ it('opens Information as a read-only page with active navigation', async () => {
   for (const name of ['GitHub-managed', 'Factory-managed', 'BYOC (Bring-Your-Own-Compute)']) {
     await expect.element(page.getByRole('rowheader', { name, exact: true })).toBeVisible();
   }
-  expect(main()?.querySelectorAll('button')).toHaveLength(18);
+  expect(main()?.querySelectorAll('button')).toHaveLength(31);
   expect(main()?.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
 });
 

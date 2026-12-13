@@ -3,6 +3,9 @@ import {
   ARTIFACT_MANIFEST_PATH,
   ARTIFACT_MANIFEST_SCHEMA_VERSION,
   artifactNamespaces,
+  branchMetadataSchemaPaths,
+  RUN_METADATA_SCHEMA_PATH,
+  WORK_ITEM_METADATA_SCHEMA_PATH,
   assertArtifactPath,
   buildArtifactManifest,
   parseArtifactManifest,
@@ -15,6 +18,9 @@ import { ATTACHMENT_MAX_BYTES, AttachmentValidationError } from '../../shared/at
 import {
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
+  getBranchMetadataSchemaArtifacts,
+  parseBranchMetadataSchemaArtifact,
+  compileBranchMetadataSchemaArtifact,
   RUN_SNAPSHOT_MAX_BYTES,
   WORK_ITEM_METADATA_MAX_BYTES,
 } from '../../shared/branch-metadata.js';
@@ -317,7 +323,9 @@ function validateMetadataFiles(files: PutMetadataFile[]): PutMetadataFile[] {
   let totalBytes = 0;
   for (const file of files) {
     const classified = classifyMetadataPath(file.repositoryPath);
-    if (!classified || seen.has(file.repositoryPath)) {
+    if (!classified
+      || branchMetadataSchemaPaths.some((path) => path === file.repositoryPath)
+      || seen.has(file.repositoryPath)) {
       throw new ApiFailure('INVALID_REQUEST');
     }
     const maxBytes = classified.namespace === 'work-items' ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
@@ -1181,6 +1189,24 @@ export function createArtifactGitHubService({
     return results.sort((a, b) => a.path.localeCompare(b.path));
   }
 
+  async function metadataBatchTreeAt(api: ApiClient, commitSha: string) {
+    const recursive = await api.tree(commitSha, true);
+    if (!recursive.truncated) return recursive.entries;
+
+    const root = await api.tree(commitSha);
+    if (root.truncated) throw new Error('Truncated metadata root tree.');
+    const entries: typeof root.entries = [];
+    for (const dir of ['work-items', 'runs'] as const) {
+      const namespace = root.entries.find((entry) => entry.path === dir);
+      if (!namespace) continue;
+      if (namespace.type !== 'tree' || !sha(namespace.sha)) throw new Error('Invalid metadata namespace tree entry.');
+      const subtree = await api.tree(namespace.sha);
+      if (subtree.truncated) throw new Error('Truncated metadata subtree.');
+      entries.push(...subtree.entries.map((entry) => ({ ...entry, path: `${dir}/${entry.path}` })));
+    }
+    return entries;
+  }
+
   async function validateAllJobsAt(
     api: ApiClient,
     commitSha: string,
@@ -1385,8 +1411,25 @@ export function createArtifactGitHubService({
       filename: string;
       fileStatus: string;
       blobShaHint: string | null;
+      schemas: Map<string, Promise<((rawText: string) => boolean) | null | false>>;
     },
   ): Promise<boolean> {
+    if (branchMetadataSchemaPaths.some((path) => path === params.filename)) {
+      if (params.fileStatus === 'removed') {
+        return !getBranchMetadataSchemaArtifacts().some((schema) => schema.repositoryPath === params.filename);
+      }
+      if (params.fileStatus !== 'added' && params.fileStatus !== 'modified') return false;
+      const maxBytes = params.filename.startsWith('work-items/')
+        ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
+      const bytes = await readVerifiedBlobAt(api, params.headSha, params.filename, params.blobShaHint, maxBytes);
+      if (!bytes) return false;
+      try {
+        parseBranchMetadataSchemaArtifact(params.filename, bytes);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     const classified = classifyMetadataPath(params.filename);
     if (!classified || (params.fileStatus !== 'added' && params.fileStatus !== 'modified')) {
       return false;
@@ -1397,6 +1440,32 @@ export function createArtifactGitHubService({
     const bytes = await readVerifiedBlobAt(api, params.headSha, params.filename, params.blobShaHint, maxBytes);
     if (!bytes) return false;
     const rawText = bytes.toString('utf8');
+    const schemaPath = classified.namespace === 'work-items'
+      ? WORK_ITEM_METADATA_SCHEMA_PATH : RUN_METADATA_SCHEMA_PATH;
+    let schema = params.schemas.get(schemaPath);
+    if (!schema) {
+      schema = (async () => {
+        let entry: Awaited<ReturnType<ApiClient['pathBlob']>>;
+        try {
+          entry = await api.pathBlob(schemaPath, params.headSha);
+        } catch (error) {
+          if (error instanceof ResponseTooLargeError) return false;
+          throw error;
+        }
+        if (!entry) return null;
+        if (entry.kind !== 'file') return false;
+        const schemaBytes = await readVerifiedBlobAt(api, params.headSha, schemaPath, entry.sha, maxBytes);
+        if (!schemaBytes) return false;
+        try {
+          return compileBranchMetadataSchemaArtifact(schemaPath, schemaBytes);
+        } catch {
+          return false;
+        }
+      })();
+      params.schemas.set(schemaPath, schema);
+    }
+    const validator = await schema;
+    if (validator === false || (validator && !validator(rawText))) return false;
     const parsed = classified.namespace === 'work-items'
       ? parseWorkItemBranchMetadata(rawText, {
         provider: 'github',
@@ -1452,6 +1521,7 @@ export function createArtifactGitHubService({
       && cmp.commits.every((commit) =>
         commit !== null && isOwnerVerifiedCommit(commit, params.subject, { requireSingleParent: true }));
 
+    const schemas = new Map<string, Promise<((rawText: string) => boolean) | null | false>>();
     if (allOwnerVerified) {
       const changedPaths: string[] = [];
       let touchedJobs = false;
@@ -1510,6 +1580,7 @@ export function createArtifactGitHubService({
             filename,
             fileStatus,
             blobShaHint: fileSha,
+            schemas,
           });
           if (!validMeta) {
             return { kind: 'drifted', reasonCode: 'EXTERNAL_COMMITS_DETECTED', etag: params.etag };
@@ -1695,6 +1766,7 @@ export function createArtifactGitHubService({
         filename,
         fileStatus,
         blobShaHint: fileSha,
+        schemas,
       });
       if (!validMeta) {
         return { kind: 'drifted', reasonCode: 'EXTERNAL_COMMITS_DETECTED', etag: params.etag };
@@ -3464,6 +3536,13 @@ export function createArtifactGitHubService({
         throw new ApiFailure('INVALID_REQUEST');
       }
       validateMetadataFiles(input.files);
+      const schemas = getBranchMetadataSchemaArtifacts();
+      const schemaPaths = new Set(schemas.map((schema) => schema.repositoryPath));
+      if (schemaPaths.size !== schemas.length
+        || schemas.some((schema) => !branchMetadataSchemaPaths.some((path) => path === schema.repositoryPath))) {
+        throw new Error('Invalid metadata schema catalog.');
+      }
+      for (const schema of schemas) parseBranchMetadataSchemaArtifact(schema.repositoryPath, schema.bytes);
 
       return withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
         await reconcilePriorUnsettled(requester, connection, token);
@@ -3491,7 +3570,44 @@ export function createArtifactGitHubService({
           const ownerAlias = currentBranch.ownerAlias!;
           const expectedHeadOid = currentBranch.lastFactoryCommitSha!;
 
-          let additions: PutMetadataFile[] = activeFiles;
+          let tree: Awaited<ReturnType<typeof metadataBatchTreeAt>>;
+          try {
+            tree = await metadataBatchTreeAt(api, expectedHeadOid);
+          } catch (error) {
+            throw providerFailure(error);
+          }
+          const entries = new Map(tree.map((entry) => [entry.path, entry]));
+          let additions: PutMetadataFile[] = [];
+          for (const file of activeFiles) {
+            const existing = entries.get(file.repositoryPath);
+            if (!existing || existing.type !== 'blob' || existing.sha !== gitBlob(file.bytes)) additions.push(file);
+          }
+          const deletions: Array<{ path: string }> = [];
+          for (const path of branchMetadataSchemaPaths) {
+            const existing = entries.get(path);
+            if (existing && existing.type !== 'blob') {
+              branches.markDrifted(connectionId, {
+                reasonCode: 'FOREIGN_BRANCH_CONTENT',
+                observedHeadSha: expectedHeadOid,
+                etag: currentBranch.etag,
+              });
+              throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+            }
+            const desired = schemas.find((schema) => schema.repositoryPath === path);
+            if (desired) {
+              const bytes = Buffer.from(desired.bytes);
+              if (!existing || existing.sha !== gitBlob(bytes)) additions.push({ repositoryPath: path, bytes });
+            } else if (existing) {
+              deletions.push({ path });
+            }
+          }
+          if (additions.some((file) => !activeFiles.some((active) => active.repositoryPath === file.repositoryPath))
+            || deletions.length > 0) {
+            additions = [
+              ...activeFiles,
+              ...additions.filter((file) => !activeFiles.some((active) => active.repositoryPath === file.repositoryPath)),
+            ];
+          }
           let upgradedManifestVersion: number | undefined;
           if (input.upgradeManifestIfV1 && currentBranch.manifestVersion === 1) {
             let existingManifest: { blobSha: string; digest: string; manifest: ArtifactManifest } | null;
@@ -3519,17 +3635,34 @@ export function createArtifactGitHubService({
                 createdAt: existingManifest.manifest.createdAt,
               });
               const manifestBytes = Buffer.from(`${JSON.stringify(upgraded, null, 2)}\n`, 'utf8');
-              additions = [{ repositoryPath: ARTIFACT_MANIFEST_PATH, bytes: manifestBytes }, ...activeFiles];
+              additions = [{ repositoryPath: ARTIFACT_MANIFEST_PATH, bytes: manifestBytes }, ...additions];
             }
             upgradedManifestVersion = ARTIFACT_MANIFEST_SCHEMA_VERSION;
           }
 
           const totalAdditionBytes = additions.reduce((sum, file) => sum + file.bytes.length, 0);
-          if (additions.length > MAX_METADATA_BATCH_FILES || totalAdditionBytes > MAX_METADATA_BATCH_BYTES) {
+          if (additions.length + deletions.length > MAX_METADATA_BATCH_FILES || totalAdditionBytes > MAX_METADATA_BATCH_BYTES) {
             throw new ApiFailure('INVALID_REQUEST');
           }
 
           try {
+            if (additions.length === 0 && deletions.length === 0) {
+              const remote = await api.ref(branchName);
+              if (!remote) {
+                branches.markDrifted(connectionId, {
+                  reasonCode: 'BRANCH_DELETED',
+                  observedHeadSha: null,
+                  etag: null,
+                });
+                throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
+              }
+              if (remote === 'not_modified' || remote.sha !== expectedHeadOid) throw new ProviderFailure(422);
+              return {
+                commitSha: expectedHeadOid,
+                headEtag: normalizeEtag(remote.etag),
+                blobs: activeFiles.map((file) => ({ repositoryPath: file.repositoryPath, blobSha: gitBlob(file.bytes) })),
+              };
+            }
             const { commitSha } = await api.createCommitOnBranch({
               branch: branchName,
               expectedHeadOid,
@@ -3538,6 +3671,7 @@ export function createArtifactGitHubService({
                 path: file.repositoryPath,
                 contentsBase64: file.bytes.toString('base64'),
               })),
+              deletions,
             });
             let headEtag: string | null = null;
             try {
@@ -3556,7 +3690,8 @@ export function createArtifactGitHubService({
             return {
               commitSha,
               headEtag,
-              blobs: additions.map((file) => ({
+              blobs: [...activeFiles, ...additions.filter((file) =>
+                !activeFiles.some((active) => active.repositoryPath === file.repositoryPath))].map((file) => ({
                 repositoryPath: file.repositoryPath,
                 blobSha: gitBlob(file.bytes),
               })),
@@ -3667,8 +3802,11 @@ export function createArtifactGitHubService({
           const results: MetadataTreeEntry[] = [];
           if (!recursiveTree.truncated) {
             for (const entry of recursiveTree.entries) {
+              if (branchMetadataSchemaPaths.some((path) => path === entry.path) && (entry.type !== 'blob' || !entry.sha)) {
+                throw new Error('Invalid metadata schema tree entry.');
+              }
               if (entry.type !== 'blob' || !entry.sha) continue;
-              if (!classifyMetadataPath(entry.path)) continue;
+              if (!classifyMetadataPath(entry.path) && !branchMetadataSchemaPaths.some((path) => path === entry.path)) continue;
               results.push({
                 repositoryPath: entry.path,
                 blobSha: entry.sha,
@@ -3677,14 +3815,22 @@ export function createArtifactGitHubService({
             }
           } else {
             const rootTree = await api.tree(commitSha, false);
+            if (rootTree.truncated) throw new Error('Truncated metadata root tree.');
             for (const dir of ['work-items', 'runs'] as const) {
+              if (rootTree.entries.some((entry) => entry.path === dir && (entry.type !== 'tree' || !entry.sha))) {
+                throw new Error('Invalid metadata namespace tree entry.');
+              }
               const subtreeEntry = rootTree.entries.find((e) => e.path === dir && e.type === 'tree' && e.sha);
               if (!subtreeEntry?.sha) continue;
               const subTree = await api.tree(subtreeEntry.sha, false);
+              if (subTree.truncated) throw new Error('Truncated metadata subtree.');
               for (const entry of subTree.entries) {
-                if (entry.type !== 'blob' || !entry.sha) continue;
                 const fullPath = `${dir}/${entry.path}`;
-                if (!classifyMetadataPath(fullPath)) continue;
+                if (branchMetadataSchemaPaths.some((path) => path === fullPath) && (entry.type !== 'blob' || !entry.sha)) {
+                  throw new Error('Invalid metadata schema tree entry.');
+                }
+                if (entry.type !== 'blob' || !entry.sha) continue;
+                if (!classifyMetadataPath(fullPath) && !branchMetadataSchemaPaths.some((path) => path === fullPath)) continue;
                 results.push({
                   repositoryPath: fullPath,
                   blobSha: entry.sha,

@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { PortalReadError, problemFields } from '../portal-read.js';
 import {
-  fieldMessage, listingMessage, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles, type PickedFile,
+  downloadTextFile, fieldMessage, generateAgent, listingMessage, pickSkillFiles, readSelection, readStore, selectionProblem,
+  sendStore, toSkillFiles, type PickedFile,
 } from './capability-client.js';
 
 afterEach(() => {
@@ -255,6 +256,32 @@ it('says what the owner can do when a server can\'t be listed', () => {
   expect(listingMessage('UNSUPPORTED_PROTOCOL'))
     .toBe('The server speaks an MCP version the factory doesn\'t support yet. Declare its tools instead.');
   expect(listingMessage('TOO_MANY_TOOLS')).toContain('500');
+});
+
+it('generates agent proposals, validates responses, explains agent field codes, and downloads files', async () => {
+  const wire = vi.fn(async (url: RequestInfo | URL) =>
+    url === '/api/auth/csrf' ? csrf() : Response.json({ agentMd: '---\nname: a\ndescription: b\n---\n' }));
+  vi.stubGlobal('fetch', wire);
+  const signal = new AbortController().signal;
+  await expect(generateAgent('Make an auditor', signal)).resolves.toContain('name: a');
+
+  wire.mockImplementation(async (url: RequestInfo | URL) =>
+    url === '/api/auth/csrf' ? csrf() : Response.json({ agentMd: '   ' }));
+  await expect(generateAgent('Bad', signal)).rejects.toMatchObject({ code: 'GENERATION_RESPONSE_INVALID', status: 502 });
+
+  for (const code of ['FRONTMATTER_INVALID', 'PHASE_INVALID', 'MODEL_INVALID', 'SKILLS_INVALID', 'TOOLS_INVALID']) {
+    const message = fieldMessage({ field: 'agentMd', code });
+    expect(message).not.toContain(code);
+    expect(message).toMatch(/\.$/);
+  }
+
+  const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock');
+  const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  downloadTextFile('planner.agent.md', '---\nname: planner\n---\n');
+  expect(createObjectURL).toHaveBeenCalledOnce();
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock');
+  createObjectURL.mockRestore();
+  revokeObjectURL.mockRestore();
 });
 
 const listingReasons = [

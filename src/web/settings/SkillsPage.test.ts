@@ -69,6 +69,8 @@ const skill = (name: string, extra: Partial<SkillRow> = {}): SkillRow => ({
 const planner = skill('factory-planner', {
   origin: 'builtin', latestVersion: 2, sourceRelease: '0.3.0', description: 'Plans one piece of work',
 });
+const otherBuiltIns = ['factory-implementer', 'factory-reviewer', 'factory-merger'].map((name) =>
+  skill(name, { origin: 'builtin', latestVersion: 2, sourceRelease: '0.3.0' }));
 const conventions = skill('repo-conventions', {
   latestVersion: 2, hiddenCharacters: 1, description: 'Coding conventions for acme services',
 });
@@ -118,12 +120,13 @@ function chooseFolder(entries: Record<string, BlobPart>) {
 }
 
 it('lists skills with built-in and hidden-character badges', async () => {
-  serve({ 'GET /api/settings/skills?archived=false': () => listing(planner, conventions) });
+  serve({ 'GET /api/settings/skills?archived=false': () => listing(planner, ...otherBuiltIns, conventions) });
   const root = mountSkills();
   await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
   const plannerRow = rowOf(root, 'factory-planner')!;
   const conventionsRow = rowOf(root, 'repo-conventions')!;
   expect(chips(plannerRow)).toEqual(['built-in', 'v2']);
+  for (const entry of otherBuiltIns) expect(chips(rowOf(root, entry.name)!)).toEqual(['built-in', 'v2']);
   expect(chips(conventionsRow)).toEqual(['v2', '1 hidden character']);
   expect(plannerRow.textContent).toContain('Plans one piece of work');
   expect(conventionsRow.textContent).toContain('Coding conventions for acme services');
@@ -1172,4 +1175,111 @@ it.each([
   expect(root.querySelector('h2')?.textContent).toBe('Skill');
   await page.getByRole('button', { name: 'Back to skills' }).click();
   await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
+});
+
+it('filters the binder by origin and inspects a built-in from the field guide', async () => {
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner, conventions),
+    'GET /api/settings/skills/factory-planner-id': () => json(detailOf(planner, [summary(2, { author: 'release', sourceRelease: '0.3.0' })])),
+    'GET /api/settings/skills/factory-planner-id/versions/2': () => json(versionOf(
+      2,
+      [{ path: 'SKILL.md', text: '---\nname: factory-planner\ndescription: Plans one piece of work\n---\n1. Call `get_run_context`.\n' }],
+      '1. Call `get_run_context`.\n',
+      { name: 'factory-planner', description: 'Plans one piece of work' },
+    )),
+  });
+  const root = mountSkills();
+  await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
+  expect(root.querySelector('.guide-plate .qc-stamp')?.textContent).toBe('INSPECT');
+  await page.getByRole('button', { name: 'Built-in (1)' }).click();
+  expect(rowOf(root, 'factory-planner')).toBeDefined();
+  expect(rowOf(root, 'repo-conventions')).toBeUndefined();
+  await page.getByRole('button', { name: 'Custom (1)' }).click();
+  expect(rowOf(root, 'repo-conventions')).toBeDefined();
+  expect(rowOf(root, 'factory-planner')).toBeUndefined();
+  await page.getByRole('button', { name: 'All (2)' }).click();
+  expect(rowOf(root, 'factory-planner')).toBeDefined();
+
+  await page.getByRole('button', { name: 'Inspect plate' }).click();
+  await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe('factory-planner'));
+  await vi.waitFor(() => expect(root.querySelector('.skill .qc-stamp')?.textContent).toBe('PASSED'));
+  expect(root.querySelector('.callouts')?.textContent).toContain('1 ordered step');
+});
+
+it('switches Acetate Layer tabs with clicks and keyboard navigation, inspects companion files, and diffs history', async () => {
+  const v2Files: SkillFile[] = [
+    { path: 'SKILL.md', text: tabs },
+    { path: 'scripts/check.sh', text: 'echo ok\n' },
+    { path: 'assets/logo.png', base64: 'AAAB' },
+  ];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions, [
+      summary(2, {
+        note: 'Add check script',
+        hiddenCharacters: 1,
+        files: [
+          { path: 'SKILL.md', encoding: 'text', bytes: 96 },
+          { path: 'scripts/check.sh', encoding: 'text', bytes: 8 },
+          { path: 'assets/logo.png', encoding: 'base64', bytes: 3 },
+        ],
+      }),
+      summary(1, { author: 'release' }),
+    ])),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, v2Files, '## Steps\n1. Use tabs.\n## Never\n- Never use spaces.\n')),
+    'GET /api/settings/skills/repo-conventions-id/versions/1': () => json(versionOf(1, [{ path: 'SKILL.md', text: spaces }], 'Use spaces.\n')),
+  });
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await vi.waitFor(() => expect(root.querySelector('.skill .qc-stamp')?.textContent).toBe('INSPECT'));
+  expect(root.querySelector('.callouts')?.textContent).toContain('2 side-files mounted');
+
+  // Keyboard navigation across the 4 stepped Acetate Layer tabs
+  const plateTab = page.getByRole('tab', { name: /Annotated Plate/ });
+  await plateTab.click();
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.element(page.getByRole('tab', { name: /History & Diffs/ })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('button', { name: 'Diff v1 → v2' }).click();
+  await vi.waitFor(() => expect(texts(change(root, 'SKILL.md'), 'ins')).toEqual(['Use tabs.']));
+  await page.getByRole('button', { name: 'Open v1' }).click();
+  await vi.waitFor(() => expect(page.getByRole('combobox', { name: 'Version' })).toHaveValue('v1'));
+
+  await page.getByRole('tab', { name: /History & Diffs/ }).click();
+  await userEvent.keyboard('{End}');
+  await expect.element(page.getByRole('tab', { name: /Raw SKILL\.md/ })).toHaveAttribute('aria-selected', 'true');
+  expect(root.querySelector('.code-frame')?.textContent).toContain('Use spaces.');
+
+  await userEvent.keyboard('{ArrowLeft}');
+  await expect.element(page.getByRole('tab', { name: /Mounted Files/ })).toHaveAttribute('aria-selected', 'true');
+
+  // Switch back to v2 to inspect text and binary companion files
+  await page.getByRole('combobox', { name: 'Version' }).selectOptions('v2');
+  await vi.waitFor(() => expect(root.textContent).toContain('scripts/check.sh'));
+  await page.getByRole('button', { name: /scripts\/check\.sh/ }).click();
+  expect(root.querySelector('.file-preview .code-frame')?.textContent).toContain('echo ok');
+  await page.getByRole('button', { name: /assets\/logo\.png/ }).click();
+  expect(root.querySelector('.file-preview')?.textContent).toContain('Binary companion asset');
+
+  await page.getByRole('tab', { name: /Mounted Files/ }).click();
+  await userEvent.keyboard('{Home}');
+  await expect.element(page.getByRole('tab', { name: /Annotated Plate/ })).toHaveAttribute('aria-selected', 'true');
+});
+
+it('hides an inline diff on the annotated plate and shows empty state when origin filter has no matches', async () => {
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'GET /api/settings/skills/factory-planner-id': () => json(detailOf(planner, [summary(2), summary(1)])),
+    'GET /api/settings/skills/factory-planner-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.\n')),
+    'GET /api/settings/skills/factory-planner-id/versions/1': () => json(versionOf(1, [{ path: 'SKILL.md', text: spaces }], 'Use spaces.\n')),
+  });
+  const root = mountSkills();
+  await vi.waitFor(() => expect(rowOf(root, 'factory-planner')).toBeDefined());
+  await page.getByRole('button', { name: 'Custom (0)' }).click();
+  expect(root.textContent).toContain('No skills match this filter.');
+  await page.getByRole('button', { name: 'All (1)' }).click();
+  await open(root, 'factory-planner');
+  await page.getByRole('button', { name: 'Compare v1 → v2' }).click();
+  await vi.waitFor(() => expect(root.querySelector('.comparison')).not.toBeNull());
+  await page.getByRole('button', { name: 'Hide diff' }).click();
+  expect(root.querySelector('.comparison')).toBeNull();
 });

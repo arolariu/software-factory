@@ -2397,4 +2397,42 @@ describe('Task 8 review regression tests', () => {
     expect(f.store.activeSession(f.run.id, 'resolver', null)?.pendingTurnId).toBe('resolve_conflicts');
     expect(f.store.activity(f.run.id, 10).map((a) => a.label)).toContain('Conflict resolution retry 2 of 3');
   });
+
+  it('omits prepareRetry on resolve_conflicts (Review Focus #5), passes workspacePath & promptSummary, and records validation telemetry on conflict markers', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    const pull = f.seedPull({ mergeable: false, mergeableState: 'dirty' });
+    vi.mocked(f.workspace.syncBaseAndTestMerge).mockResolvedValue({
+      baseSha: baseSha2,
+      headSha: pull.headSha,
+      behindCount: 1,
+      hasConflicts: true,
+      conflictedFiles: ['src/app.ts'],
+    });
+    vi.mocked(f.workspace.startConflictMerge).mockResolvedValue({
+      baseSha: baseSha2,
+      conflictedFiles: ['src/app.ts'],
+    });
+    await factoryConflicts(f.ctx());
+
+    const launch = f.launched[0]!;
+    expect(launch.passKind).toBe('resolve_conflicts');
+    expect(launch.prompt).toContain(f.wsFullPath);
+    expect(launch.promptSummary).toBeTruthy();
+    expect(launch.prepareRetry).toBeUndefined();
+
+    // Resolver completes with remaining conflict markers -> records failureCategory = 'validation' + console error event
+    const resolver = f.store.activeSession(f.run.id, 'resolver', null)!;
+    f.liveSessions.delete(resolver.id);
+    f.store.updateLocalTurn(resolver.id, { status: 'completed', endedAt: f.clock.now });
+    vi.mocked(f.workspace.scanConflictMarkers).mockResolvedValueOnce('present');
+    await factoryConflicts(f.ctx());
+
+    expect(f.store.localTurn(resolver.id)).toMatchObject({
+      status: 'completed',
+      failureCategory: 'validation',
+      errorCode: 'CONFLICT_MARKERS_PRESENT',
+    });
+    expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
+  });
 });

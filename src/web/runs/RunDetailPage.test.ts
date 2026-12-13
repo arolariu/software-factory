@@ -605,7 +605,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
     return Response.json(actionDetail);
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
-  await expect.element(page.getByText("Waiting for Copilot's pull request")).toBeVisible();
+  await expect.element(page.getByText('No pull request opened yet')).toBeVisible();
   await page.getByRole('button', { name: 'Retry planning' }).click();
   await expect.element(page.getByText('The plan changed. Review the new revision.')).toBeVisible();
   await page.getByRole('button', { name: 'Recheck' }).click();
@@ -663,7 +663,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   await page.getByRole('tab', { name: /Sessions/ }).click();
   await page.getByRole('tab', { name: 'Cost', exact: true }).click();
   await expect.element(page.getByText('Copilot SDK')).toBeVisible();
-  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await page.getByRole('button', { name: 'Refresh run' }).click();
   await page.getByRole('button', { name: 'Stop run' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Stop run' }).click();
   await expect.element(page.getByText(/The request wasn't confirmed/)).toBeVisible();
@@ -1374,4 +1374,100 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Recheck' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
+});
+
+it('renders Console tab, expandable local Sessions diagnostics with View in Console deep link, Factory-managed copy, and keeps Activity tab intact', async () => {
+  class StubEventSource {
+    addEventListener() {}
+    close() {}
+  }
+  vi.stubGlobal('EventSource', StubEventSource);
+
+  const factoryDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'planning', workMode: 'factory_managed' },
+    pull: null,
+    plan: null,
+    revisions: [],
+    pieces: [],
+    pendingItems: [],
+    sessions: [{
+      id: 'sess-local-1',
+      sessionId: 'sdk-local-1',
+      role: 'planner',
+      pieceId: null,
+      model: 'claude-opus-4.6',
+      state: 'failed',
+      observedAt: '2026-12-12T10:05:00.000Z',
+      url: null,
+      usage: { source: 'sdk', aiCredits: 1.5, premiumRequests: 1 },
+      local: {
+        passKind: 'planner_initial',
+        status: 'failed',
+        startedAt: '2026-12-12T10:00:00.000Z',
+        endedAt: '2026-12-12T10:05:00.000Z',
+        durationMs: 300_000,
+        failureCategory: 'tool_error',
+        errorCode: 'LOCAL_TOOL_ERROR_LOOP',
+        errorNote: 'Local Copilot session exceeded consecutive tool failures.',
+        errorDetail: 'Tool view failed 5 times',
+        exitCode: 137,
+        exitSignal: 'SIGKILL',
+        retryCount: 1,
+        toolCallCount: 6,
+        failedToolCount: 5,
+        promptSummary: 'Create implementation plan for issue #43',
+        lastOutputExcerpt: 'Attempted to write docs/plans/issue-43/plan.md',
+        statusHistory: [
+          { status: 'running', at: '2026-12-12T10:00:00.000Z' },
+          { status: 'failed', at: '2026-12-12T10:05:00.000Z', note: 'LOCAL_TOOL_ERROR_LOOP' },
+        ],
+      },
+    }],
+    activity: [{ at: '2026-12-12T10:00:00.000Z', kind: 'state', label: 'Planning started', pieceId: null }],
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.startsWith('/api/runs/run-43/console')) {
+      return Response.json({
+        runId: 'run-43',
+        live: true,
+        sessions: [],
+        events: [{
+          seq: 1,
+          sessionRowId: 'sess-local-1',
+          kind: 'error',
+          occurredAt: '2026-12-12T10:05:00.000Z',
+          payload: { summary: 'Tool view failed 5 times' },
+        }],
+        nextSeq: 1,
+        hasMore: false,
+      });
+    }
+    return Response.json(factoryDetail);
+  }));
+
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  // Factory-managed copy in header (not GitHub-managed wording)
+  await expect.element(page.getByText('Running local Copilot SDK planner')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Refresh run' })).toBeVisible();
+
+  // Activity tab remains completely intact
+  await page.getByRole('tab', { name: /Activity/ }).click();
+  await expect.element(page.getByText('Planning started')).toBeVisible();
+
+  // Sessions tab shows rich expandable local diagnostics + "View in Console →" deep link
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+  await expect.element(page.getByText('Tool error')).toBeVisible();
+  await page.getByRole('button', { name: /Details/ }).click();
+  await expect.element(page.getByText('Tool view failed 5 times')).toBeVisible();
+  await expect.element(page.getByText(/Create implementation plan for issue #43/)).toBeVisible();
+  await expect.element(page.getByText('code 137 · SIGKILL')).toBeVisible();
+  await page.getByRole('button', { name: /Hide details/ }).click();
+  await page.getByRole('button', { name: /View in Console/ }).click();
+
+  // Clicking "View in Console →" switches to the Console tab and displays the session's events
+  await expect.element(page.getByRole('tab', { name: 'Console', selected: true })).toBeVisible();
+  await expect.element(page.getByText('Tool view failed 5 times')).toBeVisible();
 });

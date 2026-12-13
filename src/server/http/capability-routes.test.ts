@@ -7,8 +7,10 @@ import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ListingFailure, supportedProtocolVersions, type HttpTransport } from '../capabilities/mcp-listing.js';
+import type { AgentGenerator } from '../capabilities/agent-generation.js';
 import { createCapabilityStores } from '../capabilities/module.js';
 import { createSkillGenerator, type SkillGenerator } from '../capabilities/skill-generation.js';
+import { readZipArchive, writeZipArchive } from '../capabilities/zip-archive.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
@@ -23,7 +25,7 @@ interface Tool { serverId: string; name: string }
 const skills = '/api/settings/skills';
 const servers = '/api/settings/mcp-servers';
 const loadouts = '/api/copilot/default-loadouts';
-const builtIns = ['factory-implementer', 'factory-planner', 'factory-reviewer'];
+const builtIns = ['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer'];
 const md = (name: string, description: string) =>
   [{ path: 'SKILL.md', text: `---\nname: ${name}\ndescription: ${description}\n---\nBody` }];
 const names = (page: { items: { name: string }[] }) => page.items.map((item) => item.name);
@@ -67,6 +69,7 @@ let transport: HttpTransport;
 // The body of every response, so a test can check everything that was ever sent.
 let received: string[];
 let generate: ReturnType<typeof vi.fn>;
+let generateAgent: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-capability-routes-'));
@@ -83,9 +86,10 @@ beforeEach(() => {
   };
   received = [];
   generate = vi.fn(async () => '---\nname: generated-skill\ndescription: Generated\n---\nBody');
+  generateAgent = vi.fn(async () => '---\nname: generated-agent\ndescription: Generated agent\nphase: review\nmodel: factory-default\n---\nBody');
   app = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
   const stores = createCapabilityStores({ db, vault, release: 'rev-1', transport: (request) => transport(request) });
-  registerCapabilityRoutes(app, stores, guard, generate as SkillGenerator);
+  registerCapabilityRoutes(app, stores, guard, generate as SkillGenerator, generateAgent as AgentGenerator);
 });
 
 afterEach(async () => {
@@ -319,6 +323,74 @@ it('creates, versions, refuses stale edits and reports field errors', async () =
   }
 });
 
+it('serves factory-managed agents and full CRUD, duplicate, generate, and delete for custom agents', async () => {
+  const agentsUrl = '/api/settings/agents';
+  const listed = await get(agentsUrl, 'owner');
+  expect(listed.statusCode).toBe(200);
+  expect(names(listed.json())).toEqual(['planner', 'implementer', 'reviewer', 'merger']);
+  const plannerId = listed.json().items[0].id as string;
+
+  // Factory defaults are read-only and non-removable.
+  expect((await send('DELETE', `${agentsUrl}/${plannerId}`)).json().code).toBe('BUILT_IN_READ_ONLY');
+  expect((await post(`${agentsUrl}/${plannerId}/versions`, {
+    baseVersion: 1,
+    agentMd: '---\nname: planner\ndescription: Changed\nphase: planning\n---\nBody',
+  })).json().code).toBe('BUILT_IN_READ_ONLY');
+
+  // Generate with AI returns a validated proposal without saving.
+  const generated = await post(`${agentsUrl}/generate`, { description: 'Review security boundaries.' });
+  expect(generated.statusCode).toBe(200);
+  expect(generated.json().agentMd).toContain('name: generated-agent');
+
+  // Create, read detail & version, edit, duplicate, and delete a custom agent.
+  const customMd = '---\nname: security-auditor\ndescription: Audits auth\nphase: review\nmodel: factory-default\n---\nCheck tokens.';
+  const created = await post(agentsUrl, { agentMd: customMd, note: 'Initial commit' });
+  expect(created.statusCode).toBe(201);
+  const customId = created.json().detail.agent.id as string;
+
+  expect((await get(`${agentsUrl}/${customId}`, 'owner')).statusCode).toBe(200);
+  expect((await get(`${agentsUrl}/${customId}/versions/1`, 'owner')).json()).toMatchObject({
+    version: 1,
+    frontmatter: { name: 'security-auditor', phase: 'review', model: null },
+  });
+
+  const same = await post(`${agentsUrl}/${customId}/versions`, { baseVersion: 1, agentMd: customMd });
+  expect(same.statusCode).toBe(200);
+  expect(same.json().created).toBe(false);
+
+  const edited = await post(`${agentsUrl}/${customId}/versions`, {
+    baseVersion: 1,
+    agentMd: `${customMd}\nCheck vault writes.`,
+    note: 'Add vault rule',
+  });
+  expect(edited.statusCode).toBe(201);
+  expect(edited.json().version).toBe(2);
+
+  const dup = await post(`${agentsUrl}/${plannerId}/duplicate`, { name: 'my-planner' });
+  expect(dup.statusCode).toBe(201);
+  expect(dup.json().detail.agent).toMatchObject({ name: 'my-planner', origin: 'owner', sourceAgent: 'planner', model: null });
+
+  expect((await send('DELETE', `${agentsUrl}/${customId}`)).statusCode).toBe(204);
+  expect((await get(`${agentsUrl}/${customId}`, 'owner')).statusCode).toBe(404);
+
+  // Unconfigured generator returns CAPABILITY_UNAVAILABLE.
+  const unconfigured = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
+  const stores = createCapabilityStores({ db, vault, release: 'rev-1', transport: (request) => transport(request) });
+  registerCapabilityRoutes(unconfigured, stores, guard);
+  try {
+    const res = await unconfigured.inject({
+      method: 'POST',
+      url: `${agentsUrl}/generate`,
+      payload: { description: 'Review SQL.' },
+      headers: { 'x-test-user': 'owner', 'x-test-csrf': 'ok' },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('CAPABILITY_UNAVAILABLE');
+  } finally {
+    await unconfigured.close();
+  }
+});
+
 it('takes a version of up to 5 MiB as base64 and reports a larger one as a field error', async () => {
   const skillMd = md('big-assets', 'Holds a large file.');
   const limit = 5 * 1024 * 1024 - Buffer.byteLength(skillMd[0]!.text);
@@ -371,7 +443,7 @@ it('pages the list by name', async () => {
   const first = (await get(`${skills}?limit=2`, 'owner')).json();
   expect(names(first)).toEqual(builtIns.slice(0, 2));
   expect((await get(`${skills}?limit=2&cursor=${first.nextCursor}`, 'owner')).json())
-    .toMatchObject({ items: [{ name: 'factory-reviewer' }], nextCursor: null });
+    .toMatchObject({ items: [{ name: 'factory-planner' }, { name: 'factory-reviewer' }], nextCursor: null });
   expect((await get(`${skills}?limit=0`, 'owner')).statusCode).toBe(400);
 });
 
@@ -709,4 +781,104 @@ it('caps request bodies at 1.5 MiB on an import and at 256 KiB on every other se
     expect([over.statusCode, over.json().code], `${method} ${url}`).toEqual([400, 'INVALID_REQUEST']);
   }
   expect(db.prepare("SELECT count(*) FROM management_audit WHERE actor <> 'release'").pluck().get()).toBe(0);
+});
+
+it('serves full plugin lifecycle routes (CRUD, .zip import/export, inline secrets, PLUGIN_OWNED lock) to the owner only', async () => {
+  const pluginsUrl = '/api/settings/plugins';
+
+  expect((await inject({ method: 'GET', url: pluginsUrl })).statusCode).toBe(401);
+  expect((await inject({ method: 'GET', url: pluginsUrl, headers: { 'x-test-user': 'guest' } })).statusCode).toBe(403);
+  expect((await post(pluginsUrl, { name: 'demo', files: [{ path: 'docs/a.md', text: 'hi' }] }, { csrf: false })).statusCode).toBe(403);
+
+  const created = await post(pluginsUrl, {
+    name: 'release-kit',
+    description: 'Release workflow plugin',
+    files: [
+      { path: 'com.github.copilot/agents/planner.md', text: '# Planner\n' },
+      { path: 'skills/semver/SKILL.md', text: '---\nname: semver\ndescription: Bump semver\n---\nBody\n' },
+      {
+        path: 'mcp.json',
+        text: JSON.stringify({
+          mcpServers: {
+            tracker: { type: 'http', url: 'https://tracker.example/mcp', headers: { Authorization: 'Bearer ${TRACKER_KEY}' } },
+          },
+        }),
+      },
+    ],
+    note: 'First scaffold',
+  });
+  expect(created.statusCode).toBe(201);
+  const pluginId = created.json().detail.plugin.id as string;
+  const ownedServerId = created.json().detail.mcpServers[0].server.id as string;
+  expect(created.json().detail.plugin.needsSecret).toBe(true);
+
+  expect((await send('DELETE', `${servers}/${ownedServerId}`)).json().code).toBe('PLUGIN_OWNED');
+  expect((await put(`${servers}/${ownedServerId}/secrets/TRACKER_KEY`, { value: 'tok-999' })).statusCode).toBe(204);
+  expect((await get(`${pluginsUrl}/${pluginId}`, 'owner')).json().plugin.needsSecret).toBe(false);
+
+  expect(names((await get(pluginsUrl, 'owner')).json())).toEqual(['release-kit']);
+  const v1 = await get(`${pluginsUrl}/${pluginId}/versions/1`, 'owner');
+  expect(v1.statusCode).toBe(200);
+  expect(v1.json().files.map((f: { path: string }) => f.path)).toEqual([
+    'com.github.copilot/agents/planner.md', 'mcp.json', 'skills/semver/SKILL.md',
+  ]);
+
+  const same = await post(`${pluginsUrl}/${pluginId}/versions`, {
+    baseVersion: 1,
+    files: v1.json().files.map((f: { path: string; text: string; mode: string }) => ({ path: f.path, text: f.text, mode: f.mode })),
+  });
+  expect([same.statusCode, same.json().created]).toEqual([200, false]);
+
+  const v2 = await post(`${pluginsUrl}/${pluginId}/versions`, {
+    baseVersion: 1,
+    note: 'Add runbook',
+    files: [
+      ...v1.json().files.map((f: { path: string; text: string; mode: string }) => ({ path: f.path, text: f.text, mode: f.mode })),
+      { path: 'docs/runbook.md', text: '# Runbook\n' },
+    ],
+  });
+  expect([v2.statusCode, v2.json().version]).toEqual([201, 2]);
+  expect((await post(`${pluginsUrl}/${pluginId}/versions`, { baseVersion: 1, files: [{ path: 'docs/x.md', text: 'x' }] })).json().code)
+    .toBe('PLUGIN_CHANGED');
+
+  const exported = await get(`${pluginsUrl}/${pluginId}/export`, 'owner');
+  expect(exported.statusCode).toBe(200);
+  expect(exported.headers['content-type']).toBe('application/zip');
+  expect(exported.headers['content-disposition']).toContain('release-kit-v2.zip');
+  const entries = readZipArchive(Uint8Array.from(exported.rawPayload));
+  expect(entries.some((e) => e.path === 'docs/runbook.md')).toBe(true);
+  expect(exported.rawPayload.toString('utf8')).not.toContain('tok-999');
+
+  const zipBytes = writeZipArchive([
+    { path: 'zip-pack/docs/guide.md', bytes: new TextEncoder().encode('# Guide\n'), mode: '100644' },
+    {
+      path: 'zip-pack/mcp.json',
+      bytes: new TextEncoder().encode(JSON.stringify({
+        mcpServers: { api: { type: 'http', url: 'https://api.example/mcp', headers: { 'X-Key': 'raw-secret-777' } } },
+      })),
+      mode: '100644',
+    },
+  ]);
+  const zipBase64 = Buffer.from(zipBytes).toString('base64');
+  const preview = await post(`${pluginsUrl}/import-zip`, { name: 'zip-pack', zipBase64, dryRun: true });
+  expect(preview.statusCode).toBe(200);
+  expect(preview.json().strippedSecrets).toHaveLength(1);
+  const imported = await post(`${pluginsUrl}/import-zip`, { name: 'zip-pack', zipBase64, dryRun: false });
+  expect(imported.statusCode).toBe(201);
+  expect(received.filter((body) => body.includes('raw-secret-777'))).toEqual([]);
+
+  expect((await post(`${pluginsUrl}/${pluginId}/archive`, {})).json().plugin.archived).toBe(true);
+  expect((await post(`${pluginsUrl}/${pluginId}/restore`, {})).json().plugin.archived).toBe(false);
+  // Plugins larger than 8 MiB (up to 25 MiB unpacked) can be saved via JSON create/add-version routes
+  const bigPlugin = await post(pluginsUrl, {
+    name: 'large-docs-kit',
+    files: [
+      { path: 'docs/part1.md', text: 'a'.repeat(4_500_000) },
+      { path: 'docs/part2.md', text: 'b'.repeat(4_500_000) },
+    ],
+  });
+  expect(bigPlugin.statusCode).toBe(201);
+  const removed = await send('DELETE', `${pluginsUrl}/${pluginId}`);
+  expect([removed.statusCode, removed.body]).toEqual([204, '']);
+  expect((await get(`${pluginsUrl}/${pluginId}`, 'owner')).statusCode).toBe(404);
 });
