@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T12:52:05.438Z"
+    "lastHeartbeatAt": "2026-12-13T12:52:09.450Z"
   },
-  "snapshotVersion": 167,
-  "updatedAt": "2026-12-13T12:48:33.666Z",
+  "snapshotVersion": 172,
+  "updatedAt": "2026-12-13T12:52:06.165Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 134,
       "url": "https://github.com/arolariu/software-factory/pull/134",
-      "headSha": "de91c1cffa25c21bb11a32857ac357fdab8bd435",
+      "headSha": "088c5be5cf1c98a541f8b084d23ec9010061f54c",
       "draft": true
     }
   },
@@ -412,19 +412,19 @@
       "sessionId": "f74c3782-bd33-4dbb-a290-29c816f85e04",
       "sessionUrl": null,
       "headSha": "de91c1cffa25c21bb11a32857ac357fdab8bd435",
-      "pendingTurnId": "mention:review:add-factory-merger:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T12:51:34.667Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T12:52:05.549Z",
       "readMarker": 1797166190654,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T12:52:05.549Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 20.2210792,
+        "aiCredits": 22.6942877,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T12:49:02.750Z",
-      "updatedAt": "2026-12-13T12:51:34.667Z"
+      "updatedAt": "2026-12-13T12:52:06.165Z"
     }
   ],
   "reviewRounds": [
@@ -433,9 +433,63 @@
       "attempt": 1,
       "headSha": "de91c1cffa25c21bb11a32857ac357fdab8bd435",
       "reviewerSession": "cd129ecd-67e9-4c49-9c64-5793e4e53dd8",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "add-factory-merger",
+        "round": 1,
+        "headSha": "de91c1cffa25c21bb11a32857ac357fdab8bd435",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "The skill is parsed and registered in builtInSkills; module, capability API and management tests cover release seeding and listings."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "The skill gates conflict preparation on final-merge preconditions, gates resolver completion on a later owner merge, and omits the required stop on unexpected head movement."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "The Never section prohibits force-pushing the base, bypassing required checks and discarding unrelated or uncommitted changes."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Only the six scoped built-in and test files changed in the piece; the loadout test selects merger in the existing implementer role."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/server/capabilities/builtins.ts",
+            "line": 144,
+            "summary": "Final-merge preconditions are required before conflict resolution can start.",
+            "suggestion": "Allow synchronization and conflict preparation for a draft or not-yet-green pull request. Require review, non-draft status and green required checks at the appropriate final-merge boundary instead. ADR 0026 permits mark_ready as part of the owner merge, after conflict resolution."
+          },
+          {
+            "severity": "high",
+            "criterionIndex": 2,
+            "path": "src/server/capabilities/builtins.ts",
+            "line": 153,
+            "summary": "Resolver completion requires the owner's final merge to have already happened.",
+            "suggestion": "Complete the resolver after synchronization, conflict resolution and validation; make post-merge verification a separate follow-up when an owner-authorized merge actually occurs. ADR 0026 requires conflict resolution to finish before the owner is offered the merge action."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/server/capabilities/builtins.ts",
+            "line": 149,
+            "summary": "Rechecking the pull request head does not say to stop if it moved unexpectedly.",
+            "suggestion": "Bind the work to the expected base and pull-request heads, distinguish the resolver's own expected update, and explicitly stop and escalate on an unexpected change before continuing. Add a regression assertion for that failure path."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -446,7 +500,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T12:49:03.856Z",
-      "updatedAt": "2026-12-13T12:49:03.856Z"
+      "updatedAt": "2026-12-13T12:52:06.165Z"
     },
     {
       "pieceId": "consolidate-role-skills",
@@ -573,16 +627,16 @@
       "source": "tasks_api",
       "sourceId": "f74c3782-bd33-4dbb-a290-29c816f85e04",
       "usage": {
-        "aiCredits": 17.690111249999998,
+        "aiCredits": 20.16331975,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 20.2210792,
+        "aiCredits": 22.6942877,
         "premiumRequests": null
       },
-      "observationMarker": 1797166291637,
+      "observationMarker": 1797166322328,
       "createdAt": "2026-12-13T12:49:33.157Z",
-      "updatedAt": "2026-12-13T12:51:34.668Z"
+      "updatedAt": "2026-12-13T12:52:05.550Z"
     }
   ],
   "conflictStage": null,
