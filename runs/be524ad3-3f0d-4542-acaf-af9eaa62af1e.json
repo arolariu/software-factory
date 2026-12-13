@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T18:28:00.381Z"
+    "lastHeartbeatAt": "2026-12-13T18:28:30.491Z"
   },
-  "snapshotVersion": 140,
+  "snapshotVersion": 147,
   "updatedAt": "2026-12-13T18:27:58.618Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
@@ -238,7 +238,7 @@
         "The codec proves there is no invented sort parameter and does not expose transient chart or pagination state."
       ],
       "dependsOn": [],
-      "state": "in_review",
+      "state": "revising",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -247,17 +247,17 @@
       "prUrl": null,
       "headSha": null,
       "headRef": null,
-      "roundsUsed": 0,
+      "roundsUsed": 1,
       "openFindings": null,
-      "checks": null,
-      "checksPassed": null,
-      "checksTotal": null,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
       "checksWaitStartedAt": null,
       "assignedAt": "2026-12-13T17:56:03.634Z",
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T18:18:18.301Z"
+      "updatedAt": "2026-12-13T18:28:29.454Z"
     },
     {
       "pieceId": "bind-page-controls",
@@ -467,6 +467,28 @@
       },
       "createdAt": "2026-12-13T18:18:49.915Z",
       "updatedAt": "2026-12-13T18:27:58.618Z"
+    },
+    {
+      "id": "7c62995c-34a5-4538-8508-3679a1e786a0",
+      "pieceId": "define-url-state",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "fdb5e60a-1b55-4e62-878d-1a8a1c4bb1f3",
+      "sessionUrl": null,
+      "headSha": "a35b9124f07e0046929b0f570b3f415d09b724f0",
+      "pendingTurnId": "fix_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T18:28:30.480Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T18:28:29.453Z",
+      "updatedAt": "2026-12-13T18:28:30.480Z"
     }
   ],
   "reviewRounds": [
@@ -475,8 +497,8 @@
       "attempt": 1,
       "headSha": "1cbb5b72c1e7d01253c5438e186ca263af3eb549",
       "reviewerSession": "a3b7f75c-a17e-412a-b741-28bc3fd46212",
-      "state": "posted",
-      "counted": false,
+      "state": "followed_up",
+      "counted": true,
       "verdict": {
         "schemaVersion": 2,
         "pieceId": "define-url-state",
@@ -531,7 +553,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T18:18:49.916Z",
-      "updatedAt": "2026-12-13T18:27:58.618Z"
+      "updatedAt": "2026-12-13T18:28:29.454Z"
     }
   ],
   "costCheckpoints": [
