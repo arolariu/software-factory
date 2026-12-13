@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-13T12:15:45.606Z"
+    "lastHeartbeatAt": "2026-12-13T12:16:13.670Z"
   },
-  "snapshotVersion": 846,
+  "snapshotVersion": 849,
   "updatedAt": "2026-12-13T12:15:41.945Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
@@ -913,6 +913,27 @@
       },
       "createdAt": "2026-12-13T11:46:01.957Z",
       "updatedAt": "2026-12-13T12:15:41.945Z"
+    },
+    {
+      "id": "1871af7f-e90c-47de-9213-b10654e55606",
+      "pieceId": "backend-domain",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "3b4b762c40cb72a66ae7a2f3ed3f0b6605d1fd9f",
+      "pendingTurnId": "mention:review:backend-domain:2",
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T12:16:12.015Z",
+      "updatedAt": "2026-12-13T12:16:12.015Z"
     }
   ],
   "reviewRounds": [
@@ -1026,6 +1047,26 @@
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T11:42:28.726Z",
       "updatedAt": "2026-12-13T11:46:02.730Z"
+    },
+    {
+      "pieceId": "backend-domain",
+      "attempt": 2,
+      "headSha": "3b4b762c40cb72a66ae7a2f3ed3f0b6605d1fd9f",
+      "reviewerSession": "1871af7f-e90c-47de-9213-b10654e55606",
+      "state": "reviewing",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-13T12:16:12.716Z",
+      "updatedAt": "2026-12-13T12:16:12.716Z"
     },
     {
       "pieceId": "backend-foundation",
@@ -2024,6 +2065,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T11:46:01.969Z",
       "updatedAt": "2026-12-13T11:46:02.730Z"
+    },
+    {
+      "id": "fe641232-e1fd-4b32-8ef3-816d349d0952",
+      "pieceId": "backend-domain",
+      "kind": "post_comment",
+      "subject": "mention:review:backend-domain:2",
+      "state": "confirmed",
+      "providerRef": "7672017569",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T12:16:12.015Z",
+      "updatedAt": "2026-12-13T12:16:12.715Z"
     }
   ],
   "activity": [
@@ -2242,6 +2295,12 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-13T11:46:02.730Z"
+    },
+    {
+      "pieceId": "backend-domain",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-13T12:16:12.716Z"
     }
   ]
 }
