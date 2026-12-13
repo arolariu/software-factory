@@ -2,6 +2,7 @@ import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { isAlias, parseDocument, stringify, visit } from 'yaml';
 import { parseCron, validateTimezone } from './jobs-cron.js';
+import { runtimes } from './runtimes.js';
 
 export const JOB_YAML_MAX_BYTES = 65_536;
 export const JOB_RUN_YAML_MAX_BYTES = 131_072;
@@ -35,7 +36,7 @@ const noControlString = (maxLength: number, minLength = 0) =>
   Type.String({ minLength, maxLength, pattern: '^[^\\u0000-\\u001f\\u007f]*$' });
 const hexDigest = Type.String({ pattern: '^[0-9a-f]{8,64}$' });
 
-export const jobRuntimes = ['byoc', 'factory_managed', 'github_managed'] as const;
+export const jobRuntimes = runtimes;
 export const jobReasoningEfforts = ['low', 'medium', 'high'] as const;
 export const jobOutputPolicies = ['report_only', 'draft_issues', 'draft_pr'] as const;
 export const jobStatuses = ['active', 'paused', 'deleted'] as const;

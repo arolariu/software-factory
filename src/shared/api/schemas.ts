@@ -2,6 +2,7 @@ import Type, { type Static, type TSchema } from 'typebox';
 import {
   analyticsTimeWindowIds, costBucketIds, costBuckets, insightsStages,
 } from '../analytics.js';
+import { runtimes } from '../runtimes.js';
 import {
   ARTIFACT_BRANCH_PREFIX, ARTIFACT_OWNER_ALIAS_PATTERN, artifactBranchReasons, artifactBranchStates,
 } from '../artifacts.js';
@@ -112,6 +113,8 @@ const usage = object({ measured: nullable(credits), unmeasuredTasks: count });
 const outcomes = { activeTasks: count, completed: count, stopped: count, failed: count, draftPrs: count, credits: usage };
 const terminalTaskState = names('completed', 'stopped', 'failed');
 const workMode = names('github_managed', 'factory_managed');
+const runWorkMode = names(...runtimes);
+const runRuntime = Type.Enum(runtimes);
 const runState = names('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
   'ready_for_review',
   'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed');
@@ -178,13 +181,15 @@ const runOwnership = object({
   epoch: Type.Integer({ minimum: 1 }),
 });
 const runRow = object({
-  runId: id, workItemKey: id, title: text, issueUrl: url, state: runState, workMode, pieceCounts, liveSessions: count,
+  runId: id, workItemKey: id, title: text, issueUrl: url, state: runState, workMode: runWorkMode,
+  runtime: Type.Optional(nullable(runRuntime)), pieceCounts, liveSessions: count,
   usage: object({ measured: nullable(credits), unmeasuredSessions: count }), updatedAt: at,
   ownership: Type.Optional(runOwnership),
 });
 const controlRoomRun = object({
   runId: id, connectionId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, issueUrl: url,
-  state: runState, workMode, stage: runStage, conflictStage: Type.Optional(nullable(conflictStage)),
+  state: runState, workMode: runWorkMode, runtime: Type.Optional(nullable(runRuntime)), stage: runStage,
+  conflictStage: Type.Optional(nullable(conflictStage)),
   attention: nullable(object({ code: reasonCode, note: nullable(text) })),
   pendingItems: Type.Array(pendingItem),
   pull: nullable(object({ number: count, url, status: pullState })),

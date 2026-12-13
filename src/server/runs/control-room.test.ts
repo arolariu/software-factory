@@ -2,6 +2,7 @@ import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, expect, it } from 'vitest';
 import { ApiSchemas } from '../../shared/api/schemas.js';
+import { runtimes } from '../../shared/runtimes.js';
 import { migrate } from '../persistence/migrations.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore, type NewRun, type NewSession } from '../persistence/run-store.js';
@@ -82,6 +83,27 @@ function fixture() {
   });
   return { clock, store, grants, reads };
 }
+
+it('projects normalized runtimes on overview rows while preserving workMode', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(42));
+  const source = store.run(runId)!;
+  const project = (workMode: unknown, missing = false) => {
+    const run = { ...source };
+    if (missing) Reflect.deleteProperty(run, 'workMode');
+    else Reflect.set(run, 'workMode', workMode);
+    return buildControlRoomRun({
+      run, repoName: 'org/catalog-api', revisions: [], pieces: [], sessions: [], costs: [], rounds: [], activity: [],
+    });
+  };
+
+  for (const runtime of runtimes) {
+    expect(project(runtime)).toMatchObject({ workMode: runtime, runtime });
+  }
+  expect(project(null).runtime).toBeNull();
+  expect(project(undefined, true).runtime).toBeNull();
+  expect(project('future_runtime').runtime).toBeNull();
+});
 
 it('computes run stages and pull statuses across lifecycle states', () => {
   expect(runStage({ state: 'planning' }, [])).toBe('plan');
