@@ -667,7 +667,7 @@
   .reg-row:hover { background: var(--quiet); }
   .reg-row.selected { background: var(--selection); }
   .reg-top { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-  .reg-name { font: 700 var(--text-body)/1.3 var(--mono); }
+  .reg-name { font: var(--text-body)/1.3 var(--mono); font-weight: 700; }
   .reg-parts { display: flex; flex-wrap: wrap; gap: 8px; font-size: var(--text-label); color: var(--muted); }
   .reg-prov { font-size: var(--text-label); color: var(--muted); }
   .more-wrap { padding: 8px 10px; border-block-start: 1px solid var(--line); }
@@ -681,7 +681,7 @@
     align-items: center;
     gap: 8px;
   }
-  .plugin-title { margin: 0; font: 700 16px/1.3 var(--mono); }
+  .plugin-title { margin: 0; font: var(--text-section)/1.3 var(--mono); font-weight: 700; }
   .plugin-hash { font-size: var(--text-label); color: var(--muted); }
   .plugin-actions { margin-inline-start: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .compact-btn, .compact-link { min-block-size: 24px; padding: 0 8px; font-size: var(--text-label); }
@@ -722,7 +722,7 @@
   .bp-seg:hover { background: var(--quiet); }
   .bp-seg.active { background: var(--selection); box-shadow: inset 0 -2px 0 var(--action); }
   .bp-label { font-size: var(--text-label); font-weight: 650; color: var(--muted); }
-  .bp-count { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .bp-count { font-size: var(--text-title); font-weight: 700; display: flex; align-items: center; gap: 6px; }
   .bp-runtime { padding: 8px 10px; background: var(--canvas); display: grid; gap: 4px; align-content: start; }
   .bp-runtime-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
   .inspect-btn { min-block-size: 20px; padding: 0 4px; font-size: var(--text-label); }
@@ -730,7 +730,7 @@
 
   .intake { max-inline-size: 56rem; }
   .intake-head { padding: 10px 14px; background: var(--quiet); border-block-end: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
-  .intake-head h2 { margin: 0; font-size: 16px; }
+  .intake-head h2 { margin: 0; font-size: var(--text-section); }
   .intake-body { padding: 16px; display: grid; gap: 14px; }
   .intake-body > p { margin: 0; max-inline-size: 72ch; }
   .intake-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }

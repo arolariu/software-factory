@@ -597,7 +597,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font: 400 var(--text-label)/1.35 var(--mono);
+    font: var(--text-label)/1.35 var(--mono);
+    font-weight: 400;
     color: var(--ink);
     text-align: start;
   }
@@ -619,7 +620,8 @@
     min-inline-size: 0;
   }
   .ed-filepath {
-    font: 650 var(--text-label)/1.4 var(--mono);
+    font: var(--text-label)/1.4 var(--mono);
+    font-weight: 650;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -686,7 +688,7 @@
   .md-preview { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); }
   .code-preview { margin: 0; padding: 10px 12px; font: var(--text-label)/1.55 var(--mono); overflow-x: auto; white-space: pre; }
   .diff-block { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-  .diff-head { padding: 6px 10px; background: var(--quiet); border-block-end: 1px solid var(--line); font: 650 var(--text-label)/1.4 var(--mono); display: flex; justify-content: space-between; }
+  .diff-head { padding: 6px 10px; background: var(--quiet); border-block-end: 1px solid var(--line); font: var(--text-label)/1.4 var(--mono); font-weight: 650; display: flex; justify-content: space-between; }
   .diff-note { padding: 8px 10px; }
   .diff-lines { font: var(--text-label)/1.55 var(--mono); overflow-x: auto; }
   .diff-lines > * { display: block; padding-inline: 10px; white-space: pre; min-block-size: 1.55em; }

@@ -750,7 +750,7 @@
     background: var(--quiet);
     border-block-end: 1px solid var(--line);
   }
-  .brief-title { margin: 0; font: 700 15px/1.3 var(--mono); color: var(--ink); }
+  .brief-title { margin: 0; font: var(--text-section)/1.3 var(--mono); font-weight: 700; color: var(--ink); }
   .brief-sub { margin: 0; font-size: var(--text-label); }
   .brief-body { display: grid; gap: var(--space-4); padding: var(--space-4) var(--space-5); }
   .lock-box {
