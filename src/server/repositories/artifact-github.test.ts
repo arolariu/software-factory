@@ -3508,12 +3508,20 @@ describe('artifact-github', () => {
 
   for (const verified of [false, true]) {
     for (const namespace of ['work-items', 'runs'] as const) {
-      it.each(['absent', 'valid', 'malformed', 'mismatched', 'oversized'] as const)(
+      it.each(['absent', 'valid', 'reordered', 'malformed', 'mismatched', 'oversized'] as const)(
         `validates ${namespace} sibling schema (%s) during fast-forward, verified=${verified}`, async (schemaState) => {
           const f = createFixture();
           f.enableCompare(true);
           const schema = branchMetadata.getBranchMetadataSchemaArtifacts().find((item) => item.namespace === namespace)!;
+          const schemaObject = JSON.parse(Buffer.from(schema.bytes).toString('utf8')) as Record<string, unknown>;
+          const reorderedSchema = Object.fromEntries(
+            Object.entries(schemaObject).reverse().map(([key, value]) => [
+              key,
+              key === 'properties' ? Object.fromEntries(Object.entries(value as object).reverse()) : value,
+            ]),
+          );
           const bytes = schemaState === 'valid' ? Buffer.from(schema.bytes)
+            : schemaState === 'reordered' ? Buffer.from(JSON.stringify(reorderedSchema))
             : schemaState === 'malformed' ? Buffer.from('{')
               : schemaState === 'mismatched' ? Buffer.from('{"type":"string"}')
                 : Buffer.alloc(schema.maxBytes + 1, 0x20);
@@ -3527,7 +3535,7 @@ describe('artifact-github', () => {
           f.pushCommit(branchName, { [path]: JSON.stringify(record) }, { verified });
           const result = await f.service.inspectBranchWithDelta(alice, 'conn-1');
           expect(result.fastForwarded, `${verified} ${namespace} ${schemaState}`)
-            .toBe(schemaState === 'absent' || schemaState === 'valid');
+            .toBe(schemaState === 'absent' || schemaState === 'valid' || schemaState === 'reordered');
         },
       );
     }

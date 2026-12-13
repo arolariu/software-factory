@@ -511,6 +511,32 @@ function definitionForPath(repositoryPath: string): BranchMetadataSchemaDefiniti
   return definition;
 }
 
+function jsonSchemaValuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === null || right === null || typeof left !== typeof right) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left)
+      && Array.isArray(right)
+      && left.length === right.length
+      && left.every((value, index) => jsonSchemaValuesEqual(value, right[index]));
+  }
+  if (typeof left !== 'object' || typeof right !== 'object') {
+    return false;
+  }
+
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftRecord);
+  const rightKeys = Object.keys(rightRecord);
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key) => Object.hasOwn(rightRecord, key)
+      && jsonSchemaValuesEqual(leftRecord[key], rightRecord[key]));
+}
+
 export function parseBranchMetadataSchemaArtifact(
   repositoryPath: string,
   bytes: Uint8Array,
@@ -537,7 +563,7 @@ export function parseBranchMetadataSchemaArtifact(
   } catch {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" is not a valid JSON Schema.`);
   }
-  if (JSON.stringify(parsed) !== serializeSchema(definition.schema)) {
+  if (!jsonSchemaValuesEqual(parsed, JSON.parse(serializeSchema(definition.schema)))) {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" does not match ${definition.source}.`);
   }
   return parsed as TSchema;

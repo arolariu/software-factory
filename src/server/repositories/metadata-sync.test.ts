@@ -369,7 +369,14 @@ it('validates sibling schemas before hydrating and never records them as metadat
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Laptop', newId: () => 'dev-2', now: () => clock });
   const schema = getBranchMetadataSchemaArtifacts().find((item) => item.repositoryPath === WORK_ITEM_METADATA_SCHEMA_PATH)!;
-  const validate = vi.fn(branchMetadata.compileBranchMetadataSchemaArtifact(schema.repositoryPath, schema.bytes));
+  const schemaObject = JSON.parse(Buffer.from(schema.bytes).toString('utf8')) as Record<string, unknown>;
+  const reorderedSchemaBytes = Buffer.from(JSON.stringify(Object.fromEntries(
+    Object.entries(schemaObject).reverse().map(([key, value]) => [
+      key,
+      key === 'properties' ? Object.fromEntries(Object.entries(value as object).reverse()) : value,
+    ]),
+  )));
+  const validate = vi.fn(branchMetadata.compileBranchMetadataSchemaArtifact(schema.repositoryPath, reorderedSchemaBytes));
   const compile = vi.spyOn(branchMetadata, 'compileBranchMetadataSchemaArtifact').mockReturnValue(validate);
   const itemBytes = Buffer.from(JSON.stringify({
     schemaVersion: 1, kind: 'software-factory-work-item', provider: 'github', repositoryId: '123456',
@@ -379,7 +386,7 @@ it('validates sibling schemas before hydrating and never records them as metadat
     attachments: [], runs: [],
   } satisfies WorkItemBranchMetadata));
   const itemSha = gitBlob(itemBytes);
-  let schemaBytes: Buffer | null = Buffer.from(schema.bytes);
+  let schemaBytes: Buffer | null = reorderedSchemaBytes;
   let schemaSize = schemaBytes.length;
   const artifacts = makeArtifactsMock({
     listMetadataTree: vi.fn(async () => [

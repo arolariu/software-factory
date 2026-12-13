@@ -21,6 +21,18 @@ import {
 const sha = 'a'.repeat(40);
 const at = '2026-12-10T10:15:00.000Z';
 
+function reorderJsonObjectKeys(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(reorderJsonObjectKeys);
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).reverse().map(([key, child]) => [key, reorderJsonObjectKeys(child)]),
+    );
+  }
+  return value;
+}
+
 function sampleWorkItemMetadata(): WorkItemBranchMetadata {
   return {
     schemaVersion: 1,
@@ -380,6 +392,27 @@ describe('branch metadata schemas and parsers', () => {
       run.repositoryPath,
       new Uint8Array(run.maxBytes + 1),
     )).toThrow(`exceeds ${RUN_SNAPSHOT_MAX_BYTES} bytes`);
+  });
+
+  it('accepts reordered schema object keys but preserves array ordering', () => {
+    const artifacts = getBranchMetadataSchemaArtifacts();
+    for (const artifact of artifacts) {
+      const source = JSON.parse(new TextDecoder().decode(artifact.bytes));
+      const reordered = reorderJsonObjectKeys(source);
+      expect(parseBranchMetadataSchemaArtifact(
+        artifact.repositoryPath,
+        new TextEncoder().encode(JSON.stringify(reordered)),
+      )).toEqual(source);
+    }
+
+    const workItem = artifacts.find((artifact) => artifact.namespace === 'work-items')!;
+    const schema = JSON.parse(new TextDecoder().decode(workItem.bytes)) as Record<string, unknown>;
+    const required = schema['required'] as string[];
+    const reorderedArray = { ...schema, required: [...required].reverse() };
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode(JSON.stringify(reorderedArray)),
+    )).toThrow('does not match');
   });
 
   it('exports documented size and activity bounds', () => {
