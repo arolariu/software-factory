@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-13T11:40:59.967Z"
+    "lastHeartbeatAt": "2026-12-13T11:41:58.205Z"
   },
-  "snapshotVersion": 712,
-  "updatedAt": "2026-12-13T11:18:48.891Z",
+  "snapshotVersion": 719,
+  "updatedAt": "2026-12-13T11:41:57.521Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 123,
       "url": "https://github.com/arolariu/software-factory/pull/123",
-      "headSha": "500bb4280478ed1f66780fe7dae807b64ca314d2",
+      "headSha": "dd14967b3103f9d62ad50ab1feb2ee0bc2bbc58e",
       "draft": true
     }
   },
@@ -394,7 +394,7 @@
       "dependsOn": [
         "backend-logging"
       ],
-      "state": "implementing",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -413,7 +413,7 @@
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:18:55.445Z"
+      "updatedAt": "2026-12-13T11:41:57.521Z"
     },
     {
       "pieceId": "frontend-otel",
@@ -850,19 +850,19 @@
       "sessionId": "16c30cc3-e222-4c19-b352-d1fe7962c37d",
       "sessionUrl": null,
       "headSha": "500bb4280478ed1f66780fe7dae807b64ca314d2",
-      "pendingTurnId": "mention:implement:backend-domain:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T11:40:56.312Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T11:41:57.055Z",
       "readMarker": 1797160781974,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T11:41:57.055Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 286.5330436,
+        "aiCredits": 288.0463176,
         "premiumRequests": null
       },
       "createdAt": "2026-12-13T11:18:54.771Z",
-      "updatedAt": "2026-12-13T11:40:56.313Z"
+      "updatedAt": "2026-12-13T11:41:57.521Z"
     }
   ],
   "reviewRounds": [
@@ -1563,16 +1563,16 @@
       "source": "tasks_api",
       "sourceId": "16c30cc3-e222-4c19-b352-d1fe7962c37d",
       "usage": {
-        "aiCredits": 85.56427215,
+        "aiCredits": 87.07754615000002,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 286.5330436,
+        "aiCredits": 288.0463176,
         "premiumRequests": null
       },
-      "observationMarker": 1797162051889,
+      "observationMarker": 1797162112805,
       "createdAt": "2026-12-13T11:19:25.978Z",
-      "updatedAt": "2026-12-13T11:40:56.313Z"
+      "updatedAt": "2026-12-13T11:41:57.056Z"
     }
   ],
   "conflictStage": null,
