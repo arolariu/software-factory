@@ -25,10 +25,11 @@ function fixture() {
 
 it('defaults team runs to every work mode, visual evidence off, and exposes instance identity', () => {
   const { settings } = fixture();
-  expect(settings.teamRuns()).toEqual({ mode: 'all', visualEvidenceEnabled: false });
+  expect(settings.teamRuns()).toEqual({ mode: 'all', visualEvidenceEnabled: false, factoryManagedMaxConcurrent: 2 });
   const initial = settings.read(owner);
   expect(initial).toEqual({
     version: 0, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'all', visualEvidenceEnabled: false,
+    factoryManagedMaxConcurrent: 2,
     instanceId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
     deviceLabel: expect.stringMatching(/\S/),
   });
@@ -38,15 +39,17 @@ it('defaults team runs to every work mode, visual evidence off, and exposes inst
 it('saves the mode and audits the change', () => {
   const { settings, audit } = fixture();
   const { instanceId, deviceLabel } = settings.read(owner);
-  expect(settings.update(owner, { version: 0, repositoryEnabled: true, teamRuns: 'factory_managed' })).toEqual({
+  expect(settings.update(owner, { version: 0, repositoryEnabled: true, teamRuns: 'factory_managed', factoryManagedMaxConcurrent: 4 })).toEqual({
     version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'factory_managed', visualEvidenceEnabled: false,
+    factoryManagedMaxConcurrent: 4,
     instanceId, deviceLabel,
   });
-  expect(settings.teamRuns()).toEqual({ mode: 'factory_managed', visualEvidenceEnabled: false });
+  expect(settings.teamRuns()).toEqual({ mode: 'factory_managed', visualEvidenceEnabled: false, factoryManagedMaxConcurrent: 4 });
   settings.update(owner, { version: 1, repositoryEnabled: true, teamRuns: 'off' });
-  expect(settings.teamRuns()).toEqual({ mode: 'off', visualEvidenceEnabled: false });
+  expect(settings.teamRuns()).toEqual({ mode: 'off', visualEvidenceEnabled: false, factoryManagedMaxConcurrent: 4 });
   expect(audit()).toEqual([
     { actor: 'owner', action: 'REPOSITORY_POLICY_UPDATED' }, { actor: 'owner', action: 'TEAM_RUNS_UPDATED' },
+    { actor: 'owner', action: 'LOCAL_CONCURRENCY_UPDATED' },
     { actor: 'owner', action: 'REPOSITORY_POLICY_UPDATED' }, { actor: 'owner', action: 'TEAM_RUNS_UPDATED' },
   ]);
 });
@@ -57,6 +60,7 @@ it('updates deviceLabel, preserves instanceId, records DEVICE_LABEL_UPDATED, and
   const updated = settings.update(owner, { version: 0, repositoryEnabled: true, deviceLabel: 'Work-Desktop' });
   expect(updated).toEqual({
     version: 1, repositoryEnabled: true, githubClientId: 'factory-client', teamRuns: 'all', visualEvidenceEnabled: false,
+    factoryManagedMaxConcurrent: 2,
     instanceId: initial.instanceId, deviceLabel: 'Work-Desktop',
   });
   expect(settings.read(owner)).toEqual(updated);
@@ -80,7 +84,7 @@ it('keeps team runs and visual evidence when an update omits them', () => {
   expect(settings.update(owner, { version: 2, repositoryEnabled: true })).toMatchObject({
     version: 3, repositoryEnabled: true, teamRuns: 'factory_managed', visualEvidenceEnabled: true,
   });
-  expect(settings.teamRuns()).toEqual({ mode: 'factory_managed', visualEvidenceEnabled: true });
+  expect(settings.teamRuns()).toEqual({ mode: 'factory_managed', visualEvidenceEnabled: true, factoryManagedMaxConcurrent: 2 });
   expect(audit().map(({ action }) => action)).toEqual([
     'REPOSITORY_POLICY_UPDATED', 'REPOSITORY_POLICY_UPDATED', 'TEAM_RUNS_UPDATED', 'VISUAL_EVIDENCE_UPDATED',
     'REPOSITORY_POLICY_UPDATED',

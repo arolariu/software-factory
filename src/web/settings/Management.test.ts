@@ -416,6 +416,7 @@ it('saves the team runs mode and visual evidence toggle without a repository lis
   expect(saves()[0]?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
   expect(JSON.parse(String(saves()[0]?.[1]?.body))).toEqual({
     version: 3, repositoryEnabled: true, teamRuns: 'factory_managed', visualEvidenceEnabled: true,
+    factoryManagedMaxConcurrent: 2,
   });
   await expect.element(factoryLane).toBeChecked();
   await expect.element(visualEvidence).toBeChecked();
@@ -1142,6 +1143,8 @@ it('displays and saves the editable Device name and shows pending metadata count
   await expect.element(deviceInput).toHaveValue('Test-Workstation');
 
   await deviceInput.fill('Work-Laptop');
+  const maxConcInput = page.getByLabelText('Max concurrent local sessions (1–8)');
+  await maxConcInput.fill('4');
   await click(root, 'Save team runs');
 
   await vi.waitFor(() => {
@@ -1150,6 +1153,7 @@ it('displays and saves the editable Device name and shows pending metadata count
     expect(JSON.parse(String(puts[0]?.[1]?.body))).toMatchObject({
       version: 3,
       deviceLabel: 'Work-Laptop',
+      factoryManagedMaxConcurrent: 4,
     });
   });
   await expect.element(deviceInput).toHaveValue('Work-Laptop');

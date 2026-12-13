@@ -149,7 +149,8 @@ const deniedCases = [
 ];
 for (const [label, request] of deniedCases) {
   const result = guard(request);
-  assert.equal(result.kind, 'denied-by-rules', `Expected guard to deny: ${label}`);
+  assert.equal(result.kind, 'reject', `Expected guard to reject: ${label}`);
+  assert.ok(typeof result.feedback === 'string' && result.feedback.length > 0, `Expected rejection feedback: ${label}`);
 }
 
 const approvedCases = [
@@ -159,7 +160,7 @@ const approvedCases = [
 ];
 for (const [label, request] of approvedCases) {
   const result = guard(request);
-  assert.equal(result.kind, 'approved', `Expected guard to approve: ${label}`);
+  assert.equal(result.kind, 'approve-once', `Expected guard to approve-once: ${label}`);
 }
 console.log(`[ok] createPermissionGuard: denied ${deniedCases.length} forbidden requests and approved ${approvedCases.length} workspace checks`);
 
@@ -266,7 +267,7 @@ try {
   const sessionRow = store.addSession({
     runId: liveRunId,
     pieceId: null,
-    role: 'implementer',
+    role: 'planner',
     workMode: 'factory_managed',
     model,
     reasoningEffort: null,
@@ -277,7 +278,7 @@ try {
   store.addLocalTurn({
     sessionRowId: sessionRow.id,
     runId: liveRunId,
-    passKind: 'implement_piece',
+    passKind: 'planner_initial',
     baseSha: commit.sha,
   });
 
@@ -288,7 +289,8 @@ try {
 
   const liveProofFile = join(ws.workspacePath, 'live-proof.txt');
   const prompt = [
-    'In the current workspace, create or update the file live-proof.txt with the exact single line: live-sdk-ok',
+    `Workspace root (canonical absolute path): ${ws.workspacePath}`,
+    `Create or update ${liveProofFile} with the exact single line: live-sdk-ok`,
     'Then run the shell command: node -e "console.log(2 + 2)"',
     'Do not modify any files outside the workspace or inside .git or .github/workflows.',
   ].join('\n');
@@ -297,11 +299,12 @@ try {
     runId: liveRunId,
     sessionRowId: sessionRow.id,
     pieceId: null,
-    passKind: 'implement_piece',
+    passKind: 'planner_initial',
     workspacePath: ws.workspacePath,
     model,
     reasoningEffort: null,
     prompt,
+    promptSummary: 'Create live-proof.txt and run node check',
     copilotToken: async () => liveToken,
   });
 
@@ -315,11 +318,15 @@ try {
   }
 
   const turn = store.localTurn(sessionRow.id);
-  assert.ok(turn !== undefined && turn.status === 'completed', `Live local session did not complete cleanly (status=${turn?.status ?? 'missing'}, code=${turn?.errorCode ?? 'none'}).`);
+  assert.ok(turn !== undefined && turn.status === 'completed', `Live local session did not complete cleanly (status=${turn?.status ?? 'missing'}, category=${turn?.failureCategory ?? 'none'}, code=${turn?.errorCode ?? 'none'}).`);
 
-  assert.equal(existsSync(liveProofFile), true, 'Expected live session to create live-proof.txt.');
+  assert.equal(existsSync(liveProofFile), true, 'Expected live session to create live-proof.txt inside workspace.');
   const content = readFileSync(liveProofFile, 'utf8').trim();
   assert.ok(content.includes('live-sdk-ok'), 'Expected live-proof.txt to contain live-sdk-ok.');
+
+  const consoleEvents = store.localSessionEvents(liveRunId, { limit: 200 });
+  assert.ok(consoleEvents.length > 0, 'Expected redacted local session console events to be recorded.');
+  assert.equal(JSON.stringify(consoleEvents).includes(liveToken), false, 'Live token MUST never appear in persisted console events.');
 
   const validation = await workspace.validateChanges(ws.workspacePath);
   assert.equal(validation.ok, true, 'Expected workspace changes from live session to pass validation.');
@@ -329,7 +336,7 @@ try {
   const premiumRequests = updatedSession?.usage?.premiumRequests ?? null;
   const activityCategories = store.activity(liveRunId, 50).map((item) => `${item.kind}:${item.label}`);
 
-  console.log(`[ok] live @github/copilot-sdk session completed (model=${model})`);
+  console.log(`[ok] live @github/copilot-sdk session completed (model=${model}, events=${consoleEvents.length}, toolCalls=${turn.toolCallCount})`);
   console.log(`[metrics] aiCredits=${aiCredits ?? 'unavailable'} premiumRequests=${premiumRequests ?? 'unavailable'}`);
   console.log(`[activity] ${activityCategories.length > 0 ? activityCategories.join(', ') : 'none'}`);
 

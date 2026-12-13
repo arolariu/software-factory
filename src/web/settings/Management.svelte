@@ -299,6 +299,7 @@
   let repo = $state('');
   let teamRunsMode = $state<InstanceSettings['teamRuns']>('all');
   let visualEvidenceEnabled = $state(false);
+  let factoryManagedMaxConcurrent = $state(2);
   let deviceLabel = $state('');
   let paired = $state(false);
   let busy = $state(false);
@@ -520,15 +521,18 @@
   function showTeamRuns(current: InstanceSettings) {
     teamRunsMode = current.teamRuns;
     visualEvidenceEnabled = current.visualEvidenceEnabled;
+    factoryManagedMaxConcurrent = current.factoryManagedMaxConcurrent ?? 2;
     deviceLabel = current.deviceLabel;
   }
 
   function saveTeamRuns(previous: InstanceSettings) {
     void perform(async () => {
       const trimmedDeviceLabel = deviceLabel.trim();
+      const clampedConcurrency = Math.min(8, Math.max(1, Math.round(Number(factoryManagedMaxConcurrent) || 2)));
       settings = await mutate<InstanceSettings>('/api/settings/instance', 'PUT', {
         version: previous.version, repositoryEnabled: previous.repositoryEnabled, teamRuns: teamRunsMode,
         visualEvidenceEnabled,
+        factoryManagedMaxConcurrent: clampedConcurrency,
         ...(trimmedDeviceLabel && trimmedDeviceLabel !== previous.deviceLabel
           ? { deviceLabel: trimmedDeviceLabel }
           : {}),
@@ -1044,7 +1048,23 @@
                   <span>Device name</span>
                   <input id="device-label" type="text" bind:value={deviceLabel} maxlength="64" required />
                 </label>
+                <label class="field-pair" for="factory-max-concurrent">
+                  <span>Max concurrent local sessions (1–8)</span>
+                  <input
+                    id="factory-max-concurrent"
+                    type="number"
+                    min="1"
+                    max="8"
+                    step="1"
+                    bind:value={factoryManagedMaxConcurrent}
+                    aria-describedby="factory-max-concurrent-hint"
+                    required
+                  />
+                </label>
               </div>
+              <p class="hint" id="factory-max-concurrent-hint">
+                Instance-wide limit for parallel Factory-managed Copilot SDK sessions on this host (each run uses at most 1 active session; extra turns wait in a FIFO queue).
+              </p>
 
               <fieldset class="lanes-group">
                 <legend>Team runs</legend>

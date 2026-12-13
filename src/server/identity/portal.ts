@@ -393,6 +393,7 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     if (hydrationTimer) clearImmediate(hydrationTimer);
     if (jobsRecoveryTimer) clearImmediate(jobsRecoveryTimer);
     worker.abort();
+    teamRuns?.closeStreams?.();
     void metadataSync.stop();
   };
   function initializeArtifactBranch(requester: Requester, connectionId: string): void {

@@ -657,12 +657,53 @@ it('validates management InstanceSettings and UpdateInstanceSettings with instan
   }
 
   expect(Value.Check(UpdateInstanceSettings, { version: 1, repositoryEnabled: true })).toBe(true);
-  expect(Value.Check(UpdateInstanceSettings, { version: 1, repositoryEnabled: true, deviceLabel: 'Work-Laptop' })).toBe(true);
+  expect(Value.Check(UpdateInstanceSettings, { version: 1, repositoryEnabled: true, deviceLabel: 'Work-Laptop', factoryManagedMaxConcurrent: 4 })).toBe(true);
   for (const invalid of [
     { version: 1, repositoryEnabled: true, deviceLabel: '' },
     { version: 1, repositoryEnabled: true, deviceLabel: 'x'.repeat(65) },
+    { version: 1, repositoryEnabled: true, factoryManagedMaxConcurrent: 0 },
+    { version: 1, repositoryEnabled: true, factoryManagedMaxConcurrent: 9 },
     { version: 1, repositoryEnabled: true, instanceId: 'cannot-set' },
   ]) {
     expect(Value.Check(UpdateInstanceSettings, invalid), JSON.stringify(invalid)).toBe(false);
   }
+});
+
+it('validates local session details, runConsoleQuery, runConsoleEvent, and runConsole schemas', () => {
+  expect(Value.Check(s.runConsoleQuery, {})).toBe(true);
+  expect(Value.Check(s.runConsoleQuery, { sessionId: 'sess-1', afterSeq: '5', limit: '200' })).toBe(true);
+  expect(Value.Check(s.runConsoleQuery, { limit: '501' })).toBe(false);
+  expect(Value.Check(s.runConsoleQuery, { limit: '0' })).toBe(false);
+
+  const event = {
+    seq: 1,
+    sessionRowId: 'sess-1',
+    kind: 'tool_result',
+    occurredAt: '2026-12-12T10:00:00.000Z',
+    payload: { summary: 'Tool powershell succeeded', detail: 'ok', success: true },
+  };
+  expect(Value.Check(s.runConsoleEvent, event)).toBe(true);
+  expect(Value.Check(s.runConsoleEvent, { ...event, kind: 'bogus_kind' })).toBe(false);
+
+  const consoleDto = {
+    runId: 'run-1',
+    live: true,
+    sessions: [{
+      id: 'sess-1',
+      sessionId: 'sdk-1',
+      role: 'planner',
+      pieceId: null,
+      model: 'claude-opus-4.6',
+      passKind: 'planner_initial',
+      state: 'in_progress',
+      failureCategory: null,
+      startedAt: '2026-12-12T10:00:00.000Z',
+      endedAt: null,
+    }],
+    events: [event],
+    nextSeq: 1,
+    hasMore: false,
+  };
+  expect(Value.Check(s.runConsole, consoleDto)).toBe(true);
+  expect(Value.Check(s.runConsole, { ...consoleDto, extra: true })).toBe(false);
 });

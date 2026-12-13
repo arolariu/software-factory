@@ -1425,5 +1425,9 @@ describe('serializeRunSnapshot', () => {
         runId: run.id,
       }),
     ).toEqual(snapshot);
+    const jsonText = bytes.toString('utf8');
+    for (const localOnlyKey of ['localSessionEvents', 'errorDetail', 'lastOutputExcerpt', 'statusHistory']) {
+      expect(jsonText).not.toContain(localOnlyKey);
+    }
   });
 });

@@ -40,12 +40,12 @@ describe('createPermissionGuard', () => {
 
     const guard = createPermissionGuard(root);
 
-    expect(guard({ kind: 'read', path: 'src/index.ts' })).toEqual({ kind: 'approved' });
-    expect(guard({ kind: 'read', path: join(root, 'src', 'index.ts') })).toEqual({ kind: 'approved' });
-    expect(guard({ kind: 'read', path: '.' })).toEqual({ kind: 'approved' });
-    expect(guard({ kind: 'write', fileName: 'src/index.ts' })).toEqual({ kind: 'approved' });
-    expect(guard({ kind: 'write', fileName: 'src/new-dir/nested.ts' })).toEqual({ kind: 'approved' });
-    expect(guard({ kind: 'read', path: '.github/workflows/ci.yml' })).toEqual({ kind: 'approved' });
+    expect(guard({ kind: 'read', path: 'src/index.ts' })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'read', path: join(root, 'src', 'index.ts') })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'read', path: '.' })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'write', fileName: 'src/index.ts' })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'write', fileName: 'src/new-dir/nested.ts' })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'read', path: '.github/workflows/ci.yml' })).toEqual({ kind: 'approve-once' });
   });
 
   it('denies path traversal, outside absolute paths, symlinks/junctions escaping workspace, .git, and .github/workflows writes (Review Focus #1)', () => {
@@ -78,7 +78,7 @@ describe('createPermissionGuard', () => {
     const hasDanglingLink = createLink(danglingTarget, danglingDirLink, true);
 
     const guard = createPermissionGuard(workspace);
-    const denied = { kind: 'denied-by-rules', rules: [] };
+    const denied = { kind: 'reject', feedback: expect.any(String) };
 
     // Relative parent traversal
     expect(guard({ kind: 'read', path: '../credentials.sqlite' })).toEqual(denied);
@@ -135,7 +135,7 @@ describe('createPermissionGuard', () => {
   it('always denies mcp, url, and unknown permission kinds', () => {
     const root = makeTempDir('factory-guard-kinds-');
     const guard = createPermissionGuard(root);
-    const denied = { kind: 'denied-by-rules', rules: [] };
+    const denied = { kind: 'reject', feedback: expect.any(String) };
 
     expect(guard({ kind: 'mcp', toolName: 'github-list_issues' })).toEqual(denied);
     expect(guard({ kind: 'url', url: 'https://example.com' })).toEqual(denied);
@@ -152,21 +152,21 @@ describe('createPermissionGuard', () => {
     mkdirSync(outside, { recursive: true });
 
     const guard = createPermissionGuard(workspace);
-    const denied = { kind: 'denied-by-rules', rules: [] };
+    const denied = { kind: 'reject', feedback: expect.any(String) };
 
     // Allowed workspace build/test/inspect commands
-    expect(guard({ kind: 'shell', fullCommandText: 'npm test' })).toEqual({ kind: 'approved' });
-    expect(guard({ kind: 'shell', fullCommandText: 'npx vitest run src/index.test.ts' })).toEqual({ kind: 'approved' });
-    expect(guard({ kind: 'shell', fullCommandText: 'npx tsc --noEmit' })).toEqual({ kind: 'approved' });
-    expect(guard({ kind: 'shell', fullCommandText: 'git status' })).toEqual({ kind: 'approved' });
-    expect(guard({ kind: 'shell', fullCommandText: 'git diff --stat' })).toEqual({ kind: 'approved' });
+    expect(guard({ kind: 'shell', fullCommandText: 'npm test' })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'shell', fullCommandText: 'npx vitest run src/index.test.ts' })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'shell', fullCommandText: 'npx tsc --noEmit' })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'shell', fullCommandText: 'git status' })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'shell', fullCommandText: 'git diff --stat' })).toEqual({ kind: 'approve-once' });
     expect(
       guard({
         kind: 'shell',
         fullCommandText: 'node scripts/check.js',
         possiblePaths: ['src/index.ts'],
       }),
-    ).toEqual({ kind: 'approved' });
+    ).toEqual({ kind: 'approve-once' });
 
     // Denied shell commands
     expect(guard({ kind: 'shell', fullCommandText: '' })).toEqual(denied);
@@ -228,8 +228,8 @@ describe('createPermissionGuard', () => {
     mkdirSync(outside, { recursive: true });
 
     const guard = createPermissionGuard(workspace);
-    const approved = { kind: 'approved' };
-    const denied = { kind: 'denied-by-rules', rules: [] };
+    const approved = { kind: 'approve-once' };
+    const denied = { kind: 'reject', feedback: expect.any(String) };
 
     // 1. git.exe and quoted flag arguments containing spaces
     expect(guard({ kind: 'shell', fullCommandText: 'git.exe push origin main' })).toEqual(denied);
@@ -459,8 +459,8 @@ describe('createPermissionGuard', () => {
     writeFileSync(join(workspace, 'safe'), 'benign', 'utf8');
 
     const guard = createPermissionGuard(workspace);
-    const approved = { kind: 'approved' };
-    const denied = { kind: 'denied-by-rules', rules: [] };
+    const approved = { kind: 'approve-once' };
+    const denied = { kind: 'reject', feedback: expect.any(String) };
 
     // On POSIX (where NTFS trailing-space stripping does not apply), a distinct trailing-space
     // symlink 'safe ' pointing outside workspace must be resolved as 'safe ' and denied even though 'safe' is benign.
@@ -503,5 +503,37 @@ describe('createPermissionGuard', () => {
         possiblePaths: ['.github/workflows /ci.yml'],
       }),
     ).toEqual(denied);
+  });
+
+  it('returns no-result when managedApprovalRequired is set and notifies onDecision callback', () => {
+    const root = makeTempDir('factory-guard-decision-');
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src', 'app.ts'), 'export const x = 1;\n', 'utf8');
+    const decisions: unknown[] = [];
+    const guard = createPermissionGuard(root, { onDecision: (entry) => decisions.push(entry) });
+
+    expect(guard({ kind: 'read', path: 'src/app.ts', managedApprovalRequired: true })).toEqual({ kind: 'no-result' });
+    // Policy denials ALWAYS win even when managedApprovalRequired is true (Thread 4)
+    expect(guard({ kind: 'read', path: '../outside.txt', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'write', path: '.git/config', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'shell', fullCommandText: 'git push origin main', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'mcp', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'url', managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+    expect(guard({ kind: 'read', path: 'src/app.ts', requestSandboxBypass: true, managedApprovalRequired: true })).toMatchObject({ kind: 'reject' });
+
+    // Full target (>200 chars, e.g. PEM key) is preserved intact for downstream redaction (Thread 3)
+    const longPemCmd = `echo "-----BEGIN PRIVATE KEY-----\n${'A'.repeat(240)}\n-----END PRIVATE KEY-----"`;
+    expect(guard({ kind: 'shell', fullCommandText: longPemCmd, toolCallId: 'tc-pem' })).toEqual({ kind: 'approve-once' });
+    expect(decisions.at(-1)).toMatchObject({ toolCallId: 'tc-pem', target: longPemCmd });
+
+    expect(guard({ kind: 'write', fileName: 'src/app.ts', toolCallId: 'tc-1' })).toEqual({ kind: 'approve-once' });
+    expect(guard({ kind: 'shell', fullCommandText: 'git push origin main', toolCallId: 'tc-2' })).toEqual({
+      kind: 'reject',
+      feedback: expect.stringContaining('Software Factory'),
+    });
+
+    expect(decisions).toContainEqual(expect.objectContaining({ kind: 'read', decision: 'no-result' }));
+    expect(decisions).toContainEqual(expect.objectContaining({ kind: 'write', decision: 'approve-once', toolCallId: 'tc-1', target: 'src/app.ts' }));
+    expect(decisions).toContainEqual(expect.objectContaining({ kind: 'shell', decision: 'reject', toolCallId: 'tc-2', reason: expect.any(String) }));
   });
 });

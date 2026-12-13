@@ -355,6 +355,81 @@ const artifactBranchStatus = Type.Union([
   }),
 ]);
 
+const localFailureCategory = names(
+  'auth', 'startup', 'permission_denied', 'tool_error', 'stalled',
+  'timeout', 'process_exit', 'validation', 'interrupted', 'unknown',
+);
+const localPassKind = names(
+  'planner_initial', 'planner_revise', 'planner_fix', 'planner_replan',
+  'implement_piece', 'review_piece', 'fix_piece', 'resolve_conflicts', 'fix_visual_evidence',
+);
+const localTurnStatus = names('queued', 'running', 'completed', 'failed', 'timed_out', 'aborted');
+const localSessionEventKind = names(
+  'status', 'prompt', 'assistant_message', 'tool_start', 'tool_result',
+  'permission', 'retry', 'usage', 'error', 'truncated',
+);
+const localTurnStatusTransition = object({
+  status: nonempty,
+  at,
+  note: Type.Optional(text),
+});
+const localSessionDetail = object({
+  passKind: localPassKind,
+  status: localTurnStatus,
+  startedAt: nullable(at),
+  endedAt: nullable(at),
+  durationMs: nullable(count),
+  failureCategory: nullable(localFailureCategory),
+  errorCode: nullable(nonempty),
+  errorNote: nullable(text),
+  errorDetail: nullable(text),
+  exitCode: nullable(Type.Integer()),
+  exitSignal: nullable(nonempty),
+  retryCount: count,
+  toolCallCount: count,
+  failedToolCount: count,
+  promptSummary: nullable(text),
+  lastOutputExcerpt: nullable(text),
+  statusHistory: Type.Array(localTurnStatusTransition, { maxItems: 64 }),
+});
+const runConsoleEvent = object({
+  seq: count,
+  sessionRowId: id,
+  kind: localSessionEventKind,
+  occurredAt: at,
+  payload: Type.Record(Type.String(), Type.Unknown()),
+});
+const consoleLimit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$' }));
+const consoleAfterSeq = Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]{0,14})$' }));
+const runConsoleQuery = object({
+  sessionId: Type.Optional(id),
+  afterSeq: consoleAfterSeq,
+  beforeSeq: consoleAfterSeq,
+  tail: Type.Optional(names('1', 'true')),
+  limit: consoleLimit,
+});
+const runConsole = object({
+  runId: id,
+  live: Type.Boolean(),
+  sessions: Type.Array(object({
+    id,
+    sessionId: nullable(nonempty),
+    role: sessionRole,
+    pieceId: nullable(id),
+    model: modelName,
+    passKind: nullable(localPassKind),
+    state: nullable(agentState),
+    failureCategory: nullable(localFailureCategory),
+    startedAt: nullable(at),
+    endedAt: nullable(at),
+  })),
+  events: Type.Array(runConsoleEvent, { maxItems: 500 }),
+  firstSeq: Type.Optional(nullable(count)),
+  nextSeq: nullable(count),
+  hasEarlier: Type.Optional(Type.Boolean()),
+  hasMore: Type.Boolean(),
+});
+
 export const ApiSchemas = {
   empty: object({}),
   syncRequest: object({ trigger: Type.Optional(names('manual', 'automatic')) }),
@@ -715,6 +790,7 @@ export const ApiSchemas = {
       id, sessionId: Type.Optional(nullable(nonempty)), role: sessionRole, pieceId: nullable(id), model: modelName,
       state: nullable(agentState), observedAt: nullable(at), url: nullable(url),
       usage: nullable(object({ source: names('tasks_api', 'sdk'), aiCredits: nullable(credits), premiumRequests: nullable(credits) })),
+      local: Type.Optional(localSessionDetail),
     })),
     costs: Type.Optional(Type.Array(object({
       sessionId: id, role: sessionRole, pieceId: nullable(id), aiCredits: nullable(credits), premiumRequests: nullable(credits),
@@ -748,6 +824,9 @@ export const ApiSchemas = {
     object({ requestId: id, action: Type.Literal('skip_piece'), pieceId: id }),
   ]),
   mergeRun: object({ requestId: id, method: Type.Enum(['squash', 'merge', 'rebase']), expectedHeadSha: nonempty }),
+  runConsoleQuery,
+  runConsoleEvent,
+  runConsole,
   runPull: object({
     pull: nullable(object({
       number: count,

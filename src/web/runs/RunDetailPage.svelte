@@ -13,7 +13,10 @@
   import {
     formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, type RunDetail,
   } from './control-room-client.js';
-  import { mergeReasonText, pullStatus, reasonText, workModeText } from './labels.js';
+  import {
+    failureCategoryText, formatDurationMs, mergeReasonText, passKindText, pullStatus, reasonText, workModeText,
+  } from './labels.js';
+  import SessionConsole from './SessionConsole.svelte';
   import { createPageLoader } from './page-loader.svelte.js';
   import { decidePlan, mergeRun, readRun, readRunPull, refreshRun, runAction, stopRemoteRun, stopRun } from './run-api.js';
   import TakeoverDialog from './TakeoverDialog.svelte';
@@ -25,7 +28,7 @@
 
   const { runId }: { runId: string } = $props();
 
-  type TabId = 'pieces' | 'plan' | 'sessions' | 'activity' | 'cost';
+  type TabId = 'pieces' | 'plan' | 'sessions' | 'console' | 'activity' | 'cost';
   type MergeMethod = 'squash' | 'merge' | 'rebase';
 
   const shell = useShell();
@@ -37,6 +40,8 @@
   let activeTab = $state<TabId>('pieces');
   let tabChosen = $state(false);
   let expandedPieceId = $state<string | null>(null);
+  let expandedSessionId = $state<string | null>(null);
+  let consoleSessionId = $state<string | null>(null);
   let activityPieceFilter = $state<string>('');
   let activityKindFilter = $state<string>('');
   let livePull = $state<LivePull | null>(null);
@@ -246,6 +251,11 @@
     activeTab = tab;
   }
 
+  function openSessionConsole(sessionRowId: string) {
+    consoleSessionId = sessionRowId;
+    selectTab('console');
+  }
+
   onMount(() => {
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible' && loader.data && !terminal.has(loader.data.run.state)) {
@@ -323,6 +333,8 @@
                 <span class="muted" data-numeric>{diffStats}</span>
               {/if}
             {/if}
+          {:else if run.workMode === 'factory_managed'}
+            <span class="muted">{run.state === 'planning' ? 'Running local Copilot SDK planner' : 'No pull request opened yet'}</span>
           {:else}
             <span class="muted">Waiting for Copilot's pull request</span>
           {/if}
@@ -346,7 +358,9 @@
             <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
           </a>
         {/if}
-        <button type="button" onclick={checkGitHubNow} disabled={busy}>Check GitHub status</button>
+        <button type="button" onclick={checkGitHubNow} disabled={busy}>
+          {run.workMode === 'factory_managed' ? 'Refresh run' : 'Check GitHub status'}
+        </button>
         {#if !mirrored && detail.actions.stop.available}
           <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
         {/if}
@@ -400,7 +414,12 @@
 
     {#if !mirrored && confirming === 'stop'}
       <div class="sheet confirm-banner" role="alertdialog" aria-label="Confirm stopping run">
-        <p><strong>Stop this run?</strong> Software Factory posts no further requests to Copilot, waits for any active session to finish, and leaves the pull request open.</p>
+        <p>
+          <strong>Stop this run?</strong>
+          {run.workMode === 'factory_managed'
+            ? ' Software Factory aborts any active local Copilot SDK session, stops scheduling further passes, and leaves any opened pull request untouched.'
+            : ' Software Factory posts no further requests to Copilot, waits for any active session to finish, and leaves the pull request open.'}
+        </p>
         <div class="inline-actions">
           <button type="button" onclick={() => { confirming = null; }} disabled={busy}>Cancel</button>
           <button type="button" class="danger-solid" onclick={confirmStop} disabled={busy}>Stop run</button>
@@ -450,7 +469,9 @@
                 </p>
               {/if}
               <p class="consequence muted">
-                {`Approve notes your approval on the pull request and asks Copilot to implement piece 1 of ${currentPlan.pieces.length}.`}
+                {run.workMode === 'factory_managed'
+                  ? `Approve starts a local Copilot SDK session to implement piece 1 of ${currentPlan.pieces.length}.`
+                  : `Approve notes your approval on the pull request and asks Copilot to implement piece 1 of ${currentPlan.pieces.length}.`}
               </p>
               {#if !mirrored}
                 {#if requestingChanges}
@@ -633,6 +654,9 @@
       <button type="button" role="tab" aria-selected={activeTab === 'sessions'} onclick={() => selectTab('sessions')}>
         Sessions <span class="tab-count" data-numeric>{detail.sessions.length}</span>
       </button>
+      <button type="button" role="tab" aria-selected={activeTab === 'console'} onclick={() => selectTab('console')}>
+        Console
+      </button>
       <button type="button" role="tab" aria-selected={activeTab === 'activity'} onclick={() => selectTab('activity')}>
         Activity <span class="tab-count" data-numeric>{detail.activity.length}</span>
       </button>
@@ -812,7 +836,11 @@
             {#if revisions.length === 0}
               <div class="state-panel">
                 <p class="state-heading">No plan revision recorded yet</p>
-                <p class="muted">The planner's proposal will appear here once Copilot opens the plan documents.</p>
+                <p class="muted">
+                  {run.workMode === 'factory_managed'
+                    ? "The planner's proposal will appear here once the local Copilot SDK planner writes plan.md and adr.md."
+                    : "The planner's proposal will appear here once Copilot opens the plan documents."}
+                </p>
               </div>
             {:else}
               {#each revisions.toReversed() as rev, revIdx (rev.revision)}
@@ -926,16 +954,51 @@
                   </thead>
                   <tbody>
                     {#each sortedSessions as s (s.id)}
+                      {@const local = s.local}
+                      {@const isExpanded = expandedSessionId === s.id}
                       <tr id={`session-${s.id}`}>
-                        <td class="cap">{s.role}</td>
+                        <td class="cap">
+                          <span>{s.role}</span>
+                          {#if local}
+                            <div class="muted session-sub">{passKindText(local.passKind)}</div>
+                          {/if}
+                        </td>
                         <td class="mono">{s.pieceId ?? '—'}</td>
                         <td>{s.model}</td>
-                        <td><StatusChip status={agentStatus(s.state)} /></td>
-                        <td class="muted">{#if s.observedAt}<When at={s.observedAt} ago />{:else}—{/if}</td>
+                        <td>
+                          <StatusChip status={agentStatus(s.state)} />
+                          {#if local?.failureCategory}
+                            <div class="session-fail-tag">{failureCategoryText(local.failureCategory)}</div>
+                          {/if}
+                        </td>
+                        <td class="muted">
+                          {#if s.observedAt}<When at={s.observedAt} ago />{:else}—{/if}
+                          {#if local && local.durationMs !== null}
+                            <div class="mono session-sub">{formatDurationMs(local.durationMs)}</div>
+                          {/if}
+                        </td>
                         <td>{s.usage?.aiCredits !== undefined && s.usage.aiCredits !== null ? fmt.format(s.usage.aiCredits) : '—'}</td>
                         <td>
                           {#if s.url}
                             <a href={s.url} target="_blank" rel="noreferrer">Open task</a>
+                          {:else if local}
+                            <div class="session-actions">
+                              <button
+                                type="button"
+                                class="text-btn"
+                                aria-expanded={isExpanded}
+                                onclick={() => { expandedSessionId = isExpanded ? null : s.id; }}
+                              >
+                                {isExpanded ? 'Hide details' : 'Details'}
+                              </button>
+                              <button
+                                type="button"
+                                class="text-btn"
+                                onclick={() => openSessionConsole(s.id)}
+                              >
+                                View in Console →
+                              </button>
+                            </div>
                           {:else if run.workMode === 'factory_managed'}
                             <span class="chip">Local SDK</span>
                           {:else}
@@ -943,12 +1006,73 @@
                           {/if}
                         </td>
                       </tr>
+                      {#if local && isExpanded}
+                        <tr class="session-detail-row">
+                          <td colspan="7">
+                            <div class="session-detail-card">
+                              <dl class="session-kv">
+                                <div><dt>Pass</dt><dd>{passKindText(local.passKind)}</dd></div>
+                                <div><dt>Duration</dt><dd class="mono">{formatDurationMs(local.durationMs)}</dd></div>
+                                <div>
+                                  <dt>Tools</dt>
+                                  <dd class="mono">{`${local.toolCallCount} calls · ${local.failedToolCount} failed`}</dd>
+                                </div>
+                                <div><dt>Retries</dt><dd class="mono">{local.retryCount}</dd></div>
+                                {#if local.exitCode !== null || local.exitSignal !== null}
+                                  <div>
+                                    <dt>Process exit</dt>
+                                    <dd class="mono">{[local.exitCode !== null ? `code ${local.exitCode}` : null, local.exitSignal].filter(Boolean).join(' · ')}</dd>
+                                  </div>
+                                {/if}
+                              </dl>
+                              {#if local.promptSummary}
+                                <p class="session-block"><strong>Prompt:</strong> {local.promptSummary}</p>
+                              {/if}
+                              {#if local.errorNote || local.errorDetail}
+                                <div class="session-error-box">
+                                  {#if local.errorNote}
+                                    <p class="session-error-title">
+                                      {local.failureCategory ? `${failureCategoryText(local.failureCategory)}: ` : ''}{local.errorNote}
+                                    </p>
+                                  {/if}
+                                  {#if local.errorDetail}
+                                    <pre class="session-error-detail">{local.errorDetail}</pre>
+                                  {/if}
+                                </div>
+                              {/if}
+                              {#if local.lastOutputExcerpt}
+                                <p class="session-block muted"><strong>Last output:</strong> {local.lastOutputExcerpt}</p>
+                              {/if}
+                              {#if local.statusHistory.length > 0}
+                                <ol class="status-timeline">
+                                  {#each local.statusHistory as step, idx (`${step.at}:${idx}`)}
+                                    <li>
+                                      <span class="mono"><When at={step.at} /></span>
+                                      <strong>{step.status}</strong>
+                                      {#if step.note}<span class="muted">{step.note}</span>{/if}
+                                    </li>
+                                  {/each}
+                                </ol>
+                              {/if}
+                            </div>
+                          </td>
+                        </tr>
+                      {/if}
                     {/each}
                   </tbody>
                 </table>
               </div>
             {/if}
           </section>
+        {:else if activeTab === 'console'}
+          <SessionConsole
+            {runId}
+            runState={run.state}
+            workMode={run.workMode}
+            sessions={sortedSessions}
+            selectedSessionId={consoleSessionId}
+            onSelectSession={(id) => { consoleSessionId = id; }}
+          />
         {:else if activeTab === 'activity'}
           <section class="sheet" aria-label="Run activity">
             <div class="card-head">
@@ -1240,6 +1364,23 @@
   .activity-list li:first-child { border-block-start: 0; }
   .time-col { color: var(--muted); }
   .kind-col { font-size: var(--text-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .session-sub { font-size: var(--text-label); margin-block-start: 2px; }
+  .session-fail-tag { font-size: var(--text-label); color: var(--red-ink); font-weight: 600; margin-block-start: 2px; }
+  .session-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+  .text-btn { padding: 2px 6px; font-size: var(--text-label); border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); cursor: pointer; }
+  .session-detail-row td { padding: 0; background: var(--quiet); }
+  .session-detail-card { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+  .session-kv { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin: 0; }
+  .session-kv > div { display: grid; gap: 2px; }
+  .session-kv dt { font-size: var(--text-label); color: var(--muted); }
+  .session-kv dd { margin: 0; font-weight: 600; }
+  .session-block { margin: 0; font-size: var(--text-body); }
+  .session-error-box { display: grid; gap: var(--space-1); padding: var(--space-2) var(--space-3); border-radius: var(--radius); background: color-mix(in srgb, var(--red-fill) 40%, var(--surface)); border: 1px solid color-mix(in srgb, var(--red-ink) 35%, var(--line)); }
+  .session-error-title { margin: 0; color: var(--red-ink); font-weight: 600; }
+  .session-error-detail { margin: 0; padding: var(--space-2); background: var(--surface); border-radius: var(--radius); white-space: pre-wrap; word-break: break-word; font-size: var(--text-label); }
+  .status-timeline { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: var(--text-label); }
+  .status-timeline li { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; }
 
   .plan-panel { display: grid; }
   .revision-block { display: grid; gap: var(--space-3); padding: var(--space-4); border-block-start: 1px solid var(--line); }

@@ -537,4 +537,21 @@ describe('renderLocalInstruction', () => {
     expect(res.truncatedSources).toContain('issue-body');
     expect(res.bytes).toBeLessThanOrEqual(localSdkProfile.maxBytes - localSdkProfile.reserveBytes);
   });
+
+  it('includes workspace root and absolute-path guidance when workspacePath is provided', () => {
+    const res = renderLocalInstruction({
+      pass: 'planner_initial',
+      issueNumber: 117,
+      baseBranch: 'main',
+      repository: 'org/repo',
+      workspacePath: '/data/workspaces/run-123',
+      issue: { title: 'Add console', body: 'Stream console events.' },
+      requesterComments: [],
+      visualEvidence: false,
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.text).toContain('Workspace root: `/data/workspaces/run-123`');
+    expect(res.text).toContain('absolute paths rooted at');
+  });
 });
