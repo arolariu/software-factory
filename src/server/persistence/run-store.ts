@@ -3,9 +3,12 @@ import type SQLite from 'better-sqlite3';
 import type { ApiDto } from '../../shared/api/schemas.js';
 import { ApiFailure } from '../http/problems.js';
 import {
-  runLimits, terminalRunStates, type ActivityKind, type ActivityRecord, type EffectRecord, type PieceRecord, type PieceState,
+  ACTIVITY_CATEGORIES, levelToNumber, numberToLevel,
+  runLimits, terminalRunStates, type ActivityCategory, type ActivityEventQuery, type ActivityEventRecord,
+  type ActivityKind, type ActivityLevel, type ActivityLevelCounts, type ActivityRecord, type ActivityStatus,
+  type EffectRecord, type NewActivityEvent, type PieceRecord, type PieceState,
   type Plan, type ConflictAttemptRecord, type ConflictStageRecord, type ConflictStageOutcome, type PullRef, type RevisionRecord,
-  type RoundRecord, type RunRecord, type RunState, type RunSyncMode, type SessionRecord, type SessionRole, type Verdict,
+  type RoundRecord, type RunRecord, type RunState, type RunSyncMode, type RuntimeSource, type SessionRecord, type SessionRole, type Verdict,
   type WorkMode, type NewRunCostCheckpoint, type RunCostCheckpoint, type WorkspaceRecord, type WorkspaceState,
   type LocalPassKind, type LocalTurnRecord, type LocalTurnStatus, type LocalFailureCategory,
   type LocalTurnStatusTransition, type LocalSessionEventKind, type LocalSessionEventRecord,
@@ -17,7 +20,7 @@ export interface ClosedPr { number: number; url: string }
 export type NewRun = Omit<RunRecord, 'id' | 'state' | 'resumeState' | 'attentionCode' | 'attentionNote' | 'pendingFeedback'
   | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt' | 'customInstructions' | 'conflictLimits'
   | 'syncMode' | 'ownerDeviceId' | 'ownerDeviceName' | 'ownershipEpoch' | 'snapshotVersion' | 'syncedSnapshotVersion'
-  | 'legacyFreeTextRedacted' | 'remoteBlobSha'> & {
+  | 'legacyFreeTextRedacted' | 'remoteBlobSha' | 'activityFinalizedAt'> & {
   customInstructions?: string | null;
   ownerDeviceId?: string | null;
   ownerDeviceName?: string | null;
@@ -29,10 +32,11 @@ export type HydratedEffect = Omit<EffectRecord, 'runId' | 'connectionGeneration'
 };
 export type HydratedActivity = Omit<ActivityRecord, 'id' | 'runId'> & { runId?: string };
 export interface HydratedRunBundle {
-  run: Omit<RunRecord, 'syncMode' | 'syncedSnapshotVersion' | 'legacyFreeTextRedacted'> & {
+  run: Omit<RunRecord, 'syncMode' | 'syncedSnapshotVersion' | 'legacyFreeTextRedacted' | 'activityFinalizedAt'> & {
     syncMode?: RunSyncMode;
     syncedSnapshotVersion?: number;
     legacyFreeTextRedacted?: boolean;
+    activityFinalizedAt?: number | null;
   };
   revisions: RevisionRecord[];
   pieces: HydratedPiece[];
@@ -125,6 +129,7 @@ type RunRow = {
   sync_mode: RunSyncMode; owner_device_id: string | null; owner_device_name: string | null;
   ownership_epoch: number; snapshot_version: number; synced_snapshot_version: number;
   legacy_free_text_redacted: number; remote_blob_sha: string | null;
+  activity_finalized_at: number | null;
 };
 type RevisionRow = {
   run_id: string; revision: number; plan_json: string; head_sha: string | null; outside_files: number | null;
@@ -187,6 +192,23 @@ type LocalTurnRow = {
 };
 type LocalSessionEventRow = {
   seq: number; run_id: string; session_row_id: string; kind: LocalSessionEventKind; payload_json: string; occurred_at: number;
+};
+type ActivityEventRow = {
+  seq: number;
+  run_id: string;
+  piece_id: string | null;
+  session_row_id: string | null;
+  runtime_source: RuntimeSource;
+  event_id: string;
+  source_version: string | null;
+  parent_event_id: string | null;
+  sdk_type: string;
+  category: ActivityCategory;
+  level: ActivityLevel;
+  status: ActivityStatus;
+  title: string;
+  payload_json: string;
+  occurred_at: number;
 };
 type TakeoverIntentRow = {
   run_id: string; requester_id: string; request_id: string; fingerprint: string;
@@ -273,6 +295,7 @@ const toRun = (row: RunRow): RunRecord => ({
   ownershipEpoch: row.ownership_epoch, snapshotVersion: row.snapshot_version,
   syncedSnapshotVersion: row.synced_snapshot_version, legacyFreeTextRedacted: row.legacy_free_text_redacted === 1,
   remoteBlobSha: row.remote_blob_sha,
+  activityFinalizedAt: row.activity_finalized_at,
 });
 const toRevision = (row: RevisionRow): RevisionRecord => ({
   runId: row.run_id, revision: row.revision, plan: JSON.parse(row.plan_json) as Plan, headSha: row.head_sha,
@@ -356,6 +379,24 @@ const toLocalTurn = (row: LocalTurnRow): LocalTurnRecord => ({
 });
 const toLocalSessionEvent = (row: LocalSessionEventRow): LocalSessionEventRecord => ({
   seq: row.seq, runId: row.run_id, sessionRowId: row.session_row_id, kind: row.kind,
+  payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+  occurredAt: row.occurred_at,
+});
+const ALLOWED_ACTIVITY_CATEGORIES: ReadonlySet<string> = new Set(ACTIVITY_CATEGORIES);
+const toActivityEvent = (row: ActivityEventRow): ActivityEventRecord => ({
+  seq: row.seq,
+  runId: row.run_id,
+  pieceId: row.piece_id,
+  sessionRowId: row.session_row_id,
+  runtimeSource: row.runtime_source,
+  eventId: row.event_id,
+  sourceVersion: row.source_version,
+  parentEventId: row.parent_event_id,
+  sdkType: row.sdk_type,
+  category: row.category,
+  level: row.level,
+  status: row.status,
+  title: row.title,
   payload: JSON.parse(row.payload_json) as Record<string, unknown>,
   occurredAt: row.occurred_at,
 });
@@ -740,6 +781,36 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const purgeExpiredLocalSessionEventsStmt = db.prepare<[number]>(
     "DELETE FROM run_local_session_events WHERE run_id IN (SELECT id FROM runs WHERE state IN ('completed', 'rejected', 'stopped', 'failed') AND updated_at<=?)",
   );
+  const insertActivityEvent = db.prepare<unknown[], ActivityEventRow>(`
+    INSERT OR IGNORE INTO run_activity_events (
+      run_id, piece_id, session_row_id, runtime_source, event_id, source_version,
+      parent_event_id, sdk_type, category, level, status, title, payload_json, occurred_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    RETURNING *
+  `);
+  const markActivityFinalizedStmt = db.prepare<[number, string]>(
+    'UPDATE runs SET activity_finalized_at=? WHERE id=? AND activity_finalized_at IS NULL',
+  );
+  const pendingActivityFinalizationRows = db.prepare<[number], RunRow>(`
+    SELECT * FROM runs
+    WHERE activity_finalized_at IS NULL
+      AND state IN ('completed', 'rejected', 'stopped', 'failed')
+    ORDER BY updated_at ASC, id ASC
+    LIMIT ?
+  `);
+  const pruneOldActivityEventsStmt = db.prepare<[number]>(`
+    DELETE FROM run_activity_events
+    WHERE level >= 4
+      AND run_id IN (
+        SELECT id FROM runs
+        WHERE state IN ('completed', 'rejected', 'stopped', 'failed')
+          AND updated_at <= ?
+      )
+  `);
+  const pruneOldActivityEventsTxn = db.transaction((olderThanMs: number): number => (
+    pruneOldActivityEventsStmt.run(olderThanMs).changes
+    + purgeExpiredLocalSessionEventsStmt.run(olderThanMs).changes
+  ));
 
   function load(runId: string): RunRecord | undefined {
     const row = runById.get(runId);
@@ -1582,6 +1653,89 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     purgeExpiredLocalSessionEvents(cutoffAt: number): number {
       return purgeExpiredLocalSessionEventsStmt.run(cutoffAt).changes;
     },
+    appendActivityEvent(input: NewActivityEvent): ActivityEventRecord | null {
+      const at = input.occurredAt ?? now();
+      const row = insertActivityEvent.get(
+        input.runId,
+        input.pieceId ?? null,
+        input.sessionRowId ?? null,
+        input.runtimeSource,
+        input.eventId,
+        input.sourceVersion ?? null,
+        input.parentEventId ?? null,
+        input.sdkType,
+        input.category,
+        input.level,
+        input.status,
+        clip(input.title, 300),
+        JSON.stringify(input.payload),
+        at,
+      );
+      return row ? toActivityEvent(row) : null;
+    },
+    activityEvents(runId: string, query: ActivityEventQuery = {}): ActivityEventRecord[] {
+      const limit = Math.min(501, Math.max(1, query.limit ?? 200));
+      const clauses = ['run_id = ?'];
+      const params: unknown[] = [runId];
+      if (query.minLevel !== undefined) {
+        const numeric = typeof query.minLevel === 'string' ? levelToNumber(query.minLevel) : query.minLevel;
+        clauses.push('level <= ?');
+        params.push(numeric);
+      }
+      if (query.categories !== undefined && query.categories.length > 0) {
+        const allowed = query.categories.filter((category) => ALLOWED_ACTIVITY_CATEGORIES.has(category));
+        if (allowed.length === 0) return [];
+        clauses.push(`category IN (${allowed.map(() => '?').join(',')})`);
+        params.push(...allowed);
+      }
+      if (query.sessionRowId !== undefined) {
+        clauses.push('session_row_id = ?');
+        params.push(query.sessionRowId);
+      }
+      if (query.pieceId !== undefined) {
+        clauses.push('piece_id = ?');
+        params.push(query.pieceId);
+      }
+      if (query.afterSeq !== undefined) {
+        clauses.push('seq > ?');
+        params.push(query.afterSeq);
+      }
+      if (query.beforeSeq !== undefined) {
+        clauses.push('seq < ?');
+        params.push(query.beforeSeq);
+      }
+      const descending = query.tail === true || (query.beforeSeq !== undefined && query.afterSeq === undefined);
+      const sql = `SELECT * FROM run_activity_events WHERE ${clauses.join(' AND ')} ORDER BY seq ${descending ? 'DESC' : 'ASC'} LIMIT ?`;
+      params.push(limit);
+      const rows = db.prepare<unknown[], ActivityEventRow>(sql).all(...params);
+      return (descending ? rows.reverse() : rows).map(toActivityEvent);
+    },
+    activityLevelCounts(runId: string, scope?: { sessionRowId?: string; pieceId?: string }): ActivityLevelCounts {
+      const clauses = ['run_id = ?'];
+      const params: unknown[] = [runId];
+      if (scope?.sessionRowId !== undefined) {
+        clauses.push('session_row_id = ?');
+        params.push(scope.sessionRowId);
+      }
+      if (scope?.pieceId !== undefined) {
+        clauses.push('piece_id = ?');
+        params.push(scope.pieceId);
+      }
+      const counts: ActivityLevelCounts = { error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
+      const rows = db.prepare<unknown[], { level: ActivityLevel; total: number }>(
+        `SELECT level, COUNT(*) AS total FROM run_activity_events WHERE ${clauses.join(' AND ')} GROUP BY level`,
+      ).all(...params);
+      for (const row of rows) counts[numberToLevel(row.level)] = row.total;
+      return counts;
+    },
+    markActivityFinalized(runId: string, at?: number): boolean {
+      return markActivityFinalizedStmt.run(at ?? now(), runId).changes === 1;
+    },
+    runsPendingActivityFinalization(limit = 50): RunRecord[] {
+      if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+      return pendingActivityFinalizationRows.all(limit).map(toRun);
+    },
+    pruneOldActivityEvents: pruneOldActivityEventsTxn.immediate,
   };
 }
 export const localSessionEventRetentionMs = 30 * 86_400_000;

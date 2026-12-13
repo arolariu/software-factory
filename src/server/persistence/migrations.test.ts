@@ -73,7 +73,8 @@ function rollbackMigrations33To36(db: SQLite.Database) {
   rollbackMigrations33To35(db);
 }
 
-const dropPluginsTables = 'DROP INDEX mcp_servers_by_owner_plugin; ALTER TABLE mcp_servers DROP COLUMN owner_plugin_id; DROP TABLE plugin_files; DROP TABLE plugin_versions; DROP TABLE plugins;';
+const dropUnifiedActivityTables = 'DROP INDEX runs_pending_activity_finalization; DROP TABLE run_activity_events; ALTER TABLE runs DROP COLUMN activity_finalized_at;';
+const dropPluginsTables = `${dropUnifiedActivityTables} DROP INDEX mcp_servers_by_owner_plugin; ALTER TABLE mcp_servers DROP COLUMN owner_plugin_id; DROP TABLE plugin_files; DROP TABLE plugin_versions; DROP TABLE plugins;`;
 const dropLocalRunsTables = `${dropPluginsTables} DROP TABLE agent_versions; DROP TABLE agents; ALTER TABLE management_settings DROP COLUMN factory_managed_max_concurrent; DROP TABLE run_local_session_events; ALTER TABLE runs DROP COLUMN merger_effort; DROP TABLE run_local_turns; DROP TABLE run_workspaces;`;
 const dropJobsTables = `DROP TABLE job_pending_completions; DROP TABLE job_github_launch_effects; DROP TABLE job_draft_publish_effects; DROP TABLE job_runs; DROP TABLE job_versions; DROP TABLE job_records; DROP TABLE job_branch_sync; DROP TABLE job_instance_meta;`;
 const dropByocTables = 'DROP TABLE runner_copilot_grants; DROP TABLE runner_artifact_snapshots; DROP TABLE runner_artifact_publications; DROP TABLE runner_copilot_flows; DROP TABLE runner_pairings; DROP TABLE runners; DROP TABLE byoc_settings';
@@ -95,7 +96,7 @@ it('upgrades existing sessions without inventing model provenance', () => {
     db.exec('DROP TABLE repository_issue_updates');
     db.pragma('user_version = 20');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     const column = db.prepare("SELECT name FROM pragma_table_info('run_sessions') WHERE name = 'model_source'").get();
     expect(column).toEqual({ name: 'model_source' });
     const visualColumn = db.prepare("SELECT name FROM pragma_table_info('management_settings') WHERE name = 'visual_evidence_enabled'").get();
@@ -157,7 +158,7 @@ it('migration 28 adds nullable login column to identities without altering exist
     db.exec('ALTER TABLE identities DROP COLUMN login');
     db.pragma('user_version = 27');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM pragma_table_info('identities') WHERE name = 'login'").get())
       .toEqual({ name: 'login' });
@@ -176,7 +177,7 @@ it('migration 29 creates artifact_branches, artifact_effects, and the unsettled 
     db.pragma('user_version = 28');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'artifact_effects_unsettled'").get())
       .toEqual({ name: 'artifact_effects_unsettled' });
@@ -192,7 +193,7 @@ it('migrations 30 and 31 upgrade v29 with all BYOC and runner grant tables and p
     db.pragma('user_version = 29');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare<[], { name: string }>(
       `SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN (
@@ -243,7 +244,7 @@ it('migration 32 creates job cache, instance meta, and effect ledger tables', ()
     db.pragma('user_version = 31');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
 
     const tables = db.prepare<[], { name: string }>(
@@ -319,7 +320,7 @@ it('migration 33 creates factory_instance with singleton and length constraints 
     db.pragma('user_version = 32');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("INSERT INTO factory_instance (singleton,instance_id,device_label,created_at,updated_at) VALUES (1,'inst-1','Workstation',1,1)");
     expect(() => db.exec(
@@ -369,7 +370,7 @@ it('migration 34 creates work_item_metadata, synced_artifact_blobs, and artifact
     `);
 
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'artifact_metadata_outbox_due'").get())
       .toEqual({ name: 'artifact_metadata_outbox_due' });
@@ -475,7 +476,7 @@ it('migration 35 adds cross-device ownership columns, scopes active indexes, and
     `);
 
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
 
     // Existing row gets ownership defaults, backfills local instance identity, and marks legacy free-text redacted
@@ -581,7 +582,7 @@ it('migration 35 adds cross-device ownership columns, scopes active indexes, and
 });
 
 it('migration 36 creates run_workspaces, run_local_turns, active turn index, merger_effort, and extends run_effects kinds', () => {
-  expect(schemaVersion).toBe(40);
+  expect(schemaVersion).toBe(41);
   const db = migrated();
   try {
     db.exec(`
@@ -603,7 +604,7 @@ it('migration 36 creates run_workspaces, run_local_turns, active turn index, mer
     db.pragma('user_version = 35');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT merger_effort FROM runs WHERE id='run-1'").get()).toEqual({ merger_effort: null });
     db.exec("UPDATE runs SET merger_effort='high' WHERE id='run-1'");
@@ -639,7 +640,7 @@ it('migration 36 creates run_workspaces, run_local_turns, active turn index, mer
 });
 
 it('migration 37 adds local session telemetry columns and run_local_session_events table with indexes', () => {
-  expect(schemaVersion).toBe(40);
+  expect(schemaVersion).toBe(41);
   const db = migrated();
   try {
     db.exec(`
@@ -679,7 +680,7 @@ it('migration 37 adds local session telemetry columns and run_local_session_even
     db.pragma('user_version = 36');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
 
     expect(db.prepare(`SELECT failure_category, error_detail, exit_code, exit_signal, retry_count, tool_call_count,
@@ -761,7 +762,7 @@ it('creates the capability store tables and keeps versions immutable', () => {
   const db = migrated();
   try {
     expect(() => migrate(db)).not.toThrow();
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("INSERT INTO skills VALUES ('s','alpha','owner',NULL,1)");
     db.exec(`INSERT INTO skill_versions VALUES ('s',1,'${'a'.repeat(64)}','d',0,'owner',NULL,NULL,1)`);
@@ -790,7 +791,7 @@ it('migration 40 creates plugin tables, immutability triggers, and mcp_servers.o
     db.pragma('user_version = 39');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT owner_plugin_id FROM mcp_servers WHERE id='m-standalone'").get())
       .toEqual({ owner_plugin_id: null });
@@ -814,7 +815,7 @@ it('migration 40 creates plugin tables, immutability triggers, and mcp_servers.o
 it('migration 22 creates runs-owned cost checkpoints and their read index', () => {
   const db = migrated();
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare<[], { name: string }>(
       "SELECT name FROM sqlite_schema WHERE name IN ('run_session_run_identity','run_cost_checkpoints_by_run') ORDER BY name",
@@ -833,7 +834,7 @@ it('migration 22 creates runs-owned cost checkpoints and their read index', () =
 it('migration 23 creates append-only conflict attempt history', () => {
   const db = migrated();
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare<[string], { name: string }>(
       'SELECT name FROM pragma_table_info(?) ORDER BY cid',
@@ -897,7 +898,7 @@ it('migration 11 adds team runs', () => {
   try {
     db.pragma('foreign_keys = ON');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='team_run_repositories'").all()).toEqual([]);
     db.exec(`
@@ -991,7 +992,7 @@ it('migration 11 turns team runs on for an instance that already saved its setti
     migrate(db, files.map((name, index) => ({ version: index + 1, sql: readFileSync(new URL(`./${name}.sql`, import.meta.url), 'utf8') })));
     db.exec('INSERT INTO management_settings VALUES (1,4,0)');
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(db.prepare('SELECT version,repository_enabled,team_runs,visual_evidence_enabled FROM management_settings').get())
       .toEqual({ version: 4, repository_enabled: 0, team_runs: 'all', visual_evidence_enabled: 0 });
   } finally {
@@ -1023,7 +1024,7 @@ it('migration 13 allows merge_pull effects while preserving existing run_effects
         VALUES ('eff-1','run-1',NULL,'mark_ready','ready:33','confirmed','ready',1,1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec(`INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
       VALUES ('eff-2','run-1',NULL,'merge_pull','merge:33:abc','confirmed','merged',1,1,2,2)`);
@@ -1064,7 +1065,7 @@ it('migration 14 adds skipped piece state and retry_guidance while preserving re
         VALUES ('run-1','p1',1,'abc','s1','failed',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
     expect(hasCurrentSchema(db)).toBe(true);
     db.exec("UPDATE run_pieces SET state='skipped', blocker=NULL, retry_guidance='Skip signing' WHERE run_id='run-1' AND piece_id='p1'");
@@ -1110,7 +1111,7 @@ it('migration 15 adds the conflict stage without changing existing run data or e
         'https://github.com/org/repo/pull/34','def','ready_for_review',1,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     expect(db.prepare("SELECT state FROM runs WHERE id='run-1'").get()).toEqual({ state: 'resolving_conflicts' });
     expect(db.prepare("SELECT id,kind FROM run_effects WHERE run_id='run-1'").all())
       .toEqual([{ id: 'eff-1', kind: 'merge_pull' }]);
@@ -1209,7 +1210,7 @@ it('migration 18 persists Copilot API review state and permits review request ef
         VALUES ('run-1','p1',1,'abc','s1','posted',0,1,1);
     `);
     migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(40);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
     db.exec(`UPDATE run_review_rounds SET api_review_status='completed',api_review_head_sha='abc',
       api_review_provider_ref='RR_1',api_review_requested_at=2,api_review_completed_at=3,api_review_finding_count=2
       WHERE run_id='run-1' AND piece_id='p1' AND attempt=1;
@@ -1270,5 +1271,221 @@ it('handles foreign_keys disabled, already-applied version jumps, and rejects fo
     ])).toThrow('Migration violated foreign key constraints.');
   } finally {
     brokenFk.close();
+  }
+});
+
+it('upgrades v40 database with legacy console and activity rows into run_activity_events', () => {
+  const db = migrated();
+  try {
+    db.exec(dropUnifiedActivityTables);
+    db.pragma('user_version = 40');
+    expect(hasCurrentSchema(db)).toBe(false);
+    expect(db.pragma('user_version', { simple: true })).toBe(40);
+
+    db.exec(`
+      INSERT INTO users VALUES ('u1');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+        VALUES ('r1','github','github.com','1','2','https://github.com/org/repo');
+      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
+      INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+        repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+        parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+        state,next_poll_at,created_at,updated_at)
+      VALUES
+        ('run-term','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','7',7,'Terminal local run',
+          'https://github.com/org/repo/issues/7','factory_managed','gpt-5','auto','auto',0,'completed',1000,1000,5000),
+        ('run-active','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','8',8,'Active github run',
+          'https://github.com/org/repo/issues/8','github_managed','gpt-5','auto','auto',0,'working',2000,2000,6000);
+      INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at)
+        VALUES ('run-term','p1',1,'Piece 1','Scope','[]','[]','merged',4000);
+      INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,active,created_at,updated_at)
+      VALUES
+        ('s-plan','run-term',NULL,'planner','factory_managed','gpt-5',0,1000,2000),
+        ('s-impl','run-term','p1','implementer','factory_managed','gpt-5',0,2000,4500);
+      INSERT INTO run_local_session_events (run_id,session_row_id,kind,payload_json,occurred_at)
+      VALUES
+        ('run-term','s-plan','status','{"status":"running","summary":"Session running"}',1100),
+        ('run-term','s-plan','prompt','{"summary":"Plan issue #7"}',1200),
+        ('run-term','s-impl','tool_start','{"toolName":"edit","toolCallId":"tc-1","summary":"Tool edit started"}',2100),
+        ('run-term','s-impl','tool_result','{"toolName":"edit","toolCallId":"tc-1","success":true,"summary":"Tool edit succeeded"}',2200),
+        ('run-term','s-impl','tool_result','{"toolName":"powershell","toolCallId":"tc-2","success":false,"summary":"Tool powershell failed"}',2300),
+        ('run-term','s-impl','permission','{"decision":"approve","summary":"Allowed edit"}',2400),
+        ('run-term','s-impl','permission','{"decision":"reject","summary":"Blocked shell"}',2500),
+        ('run-term','s-impl','assistant_message','{"summary":"Implemented fix"}',2600),
+        ('run-term','s-plan','retry','{"summary":"Retrying after timeout"}',2700),
+        ('run-term','s-plan','truncated','{"summary":"Console event limit reached"}',2800),
+        ('run-term','s-plan','error','{"summary":"Session crashed","errorCode":"SDK_ERROR"}',2900),
+        ('run-term','s-plan','usage','{"summary":"Recorded SDK usage metrics.","aiCredits":1.5}',3000);
+      INSERT INTO run_activity (id,run_id,piece_id,kind,label,occurred_at)
+      VALUES
+        (101,'run-term',NULL,'state','Completed',5000),
+        (102,'run-active',NULL,'state','Working',2500);
+    `);
+
+    migrate(db);
+
+    expect(schemaVersion).toBe(41);
+    expect(db.pragma('user_version', { simple: true })).toBe(41);
+    expect(hasCurrentSchema(db)).toBe(true);
+
+    expect(db.prepare<[], { name: string }>(`
+      SELECT name FROM sqlite_schema
+      WHERE type = 'index' AND name IN (
+        'run_activity_events_by_run', 'run_activity_events_by_run_level', 'run_activity_events_by_session',
+        'run_activity_events_dedup', 'run_activity_events_prune', 'runs_pending_activity_finalization'
+      )
+      ORDER BY name
+    `).all().map((row) => row.name)).toEqual([
+      'run_activity_events_by_run',
+      'run_activity_events_by_run_level',
+      'run_activity_events_by_session',
+      'run_activity_events_dedup',
+      'run_activity_events_prune',
+      'runs_pending_activity_finalization',
+    ]);
+
+    const termEvents = db.prepare<[string], {
+      piece_id: string | null;
+      session_row_id: string | null;
+      runtime_source: string;
+      event_id: string;
+      source_version: string | null;
+      sdk_type: string;
+      category: string;
+      level: number;
+      status: string;
+      title: string;
+    }>(`
+      SELECT piece_id, session_row_id, runtime_source, event_id, source_version,
+        sdk_type, category, level, status, title
+      FROM run_activity_events
+      WHERE run_id = ?
+      ORDER BY seq ASC
+    `).all('run-term');
+
+    expect(termEvents).toEqual([
+      {
+        piece_id: null, session_row_id: 's-plan', runtime_source: 'factory_managed',
+        event_id: 'legacy-console:1', source_version: 'legacy-console:1',
+        sdk_type: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info', title: 'Session running',
+      },
+      {
+        piece_id: null, session_row_id: 's-plan', runtime_source: 'factory_managed',
+        event_id: 'legacy-console:2', source_version: 'legacy-console:2',
+        sdk_type: 'user.message', category: 'message', level: 3, status: 'info', title: 'Plan issue #7',
+      },
+      {
+        piece_id: 'p1', session_row_id: 's-impl', runtime_source: 'factory_managed',
+        event_id: 'tool:tc-1', source_version: 'legacy-console:3',
+        sdk_type: 'tool.execution_start', category: 'tool', level: 3, status: 'running', title: 'Tool edit started',
+      },
+      {
+        piece_id: 'p1', session_row_id: 's-impl', runtime_source: 'factory_managed',
+        event_id: 'tool:tc-1', source_version: 'legacy-console:4',
+        sdk_type: 'tool.execution_complete', category: 'tool', level: 3, status: 'succeeded', title: 'Tool edit succeeded',
+      },
+      {
+        piece_id: 'p1', session_row_id: 's-impl', runtime_source: 'factory_managed',
+        event_id: 'tool:tc-2', source_version: 'legacy-console:5',
+        sdk_type: 'tool.execution_complete', category: 'tool', level: 1, status: 'failed', title: 'Tool powershell failed',
+      },
+      {
+        piece_id: 'p1', session_row_id: 's-impl', runtime_source: 'factory_managed',
+        event_id: 'legacy-console:6', source_version: 'legacy-console:6',
+        sdk_type: 'permission.completed', category: 'permission', level: 3, status: 'succeeded', title: 'Allowed edit',
+      },
+      {
+        piece_id: 'p1', session_row_id: 's-impl', runtime_source: 'factory_managed',
+        event_id: 'legacy-console:7', source_version: 'legacy-console:7',
+        sdk_type: 'permission.completed', category: 'permission', level: 1, status: 'denied', title: 'Blocked shell',
+      },
+      {
+        piece_id: 'p1', session_row_id: 's-impl', runtime_source: 'factory_managed',
+        event_id: 'legacy-console:8', source_version: 'legacy-console:8',
+        sdk_type: 'assistant.message', category: 'message', level: 3, status: 'info', title: 'Implemented fix',
+      },
+      {
+        piece_id: null, session_row_id: 's-plan', runtime_source: 'factory_managed',
+        event_id: 'legacy-console:9', source_version: 'legacy-console:9',
+        sdk_type: 'supervisor.retry', category: 'lifecycle', level: 2, status: 'info', title: 'Retrying after timeout',
+      },
+      {
+        piece_id: null, session_row_id: 's-plan', runtime_source: 'factory_managed',
+        event_id: 'legacy-console:10', source_version: 'legacy-console:10',
+        sdk_type: 'supervisor.events_capped', category: 'lifecycle', level: 2, status: 'info', title: 'Console event limit reached',
+      },
+      {
+        piece_id: null, session_row_id: 's-plan', runtime_source: 'factory_managed',
+        event_id: 'legacy-console:11', source_version: 'legacy-console:11',
+        sdk_type: 'session.error', category: 'error', level: 1, status: 'failed', title: 'Session crashed',
+      },
+      {
+        piece_id: null, session_row_id: 's-plan', runtime_source: 'factory_managed',
+        event_id: 'legacy-console:12', source_version: 'legacy-console:12',
+        sdk_type: 'supervisor.usage', category: 'usage', level: 4, status: 'info', title: 'Recorded SDK usage metrics.',
+      },
+      {
+        piece_id: null, session_row_id: null, runtime_source: 'engine',
+        event_id: 'legacy-activity:101', source_version: 'legacy-activity:101',
+        sdk_type: 'engine.state', category: 'lifecycle', level: 3, status: 'info', title: 'Completed',
+      },
+    ]);
+
+    const activeEvents = db.prepare<[string], {
+      runtime_source: string;
+      event_id: string;
+      source_version: string | null;
+      sdk_type: string;
+      category: string;
+      level: number;
+      status: string;
+      title: string;
+    }>(`
+      SELECT runtime_source, event_id, source_version, sdk_type, category, level, status, title
+      FROM run_activity_events
+      WHERE run_id = ?
+      ORDER BY seq ASC
+    `).all('run-active');
+    expect(activeEvents).toEqual([
+      {
+        runtime_source: 'engine',
+        event_id: 'legacy-activity:102',
+        source_version: 'legacy-activity:102',
+        sdk_type: 'engine.state',
+        category: 'lifecycle',
+        level: 3,
+        status: 'info',
+        title: 'Working',
+      },
+    ]);
+
+    // Legacy run_activity rows remain untouched
+    expect(db.prepare('SELECT id, run_id, kind, label FROM run_activity ORDER BY id').all()).toEqual([
+      { id: 101, run_id: 'run-term', kind: 'state', label: 'Completed' },
+      { id: 102, run_id: 'run-active', kind: 'state', label: 'Working' },
+    ]);
+
+    // Already-terminal run is finalized at updated_at; active run remains null
+    expect(db.prepare('SELECT id, activity_finalized_at FROM runs ORDER BY id').all()).toEqual([
+      { id: 'run-active', activity_finalized_at: null },
+      { id: 'run-term', activity_finalized_at: 5000 },
+    ]);
+
+    // CHECK constraints enforce level, category, status, runtime_source, title, and JSON validity
+    expect(() => db.exec(`
+      INSERT INTO run_activity_events (run_id,runtime_source,event_id,sdk_type,category,level,status,title,payload_json,occurred_at)
+      VALUES ('run-active','engine','e-bad-lvl','engine.note','lifecycle',6,'info','Bad','{}',1)
+    `)).toThrow('CHECK');
+    expect(() => db.exec(`
+      INSERT INTO run_activity_events (run_id,runtime_source,event_id,sdk_type,category,level,status,title,payload_json,occurred_at)
+      VALUES ('run-active','engine','e-bad-cat','engine.note','bogus',3,'info','Bad','{}',1)
+    `)).toThrow('CHECK');
+    expect(() => db.exec(`
+      INSERT INTO run_activity_events (run_id,runtime_source,event_id,sdk_type,category,level,status,title,payload_json,occurred_at)
+      VALUES ('run-active','engine','e-bad-json','engine.note','lifecycle',3,'info','Bad','not-json',1)
+    `)).toThrow('CHECK');
+  } finally {
+    db.close();
   }
 });

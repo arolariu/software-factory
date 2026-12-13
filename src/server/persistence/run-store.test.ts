@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
-import type { Plan, Verdict, WorkMode } from '../runs/types.js';
+import {
+  ACTIVITY_LEVEL_NAMES, levelToNumber, numberToLevel,
+  type ActivityCategory, type Plan, type Verdict, type WorkMode,
+} from '../runs/types.js';
 import { captureCost, costObservationMarker } from '../runs/costs.js';
 import { migrate } from './migrations.js';
 import { createRunEffects } from './run-effects.js';
@@ -281,7 +284,7 @@ it('creates a run and replays its receipt', () => {
     conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
     pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: 1_000, createdAt: 1_000, updatedAt: 1_000,
     syncMode: 'owned', ownerDeviceId: null, ownerDeviceName: null, ownershipEpoch: 1, snapshotVersion: 1,
-    syncedSnapshotVersion: 0, legacyFreeTextRedacted: false, remoteBlobSha: null,
+    syncedSnapshotVersion: 0, legacyFreeTextRedacted: false, remoteBlobSha: null, activityFinalizedAt: null,
   });
   expect(store.receipt('alice', 'start-1', 'start', 'fingerprint')).toEqual(receipt);
   expect(store.receipt('alice', 'start-2', 'start', 'fingerprint')).toBeUndefined();
@@ -1942,4 +1945,197 @@ it('preserves run_local_session_events across ownership hydration session replac
   expect(store.purgeExpiredLocalSessionEvents(5_000)).toBe(1);
   expect(store.localSessionEvents(oldTerminal)).toEqual([]);
   expect(store.localSessionEvents(activeRun)).toHaveLength(1);
+});
+
+it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_activity_events', () => {
+  const { db, store, clock } = fixture();
+  const runId = store.createRun(newRun(101));
+  const otherRunId = store.createRun(newRun(102));
+  store.createPieces(runId, plan);
+  const s1 = store.addSession({ ...implementer(runId, 'p1', 'u-s1'), pieceId: null, role: 'planner' });
+  const s2 = store.addSession(implementer(runId, 'p1', 'u-s2'));
+
+  expect(store.run(runId)?.activityFinalizedAt).toBeNull();
+
+  // 1. appendActivityEvent persists rows, deduplicates by (run_id, source_version), allows multiple null source_version
+  const ev1 = store.appendActivityEvent({
+    runId,
+    pieceId: null,
+    sessionRowId: s1.id,
+    runtimeSource: 'factory_managed',
+    eventId: 'sdk:1',
+    sourceVersion: 'v:1',
+    parentEventId: null,
+    sdkType: 'session.start',
+    category: 'lifecycle',
+    level: 3,
+    status: 'info',
+    title: 'Session started',
+    payload: { model: 'claude-opus-4' },
+    occurredAt: 1_100,
+  });
+  expect(ev1).toMatchObject({
+    runId, pieceId: null, sessionRowId: s1.id, runtimeSource: 'factory_managed',
+    eventId: 'sdk:1', sourceVersion: 'v:1', parentEventId: null,
+    sdkType: 'session.start', category: 'lifecycle', level: 3, status: 'info',
+    title: 'Session started', payload: { model: 'claude-opus-4' }, occurredAt: 1_100,
+  });
+  // Duplicate (run_id, source_version) is ignored and returns null
+  expect(store.appendActivityEvent({
+    runId,
+    sessionRowId: s1.id,
+    runtimeSource: 'factory_managed',
+    eventId: 'sdk:1',
+    sourceVersion: 'v:1',
+    sdkType: 'session.start',
+    category: 'lifecycle',
+    level: 3,
+    status: 'info',
+    title: 'Duplicate ignored',
+    payload: {},
+  })).toBeNull();
+  // Same source_version on another run succeeds
+  const otherEv = store.appendActivityEvent({
+    runId: otherRunId,
+    runtimeSource: 'github_managed',
+    eventId: 'gh:1',
+    sourceVersion: 'v:1',
+    sdkType: 'github.task_state',
+    category: 'lifecycle',
+    level: 3,
+    status: 'info',
+    title: 'GitHub task queued',
+    payload: { state: 'queued' },
+  });
+  expect(otherEv?.runId).toBe(otherRunId);
+
+  // Multiple rows with null/omitted sourceVersion succeed and default occurredAt to clock.now
+  clock.now = 1_200;
+  const ev2 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'subagent:sub-1', sdkType: 'subagent.started', category: 'subagent',
+    level: 3, status: 'running', title: 'Explore codebase', payload: { agentName: 'explore' },
+  })!;
+  const ev3 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'tool:tc-1', parentEventId: 'subagent:sub-1', sdkType: 'tool.execution_start',
+    category: 'tool', level: 3, status: 'running', title: 'Tool edit started', payload: { toolName: 'edit' },
+    occurredAt: 1_300,
+  })!;
+  const ev4 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'tool:tc-1', parentEventId: 'subagent:sub-1', sdkType: 'tool.execution_complete',
+    category: 'tool', level: 1, status: 'failed', title: 'Tool edit failed', payload: { success: false },
+    occurredAt: 1_400,
+  })!;
+  const ev5 = store.appendActivityEvent({
+    runId, pieceId: null, sessionRowId: s1.id, runtimeSource: 'factory_managed',
+    eventId: 'sdk:warn-1', sdkType: 'session.warning', category: 'context',
+    level: 2, status: 'info', title: 'Context nearing limit', payload: { warningType: 'context' },
+    occurredAt: 1_500,
+  })!;
+  const ev6 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'sdk:usage-1', sdkType: 'assistant.usage', category: 'usage',
+    level: 4, status: 'info', title: 'Usage checkpoint', payload: { inputTokens: 1200 },
+    occurredAt: 1_600,
+  })!;
+  const ev7 = store.appendActivityEvent({
+    runId, pieceId: 'p1', sessionRowId: s2.id, runtimeSource: 'factory_managed',
+    eventId: 'tool:tc-1', parentEventId: 'subagent:sub-1', sdkType: 'tool.shell_output',
+    category: 'tool', level: 5, status: 'info', title: 'Shell output', payload: { chunk: 'hello' },
+    occurredAt: 1_700,
+  })!;
+
+  expect(ev2.occurredAt).toBe(1_200);
+  expect(ev2.sourceVersion).toBeNull();
+  expect(ev3.sourceVersion).toBeNull();
+
+  // 2. activityEvents filtering: minLevel, categories, sessionRowId, pieceId, afterSeq, beforeSeq, tail (always ascending seq)
+  expect(store.activityEvents(runId).map((e) => e.seq)).toEqual([
+    ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq, ev6.seq, ev7.seq,
+  ]);
+  expect(store.activityEvents(runId, { minLevel: 1 }).map((e) => e.seq)).toEqual([ev4.seq]);
+  expect(store.activityEvents(runId, { minLevel: 'warn' }).map((e) => e.seq)).toEqual([ev4.seq, ev5.seq]);
+  expect(store.activityEvents(runId, { minLevel: 3 }).map((e) => e.seq)).toEqual([
+    ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq,
+  ]);
+  expect(store.activityEvents(runId, { categories: [] }).map((e) => e.seq)).toEqual([
+    ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq, ev6.seq, ev7.seq,
+  ]);
+  expect(store.activityEvents(runId, { categories: ['not-a-category' as ActivityCategory] })).toEqual([]);
+  expect(ACTIVITY_LEVEL_NAMES.map((name) => numberToLevel(levelToNumber(name)))).toEqual([...ACTIVITY_LEVEL_NAMES]);
+  expect(store.activityEvents(runId, { categories: ['tool', 'subagent'] }).map((e) => e.seq)).toEqual([
+    ev2.seq, ev3.seq, ev4.seq, ev7.seq,
+  ]);
+  expect(store.activityEvents(runId, { categories: ['tool'], minLevel: 3 }).map((e) => e.seq)).toEqual([
+    ev3.seq, ev4.seq,
+  ]);
+  expect(store.activityEvents(runId, { sessionRowId: s1.id }).map((e) => e.seq)).toEqual([ev1!.seq, ev5.seq]);
+  expect(store.activityEvents(runId, { pieceId: 'p1', minLevel: 4 }).map((e) => e.seq)).toEqual([
+    ev2.seq, ev3.seq, ev4.seq, ev6.seq,
+  ]);
+  expect(store.activityEvents(runId, { afterSeq: ev3.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev4.seq, ev5.seq]);
+  expect(store.activityEvents(runId, { beforeSeq: ev5.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev3.seq, ev4.seq]);
+  expect(store.activityEvents(runId, { tail: true, limit: 3 }).map((e) => e.seq)).toEqual([ev5.seq, ev6.seq, ev7.seq]);
+  expect(store.activityEvents(runId, { tail: true, beforeSeq: ev6.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev4.seq, ev5.seq]);
+
+  // 3. activityLevelCounts returns exact counts per tier, scoped optionally by sessionRowId and/or pieceId
+  expect(store.activityLevelCounts(runId)).toEqual({ error: 1, warn: 1, info: 3, debug: 1, trace: 1 });
+  expect(store.activityLevelCounts(runId, { sessionRowId: s1.id })).toEqual({ error: 0, warn: 1, info: 1, debug: 0, trace: 0 });
+  expect(store.activityLevelCounts(runId, { pieceId: 'p1' })).toEqual({ error: 1, warn: 0, info: 2, debug: 1, trace: 1 });
+  expect(store.activityLevelCounts(runId, { sessionRowId: s2.id, pieceId: 'p1' })).toEqual({
+    error: 1, warn: 0, info: 2, debug: 1, trace: 1,
+  });
+
+  // 4. markActivityFinalized and runsPendingActivityFinalization track terminal runs awaiting drain
+  expect(store.runsPendingActivityFinalization()).toEqual([]);
+  clock.now = 2_000;
+  store.transition(runId, ['planning'], 'completed');
+  clock.now = 3_000;
+  store.transition(otherRunId, ['planning'], 'failed');
+  const activeRunId = store.createRun(newRun(103));
+  expect(store.runsPendingActivityFinalization().map((r) => r.id)).toEqual([runId, otherRunId]);
+  expect(store.runsPendingActivityFinalization(1).map((r) => r.id)).toEqual([runId]);
+  expect(store.runsPendingActivityFinalization(0)).toEqual([]);
+
+  expect(store.markActivityFinalized(runId, 2_500)).toBe(true);
+  expect(store.run(runId)?.activityFinalizedAt).toBe(2_500);
+  expect(store.markActivityFinalized(runId, 9_999)).toBe(false);
+  expect(store.run(runId)?.activityFinalizedAt).toBe(2_500);
+  expect(store.markActivityFinalized('missing-run')).toBe(false);
+  expect(store.runsPendingActivityFinalization().map((r) => r.id)).toEqual([otherRunId]);
+  clock.now = 3_500;
+  expect(store.markActivityFinalized(otherRunId)).toBe(true);
+  expect(store.run(otherRunId)?.activityFinalizedAt).toBe(3_500);
+  expect(store.runsPendingActivityFinalization()).toEqual([]);
+
+  // 5. pruneOldActivityEvents deletes only level >= 4 rows (and legacy run_local_session_events) for terminal runs <= cutoff
+  store.appendLocalSessionEvent({
+    runId, sessionRowId: s1.id, kind: 'status', payload: { summary: 'legacy old' }, occurredAt: 1_100,
+  });
+  store.appendActivityEvent({
+    runId: otherRunId, runtimeSource: 'github_managed', eventId: 'gh:dbg',
+    sdkType: 'github.usage_observed', category: 'usage', level: 4, status: 'info',
+    title: 'Newer terminal debug', payload: {}, occurredAt: 3_000,
+  });
+  store.appendActivityEvent({
+    runId: activeRunId, runtimeSource: 'factory_managed', eventId: 'act:trace',
+    sdkType: 'session.idle', category: 'lifecycle', level: 5, status: 'info',
+    title: 'Active run trace', payload: {}, occurredAt: 1_000,
+  });
+
+  // Cutoff 2_500 covers runId (updated_at=2_000), NOT otherRunId (updated_at=3_000) and NOT activeRunId (non-terminal)
+  const pruned = store.pruneOldActivityEvents(2_500);
+  expect(pruned).toBe(3); // ev6 (level 4) + ev7 (level 5) + 1 legacy run_local_session_events row
+  // level <= 3 rows on runId remain intact
+  expect(store.activityEvents(runId, {}).map((e) => e.seq)).toEqual([ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq]);
+  expect(store.localSessionEvents(runId)).toEqual([]);
+  // newer terminal run and active run keep their debug/trace events
+  expect(store.activityEvents(otherRunId, {})).toHaveLength(2);
+  expect(store.activityEvents(activeRunId, {})).toHaveLength(1);
+
+  // Cascade delete on run removes remaining run_activity_events
+  db.prepare('DELETE FROM runs WHERE id = ?').run(runId);
+  expect(store.activityEvents(runId, {})).toEqual([]);
 });
