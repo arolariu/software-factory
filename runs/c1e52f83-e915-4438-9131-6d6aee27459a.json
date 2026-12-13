@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T08:30:40.093Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.264Z"
+    "lastHeartbeatAt": "2026-12-13T11:19:40.094Z"
   },
-  "snapshotVersion": 2,
-  "updatedAt": "2026-12-07T09:39:18.073Z",
+  "snapshotVersion": 4,
+  "updatedAt": "2026-12-13T11:19:38.641Z",
   "createdAt": "2026-12-04T08:30:40.093Z",
   "requester": {
     "login": "arolariu",
@@ -55,10 +55,10 @@
     }
   },
   "status": {
-    "state": "needs_attention",
-    "resumeState": "working",
-    "attentionCode": "CONFLICT_RESOLUTION_TIMEOUT",
-    "attentionNote": "Automatic conflict resolution timed out before the stage completed.",
+    "state": "stopped",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
     "pull": {
@@ -2095,18 +2095,6 @@
   ],
   "activity": [
     {
-      "pieceId": "desktop-release",
-      "kind": "effect",
-      "label": "Posted a comment",
-      "occurredAt": "2026-12-04T14:17:25.780Z"
-    },
-    {
-      "pieceId": "desktop-release",
-      "kind": "note",
-      "label": "Copilot made no changes",
-      "occurredAt": "2026-12-04T14:24:30.321Z"
-    },
-    {
       "pieceId": null,
       "kind": "state",
       "label": "Needs attention",
@@ -2693,6 +2681,18 @@
       "kind": "note",
       "label": "Automatic conflict resolution timed out before the stage completed.",
       "occurredAt": "2026-12-07T09:39:18.073Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Stopping",
+      "occurredAt": "2026-12-13T11:19:38.182Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Stopped",
+      "occurredAt": "2026-12-13T11:19:38.641Z"
     }
   ]
 }
