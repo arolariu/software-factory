@@ -7,103 +7,330 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <div class="workbench">
+  <a class="skip-link" href="#main-ledger">Skip to configuration</a>
+
+  <div class="shell">
     <header class="topbar">
-      <div class="topbar-title">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="2.5" width="12" height="4.5" rx="1"></rect>
+            <rect x="2" y="9" width="12" height="4.5" rx="1"></rect>
+            <circle cx="4.5" cy="4.75" r="0.6" fill="currentColor"></circle>
+            <circle cx="4.5" cy="11.25" r="0.6" fill="currentColor"></circle>
+          </svg>
+        </div>
         <h1>Software Factory Runner</h1>
-        <span id="runner-version" class="meta-chip mono">v0.0.0</span>
+        <span id="runner-version" class="chip mono hidden"></span>
       </div>
-      <div class="topbar-actions">
-        <span id="status-pill" class="status-pill">Loading…</span>
-        <button id="btn-shutdown" type="button" class="btn btn-secondary">Close UI</button>
+      <div class="topbar-right">
+        <span id="status-link-badge" class="badge" data-family="waiting">Loading…</span>
+        <span id="status-service-badge" class="badge hidden" data-family="waiting"></span>
+        <button id="btn-shutdown" type="button" class="btn btn-sm">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 2.2v5.2M4.8 4.3a5.2 5.2 0 106.4 0"></path>
+          </svg>
+          <span>Close UI</span>
+        </button>
       </div>
     </header>
 
     <div id="global-banner" class="banner hidden" role="status" aria-live="polite"></div>
 
-    <main class="sheet">
-      <section class="panel" aria-labelledby="heading-connection">
-        <div class="panel-header">
-          <h2 id="heading-connection">Connection</h2>
-          <span id="connection-meta" class="meta-text"></span>
+    <div class="folder-tabs" role="tablist" aria-label="Runner configuration stations">
+      <button id="tab-connection" type="button" role="tab" class="folder-tab" data-tab="connection" aria-controls="panel-connection" aria-selected="true" tabindex="0">
+        <div class="tab-head">
+          <span class="tab-title">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6.5 9.5l3-3"></path>
+              <path d="M8.8 11.2l-1.4 1.4a2.5 2.5 0 01-3.5-3.5l1.4-1.4"></path>
+              <path d="M7.2 4.8l1.4-1.4a2.5 2.5 0 013.5 3.5l-1.4 1.4"></path>
+            </svg>
+            <span>Connection</span>
+          </span>
+          <span id="tab-badge-connection" class="badge" data-family="waiting">Loading</span>
         </div>
-        <div id="connection-body" class="panel-body"></div>
+        <span id="tab-sub-connection" class="tab-sub">Checking pairing state…</span>
+      </button>
+
+      <button id="tab-readiness" type="button" role="tab" class="folder-tab" data-tab="readiness" aria-controls="panel-readiness" aria-selected="false" tabindex="-1">
+        <div class="tab-head">
+          <span class="tab-title">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 1.8l5 1.8v4.2c0 3.2-2.1 5.4-5 6.4-2.9-1-5-3.2-5-6.4V3.6L8 1.8z"></path>
+              <path d="M5.8 8.1l1.5 1.5 3-3.2"></path>
+            </svg>
+            <span>Host Readiness</span>
+          </span>
+          <span id="tab-badge-readiness" class="badge" data-family="waiting">Checking</span>
+        </div>
+        <span id="tab-sub-readiness" class="tab-sub">Inspecting host capabilities…</span>
+      </button>
+
+      <button id="tab-resources" type="button" role="tab" class="folder-tab" data-tab="resources" aria-controls="panel-resources" aria-selected="false" tabindex="-1">
+        <div class="tab-head">
+          <span class="tab-title">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 4h11M2.5 8h11M2.5 12h11"></path>
+              <circle cx="5.5" cy="4" r="1.5" class="svg-knob"></circle>
+              <circle cx="10.5" cy="8" r="1.5" class="svg-knob"></circle>
+              <circle cx="7" cy="12" r="1.5" class="svg-knob"></circle>
+            </svg>
+            <span>Resources</span>
+          </span>
+          <span id="tab-badge-resources" class="badge" data-family="waiting">Auto</span>
+        </div>
+        <span id="tab-sub-resources" class="tab-sub">2 CPUs · 3 GiB / session</span>
+      </button>
+
+      <button id="tab-service" type="button" role="tab" class="folder-tab" data-tab="service" aria-controls="panel-service" aria-selected="false" tabindex="-1">
+        <div class="tab-head">
+          <span class="tab-title">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 8h2.5l1.6-4 2.4 8 1.8-4H14"></path>
+            </svg>
+            <span>Service &amp; Paths</span>
+          </span>
+          <span id="tab-badge-service" class="badge" data-family="waiting">Loading</span>
+        </div>
+        <span id="tab-sub-service" class="tab-sub">Checking background service…</span>
+      </button>
+    </div>
+
+    <main id="main-ledger" class="ledger">
+      <section id="panel-connection" class="station-panel" role="tabpanel" aria-labelledby="tab-connection">
+        <div id="connection-content">
+          <div class="station-bar">
+            <div>
+              <h2>Connection</h2>
+              <p>Loading runner pairing state…</p>
+            </div>
+          </div>
+          <div class="ledger-row">
+            <div class="skeleton-stack" aria-hidden="true">
+              <div class="skeleton-bar skeleton-w-60"></div>
+              <div class="skeleton-bar skeleton-w-100"></div>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section class="panel" aria-labelledby="heading-service">
-        <div class="panel-header">
-          <h2 id="heading-service">Background Service</h2>
-          <div id="service-actions" class="action-group"></div>
-        </div>
-        <div id="service-body" class="panel-body"></div>
-      </section>
-
-      <section class="panel" aria-labelledby="heading-doctor">
-        <div class="panel-header">
-          <h2 id="heading-doctor">Host Readiness (Doctor)</h2>
+      <section id="panel-readiness" class="station-panel hidden" role="tabpanel" aria-labelledby="tab-readiness">
+        <div class="station-bar">
+          <div>
+            <h2>Host Readiness Checks</h2>
+            <p id="doctor-subtitle">Verifying whether this host can run containerized sessions.</p>
+          </div>
           <div class="action-group">
-            <button id="btn-doctor-recheck" type="button" class="btn btn-secondary">Re-check</button>
-            <button id="btn-doctor-build" type="button" class="btn btn-secondary">Build image</button>
+            <button id="btn-doctor-recheck" type="button" class="btn btn-sm">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 10-1.4 3.7"></path>
+                <path d="M13.5 3.5V8H9"></path>
+              </svg>
+              <span id="btn-doctor-recheck-label">Re-check</span>
+            </button>
+            <button id="btn-doctor-build" type="button" class="btn btn-sm">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 1.8l5.5 3v6.4L8 14.2l-5.5-3V4.8L8 1.8z"></path>
+                <path d="M2.5 4.8L8 7.8l5.5-3M8 7.8v6.4"></path>
+              </svg>
+              <span id="btn-doctor-build-label">Build image</span>
+            </button>
           </div>
         </div>
-        <div id="doctor-body" class="panel-body"></div>
+        <div id="doctor-body">
+          <div class="ledger-row">
+            <div class="skeleton-stack" aria-hidden="true">
+              <div class="skeleton-bar skeleton-w-40"></div>
+              <div class="skeleton-bar skeleton-w-100"></div>
+              <div class="skeleton-bar skeleton-w-80"></div>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section class="panel" aria-labelledby="heading-settings">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <h2 id="heading-settings">Settings</h2>
-            <span id="settings-path" class="meta-chip mono"></span>
+      <section id="panel-resources" class="station-panel hidden" role="tabpanel" aria-labelledby="tab-resources">
+        <div class="station-bar">
+          <div>
+            <h2>Resource Limits &amp; Container Paths</h2>
+            <p>Adjust per-session containers and watch effective capacity update live.</p>
           </div>
           <div class="action-group">
-            <button id="btn-settings-reset" type="button" class="btn btn-secondary">Reset defaults</button>
-            <button id="btn-settings-save" type="submit" form="settings-form" class="btn btn-primary">Save</button>
+            <button id="btn-settings-discard" type="button" class="btn btn-quiet btn-sm hidden">Discard</button>
+            <button id="btn-settings-reset" type="button" class="btn btn-sm">Reset defaults</button>
+            <button id="btn-settings-save" type="submit" form="settings-form" class="btn btn-sm" disabled>Saved</button>
           </div>
         </div>
-        <div class="panel-body">
+
+        <div id="capacity-instrument" class="capacity-instrument hidden">
+          <div class="cap-top">
+            <div class="cap-headline">
+              <span id="cap-figure" class="cap-figure"></span>
+              <span id="cap-status-badge" class="badge" data-family="ready"></span>
+            </div>
+            <div class="preset-row" role="group" aria-label="Resource presets">
+              <span class="field-hint">Presets:</span>
+              <button type="button" class="btn btn-sm preset-btn" data-preset="auto" aria-pressed="false">Auto (2 CPU / 3 GiB)</button>
+              <button type="button" class="btn btn-sm preset-btn" data-preset="balanced" aria-pressed="false">Balanced (2 CPU / 4 GiB)</button>
+              <button type="button" class="btn btn-sm preset-btn" data-preset="heavy" aria-pressed="false">Heavy (4 CPU / 8 GiB)</button>
+            </div>
+          </div>
+          <div class="cap-bars">
+            <div id="bar-card-cpu" class="bar-col">
+              <div class="bar-head">
+                <span class="bar-title-wrap">
+                  <span id="bar-title-cpu">CPU</span>
+                  <span id="bar-limit-cpu" class="chip chip-limit hidden">Limiting</span>
+                </span>
+                <span id="bar-fits-cpu" class="tabular"></span>
+              </div>
+              <progress id="bar-prog-cpu" class="bar-progress" value="0" max="100"></progress>
+              <span id="bar-sub-cpu" class="field-hint tabular"></span>
+            </div>
+            <div id="bar-card-ram" class="bar-col">
+              <div class="bar-head">
+                <span class="bar-title-wrap">
+                  <span id="bar-title-ram">RAM</span>
+                  <span id="bar-limit-ram" class="chip chip-limit hidden">Limiting</span>
+                </span>
+                <span id="bar-fits-ram" class="tabular"></span>
+              </div>
+              <progress id="bar-prog-ram" class="bar-progress" value="0" max="100"></progress>
+              <span id="bar-sub-ram" class="field-hint tabular"></span>
+            </div>
+            <div id="bar-card-disk" class="bar-col">
+              <div class="bar-head">
+                <span class="bar-title-wrap">
+                  <span id="bar-title-disk">Disk</span>
+                  <span id="bar-limit-disk" class="chip chip-limit hidden">Limiting</span>
+                </span>
+                <span id="bar-fits-disk" class="tabular"></span>
+              </div>
+              <progress id="bar-prog-disk" class="bar-progress" value="0" max="100"></progress>
+              <span id="bar-sub-disk" class="field-hint tabular"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="ledger-row">
           <form id="settings-form" class="settings-grid" novalidate>
             <div class="field-group">
-              <label for="input-capacity">Capacity override</label>
-              <input id="input-capacity" name="capacity" type="number" min="1" max="256" step="1" placeholder="auto" aria-describedby="hint-capacity error-capacity">
-              <span id="hint-capacity" class="field-hint">Sessions at once (1–256), blank for automatic.</span>
-              <span id="error-capacity" class="field-error" role="alert"></span>
+              <label for="input-capacity">
+                <span>Capacity override</span>
+                <span id="chip-capacity" class="chip">Auto</span>
+              </label>
+              <input id="input-capacity" name="capacity" class="input tabular" type="number" min="1" max="256" step="1" placeholder="auto" aria-describedby="hint-capacity">
+              <span id="hint-capacity" class="field-hint">Max concurrent sessions (1–256), blank for automatic.</span>
+              <span id="error-capacity" class="field-error hidden"></span>
             </div>
 
             <div class="field-group">
-              <label for="input-cpus">CPUs per session</label>
-              <input id="input-cpus" name="cpusPerSession" type="number" min="0.5" max="64" step="0.5" placeholder="2.0" aria-describedby="hint-cpusPerSession error-cpusPerSession">
+              <label for="input-cpus">
+                <span>CPUs per session</span>
+                <span id="chip-cpusPerSession" class="chip">Default (2.0)</span>
+              </label>
+              <input id="input-cpus" name="cpusPerSession" class="input tabular" type="number" min="0.5" max="64" step="0.5" placeholder="2.0" aria-describedby="hint-cpusPerSession">
               <span id="hint-cpusPerSession" class="field-hint">0.5 to 64 CPUs per container, blank for 2.0.</span>
-              <span id="error-cpusPerSession" class="field-error" role="alert"></span>
+              <span id="error-cpusPerSession" class="field-error hidden"></span>
             </div>
 
             <div class="field-group">
-              <label for="input-memory">Memory per session (GiB)</label>
-              <input id="input-memory" name="memoryGibPerSession" type="number" min="1" max="256" step="1" placeholder="3" aria-describedby="hint-memoryGibPerSession error-memoryGibPerSession">
-              <span id="hint-memoryGibPerSession" class="field-hint">1 to 256 GiB per container, blank for 3 GiB.</span>
-              <span id="error-memoryGibPerSession" class="field-error" role="alert"></span>
+              <label for="input-memory">
+                <span>Memory per session (GiB)</span>
+                <span id="chip-memoryGibPerSession" class="chip">Default (3 GiB)</span>
+              </label>
+              <input id="input-memory" name="memoryGibPerSession" class="input tabular" type="number" min="1" max="256" step="1" placeholder="3" aria-describedby="hint-memoryGibPerSession">
+              <span id="hint-memoryGibPerSession" class="field-hint">1 to 256 GiB per container (4 GiB reserved for host).</span>
+              <span id="error-memoryGibPerSession" class="field-error hidden"></span>
             </div>
 
             <div class="field-group">
-              <label for="input-mount-paths">Mount path style</label>
-              <select id="input-mount-paths" name="mountPaths" aria-describedby="hint-mountPaths error-mountPaths">
+              <label for="input-mount-paths">
+                <span>Mount path style</span>
+                <span id="chip-mountPaths" class="chip">Auto</span>
+              </label>
+              <select id="input-mount-paths" name="mountPaths" class="select" aria-describedby="hint-mountPaths">
                 <option value="">auto (engine default)</option>
                 <option value="native">native</option>
                 <option value="wsl-mnt">wsl-mnt</option>
               </select>
               <span id="hint-mountPaths" class="field-hint">How the container engine expects bind-mount paths.</span>
-              <span id="error-mountPaths" class="field-error" role="alert"></span>
+              <span id="error-mountPaths" class="field-error hidden"></span>
             </div>
           </form>
-          <div id="settings-feedback" class="feedback-line" role="status" aria-live="polite"></div>
+          <div id="settings-feedback" class="hidden" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="ledger-row cli-preview-row">
+          <div class="cli-preview-main">
+            <span class="kv-label">Equivalent CLI command</span>
+            <code id="settings-cli-preview" class="mono cli-code"></code>
+          </div>
+          <button id="btn-copy-cli" type="button" class="copy-btn">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="5.5" y="5.5" width="8" height="8" rx="1"></rect>
+              <path d="M10.5 5.5V3.5a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2"></path>
+            </svg>
+            <span>Copy CLI</span>
+          </button>
+        </div>
+      </section>
+
+      <section id="panel-service" class="station-panel hidden" role="tabpanel" aria-labelledby="tab-service">
+        <div class="station-bar">
+          <div>
+            <h2>Per-User Background Service</h2>
+            <p>Runs quietly without administrator elevation and starts automatically on login and wake.</p>
+          </div>
+          <div id="service-actions" class="action-group"></div>
+        </div>
+        <div id="service-body">
+          <div class="ledger-row">
+            <div class="skeleton-stack" aria-hidden="true">
+              <div class="skeleton-bar skeleton-w-60"></div>
+              <div class="skeleton-bar skeleton-w-80"></div>
+            </div>
+          </div>
         </div>
       </section>
     </main>
 
     <footer class="footer">
-      <span>Data directory:</span>
-      <span id="data-dir" class="mono"></span>
+      <div id="footer-data-dir" class="footer-dir hidden">
+        <span>Data directory:</span>
+        <span id="data-dir" class="mono"></span>
+      </div>
+      <span>Local loopback only · Zero external requests</span>
     </footer>
   </div>
+
+  <template id="icon-templates">
+    <svg data-icon="link" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M6.5 9.5l3-3"></path>
+      <path d="M8.8 11.2l-1.4 1.4a2.5 2.5 0 01-3.5-3.5l1.4-1.4"></path>
+      <path d="M7.2 4.8l1.4-1.4a2.5 2.5 0 013.5 3.5l-1.4 1.4"></path>
+    </svg>
+    <svg data-icon="copy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1"></rect>
+      <path d="M10.5 5.5V3.5a1 1 0 00-1-1h-6a1 1 0 00-1 1v6a1 1 0 001 1h2"></path>
+    </svg>
+    <svg data-icon="check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M3.2 8.4l3 3 6.6-6.8"></path>
+    </svg>
+    <svg data-icon="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M6 4l4 4-4 4"></path>
+    </svg>
+    <svg data-icon="refresh" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M13.5 8a5.5 5.5 0 10-1.4 3.7"></path>
+      <path d="M13.5 3.5V8H9"></path>
+    </svg>
+    <svg data-icon="play" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M4.5 3.2l8 4.8-8 4.8V3.2z"></path>
+    </svg>
+    <svg data-icon="stop" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <rect x="4" y="4" width="8" height="8" rx="1"></rect>
+    </svg>
+  </template>
 
   <script type="module" src="/app.js"></script>
 </body>

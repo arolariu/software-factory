@@ -928,6 +928,15 @@ fn embedded_assets_contain_no_external_urls_or_inner_html() {
             "{name} must not use innerHTML or unsafe HTML injection sinks"
         );
     }
+
+    let html_lower = html.to_ascii_lowercase();
+    assert!(
+        !html_lower.contains(" style=")
+            && !html_lower.contains("<style")
+            && !html_lower.contains(" onclick=")
+            && !html_lower.contains(" onchange="),
+        "index.html must comply with strict script-src 'self' and style-src 'self' CSP"
+    );
 }
 
 #[tokio::test]
