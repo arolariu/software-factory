@@ -1467,6 +1467,10 @@ it('renders unified Activity tab without Console tab, expandable local Sessions 
         failedToolCount: 5,
         promptSummary: 'Create implementation plan for issue #43',
         lastOutputExcerpt: 'Attempted to write docs/plans/issue-43/plan.md',
+        agentPackage: null,
+        agentName: null,
+        agentSkills: [],
+        agentScripts: [],
         statusHistory: [
           { status: 'running', at: '2026-12-12T10:00:00.000Z' },
           { status: 'failed', at: '2026-12-12T10:05:00.000Z', note: 'LOCAL_TOOL_ERROR_LOOP' },

@@ -387,6 +387,10 @@ const localSessionDetail = object({
   failedToolCount: count,
   promptSummary: nullable(text),
   lastOutputExcerpt: nullable(text),
+  agentPackage: nullable(nonempty),
+  agentName: nullable(nonempty),
+  agentSkills: Type.Array(nonempty),
+  agentScripts: Type.Array(nonempty),
   statusHistory: Type.Array(localTurnStatusTransition, { maxItems: 64 }),
 });
 const activityLimit = Type.Optional(Type.String({ pattern: '^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$' }));
@@ -440,6 +444,7 @@ const runActivity = object({
     pieceId: nullable(id),
     model: modelName,
     passKind: nullable(localPassKind),
+    agentName: nullable(nonempty),
     state: nullable(agentState),
     failureCategory: nullable(localFailureCategory),
     startedAt: nullable(at),

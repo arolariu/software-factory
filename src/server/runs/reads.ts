@@ -133,6 +133,10 @@ function localDetailView(turn: LocalTurnRecord): NonNullable<Detail['sessions'][
     failedToolCount: turn.failedToolCount,
     promptSummary: turn.promptSummary,
     lastOutputExcerpt: turn.lastOutputExcerpt,
+    agentPackage: turn.agentPackage,
+    agentName: turn.agentName,
+    agentSkills: turn.agentSkills,
+    agentScripts: turn.agentScripts,
     statusHistory: turn.statusHistory.slice(-64).map(({ status, at, note }) => ({
       status,
       at: iso(at),
@@ -420,6 +424,7 @@ function row(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly 
             pieceId: session.pieceId,
             model: session.model,
             passKind: turn?.passKind ?? null,
+            agentName: turn?.agentName ?? null,
             state: session.providerState,
             failureCategory: turn?.failureCategory ?? null,
             startedAt: turn !== undefined

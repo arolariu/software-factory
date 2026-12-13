@@ -107,6 +107,10 @@ export interface LocalTurnRecord {
   promptSummary: string | null;
   lastOutputExcerpt: string | null;
   statusHistory: LocalTurnStatusTransition[];
+  agentPackage: string | null;
+  agentName: string | null;
+  agentSkills: string[];
+  agentScripts: string[];
   startedAt: number | null;
   endedAt: number | null;
   heartbeatAt: number | null;

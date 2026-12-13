@@ -118,6 +118,7 @@ src/server/persistence/**
 !src/server/persistence/20261213153000-capabilities-agents.sql
 !src/server/persistence/20261213180000-capabilities-plugins.sql
 !src/server/persistence/20261213220000-runs-unified-activity-events.sql
+!src/server/persistence/20261213230000-runs-local-turn-agent.sql
 !src/server/persistence/task-usage.ts
 !src/server/persistence/task-outcomes.ts
 !src/server/tasks/

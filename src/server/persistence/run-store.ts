@@ -106,11 +106,19 @@ export type NewWorkspace = {
 export type WorkspacePatch = Partial<Pick<WorkspaceRecord, 'baseSha' | 'headSha' | 'pushedSha' | 'state' | 'retainUntil'>>;
 export type NewLocalTurn = Pick<LocalTurnRecord, 'sessionRowId' | 'runId' | 'passKind' | 'baseSha'> & {
   promptSummary?: string | null;
+  agentPackage?: string | null;
+  agentName?: string | null;
+  agentSkills?: readonly string[];
+  agentScripts?: readonly string[];
 };
 export type LocalTurnPatch = Partial<Pick<LocalTurnRecord, 'resultSha' | 'status' | 'errorCode' | 'errorNote'
   | 'failureCategory' | 'errorDetail' | 'exitCode' | 'exitSignal' | 'retryCount' | 'toolCallCount'
   | 'failedToolCount' | 'promptSummary' | 'lastOutputExcerpt' | 'statusHistory'
-  | 'startedAt' | 'endedAt' | 'heartbeatAt'>>;
+  | 'agentPackage' | 'agentName'
+  | 'startedAt' | 'endedAt' | 'heartbeatAt'>> & {
+  agentSkills?: readonly string[];
+  agentScripts?: readonly string[];
+};
 export type NewLocalSessionEvent = {
   runId: string;
   sessionRowId: string;
@@ -195,6 +203,8 @@ type LocalTurnRow = {
   exit_code: number | null; exit_signal: string | null; retry_count: number;
   tool_call_count: number; failed_tool_count: number;
   prompt_summary: string | null; last_output_excerpt: string | null; status_history_json: string;
+  agent_package: string | null; agent_name: string | null;
+  agent_skills_json: string; agent_scripts_json: string;
   started_at: number | null; ended_at: number | null; heartbeat_at: number | null; created_at: number; updated_at: number;
 };
 type LocalSessionEventRow = {
@@ -278,6 +288,28 @@ const resumableStates: readonly RunState[] = [
 ];
 const stateLabel = (state: RunState) => `${state.charAt(0).toUpperCase()}${state.slice(1).replaceAll('_', ' ')}`;
 const clip = (text: string, length: number) => Array.from(text).slice(0, length).join('');
+const clipAgentLabel = (value: string | null | undefined): string | null => {
+  if (value == null) return null;
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? null : clip(trimmed, 64);
+};
+const serializeAgentList = (items: readonly string[] | undefined, basenameOnly = false): string => {
+  if (!items || items.length === 0) return '[]';
+  const normalized: string[] = [];
+  for (const raw of items) {
+    const trimmed = raw.trim();
+    const entry = basenameOnly
+      ? trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1).trim()
+      : trimmed;
+    if (entry.length === 0) continue;
+    normalized.push(entry);
+    if (JSON.stringify(normalized).length > 4096) {
+      normalized.pop();
+      break;
+    }
+  }
+  return JSON.stringify(normalized);
+};
 
 const toRun = (row: RunRow): RunRecord => ({
   id: row.id, requesterId: row.requester_id, connectionId: row.connection_id, repoId: row.repo_id, identityId: row.identity_id,
@@ -381,6 +413,10 @@ const toLocalTurn = (row: LocalTurnRow): LocalTurnRecord => ({
   toolCallCount: row.tool_call_count, failedToolCount: row.failed_tool_count,
   promptSummary: row.prompt_summary, lastOutputExcerpt: row.last_output_excerpt,
   statusHistory: JSON.parse(row.status_history_json) as LocalTurnStatusTransition[],
+  agentPackage: row.agent_package,
+  agentName: row.agent_name,
+  agentSkills: JSON.parse(row.agent_skills_json) as string[],
+  agentScripts: JSON.parse(row.agent_scripts_json) as string[],
   startedAt: row.started_at, endedAt: row.ended_at, heartbeatAt: row.heartbeat_at,
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
@@ -749,8 +785,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     "SELECT * FROM run_workspaces WHERE state='provisioning' ORDER BY created_at ASC,run_id ASC",
   );
   const insertLocalTurn = db.prepare<unknown[], LocalTurnRow>(`INSERT INTO run_local_turns
-    (session_row_id,run_id,pass_kind,base_sha,status,prompt_summary,status_history_json,created_at,updated_at)
-    VALUES (?,?,?,?,'queued',?,?,?,?) RETURNING *`);
+    (session_row_id,run_id,pass_kind,base_sha,status,prompt_summary,status_history_json,
+     agent_package,agent_name,agent_skills_json,agent_scripts_json,created_at,updated_at)
+    VALUES (?,?,?,?,'queued',?,?,?,?,?,?,?,?) RETURNING *`);
   const localTurnRow = db.prepare<[string], LocalTurnRow>('SELECT * FROM run_local_turns WHERE session_row_id=?');
   const localTurnsByRunRows = db.prepare<[string], LocalTurnRow>(
     'SELECT * FROM run_local_turns WHERE run_id=? ORDER BY created_at ASC,rowid ASC',
@@ -764,6 +801,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const writeLocalTurn = db.prepare(`UPDATE run_local_turns SET
     result_sha=?,status=?,error_code=?,error_note=?,failure_category=?,error_detail=?,exit_code=?,exit_signal=?,
     retry_count=?,tool_call_count=?,failed_tool_count=?,prompt_summary=?,last_output_excerpt=?,status_history_json=?,
+    agent_package=?,agent_name=?,agent_skills_json=?,agent_scripts_json=?,
     started_at=?,ended_at=?,heartbeat_at=?,updated_at=?
     WHERE session_row_id=?`);
   const insertLocalSessionEvent = db.prepare<[string, string, LocalSessionEventKind, string, number], LocalSessionEventRow>(
@@ -1577,6 +1615,10 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       next.promptSummary === null ? null : clip(next.promptSummary, 500),
       next.lastOutputExcerpt === null ? null : clip(next.lastOutputExcerpt, 1000),
       JSON.stringify(clippedHistory),
+      clipAgentLabel(next.agentPackage),
+      clipAgentLabel(next.agentName),
+      serializeAgentList(next.agentSkills),
+      serializeAgentList(next.agentScripts, true),
       next.startedAt, next.endedAt, next.heartbeatAt, now(), sessionRowId,
     );
   });
@@ -1853,7 +1895,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
       const summary = input.promptSummary == null ? null : clip(input.promptSummary, 500);
       const historyJson = JSON.stringify([{ status: 'queued', at }]);
       return toLocalTurn(
-        insertLocalTurn.get(input.sessionRowId, input.runId, input.passKind, input.baseSha, summary, historyJson, at, at) as LocalTurnRow,
+        insertLocalTurn.get(
+          input.sessionRowId, input.runId, input.passKind, input.baseSha, summary, historyJson,
+          clipAgentLabel(input.agentPackage), clipAgentLabel(input.agentName),
+          serializeAgentList(input.agentSkills), serializeAgentList(input.agentScripts, true),
+          at, at,
+        ) as LocalTurnRow,
       );
     },
     localTurn(sessionRowId: string): LocalTurnRecord | undefined {

@@ -1169,6 +1169,10 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     passKind: 'planner_initial',
     baseSha: 'a'.repeat(40),
     promptSummary: 'Plan issue #42',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['validate-plan.mjs'],
   });
   store.updateLocalTurn(localSess.id, {
     status: 'failed',
@@ -1189,6 +1193,18 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
       { status: 'running', at: 1_100 },
       { status: 'failed', at: 1_600, note: 'LOCAL_TOOL_ERROR_LOOP' },
     ],
+  });
+  // Legacy / unattributed local turn (null agentPackage/agentName, empty skills/scripts)
+  store.updateSession(localSess.id, { active: false });
+  const legacySess = store.addSession({
+    ...session(localRunId, null, 'planner', 'sdk-local-legacy'),
+    workMode: 'factory_managed',
+  });
+  store.addLocalTurn({
+    sessionRowId: legacySess.id,
+    runId: localRunId,
+    passKind: 'planner_fix',
+    baseSha: 'b'.repeat(40),
   });
   const evInfo = store.appendActivityEvent({
     runId: localRunId,
@@ -1264,8 +1280,19 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
     failedToolCount: 5,
     promptSummary: 'Plan issue #42',
     lastOutputExcerpt: 'Tried running tests',
+    agentPackage: 'factory-planner',
+    agentName: 'planner',
+    agentSkills: ['factory-planner'],
+    agentScripts: ['validate-plan.mjs'],
   });
   expect(detail.sessions[0]?.local?.statusHistory).toHaveLength(3);
+  expect(detail.sessions[1]?.local).toMatchObject({
+    passKind: 'planner_fix',
+    agentPackage: null,
+    agentName: null,
+    agentSkills: [],
+    agentScripts: [],
+  });
 
   // github_managed session leaves `local` undefined and serves unified runActivity too
   const ghRunId = create(43, 2_000, { workMode: 'github_managed' });

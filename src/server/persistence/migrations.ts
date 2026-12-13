@@ -129,6 +129,7 @@ const migrations: readonly Migration[] = [
     sql: readMigration('./20261213220000-runs-unified-activity-events.sql'),
     after: sanitizeBackfilledActivityEvents,
   },
+  { version: 42, sql: readMigration('./20261213230000-runs-local-turn-agent.sql') },
 ];
 
 const requiredTables = [
