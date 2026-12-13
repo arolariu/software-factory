@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T11:27:59.958Z"
+    "lastHeartbeatAt": "2026-12-13T11:28:32.047Z"
   },
-  "snapshotVersion": 3,
-  "updatedAt": "2026-12-13T11:27:55.162Z",
+  "snapshotVersion": 6,
+  "updatedAt": "2026-12-13T11:28:28.907Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
     "login": "arolariu",
@@ -61,7 +61,12 @@
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
-    "pull": null
+    "pull": {
+      "number": 134,
+      "url": "https://github.com/arolariu/software-factory/pull/134",
+      "headSha": "69e30f00080fa6e43692b0730ca07e1c1f953186",
+      "draft": true
+    }
   },
   "revisions": [],
   "pieces": [],
@@ -73,19 +78,19 @@
       "workMode": "github_managed",
       "model": "mai-code-2",
       "reasoningEffort": null,
-      "sessionId": null,
+      "sessionId": "014d8825-4843-44c3-9d92-b3ad02a6ce19",
       "sessionUrl": null,
       "headSha": null,
       "pendingTurnId": "assign:plan:1",
-      "providerState": null,
-      "observedAt": null,
-      "readMarker": null,
+      "providerState": "queued",
+      "observedAt": "2026-12-13T11:28:30.908Z",
+      "readMarker": 1797161283865,
       "turnEndedAt": null,
       "active": true,
       "usageSource": null,
       "usage": null,
       "createdAt": "2026-12-13T11:27:56.001Z",
-      "updatedAt": "2026-12-13T11:27:56.001Z"
+      "updatedAt": "2026-12-13T11:28:30.908Z"
     }
   ],
   "reviewRounds": [],
