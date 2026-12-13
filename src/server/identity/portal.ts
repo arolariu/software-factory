@@ -295,14 +295,16 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
     readCopilotToken: identity.readCopilotToken,
     ...(draftWorkItemField && { draft: draftWorkItemField }),
   });
-  async function verifyOwnershipBeforeWrite(run: RunRecord, signal?: AbortSignal): Promise<'owned' | 'stepped_down'> {
+  async function verifyOwnershipBeforeWrite(run: RunRecord, signal?: AbortSignal): Promise<'owned' | 'stepped_down' | 'unverified'> {
     signal?.throwIfAborted();
     const requester: Requester = { id: run.requesterId };
     const runScoped = <T>(work: () => Promise<T>): Promise<T> =>
       signal ? untilAborted(signal, () => workerSignal.run(signal, work)) : work();
     try {
       const status = artifactGitHub.getBranchStatus(requester, run.connectionId);
+      if (status?.state === 'drifted') return 'unverified';
       if (!status || status.state !== 'ready') return 'owned';
+      const previousHead = artifactBranches.getForUser(run.connectionId, run.requesterId)?.lastFactoryCommitSha;
       const check = await runScoped(() => artifactGitHub.checkRefHead(requester, run.connectionId));
       if (check.status === 'not_modified') {
         const latestBranch = artifactBranches.getForUser(run.connectionId, run.requesterId);
@@ -310,24 +312,42 @@ export function createConfiguredPortal(db: SQLite.Database, setup: ReturnType<ty
           latestBranch?.lastFactoryCommitSha
           && latestBranch.lastHydratedCommitSha !== latestBranch.lastFactoryCommitSha
         ) {
-          await runScoped(() => metadataSync.hydrateConnection(
+          const hydration = await runScoped(() => metadataSync.hydrateConnection(
             requester,
             run.connectionId,
             latestBranch.lastFactoryCommitSha!,
-          ));
+          )).catch((error: unknown) => {
+            if (signal?.aborted) throw error;
+            return undefined;
+          });
           if (teamRuns?.runSyncMode(run.id) === 'mirrored') {
             metadataStore.cancelOutbox(run.connectionId, 'run', run.id);
             return 'stepped_down';
           }
+          const hydratedBranch = artifactBranches.getForUser(run.connectionId, run.requesterId);
+          if (!hydration || hydration.schemaRejected || hydratedBranch?.state !== 'ready'
+            || hydratedBranch.lastHydratedCommitSha !== hydratedBranch.lastFactoryCommitSha) return 'unverified';
         }
         return 'owned';
       }
       if (check.status === 'moved') {
-        await runScoped(() => metadataSync.refreshConnection(requester, run.connectionId));
+        const refreshed = await runScoped(async () => ({
+          hydration: await metadataSync.refreshConnection(requester, run.connectionId),
+        }))
+          .catch((error: unknown) => {
+            if (signal?.aborted) throw error;
+            return null;
+          });
         if (teamRuns?.runSyncMode(run.id) === 'mirrored') {
           metadataStore.cancelOutbox(run.connectionId, 'run', run.id);
           return 'stepped_down';
         }
+        const refreshedBranch = artifactBranches.getForUser(run.connectionId, run.requesterId);
+        if (!refreshed || refreshed.hydration?.schemaRejected || refreshedBranch?.state !== 'ready'
+          || !refreshedBranch.lastFactoryCommitSha
+          || refreshedBranch.lastFactoryCommitSha === previousHead
+          || refreshedBranch.observedHeadSha !== refreshedBranch.lastFactoryCommitSha
+          || refreshedBranch.lastFactoryCommitSha !== refreshedBranch.lastHydratedCommitSha) return 'unverified';
         return 'owned';
       }
       console.warn('Artifact branch ownership check failed open.', {

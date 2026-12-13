@@ -90,6 +90,10 @@ sequenceDiagram
       F->>F: Do not queue another Sync
     end
   end
+  opt Due metadata outbox batch
+    F->>F: Reconcile work-items/schema.json and runs/schema.json with metadata
+    F->>G: One bounded CAS commit for metadata and changed managed schemas
+  end
   loop Every 5 minutes, one poll in flight per connection
     F->>G: Conditional read, newest updates first, with the stored ETag
     alt 304 Not Modified
@@ -105,7 +109,8 @@ sequenceDiagram
         F->>F: Update last_verified_at and keep branch ready
       else Linear safe-namespace commits (work-items/, runs/, add-only attachments/, v1->v2 manifest)
         F->>G: Fetch recursive tree diff and only changed blobs not in synced_artifact_blobs
-        F->>F: Fast-forward last_factory_commit_sha, hydrate work_item_metadata & mirrored runs (step down superseded owned runs)
+        F->>F: Verify sibling schemas against local catalog, then hydrate metadata (or use local validation if absent)
+        F->>F: Fast-forward last_factory_commit_sha and step down superseded owned runs
       else Restricted paths (jobs/, workers/, unknown, invalid schema), diverged history or branch deleted
         F->>F: Mark artifact_branches drifted (pause writes until explicit owner recovery)
       end

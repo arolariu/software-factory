@@ -7,9 +7,15 @@ export const ARTIFACT_MANIFEST_SCHEMA_VERSION = 2;
 export const ARTIFACT_MANIFEST_SUPPORTED_VERSIONS = [1, 2] as const;
 export const ARTIFACT_OWNER_ALIAS_MAX_LENGTH = 39;
 export const ARTIFACT_OWNER_ALIAS_PATTERN = '(?!.*--)[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?';
+export const WORK_ITEM_METADATA_SCHEMA_PATH = 'work-items/schema.json';
+export const RUN_METADATA_SCHEMA_PATH = 'runs/schema.json';
 
 export const artifactNamespaces = ['attachments', 'work-items', 'runs', 'jobs', 'workers'] as const;
 export type ArtifactNamespace = (typeof artifactNamespaces)[number];
+export const branchMetadataSchemaPaths = [
+  WORK_ITEM_METADATA_SCHEMA_PATH,
+  RUN_METADATA_SCHEMA_PATH,
+] as const;
 
 export const artifactBranchStates = [
   'pending',
@@ -164,15 +170,30 @@ export function workItemMetadataPath(workItemKey: string): string {
 }
 
 export function runSnapshotPath(runId: string): string {
-  if (!runIdRegex.test(runId)) {
+  if (!runIdRegex.test(runId) || runId === 'schema') {
     throw new TypeError(`Invalid run snapshot id: "${runId}".`);
   }
   return `runs/${runId}.json`;
 }
 
+export function branchMetadataSchemaPath(
+  namespace: 'work-items' | 'runs',
+): typeof branchMetadataSchemaPaths[number] {
+  return namespace === 'work-items' ? WORK_ITEM_METADATA_SCHEMA_PATH : RUN_METADATA_SCHEMA_PATH;
+}
+
+export function isBranchMetadataSchemaPath(
+  path: string,
+): path is typeof branchMetadataSchemaPaths[number] {
+  return branchMetadataSchemaPaths.includes(path as typeof branchMetadataSchemaPaths[number]);
+}
+
 export function assertArtifactPath(namespace: ArtifactNamespace, path: string): string {
   if (!artifactNamespaces.includes(namespace)) {
     throw new TypeError(`Unsupported artifact namespace: "${String(namespace)}".`);
+  }
+  if (isBranchMetadataSchemaPath(path)) {
+    throw new TypeError(`Schema artifact path "${path}" is not a metadata record path.`);
   }
   const prefix = `${namespace}/`;
   if (

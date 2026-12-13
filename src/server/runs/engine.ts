@@ -109,7 +109,7 @@ export function createRunEngine(deps: {
   local?: LocalEngineDeps;
   onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean }) => void;
   onPieceIssueFiled?: (run: RunRecord, issue: FiledPieceIssue) => void;
-  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
+  verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down' | 'unverified'>;
   requestKey?: Uint8Array; now?: () => number; newId?: () => string;
   phases?: Partial<Record<PhaseName, Phase>>;
   localPhases?: Partial<Record<LocalPhaseName, LocalPhase>>;
@@ -827,18 +827,20 @@ export function createRunEngine(deps: {
     return true;
   }
 
-  async function ensureOwnedBeforeWrite(run: RunRecord, signal: AbortSignal | undefined): Promise<'owned' | 'stepped_down'> {
+  async function ensureOwnedBeforeWrite(run: RunRecord, signal: AbortSignal | undefined): Promise<'owned' | 'stepped_down' | 'unverified'> {
     const current = store.run(run.id);
     if (!current || current.syncMode === 'mirrored') return 'stepped_down';
     if (!deps.verifyOwnershipBeforeWrite) return 'owned';
     signal?.throwIfAborted();
+    let result: 'owned' | 'stepped_down' | 'unverified';
     try {
-      const result = await deps.verifyOwnershipBeforeWrite(current, signal);
-      if (result === 'stepped_down') return 'stepped_down';
+      result = await deps.verifyOwnershipBeforeWrite(current, signal);
     } catch (error) {
       if (signal?.aborted) throw error;
       return 'owned';
     }
+    if (result === 'stepped_down') return 'stepped_down';
+    if (result === 'unverified') return 'unverified';
     const after = store.run(run.id);
     return after && after.syncMode !== 'mirrored' ? 'owned' : 'stepped_down';
   }
@@ -850,9 +852,17 @@ export function createRunEngine(deps: {
     const linkedSignal = scope.controller.signal;
     let expectedEpoch = due.ownershipEpoch;
     let steppedDown = false;
+    let ownershipUnverified = false;
     try {
       try {
-        if ((await ensureOwnedBeforeWrite(due, linkedSignal)) === 'stepped_down') {
+        const ownership = await ensureOwnedBeforeWrite(due, linkedSignal);
+        if (ownership === 'unverified') {
+          ownershipUnverified = true;
+          store.schedule(due.id, now() + pollMs.waiting);
+          if (propagateErrors) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+          return;
+        }
+        if (ownership === 'stepped_down') {
           steppedDown = true;
           return;
         }
@@ -903,6 +913,7 @@ export function createRunEngine(deps: {
           steppedDown = true;
         }
       } catch (error) {
+        if (ownershipUnverified) throw error;
         if (scope.isSteppedDown() || !isOwnershipCurrent(due.id, expectedEpoch)) {
           steppedDown = true;
           return;
@@ -1010,7 +1021,9 @@ export function createRunEngine(deps: {
       return live;
     };
     try {
-      if ((await ensureOwnedBeforeWrite(run, linkedSignal)) === 'stepped_down') {
+      const ownership = await ensureOwnedBeforeWrite(run, linkedSignal);
+      if (ownership === 'unverified') throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+      if (ownership === 'stepped_down') {
         steppedDown = true;
         throw new ApiFailure('RUN_MIRRORED');
       }

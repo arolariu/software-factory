@@ -128,8 +128,18 @@ the artifact branch; the factory never force-pushes or automatically deletes
 them. Cross-device work-item provenance (`work-items/<key>.json`) and full
 structured run snapshots (`runs/<run-id>.json`, excluding secrets, tokens and
 raw transcripts) publish asynchronously from `artifact_metadata_outbox` in
-coalesced GitHub-signed `createCommitOnBranch` batches and hydrate read-only
-into other installations (**Mirror + explicit Take over**): active runs owned
+coalesced GitHub-signed `createCommitOnBranch` batches. Each batch also
+reconciles `work-items/schema.json` and `runs/schema.json`, derived from the
+local TypeBox contracts, beside the metadata. Readers discover `schema.json`
+in the metadata file's directory, verify it against the trusted local catalog
+and still apply local validation; branches without a sibling schema use local
+validation alone. Invalid published schemas block hydration and pause run
+writes until ownership can be verified, and invalid
+required local schemas defer publication. Unchanged bytes do not cause a
+schema-only commit. Obsolete managed schema removals share the same bounded
+CAS commit
+([issue #124 decision](../plans/issue-124/adr.md), proposed). Metadata hydrates
+read-only into other installations (**Mirror + explicit Take over**): active runs owned
 by another device display *"Active on `<device>`"* until the owner explicitly
 takes over (`POST /api/runs/:id/takeover`, bumping `ownership_epoch` via CAS),
 while a pre-write conditional ETag guard causes the prior device to step down

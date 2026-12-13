@@ -16,7 +16,8 @@ import type { TeamRunSettings } from '../management/settings.js';
 import { createRunEffects } from '../persistence/run-effects.js';
 import { createRunStore } from '../persistence/run-store.js';
 import { createArtifactEffectStore } from '../repositories/artifact-effects.js';
-import { buildArtifactManifest } from '../../shared/artifacts.js';
+import { buildArtifactManifest, RUN_METADATA_SCHEMA_PATH } from '../../shared/artifacts.js';
+import { getBranchMetadataSchemaArtifacts } from '../../shared/branch-metadata.js';
 import type { Plan } from '../runs/types.js';
 import { cloudTrialOrigin } from '../tasks/github-cloud-admission.js';
 import type { CatalogInspection } from './copilot-catalog.js';
@@ -3877,7 +3878,7 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
     expect(warnSpy).toHaveBeenCalled();
     expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('ghu_');
 
-    // 6. Non-ready (drifted) artifact branch -> skips ref check completely (0 ref calls) and fails open so merge completes.
+    // 6. A drifted branch cannot verify ownership, so no merge is attempted.
     data.prepare("UPDATE artifact_branches SET state = 'drifted', reason_code = 'EXTERNAL_COMMITS_DETECTED' WHERE connection_id = ?")
       .run(connection.id);
     mergeCalls.length = 0;
@@ -3886,9 +3887,9 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
       method: 'POST', url: `/api/runs/${runDriftedBranchMerge}/merge`, headers,
       payload: { requestId: 'req-drifted-merge', method: 'squash', expectedHeadSha: headSha },
     });
-    expect(driftedMerge.statusCode).toBe(200);
+    expect(driftedMerge.statusCode).toBe(503);
     expect(refIfNoneMatch.length).toBe(refCountBeforeDrifted);
-    expect(mergeCalls).toEqual(['PUT /repos/me/disposable/pulls/206/merge']);
+    expect(mergeCalls).toEqual([]);
   } finally {
     warnSpy.mockRestore();
     await world.close();
@@ -4056,7 +4057,7 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
     ]);
     let commitVerified = false;
     const provenanceShas: Array<string | null> = [];
-    const graphqlCommits: Array<{ path: string; payload: Record<string, unknown> }> = [];
+    const graphqlCommits: Array<Array<{ path: string; payload: Record<string, unknown> }>> = [];
 
     data.prepare(`
       INSERT INTO artifact_branches (
@@ -4098,6 +4099,11 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
         if (!buf) return new Response('', { status: 404 });
         return Response.json({ sha, size: buf.length, encoding: 'base64', content: buf.toString('base64') });
       }
+      if (url.pathname.startsWith('/repos/me/disposable/contents/')) {
+        const path = decodeURIComponent(url.pathname.slice('/repos/me/disposable/contents/'.length));
+        const entry = filesByPath.get(path);
+        return entry ? Response.json({ type: 'file', sha: entry.sha }) : new Response('', { status: 404 });
+      }
       if (url.pathname === '/graphql' && method === 'POST') {
         const body = JSON.parse(String(init?.body)) as {
           variables: { input: { expectedHeadOid: string; fileChanges: { additions: Array<{ path: string; contents: string }> } } };
@@ -4105,13 +4111,15 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
         const additions = body.variables.input.fileChanges.additions;
         const newCommitSha = String(nextCommitNum++).repeat(40).slice(0, 40);
         headSha = newCommitSha;
+        const committed: Array<{ path: string; payload: Record<string, unknown> }> = [];
         for (const addition of additions) {
           const bytes = Buffer.from(addition.contents, 'base64');
           const blobSha = gitBlobSha(bytes);
           filesByPath.set(addition.path, { sha: blobSha, bytes });
           blobs.set(blobSha, bytes);
-          graphqlCommits.push({ path: addition.path, payload: JSON.parse(bytes.toString('utf8')) as Record<string, unknown> });
+          committed.push({ path: addition.path, payload: JSON.parse(bytes.toString('utf8')) as Record<string, unknown> });
         }
+        graphqlCommits.push(committed);
         return Response.json({ data: { createCommitOnBranch: { commit: { oid: newCommitSha } } } });
       }
       return new Response('', { status: 404 });
@@ -4187,8 +4195,14 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
       attention: { code: 'LOCAL_SESSION_TRANSFERRED' },
     });
     expect(graphqlCommits).toHaveLength(1);
-    expect(graphqlCommits[0]!.path).toBe(`runs/${r3Id}.json`);
-    expect(graphqlCommits[0]!.payload).toMatchObject({
+    expect(graphqlCommits[0]!.map((file) => file.path)).toEqual([
+      `runs/${r3Id}.json`, ...getBranchMetadataSchemaArtifacts().map((schema) => schema.repositoryPath),
+    ]);
+    for (const schema of getBranchMetadataSchemaArtifacts()) {
+      expect(graphqlCommits[0]!.find((file) => file.path === schema.repositoryPath)?.payload)
+        .toEqual(JSON.parse(Buffer.from(schema.bytes).toString('utf8')));
+    }
+    expect(graphqlCommits[0]![0]!.payload).toMatchObject({
       ownership: { epoch: 2 },
       config: { customInstructions: null },
       status: { state: 'needs_attention', attentionCode: 'LOCAL_SESSION_TRANSFERRED', pendingFeedback: null },
@@ -4217,8 +4231,8 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
       ownership: { syncMode: 'owned', epoch: 2 },
     });
     expect(graphqlCommits).toHaveLength(2);
-    expect(graphqlCommits[1]!.path).toBe(`runs/${r1Id}.json`);
-    expect(graphqlCommits[1]!.payload).toMatchObject({
+    expect(graphqlCommits[1]!.map((file) => file.path)).toEqual([`runs/${r1Id}.json`]);
+    expect(graphqlCommits[1]![0]!.payload).toMatchObject({
       ownership: { epoch: 2 },
       status: { state: 'stopping' },
     });
@@ -5227,7 +5241,7 @@ it('verifies signed owner commit provenance before stepping down a locally owned
   }
 }, 15_000);
 
-it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified before permitting writes', async () => {
+it('blocks rejected schema hydration until a repaired branch is verified and ownership steps down', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, server, connection, headers, transport, principal: requester } = world;
   try {
@@ -5315,6 +5329,9 @@ it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified b
 
     const commit1 = '1'.repeat(40);
     const commit2 = '2'.repeat(40);
+    const commit3 = '3'.repeat(40);
+    let currentHead = commit2;
+    let moved = false;
     // Simulate a previous poll that advanced last_factory_commit_sha to commit2, while hydration failed (watermark still at commit1).
     data.prepare(`
       INSERT INTO artifact_branches (
@@ -5323,6 +5340,8 @@ it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified b
       ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-2"', ?, ?)
     `).run(connection.id, requester.id, commit1, commit2, commit1, commit2, Date.now(), Date.now());
 
+    const invalidSchema = Buffer.from('{"type":"string"}');
+    const invalidSchemaSha = createHash('sha1').update(`blob ${invalidSchema.length}\0`).update(invalidSchema).digest('hex');
     const mergeCalls: string[] = [];
     transport.mockImplementation(async (href, init) => {
       const url = new URL(String(href));
@@ -5331,14 +5350,22 @@ it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified b
         return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
       }
       if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
-        // Branch ref has NOT moved since commit2 -> 304 Not Modified!
+        if (moved) return Response.json({ object: { sha: commit3 } }, { headers: { etag: '"etag-3"' } });
         return new Response(null, { status: 304, headers: { etag: '"etag-2"' } });
       }
-      if (url.pathname === `/repos/me/disposable/git/trees/${commit2}` && url.searchParams.get('recursive') === '1') {
+      if (url.pathname === `/repos/me/disposable/git/trees/${currentHead}` && url.searchParams.get('recursive') === '1') {
         return Response.json({
           sha: '9'.repeat(40),
           truncated: false,
-          tree: [{ path: `runs/${runId}.json`, type: 'blob', sha: takeoverSha, size: takeoverBytes.length }],
+          tree: [
+            ...(currentHead === commit2 ? [{ path: RUN_METADATA_SCHEMA_PATH, type: 'blob', sha: invalidSchemaSha, size: invalidSchema.length }] : []),
+            { path: `runs/${runId}.json`, type: 'blob', sha: takeoverSha, size: takeoverBytes.length },
+          ],
+        });
+      }
+      if (url.pathname === `/repos/me/disposable/git/blobs/${invalidSchemaSha}` && method === 'GET') {
+        return Response.json({
+          sha: invalidSchemaSha, size: invalidSchema.length, encoding: 'base64', content: invalidSchema.toString('base64'),
         });
       }
       if (url.pathname === `/repos/me/disposable/git/blobs/${takeoverSha}` && method === 'GET') {
@@ -5351,7 +5378,7 @@ it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified b
       }
       if (url.pathname === '/repos/me/disposable/commits' && method === 'GET') {
         return Response.json([{
-          sha: commit2,
+          sha: currentHead,
           author: { id: 42, login: 'me' },
           committer: { id: 19864447, login: 'web-flow' },
           commit: { verification: { verified: true, reason: 'valid' } },
@@ -5364,6 +5391,49 @@ it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified b
       return new Response('', { status: 404 });
     });
 
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const requestId of ['req-rejected-schema-1', 'req-rejected-schema-2']) {
+        const rejectedMerge = await server.inject({
+          method: 'POST',
+          url: `/api/runs/${runId}/merge`,
+          headers,
+          payload: { requestId, method: 'squash', expectedHeadSha: headSha },
+        });
+        expect(rejectedMerge.statusCode).toBe(503);
+        expect(rejectedMerge.json().code).toBe('TEMPORARILY_UNAVAILABLE');
+      }
+    } finally {
+      warn.mockRestore();
+    }
+    expect(mergeCalls).toEqual([]);
+    expect(runStore.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1, state: 'ready_for_review' });
+    expect(data.prepare(
+      'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
+    ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit1 });
+
+    moved = true;
+    const refresh = vi.spyOn(auth.metadataSync, 'refreshConnection').mockImplementationOnce(async () => {
+      data.prepare("UPDATE artifact_branches SET state = 'drifted', reason_code = 'EXTERNAL_COMMITS_DETECTED', observed_head_sha = ? WHERE connection_id = ?")
+        .run(commit3, connection.id);
+      return undefined;
+    });
+    for (const requestId of ['req-drifted-1', 'req-drifted-2']) {
+      const response = await server.inject({
+        method: 'POST', url: `/api/runs/${runId}/merge`, headers,
+        payload: { requestId, method: 'squash', expectedHeadSha: headSha },
+      });
+      expect(response.statusCode).toBe(503);
+    }
+    expect(refresh).toHaveBeenCalledOnce();
+    refresh.mockRestore();
+    expect(mergeCalls).toEqual([]);
+
+    // The branch is repaired and re-inspected before the next request.
+    data.prepare("UPDATE artifact_branches SET state = 'ready', reason_code = NULL, last_factory_commit_sha = ?, observed_head_sha = ? WHERE connection_id = ?")
+      .run(commit3, commit3, connection.id);
+    currentHead = commit3;
+    moved = false;
     const mergeRes = await server.inject({
       method: 'POST',
       url: `/api/runs/${runId}/merge`,
@@ -5376,7 +5446,7 @@ it('verifyOwnershipBeforeWrite completes lagging hydration on 304 Not Modified b
     expect(runStore.run(runId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
     expect(data.prepare(
       'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
-    ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit2 });
+    ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit3 });
   } finally {
     await world.close();
   }
@@ -5420,6 +5490,12 @@ it('recovers and publishes a synced run mutated before crash via durable snapsho
       }
       if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
         return Response.json({ object: { sha: head1 } }, { headers: { etag: '"etag-1"' } });
+      }
+      if (url.pathname === `/repos/me/disposable/git/trees/${head1}` && url.searchParams.get('recursive') === '1') {
+        return Response.json({
+          sha: head1, truncated: false,
+          tree: [{ path: `runs/${runId}.json`, type: 'blob', sha: initialSha, size: 1 }],
+        });
       }
       if (url.pathname === '/graphql' && method === 'POST') {
         const parsed = JSON.parse(String(init?.body)) as {
