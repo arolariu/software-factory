@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T12:23:33.200Z"
+    "lastHeartbeatAt": "2026-12-13T12:45:51.773Z"
   },
-  "snapshotVersion": 190,
-  "updatedAt": "2026-12-13T12:22:59.759Z",
+  "snapshotVersion": 218,
+  "updatedAt": "2026-12-13T12:45:51.709Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 136,
       "url": "https://github.com/arolariu/software-factory/pull/136",
-      "headSha": "127f5204a721469feb49bd7b0088201677a5ef92",
+      "headSha": "ee9794ebb614393db9bdaa1e4693724424ec4645",
       "draft": true
     }
   },
@@ -422,7 +422,7 @@
         "The data-model reference states repositories ownership and delete-on-submit/discard retention"
       ],
       "dependsOn": [],
-      "state": "revising",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -441,7 +441,7 @@
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T12:23:32.814Z"
+      "updatedAt": "2026-12-13T12:45:51.709Z"
     },
     {
       "pieceId": "draft-api",
@@ -687,19 +687,22 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": "xhigh",
-      "sessionId": null,
+      "sessionId": "62bfe19a-e229-4ee8-bb4b-46ff77bd4b72",
       "sessionUrl": null,
       "headSha": "127f5204a721469feb49bd7b0088201677a5ef92",
-      "pendingTurnId": "fix_piece",
-      "providerState": "queued",
-      "observedAt": "2026-12-13T12:23:32.814Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T12:45:36.050Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T12:45:36.050Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 13.84347,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T12:23:32.813Z",
-      "updatedAt": "2026-12-13T12:23:32.814Z"
+      "updatedAt": "2026-12-13T12:45:51.709Z"
     }
   ],
   "reviewRounds": [
@@ -840,6 +843,23 @@
       "observationMarker": 1797164568871,
       "createdAt": "2026-12-13T12:22:48.872Z",
       "updatedAt": "2026-12-13T12:22:48.872Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "f49deef7-12ba-4fb3-a4a1-198a7857930f",
+      "source": "sdk",
+      "sourceId": "62bfe19a-e229-4ee8-bb4b-46ff77bd4b72",
+      "usage": {
+        "aiCredits": 13.84347,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 13.84347,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797165936050,
+      "createdAt": "2026-12-13T12:45:36.051Z",
+      "updatedAt": "2026-12-13T12:45:36.051Z"
     }
   ],
   "conflictStage": null,
@@ -904,135 +924,21 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T12:22:57.539Z",
       "updatedAt": "2026-12-13T12:22:59.482Z"
+    },
+    {
+      "id": "082d7986-20a6-4f6d-b2df-c6747210bbb2",
+      "pieceId": "draft-storage",
+      "kind": "push_branch",
+      "subject": "push:factory/issue-132-8ad2e4ec:ee9794ebb614393db9bdaa1e4693724424ec4645",
+      "state": "confirmed",
+      "providerRef": "ee9794ebb614393db9bdaa1e4693724424ec4645",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T12:45:49.379Z",
+      "updatedAt": "2026-12-13T12:45:51.708Z"
     }
   ],
   "activity": [
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:24:46.901Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:25:16.530Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T11:26:10.405Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:26:34.467Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:27:57.283Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:27:57.284Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:28:11.281Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:28:43.757Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T11:29:03.443Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:29:15.167Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:29:15.167Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "turn_ended",
-      "label": "Turn ended",
-      "occurredAt": "2026-12-13T11:29:22.798Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "effect",
-      "label": "Pushed the run branch",
-      "occurredAt": "2026-12-13T11:29:26.774Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "effect",
-      "label": "Opened the pull request",
-      "occurredAt": "2026-12-13T11:29:28.165Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "state",
-      "label": "Awaiting approval",
-      "occurredAt": "2026-12-13T11:29:28.660Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "state",
-      "label": "Planning",
-      "occurredAt": "2026-12-13T11:47:19.042Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "turn_started",
-      "label": "Turn started",
-      "occurredAt": "2026-12-13T11:47:28.484Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:47:34.504Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:47:41.458Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:47:41.459Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:47:59.729Z"
-    },
     {
       "pieceId": null,
       "kind": "tool",
@@ -1506,6 +1412,132 @@
       "kind": "effect",
       "label": "Pushed the run branch",
       "occurredAt": "2026-12-13T12:22:59.482Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T12:26:06.602Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:26:17.225Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:26:32.883Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:26:32.884Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:26:45.949Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:26:49.160Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:26:59.024Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:27:06.058Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:27:22.277Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:30:20.082Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:30:20.082Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:30:50.060Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:30:50.062Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:31:06.693Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:31:19.605Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:33:23.414Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:33:23.415Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:33:23.415Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:33:23.428Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T12:45:36.029Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T12:45:51.708Z"
     }
   ]
 }
