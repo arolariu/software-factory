@@ -1539,3 +1539,142 @@ it('renders unified Activity tab without Console tab, expandable local Sessions 
   await expect.element(page.getByLabelText('Filter activity by session')).toHaveValue('sess-local-1');
   expect(activityUrls.some((u) => u.includes('sessionId=sess-local-1'))).toBe(true);
 });
+
+it('renders loaded agent chip and Details attribution rows (Agent, Skills, Scripts) and omits them cleanly for legacy sessions', async () => {
+  const baseLocal = {
+    status: 'completed' as const,
+    startedAt: '2026-12-13T10:00:00.000Z',
+    endedAt: '2026-12-13T10:02:00.000Z',
+    durationMs: 120_000,
+    failureCategory: null,
+    errorCode: null,
+    errorNote: null,
+    errorDetail: null,
+    exitCode: 0,
+    exitSignal: null,
+    retryCount: 0,
+    toolCallCount: 4,
+    failedToolCount: 0,
+    promptSummary: null,
+    lastOutputExcerpt: null,
+    statusHistory: [{ status: 'completed', at: '2026-12-13T10:02:00.000Z' }],
+  };
+  const attributedDetail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'working', workMode: 'factory_managed' },
+    pull: null,
+    sessions: [
+      {
+        id: 'sess-attributed',
+        sessionId: 'sdk-1',
+        role: 'planner',
+        pieceId: null,
+        model: 'gpt-5',
+        state: 'completed',
+        observedAt: '2026-12-13T10:02:00.000Z',
+        url: null,
+        usage: null,
+        local: {
+          ...baseLocal,
+          passKind: 'planner_initial',
+          agentName: 'planner',
+          agentPackage: 'factory-planner',
+          agentSkills: ['factory-planner'],
+          agentScripts: ['validate-plan.mjs'],
+        },
+      },
+      {
+        id: 'sess-agent-only',
+        sessionId: 'sdk-2',
+        role: 'implementer',
+        pieceId: 'p1',
+        model: 'gpt-5',
+        state: 'completed',
+        observedAt: '2026-12-13T10:05:00.000Z',
+        url: null,
+        usage: null,
+        local: {
+          ...baseLocal,
+          passKind: 'implement_piece',
+          agentName: 'implementer',
+          agentPackage: null,
+          agentSkills: [],
+          agentScripts: [],
+        },
+      },
+      {
+        id: 'sess-legacy',
+        sessionId: 'sdk-3',
+        role: 'reviewer',
+        pieceId: 'p1',
+        model: 'claude-sonnet-5',
+        state: 'completed',
+        observedAt: '2026-12-13T10:08:00.000Z',
+        url: null,
+        usage: null,
+        local: {
+          ...baseLocal,
+          passKind: 'review_piece',
+          agentName: null,
+          agentPackage: null,
+          agentSkills: [],
+          agentScripts: [],
+        },
+      },
+    ],
+  };
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(attributedDetail)));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+
+  await page.getByRole('tab', { name: /Sessions/ }).click();
+
+  // Attributed session shows loaded-agent mono chip and full Agent/Skills/Scripts rows in Details
+  const attributedRow = target.querySelector('#session-sess-attributed')!;
+  expect(attributedRow.querySelector('.chip.mono')?.textContent).toBe('planner');
+  (attributedRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    const kv = target.querySelector('.session-detail-row .session-kv');
+    expect(kv).not.toBeNull();
+    const pairs = [...kv!.querySelectorAll(':scope > div')].map((div) => [
+      div.querySelector('dt')?.textContent?.trim(),
+      div.querySelector('dd')?.textContent?.trim(),
+    ]);
+    expect(pairs).toContainEqual(['Agent', 'planner (factory-planner)']);
+    expect(pairs).toContainEqual(['Skills', 'factory-planner']);
+    expect(pairs).toContainEqual(['Scripts', 'validate-plan.mjs']);
+  });
+
+  // Session with agentName only (null package, empty skills/scripts) renders Agent without "(null)" and omits Skills/Scripts
+  const agentOnlyRow = target.querySelector('#session-sess-agent-only')!;
+  expect(agentOnlyRow.querySelector('.chip.mono')?.textContent).toBe('implementer');
+  (agentOnlyRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    const kv = target.querySelector('.session-detail-row .session-kv')!;
+    const pairs = [...kv.querySelectorAll(':scope > div')].map((div) => [
+      div.querySelector('dt')?.textContent?.trim(),
+      div.querySelector('dd')?.textContent?.trim(),
+    ]);
+    expect(pairs).toContainEqual(['Agent', 'implementer']);
+    expect(pairs.map(([k]) => k)).not.toContain('Skills');
+    expect(pairs.map(([k]) => k)).not.toContain('Scripts');
+    expect(kv.textContent).not.toContain('null');
+  });
+
+  // Legacy session with null agentName renders cleanly without agent chip, attribution rows, or "null" text
+  const legacyRow = target.querySelector('#session-sess-legacy')!;
+  expect(legacyRow.querySelector('.chip.mono')).toBeNull();
+  expect(legacyRow.textContent).not.toContain('null');
+  (legacyRow.querySelector('button[aria-expanded]') as HTMLButtonElement).click();
+
+  await vi.waitFor(() => {
+    const kv = target.querySelector('.session-detail-row .session-kv')!;
+    const labels = [...kv.querySelectorAll('dt')].map((dt) => dt.textContent?.trim());
+    expect(labels).not.toContain('Agent');
+    expect(labels).not.toContain('Skills');
+    expect(labels).not.toContain('Scripts');
+    expect(kv.textContent).not.toContain('null');
+  });
+});

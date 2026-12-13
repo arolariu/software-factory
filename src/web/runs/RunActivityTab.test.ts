@@ -84,6 +84,10 @@ const sessions: RunDetail['sessions'] = [
       failedToolCount: 0,
       promptSummary: 'Plan issue #137',
       lastOutputExcerpt: null,
+      agentPackage: null,
+      agentName: null,
+      agentSkills: [],
+      agentScripts: [],
       statusHistory: [{ status: 'running', at: '2026-12-13T10:00:00.000Z' }],
     },
   },
@@ -999,4 +1003,67 @@ it('updates live scoped levelCounts via SSE count events and renders structured-
   // Raw log mode also renders structured JSON details
   await page.getByRole('button', { name: 'Raw log', exact: true }).click();
   await expect.element(page.getByText(/"aiCredits": 0.75/)).toBeVisible();
+});
+
+it('displays loaded agentName in the session filter options and omits separator for legacy sessions', async () => {
+  const attributedSessions: RunDetail['sessions'] = [
+    {
+      ...sessions[0]!,
+      id: 'sess-attributed',
+      model: 'gpt-5',
+      local: {
+        ...sessions[0]!.local!,
+        agentPackage: 'factory-planner',
+        agentName: 'planner',
+        agentSkills: ['factory-planner'],
+        agentScripts: ['validate-plan.mjs'],
+      },
+    },
+    {
+      ...sessions[0]!,
+      id: 'sess-legacy',
+      model: 'gpt-5-mini',
+      local: {
+        ...sessions[0]!.local!,
+        passKind: 'implement_piece',
+        agentPackage: null,
+        agentName: null,
+        agentSkills: [],
+        agentScripts: [],
+      },
+    },
+  ];
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json(
+        makeActivityResponse({
+          events: [],
+          live: false,
+          finalized: true,
+        }),
+      ),
+    ),
+  );
+
+  instance = mount(RunActivityTab, {
+    target,
+    props: {
+      runId: 'run-agent-labels',
+      runState: 'completed',
+      workMode: 'factory_managed',
+      pieces,
+      sessions: attributedSessions,
+    },
+  });
+
+  await vi.waitFor(() => {
+    const select = target.querySelector('select[aria-label="Filter activity by session"]') as HTMLSelectElement | null;
+    expect(select).not.toBeNull();
+    const labels = [...select!.options].map((o) => o.textContent?.trim());
+    expect(labels).toContain('Initial plan · planner (gpt-5)');
+    expect(labels).toContain('Implement piece (gpt-5-mini)');
+    expect(labels.join(' ')).not.toContain('null');
+  });
 });

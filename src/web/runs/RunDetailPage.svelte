@@ -986,10 +986,15 @@
                       {@const local = s.local}
                       {@const isExpanded = expandedSessionId === s.id}
                       <tr id={`session-${s.id}`}>
-                        <td class="cap">
-                          <span>{s.role}</span>
+                        <td>
+                          <span class="cap">{s.role}</span>
                           {#if local}
-                            <div class="muted session-sub">{passKindText(local.passKind)}</div>
+                            <div class="muted session-sub session-sub-row">
+                              <span>{passKindText(local.passKind)}</span>
+                              {#if local.agentName}
+                                <span class="chip mono">{local.agentName}</span>
+                              {/if}
+                            </div>
                           {/if}
                         </td>
                         <td class="mono">{s.pieceId ?? '—'}</td>
@@ -1065,6 +1070,24 @@
                             <div class="session-detail-card">
                               <dl class="session-kv">
                                 <div><dt>Pass</dt><dd>{passKindText(local.passKind)}</dd></div>
+                                {#if local.agentName}
+                                  <div>
+                                    <dt>Agent</dt>
+                                    <dd class="mono">{local.agentPackage ? `${local.agentName} (${local.agentPackage})` : local.agentName}</dd>
+                                  </div>
+                                {/if}
+                                {#if local.agentSkills.length > 0}
+                                  <div>
+                                    <dt>Skills</dt>
+                                    <dd class="mono">{local.agentSkills.join(', ')}</dd>
+                                  </div>
+                                {/if}
+                                {#if local.agentScripts.length > 0}
+                                  <div>
+                                    <dt>Scripts</dt>
+                                    <dd class="mono">{local.agentScripts.join(', ')}</dd>
+                                  </div>
+                                {/if}
                                 <div><dt>Duration</dt><dd class="mono">{formatDurationMs(local.durationMs)}</dd></div>
                                 <div>
                                   <dt>Tools</dt>
@@ -1385,6 +1408,7 @@
   .kind-col { font-size: var(--text-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .session-sub { font-size: var(--text-label); margin-block-start: 2px; }
+  .session-sub-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
   .session-fail-tag { font-size: var(--text-label); color: var(--red-ink); font-weight: 600; margin-block-start: 2px; }
   .session-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
   .text-btn { padding: 2px 6px; font-size: var(--text-label); border: 1px solid var(--stroke); border-radius: var(--radius); background: var(--surface); color: var(--ink); cursor: pointer; }

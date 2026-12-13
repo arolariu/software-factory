@@ -291,11 +291,20 @@
     return parts.length > 0 ? parts.join(' · ') : null;
   }
 
+  function formatSessionOption(s: RunDetail['sessions'][number]): string {
+    const base = s.local?.passKind ? passKindText(s.local.passKind) : s.role;
+    const agent = s.local?.agentName?.trim();
+    const withAgent = agent ? `${base} · ${agent}` : base;
+    return `${withAgent} (${s.model})`;
+  }
+
   function sessionLabel(sessionRowId: string): string {
     const s = sessionMap.get(sessionRowId);
     if (!s) return sessionRowId.slice(0, 8);
     const pass = s.local?.passKind ? passKindText(s.local.passKind) : s.role;
-    return s.pieceId ? `${pass} · ${s.pieceId}` : pass;
+    const agent = s.local?.agentName?.trim();
+    const parts = [pass, ...(agent ? [agent] : []), ...(s.pieceId ? [s.pieceId] : [])];
+    return parts.join(' · ');
   }
 
   async function loadEarlier(): Promise<void> {
@@ -622,7 +631,7 @@
           <option value="">All sessions</option>
           {#each sessions as s (s.id)}
             <option value={s.id}>
-              {s.local?.passKind ? `${passKindText(s.local.passKind)} (${s.model})` : `${s.role} (${s.model})`}
+              {formatSessionOption(s)}
             </option>
           {/each}
         </select>
