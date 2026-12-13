@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T12:45:51.773Z"
+    "lastHeartbeatAt": "2026-12-13T12:46:05.828Z"
   },
-  "snapshotVersion": 218,
+  "snapshotVersion": 223,
   "updatedAt": "2026-12-13T12:45:51.709Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
@@ -703,6 +703,28 @@
       },
       "createdAt": "2026-12-13T12:23:32.813Z",
       "updatedAt": "2026-12-13T12:45:51.709Z"
+    },
+    {
+      "id": "1f6bf137-5faa-4ae4-b6d0-2334912b251c",
+      "pieceId": "draft-storage",
+      "role": "reviewer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": null,
+      "sessionId": "b247c99b-e930-408e-b004-7e6a99d5c437",
+      "sessionUrl": null,
+      "headSha": "ee9794ebb614393db9bdaa1e4693724424ec4645",
+      "pendingTurnId": "review_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T12:46:05.466Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T12:46:04.484Z",
+      "updatedAt": "2026-12-13T12:46:05.466Z"
     }
   ],
   "reviewRounds": [
@@ -773,6 +795,26 @@
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T12:20:43.813Z",
       "updatedAt": "2026-12-13T12:23:32.814Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "attempt": 2,
+      "headSha": "ee9794ebb614393db9bdaa1e4693724424ec4645",
+      "reviewerSession": "1f6bf137-5faa-4ae4-b6d0-2334912b251c",
+      "state": "reviewing",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-13T12:46:04.484Z",
+      "updatedAt": "2026-12-13T12:46:04.484Z"
     }
   ],
   "costCheckpoints": [
