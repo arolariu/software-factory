@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-13T11:58:07.554Z"
+    "lastHeartbeatAt": "2026-12-13T11:58:33.659Z"
   },
-  "snapshotVersion": 547,
+  "snapshotVersion": 551,
   "updatedAt": "2026-12-13T11:58:05.558Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
@@ -811,15 +811,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": null,
-      "apiReviewHeadSha": null,
-      "apiReviewProviderRef": null,
-      "apiReviewRequestedAt": null,
+      "apiReviewStatus": "pending",
+      "apiReviewHeadSha": "d2c62f762fcf898e0eae07f1bbba587796751fbc",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y878Uwxz",
+      "apiReviewRequestedAt": "2026-12-13T11:58:30.428Z",
       "apiReviewCompletedAt": null,
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T11:55:01.817Z",
-      "updatedAt": "2026-12-13T11:58:05.559Z"
+      "updatedAt": "2026-12-13T11:58:31.130Z"
     },
     {
       "pieceId": "define-schema-artifacts",
@@ -1508,6 +1508,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T11:55:01.083Z",
       "updatedAt": "2026-12-13T11:55:01.817Z"
+    },
+    {
+      "id": "995acd70-da05-4461-850b-5f3f5a03fc86",
+      "pieceId": "consume-schema-read",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:125:d2c62f762fcf898e0eae07f1bbba587796751fbc",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y878Uwxz",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T11:58:30.428Z",
+      "updatedAt": "2026-12-13T11:58:31.130Z"
     }
   ],
   "activity": [
@@ -1684,6 +1696,18 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-13T11:55:01.817Z"
+    },
+    {
+      "pieceId": "consume-schema-read",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-13T11:58:31.130Z"
+    },
+    {
+      "pieceId": "consume-schema-read",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-13T11:58:31.130Z"
     }
   ]
 }
