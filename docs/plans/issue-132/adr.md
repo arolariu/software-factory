@@ -42,9 +42,11 @@ sessions and conversations proposed by ADR 0014.
   behavior, `oncancel`, labelled headings, and trigger-focus restoration.
   Existing routes centralize authentication and command CSRF/origin checks.
 - Issue #91 established that screenshot bytes live on the owner-scoped artifact
-  branch. The composer holds attachment batch and receipt references plus the
-  stable URLs in the body; an issue draft should retain those references rather
-  than copy image bytes into SQLite.
+  branch. Confirmed uploads also leave owner-, connection-, and batch-scoped
+  effect receipts and attachment metadata in SQLite. The composer holds the
+  active batch id, receipt DTOs, and stable URLs in the body. Resuming a draft
+  therefore requires durable references to those records plus server-side
+  rehydration, not a second copy of the image bytes or an untrusted browser blob.
 
 ## Decision
 
@@ -53,8 +55,10 @@ sessions and conversations proposed by ADR 0014.
    machine, versions, messages, platform writes, or model session.
 2. The row stores bounded title and Markdown body, bounded JSON arrays for
    labels and confirmed attachment receipt ids, the optional bounded AI prompt,
-   the optional attachment batch id, and created/updated UTC millisecond times.
-   IDs and bounds reuse the existing API/attachment constraints. Empty text,
+   the optional attachment batch id associated with the same owner and
+   connection, and created/updated UTC millisecond times. IDs and bounds reuse
+   the existing API/attachment constraints. Screenshot bytes, base64, preview
+   bytes, and in-flight upload/recovery commands are excluded. Empty text,
    empty arrays, and absence of attachment references mean no draft; an upsert
    of that shape deletes the row.
 3. Draft reads, saves, and deletes are scoped by the authenticated requester
@@ -69,47 +73,64 @@ sessions and conversations proposed by ADR 0014.
    `GET`, `PUT`, and `DELETE /api/connections/:id/issue-draft`.
    GET returns the saved DTO or `404 NOT_FOUND`; PUT upserts and returns the DTO,
    while an empty PUT and DELETE return `204`; mutations use the same origin,
-   session and CSRF checks as other owner commands. A save validates the
-   attachment batch and receipt association through the existing repositories
-   boundary without making a provider request.
-6. A frontend draft client owns debounce, empty normalization, and lifecycle
+   session and CSRF checks as other owner commands. A save validates that the
+   batch is active and that every receipt is confirmed, owner/connection-scoped,
+   and associated with that exact batch, and that its resolved URL is referenced
+   by the saved body. No provider request is made. GET resolves the saved IDs
+   through the existing receipt-to-DTO conversion and returns the same stable
+   URL, authenticated preview URL, MIME type, size, and display-name data
+   produced by a successful upload. It never returns image bytes. If an ID
+   cannot be resolved safely, the response lists that ID as unavailable,
+   retains the draft and body, and does not substitute or expose a foreign
+   record.
+6. Draft deletion is the cleanup boundary. It idempotently removes the row and
+   abandons only the still-active attachment batch referenced by it. Published
+   and already-abandoned batches are not changed, and image data remains on the
+   artifact branch under the existing retention/recovery model. Navigation and
+   ordinary unmount retain an active batch.
+7. A frontend draft client owns debounce, empty normalization, and lifecycle
    flushing. Writes are serialized: one request may be in flight and the latest
    changed snapshot is queued behind it. Save and cleanup failures leave the
    live composer unchanged and surface a non-blocking retryable message.
-7. Ordinary edits use a short debounce. Closing the composer, unmounting the
+8. Ordinary edits use a short debounce. Closing the composer, unmounting the
    Issues page, and `pagehide`/`beforeunload` flush the latest meaningful
    snapshot. The ordinary and close flushes are authoritative; unload is a
    best-effort keepalive fallback rather than a promise to complete after the
    document is destroyed.
-8. A meaningful snapshot includes the selected connection identity, title,
+9. A meaningful snapshot includes the selected connection identity, title,
    Markdown body, labels, AI prompt, and the existing confirmed attachment
    batch/receipt references. UI-only presentation, undo snapshots, generation
-   timers, preview mode, and upload bytes are not draft fields. On resume,
-   confirmed receipt data is rehydrated from existing repositories-owned
-   records; unavailable host choices remain visible through existing validation
-   and recovery behavior rather than being silently dropped.
-9. **New work item** first reads the selected connection's draft. If no row
+   timers, preview mode, upload bytes, placeholders, and uncertain upload
+   recovery commands are not draft fields. On resume, confirmed receipt data is
+   rehydrated from existing repositories-owned records into the same receipt
+   collection and preview map used by a new upload. Unavailable receipt IDs
+   remain explicit: the original body is retained, a warning is shown, and only
+   publication depending on that reference is blocked.
+10. **New work item** first reads the selected connection's draft. If no row
    exists, it opens the blank composer. If a row exists, it opens a native
    modal with **Resume draft** and **Start new**.
-10. Resume applies every persisted field. Start new deletes the snapshot and
-    opens a blank composer only after the owner chooses that action. Opening,
+11. Resume applies every persisted field and the ordered resolved receipt DTOs.
+    Start new deletes the snapshot and abandons its active batch, then opens a
+    blank composer only after the owner chooses that action. Opening,
     pressing Escape, clicking the backdrop, or otherwise closing the dialog
     never deletes the row. The modal is labelled, starts with a sensible focus,
     traps focus through native modal behavior, is keyboard operable, and
     restores the trigger's focus.
-11. Explicit Cancel/discard deletes the draft and keeps the current attachment
+12. Explicit Cancel/discard deletes the draft and keeps the current attachment
     abandonment behavior. A successful external issue creation also triggers
     draft deletion. Cleanup failure must be visible but must not transform a
     confirmed issue creation into a failure or cause the client to submit the
     issue a second time.
-12. Draft persistence is local convenience state, not a new publishing
+13. Draft persistence is local convenience state, not a new publishing
     authority. If load/save fails, the owner can still type and create a work
     item. The existing AI prompt fencing, attachment validation, text
     neutralization, provider request path, CSRF path, and issue-create response
     remain authoritative.
-13. The directly affected data-model documentation names the table, owner, key,
-    contents, and retention. The resume dialog and autosave behavior require
-    focused browser tests and fixture-only before/after visual evidence.
+14. The directly affected data-model documentation names the table, owner, key,
+    reference-only attachment contents, active-batch cleanup, and retention. The
+    resume dialog and autosave behavior require focused browser tests and
+    fixture-only before/after visual evidence, including screenshot preview
+    restoration across reload.
 
 ## Alternatives considered
 
@@ -150,19 +171,35 @@ needless request churn, and independent requests can finish out of order. A
 short debounce plus one serialized writer gives durable recovery without a
 database write on every keypress.
 
-### Persist screenshot bytes or pending upload content
+### Persist screenshot bytes, base64, or pending upload content
 
 Rejected. Issue #91's artifact decision already stores image bytes on the bound
 repository branch and keeps bounded receipt metadata in SQLite. Copying bytes
 into the draft row would duplicate private data, bypass upload/publication
-validation, and exceed the draft record's purpose and bounds.
+validation, and exceed the draft record's purpose and bounds. Persisting a
+base64 recovery command would additionally duplicate transient upload state and
+could replay an upload against a batch that has changed. The draft therefore
+stores only a still-active batch id and confirmed receipt IDs; server-side GET
+resolution reconstructs the receipt DTOs needed for preview and publication.
+
+### Persist only the batch id and ask the browser to rediscover receipts
+
+Rejected. The batch can own several confirmed receipts, while only some of
+those receipts are still referenced by the draft body. The client also needs
+stable URL, authenticated preview URL, MIME type, size, display name, and ID to
+restore exactly and publish safely. Storing the ordered referenced receipt IDs
+and resolving them on the repositories boundary is bounded, exact, and
+owner-scoped; rediscovery by list or URL parsing would be ambiguous and could
+couple the UI to internal artifact paths.
 
 ## Consequences
 
 ### Positive
 
-- A typed title, body, label selection, AI prompt, and confirmed attachment
-  references survive navigation, browser reload, and server restart.
+- A typed title, body, label selection, AI prompt, and confirmed screenshots
+  survive navigation, browser reload, and server restart. Draft rows stay
+  small; image bytes remain in the existing artifact branch and receipt
+  metadata remains authoritative in `artifact_effects`.
 - Draft data stays behind authenticated, connection-scoped Fastify routes in
   the same SQLite durability boundary as the rest of factory state.
 - The serialized client reduces write volume without allowing older requests to
@@ -183,8 +220,14 @@ validation, and exceed the draft record's purpose and bounds.
   browser destroys the document. Continuous autosave and close/unmount flush
   tests cover the supported lifecycle.
 - A resumed label can be absent from current host choices and a receipt can
-  require recovery. Exact state restoration plus the existing unavailable-label
-  and attachment controls is safer than silently rewriting the draft.
+  require recovery or may no longer resolve. Exact state restoration plus
+  explicit unavailable IDs and the existing unavailable-label/attachment
+  controls is safer than silently rewriting the body or silently omitting an
+  image.
+- Navigation must retain the active attachment batch, while Start new,
+  discard, and post-create cleanup must not leave it active accidentally.
+  Reusing the existing idempotent batch-abandon operation in draft deletion
+  makes those ownership boundaries testable without deleting artifact bytes.
 - A draft-save or delete error needs visible client state even though it cannot
   block issue creation. Tests must distinguish successful issue creation from
   failed local cleanup so the owner cannot accidentally recreate the issue.
