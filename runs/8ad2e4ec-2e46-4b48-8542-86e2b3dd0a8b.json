@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T12:47:50.294Z"
+    "lastHeartbeatAt": "2026-12-13T12:48:18.426Z"
   },
-  "snapshotVersion": 243,
+  "snapshotVersion": 245,
   "updatedAt": "2026-12-13T12:47:49.060Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
@@ -422,7 +422,7 @@
         "The data-model reference states repositories ownership and delete-on-submit/discard retention"
       ],
       "dependsOn": [],
-      "state": "in_review",
+      "state": "ready",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -432,7 +432,7 @@
       "headSha": null,
       "headRef": null,
       "roundsUsed": 1,
-      "openFindings": null,
+      "openFindings": 0,
       "checks": "passed",
       "checksPassed": 1,
       "checksTotal": 1,
@@ -441,7 +441,7 @@
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T12:45:51.709Z"
+      "updatedAt": "2026-12-13T12:48:17.617Z"
     },
     {
       "pieceId": "draft-api",
@@ -804,7 +804,7 @@
       "attempt": 2,
       "headSha": "ee9794ebb614393db9bdaa1e4693724424ec4645",
       "reviewerSession": "1f6bf137-5faa-4ae4-b6d0-2334912b251c",
-      "state": "posted",
+      "state": "concluded",
       "counted": false,
       "verdict": {
         "schemaVersion": 2,
@@ -856,7 +856,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T12:46:04.484Z",
-      "updatedAt": "2026-12-13T12:47:49.060Z"
+      "updatedAt": "2026-12-13T12:48:17.617Z"
     }
   ],
   "costCheckpoints": [
