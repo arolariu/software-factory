@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import type { CostBucketId } from '../../shared/analytics.js';
   import type { ApiDto } from '../../shared/api/schemas.js';
   import { accessProblem, PortalReadError, problemCode, readPortal, requestVersion } from '../portal-read.js';
   import { timeRangeLabel, timeRanges, type TimeRange } from '../runs/control-room-client.js';
@@ -11,22 +10,39 @@
   import SignedOutPanel from '../shell/SignedOutPanel.svelte';
   import { scopeContextLabel } from '../work/scope-sync.js';
   import InsightsAnalytics from './InsightsAnalytics.svelte';
+  import InsightsRunsDrawer from './InsightsRunsDrawer.svelte';
   import {
-    formatCredits,
-    formatValue,
+    attributionSplit,
+    formatCreditsCompact,
+    hasActiveFilters,
+    outcomeTone,
+    runtimeNames,
     stageNames,
     type InsightsFilter,
+    type InsightsMetric,
     type InsightsRun,
+    type InsightsRunPoint,
     type InsightsSummary,
+    type InsightsTopRun,
   } from './insights-view.js';
 
   type Snapshot = { summary: InsightsSummary; range: TimeRange; scope: string | null };
 
   const shell = useShell();
   const uid = $props.id();
+  const metricOptions = [
+    { id: 'credits', label: 'AI credits' },
+    { id: 'usd', label: 'Est. USD' },
+    { id: 'sessions', label: 'Sessions' },
+    { id: 'runs', label: 'Runs' },
+  ] as const satisfies readonly { id: InsightsMetric; label: string }[];
 
   let range = $state<TimeRange>('7d');
+  let metric = $state<InsightsMetric>('credits');
+  let excludeUnknown = $state(false);
   let filter = $state<InsightsFilter | null>(null);
+  let drawerOpen = $state(false);
+  let highlightRunId = $state<string | null>(null);
   let drillScope = $state<{ range: TimeRange; scope: string | null } | null>(null);
   let items = $state<InsightsRun[]>([]);
   let nextCursor = $state<string | null>(null);
@@ -34,13 +50,7 @@
   let drillError = $state('');
   let stale = $state(false);
   let hasPage = $state(false);
-  let staleRefresh = $state<HTMLButtonElement>();
-  let loadMoreButton = $state<HTMLButtonElement>();
-  let clearButton = $state<HTMLButtonElement>();
   let rangeControl = $state<HTMLSelectElement>();
-  let modelFilter = $state<HTMLSelectElement>();
-  let stageFilter = $state<HTMLSelectElement>();
-  let bucketFilter = $state<HTMLSelectElement>();
   let pageElement = $state<HTMLDivElement>();
   let deferredRefresh = $state(false);
   let startingPoll = false;
@@ -53,6 +63,8 @@
   function resetDrill() {
     drillReads.next();
     filter = null;
+    drawerOpen = false;
+    highlightRunId = null;
     drillScope = null;
     items = [];
     nextCursor = null;
@@ -88,7 +100,7 @@
         ]);
         if (startedAuthEpoch !== authEpoch) throw new PortalReadError('AUTH_REQUIRED', 401);
         if (summaryReads.current(ticket) && selectedRange === range && scope === shell.scope && !signal.aborted) {
-          if (isPoll && (filter !== null || pageElement?.contains(document.activeElement))) {
+          if (isPoll && (filter !== null || drawerOpen || pageElement?.contains(document.activeElement))) {
             deferredRefresh = true;
             throw new Error('Refresh deferred while interacting');
           }
@@ -104,15 +116,22 @@
     'Insights could not be loaded. Try again.',
     { watchScope: true, onBeforeLoad: () => { if (!startingPoll) resetDrill(); } },
   );
+
   const summary = $derived(loader.data?.range === range && loader.data.scope === shell.scope ? loader.data.summary : null);
   const context = $derived(`${timeRangeLabel(range)} · ${scopeContextLabel(shell.scope, shell.scopeName,
     summary?.repositories.length ?? 0, (summary?.repositories.length ?? 0) + (summary?.unchecked.length ?? 0))}`);
   const activeDrill = $derived(filter !== null && drillScope?.range === range && drillScope.scope === shell.scope);
+  const attribution = $derived(summary ? attributionSplit(summary) : null);
+  const anyFilterActive = $derived(activeDrill && hasActiveFilters(filter));
 
   onMount(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && drawerOpen) drawerOpen = false;
+    };
+    window.addEventListener('keydown', onKey);
     const timer = setInterval(() => {
       if (document.visibilityState !== 'visible' || loader.signedOut || summaryInFlight !== null) return;
-      if (activeDrill || pageElement?.contains(document.activeElement)) {
+      if (activeDrill || drawerOpen || pageElement?.contains(document.activeElement)) {
         deferredRefresh = true;
         return;
       }
@@ -120,7 +139,10 @@
       void loader.load();
       startingPoll = false;
     }, 30_000);
-    return () => clearInterval(timer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      clearInterval(timer);
+    };
   });
 
   async function loadRuns(selected: InsightsFilter, cursor: string | null = null) {
@@ -134,6 +156,11 @@
     if (selected.model !== undefined) params.set('model', selected.model);
     if (selected.stage !== undefined) params.set('stage', selected.stage);
     if (selected.bucket !== undefined) params.set('bucket', selected.bucket);
+    if (selected.from !== undefined) params.set('from', selected.from);
+    if (selected.to !== undefined) params.set('to', selected.to);
+    if (selected.workMode !== undefined) params.set('workMode', selected.workMode);
+    if (selected.state !== undefined) params.set('state', selected.state);
+    if (excludeUnknown) params.set('excludeUnknown', '1');
     if (cursor !== null) params.set('cursor', cursor);
     try {
       const result = await readPortal<ApiDto<'insightsRuns'>>(`/api/insights/runs?${params}`, loader.signal);
@@ -148,16 +175,11 @@
         resetDrill();
         loader.markSignedOut();
       } else if (problemCode(error) === 'SNAPSHOT_CHANGED' || (cursor !== null && problemCode(error) === 'INVALID_REQUEST')) {
-        const moveFocus = document.activeElement === loadMoreButton;
         items = [];
         nextCursor = null;
         hasPage = false;
         stale = true;
         drillError = 'The run snapshot changed. Refresh insights to start again.';
-        if (moveFocus) {
-          await tick();
-          if (drillReads.current(ticket)) staleRefresh?.focus();
-        }
       } else {
         drillError = 'Runs could not be loaded. Try again.';
       }
@@ -166,10 +188,11 @@
     }
   }
 
-  function selectFilter(next: InsightsFilter) {
+  function applyFilter(next: InsightsFilter, openDrawer = true) {
     drillRevision += 1;
     filter = next;
     drillScope = { range, scope: shell.scope };
+    if (openDrawer) drawerOpen = true;
     items = [];
     nextCursor = null;
     hasPage = false;
@@ -177,13 +200,63 @@
     void loadRuns(next);
   }
 
-  function changeDimension(dimension: keyof InsightsFilter, event: Event) {
-    const selected = (event.currentTarget as HTMLSelectElement).value;
+  function handleChartSelect(patch: InsightsFilter, mode: 'toggle' | 'replace' = 'toggle') {
+    highlightRunId = null;
+    if (mode === 'replace') {
+      applyFilter(patch, true);
+      return;
+    }
+    const base: InsightsFilter = activeDrill && filter ? { ...filter } : {};
+    const keys = Object.keys(patch).filter((key) => key !== 'timeLabel') as Array<keyof InsightsFilter>;
+    const allMatched = keys.length > 0 && keys.every((key) => base[key] === patch[key]);
+    if (allMatched) {
+      for (const key of keys) delete base[key];
+      if (patch.from !== undefined || patch.to !== undefined) delete base.timeLabel;
+    } else {
+      Object.assign(base, patch);
+    }
+    applyFilter(base, true);
+  }
+
+  function inspectRun(run: InsightsRunPoint | InsightsTopRun) {
+    highlightRunId = run.runId;
+    const next: InsightsFilter = activeDrill && filter ? { ...filter } : {};
+    applyFilter(next, true);
+  }
+
+  function openInspector() {
+    highlightRunId = null;
+    if (activeDrill && filter) {
+      drawerOpen = true;
+      return;
+    }
+    applyFilter({}, true);
+  }
+
+  function toggleUnknown() {
+    excludeUnknown = !excludeUnknown;
+    if (excludeUnknown && filter?.model === 'Unknown') {
+      const next = { ...filter };
+      delete next.model;
+      applyFilter(next, drawerOpen);
+      return;
+    }
+    if (activeDrill && filter) {
+      applyFilter({ ...filter }, drawerOpen);
+    }
+  }
+
+  function removeBarDimension(dimension: keyof InsightsFilter | 'time') {
+    if (!filter) return;
     const next = { ...filter };
-    if (selected === '') delete next[dimension];
-    else if (dimension === 'bucket') next.bucket = selected as CostBucketId;
-    else next[dimension] = selected;
-    selectFilter(next);
+    if (dimension === 'time') {
+      delete next.from;
+      delete next.to;
+      delete next.timeLabel;
+    } else {
+      delete next[dimension];
+    }
+    applyFilter(next, drawerOpen);
   }
 
   function onRangeChange(event: Event) {
@@ -191,36 +264,10 @@
     void loader.load();
   }
 
-  function stageLabel(stage: string): string {
-    return stageNames[stage] ?? stage;
-  }
-
-  async function removeDimension(dimension: keyof InsightsFilter): Promise<void> {
-    const next = { ...filter };
-    delete next[dimension];
-    selectFilter(next);
-    await tick();
-    const target = dimension === 'model' ? modelFilter : dimension === 'stage' ? stageFilter : bucketFilter;
-    target?.focus();
-  }
-
   async function refreshSnapshot(): Promise<void> {
-    const moveFocus = document.activeElement === staleRefresh;
     void loader.load();
-    if (moveFocus) {
-      await tick();
-      rangeControl?.focus();
-    }
-  }
-
-  function keyboardScroll(node: HTMLElement) {
-    const onKeydown = (event: KeyboardEvent) => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      node.scrollLeft += (event.key === 'ArrowRight' ? 1 : -1) * Math.max(48, node.clientWidth / 4);
-      event.preventDefault();
-    };
-    node.addEventListener('keydown', onKeydown);
-    return { destroy: () => node.removeEventListener('keydown', onKeydown) };
+    await tick();
+    rangeControl?.focus();
   }
 </script>
 
@@ -231,8 +278,23 @@
       <select id={`${uid}-range`} bind:this={rangeControl} value={range} onchange={onRangeChange}>
         {#each timeRanges as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
       </select>
+      <div class="segmented" role="group" aria-label="Primary metric">
+        {#each metricOptions as option (option.id)}
+          <button type="button" aria-pressed={metric === option.id}
+            onclick={() => { metric = option.id; }}>{option.label}</button>
+        {/each}
+      </div>
+      {#if attribution?.hasUnknown}
+        <button type="button" class="quiet-action toggle-unknown" aria-pressed={excludeUnknown}
+          onclick={toggleUnknown}>Exclude Unknown</button>
+      {/if}
     {/snippet}
     {#snippet actions()}
+      {#if summary}
+        <button type="button" class="primary" onclick={openInspector}>
+          {`Inspect runs (${summary.totals.runs})`}
+        </button>
+      {/if}
       <button type="button" onclick={() => void loader.load()} disabled={loader.loading}>Refresh</button>
     {/snippet}
   </PageHeader>
@@ -255,176 +317,153 @@
     {#if loader.errorText && !deferredRefresh}
       <div class="notice" role="status">{`Showing stale insights. ${loader.errorText} `}<button type="button" onclick={() => void loader.load()}>Retry</button></div>
     {/if}
-    <InsightsAnalytics {summary} {filter} onSelect={selectFilter} />
-    {#if activeDrill && filter}
-      {@const selected = filter}
-      {@const selectedBucket = summary.costBuckets.find((bucket) => bucket.id === filter?.bucket)?.label ?? null}
-      {#snippet metrics(row: InsightsSummary['totals'])}
-        <td>{row.runs}</td><td>{row.measuredRuns}</td><td>{row.sessions}</td>
-        <td>{formatCredits(row.credits, row.unmeasuredSessions)}</td><td>{formatCredits(row.averageCreditsPerRun, row.unmeasuredSessions)}</td>
-        <td>{formatValue(row.premiumRequests)}</td><td>{row.unmeasuredRuns}</td>
-      {/snippet}
-      {#snippet headings()}
-        <th scope="col">Runs</th><th scope="col">Measured runs</th><th scope="col">Sessions</th>
-        <th scope="col">AI credits</th><th scope="col">Average AI credits per measured run</th>
-        <th scope="col">Premium requests</th><th scope="col">Unmeasured runs</th>
-      {/snippet}
-      <section class="sheet run-inspector" aria-labelledby={`${uid}-runs`} aria-busy={drillLoading}>
-        <header class="inspector-head">
-          <div class="inspector-title">
-            <h2 id={`${uid}-runs`}>Matching runs</h2>
-            <p class="muted">
-              {`Filters: ${filter.model ?? 'All models'} · ${filter.stage ? stageLabel(filter.stage) : 'All stages'} · ${selectedBucket ?? 'All costs'}`}
-            </p>
-          </div>
-          <div class="inspector-actions">
-            <div class="active-filters" role="group" aria-label="Active run filters">
-              {#if filter.model}
-                <button type="button" class="filter-chip" aria-label={`Remove model filter ${filter.model}`}
-                  onclick={() => void removeDimension('model')}><span>Model: {filter.model}</span><span aria-hidden="true">Remove</span></button>
-              {/if}
-              {#if filter.stage}
-                <button type="button" class="filter-chip" aria-label={`Remove stage filter ${stageLabel(filter.stage)}`}
-                  onclick={() => void removeDimension('stage')}><span>Stage: {stageLabel(filter.stage)}</span><span aria-hidden="true">Remove</span></button>
-              {/if}
-              {#if filter.bucket && selectedBucket}
-                <button type="button" class="filter-chip" aria-label={`Remove cost filter ${selectedBucket}`}
-                  onclick={() => void removeDimension('bucket')}><span>Cost: {selectedBucket}</span><span aria-hidden="true">Remove</span></button>
-              {/if}
-            </div>
-            <button type="button" class="quiet-action" bind:this={clearButton} onclick={() => selectFilter({})}>Clear filters</button>
-          </div>
-        </header>
 
-        <div class="filter-rail">
-          <div class="filter-field">
-            <label for={`${uid}-model-filter`}>Filter model</label>
-            <select id={`${uid}-model-filter`} bind:this={modelFilter} value={filter.model ?? ''} onchange={(event) => changeDimension('model', event)}>
-              <option value="">All models</option>
-              {#each summary.models as row (row.model)}<option>{row.model}</option>{/each}
-            </select>
-          </div>
-          <div class="filter-field">
-            <label for={`${uid}-stage-filter`}>Filter stage</label>
-            <select id={`${uid}-stage-filter`} bind:this={stageFilter} value={filter.stage ?? ''} onchange={(event) => changeDimension('stage', event)}>
-              <option value="">All stages</option>
-              {#each summary.stages as row (row.stage)}<option value={row.stage}>{stageLabel(row.stage)}</option>{/each}
-            </select>
-          </div>
-          <div class="filter-field">
-            <label for={`${uid}-bucket-filter`}>Filter cost bucket</label>
-            <select id={`${uid}-bucket-filter`} bind:this={bucketFilter} value={filter.bucket ?? ''} onchange={(event) => changeDimension('bucket', event)}>
-              <option value="">All costs</option>
-              {#each summary.costBuckets as bucket (bucket.id)}<option value={bucket.id}>{bucket.label}</option>{/each}
-            </select>
-          </div>
-        </div>
-
-        {#if filter.model || filter.stage}
-          {#if filter.bucket}
-            <p class="breakdown-note muted">The model-by-stage breakdown is unavailable with a cost bucket filter. Clear the cost bucket to see it.</p>
-          {:else}
-            {@const breakdown = summary.modelStages.filter((row) =>
-              (selected.model === undefined || row.model === selected.model) &&
-              (selected.stage === undefined || row.stage === selected.stage))}
-            <section class="breakdown" aria-labelledby={`${uid}-breakdown`}>
-              <div class="subsection-head">
-                <h3 id={`${uid}-breakdown`}>Selected model and stage breakdown</h3>
-                <span class="muted">{`${breakdown.length} ${breakdown.length === 1 ? 'combination' : 'combinations'}`}</span>
-              </div>
-            {#if breakdown.length === 0}<p class="empty-copy">No matching model and stage sessions.</p>
-            {:else}
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-              <div class="table-wrap" tabindex="0" role="region" aria-label="Selected model and stage breakdown table"
-                use:keyboardScroll><table><thead><tr><th scope="col">Model and stage</th>{@render headings()}</tr></thead><tbody>
-                {#each breakdown as row (`${row.model}:${row.stage}`)}
-                  <tr><th scope="row"><button type="button" class="table-action" aria-label={`Show runs for ${row.model}, ${stageLabel(row.stage)}`} onclick={() => selectFilter({ model: row.model, stage: row.stage })}>{`${row.model} · ${stageLabel(row.stage)}`}</button></th>{@render metrics(row)}</tr>
-                {/each}
-              </tbody></table></div>
-            {/if}
-            </section>
-          {/if}
-        {/if}
-
-        <div class="run-results">
-          <div class="subsection-head">
-            <h3>Run evidence</h3>
-            {#if drillLoading}<span class="muted" role="status">Loading runs…</span>{/if}
-          </div>
-          {#if drillError}
-            <div class="drill-error" role="alert">
-              <p>{drillError}</p>
-              {#if stale}<button type="button" bind:this={staleRefresh} onclick={() => void refreshSnapshot()}>Refresh insights</button>
-              {:else}<button type="button" onclick={() => { clearButton?.focus(); void loadRuns(filter!, hasPage ? nextCursor : null); }}>Retry runs</button>{/if}
-            </div>
-          {/if}
-          {#if hasPage && items.length === 0}<p class="empty-copy">No matching runs.</p>{/if}
-          {#if items.length > 0}
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-            <div class="table-wrap runs-table" tabindex="0" role="region" aria-label="Matching runs table"
-              use:keyboardScroll><table><thead><tr><th scope="col">Run</th><th scope="col">Repository</th><th scope="col">State</th><th scope="col">AI credits</th><th scope="col">Unmeasured sessions</th></tr></thead><tbody>
-              {#each items as run (run.runId)}
-                <tr><th scope="row"><a href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title || run.workItemKey}</a></th><td>{run.repoName}</td><td><span class="run-state">{run.state}</span></td><td>{formatCredits(run.credits, run.unmeasuredSessions)}</td><td>{run.unmeasuredSessions}</td></tr>
-              {/each}
-            </tbody></table></div>
-          {/if}
-          {#if hasPage}
-            <footer class="run-footer">
-              <button type="button" bind:this={loadMoreButton} aria-disabled={drillLoading || nextCursor === null}
-                onclick={() => { if (!drillLoading && nextCursor) void loadRuns(filter!, nextCursor); }}>Load more runs</button>
-              {#if nextCursor === null}<span class="muted">No more runs.</span>{/if}
-            </footer>
-          {/if}
-        </div>
-      </section>
+    {#if excludeUnknown && attribution?.hasUnknown}
+      <div class="unknown-callout" role="status">
+        <span data-numeric>
+          <strong>Known models zoomed:</strong>
+          {` Hiding ${formatCreditsCompact(attribution.unknownCredits, attribution.unknownUnmeasured)} AI credits of unattributed usage so attributed models compare at full scale.`}
+        </span>
+        <button type="button" class="quiet-action" onclick={toggleUnknown}>Restore Unknown</button>
+      </div>
     {/if}
+
+    {#if anyFilterActive && filter}
+      {@const selectedBucket = summary.costBuckets.find((b) => b.id === filter?.bucket)?.label ?? null}
+      <div class="sticky-filter-bar" role="region" aria-label="Active cross-filters">
+        <div class="bar-chips">
+          {#if filter.timeLabel}
+            <button type="button" class="filter-chip" onclick={() => removeBarDimension('time')}>
+              <span>Time: {filter.timeLabel}</span><span aria-hidden="true">×</span>
+            </button>
+          {/if}
+          {#if filter.model}
+            <button type="button" class="filter-chip" onclick={() => removeBarDimension('model')}>
+              <span>Model: {filter.model}</span><span aria-hidden="true">×</span>
+            </button>
+          {/if}
+          {#if filter.stage}
+            <button type="button" class="filter-chip" onclick={() => removeBarDimension('stage')}>
+              <span>Stage: {stageNames[filter.stage] ?? filter.stage}</span><span aria-hidden="true">×</span>
+            </button>
+          {/if}
+          {#if filter.bucket && selectedBucket}
+            <button type="button" class="filter-chip" onclick={() => removeBarDimension('bucket')}>
+              <span>Cost: {selectedBucket}</span><span aria-hidden="true">×</span>
+            </button>
+          {/if}
+          {#if filter.workMode}
+            <button type="button" class="filter-chip" onclick={() => removeBarDimension('workMode')}>
+              <span>Runtime: {runtimeNames[filter.workMode]}</span><span aria-hidden="true">×</span>
+            </button>
+          {/if}
+          {#if filter.state}
+            <button type="button" class="filter-chip" onclick={() => removeBarDimension('state')}>
+              <span>Outcome: {outcomeTone(filter.state).label}</span><span aria-hidden="true">×</span>
+            </button>
+          {/if}
+        </div>
+        <div class="bar-actions">
+          {#if hasPage}
+            <span class="muted" data-numeric>{`${items.length}${nextCursor ? '+' : ''} matching runs`}</span>
+          {/if}
+          {#if !drawerOpen}
+            <button type="button" class="primary compact" onclick={() => { drawerOpen = true; }}>Open matching runs</button>
+          {/if}
+          <button type="button" class="quiet-action" onclick={() => applyFilter({}, drawerOpen)}>Clear all</button>
+        </div>
+      </div>
+    {/if}
+
+    <div class="workspace" class:with-drawer={activeDrill && filter && drawerOpen}>
+      <div class="workspace-main">
+        <InsightsAnalytics
+          {summary}
+          filter={activeDrill ? filter : null}
+          {metric}
+          {excludeUnknown}
+          onSelect={handleChartSelect}
+          onInspectRun={inspectRun}
+          onScopeRepo={(repoId) => shell.setScope(repoId)}
+        />
+      </div>
+
+      {#if activeDrill && filter}
+        <InsightsRunsDrawer
+          open={drawerOpen}
+          {summary}
+          {filter}
+          {items}
+          {nextCursor}
+          loading={drillLoading}
+          error={drillError}
+          {stale}
+          {hasPage}
+          {highlightRunId}
+          onClose={() => { drawerOpen = false; }}
+          onSelectFilter={(next) => applyFilter(next, true)}
+          onLoadMore={() => { if (!drillLoading && nextCursor) void loadRuns(filter!, nextCursor); }}
+          onRetry={() => { void loadRuns(filter!, hasPage ? nextCursor : null); }}
+          onRefreshSnapshot={() => void refreshSnapshot()}
+        />
+      {/if}
+    </div>
   {/if}
 </div>
 
 <style>
   .insights-page { container-type: inline-size; display: grid; gap: var(--space-4); min-inline-size: 0; }
+  .workspace { display: grid; gap: var(--space-4); min-inline-size: 0; align-items: start; }
+  .workspace-main { min-inline-size: 0; }
+  @container (min-width: 860px) {
+    .workspace.with-drawer { grid-template-columns: minmax(0, 1fr) minmax(340px, 430px); }
+  }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .run-inspector { min-inline-size: 0; overflow: hidden; }
-  .inspector-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-5); padding: var(--space-4); border-block-end: 1px solid var(--line); }
-  .inspector-title { min-inline-size: 0; }
-  h2, h3 { margin: 0; font-size: var(--text-section); line-height: 1.35; }
-  .inspector-title p { margin: var(--space-1) 0 0; overflow-wrap: anywhere; font-size: var(--text-label); }
-  .inspector-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); min-inline-size: 0; }
-  .active-filters { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); min-inline-size: 0; }
-  .filter-chip { display: inline-flex; align-items: center; gap: var(--space-2); min-block-size: var(--target); max-inline-size: 100%; padding: 0 var(--space-2); border-color: color-mix(in srgb, var(--action) 48%, var(--line)); border-radius: 99px; background: var(--selection); color: var(--action-hover); font-size: var(--text-label); text-align: start; }
-  .filter-chip span:first-child { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .filter-chip span:last-child { flex: none; font-weight: 450; text-decoration: underline; text-underline-offset: .16em; }
-  .filter-rail { display: grid; gap: var(--space-3); padding: var(--space-4); border-block-end: 1px solid var(--line); background: var(--quiet); }
-  .filter-field { display: grid; min-inline-size: 0; gap: var(--space-1); }
-  .filter-field label { color: var(--muted); font-size: var(--text-label); font-weight: 650; }
-  .filter-field select { inline-size: 100%; min-inline-size: 0; }
-  .breakdown, .run-results { min-inline-size: 0; }
-  .breakdown, .run-results { border-block-end: 1px solid var(--line); }
-  .breakdown-note { margin: 0; padding: var(--space-4); border-block-end: 1px solid var(--line); background: var(--surface); }
-  .subsection-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--surface); }
-  .subsection-head span { font-size: var(--text-label); }
-  .table-wrap { inline-size: 100%; overflow-x: auto; }
-  table { inline-size: 100%; border-collapse: collapse; text-align: left; }
-  .table-wrap table { min-inline-size: 720px; }
-  th, td { padding: var(--space-2) var(--space-3); border-block-start: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
-  thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-size: var(--text-label); }
-  .table-action { min-block-size: var(--target); padding: 0; border: 0; background: transparent; color: var(--link); text-align: start; text-decoration: underline; text-underline-offset: .18em; }
-  .table-action:hover { color: var(--action-hover); text-decoration-thickness: 2px; }
-  .run-results { border-block-end: 0; }
-  .run-results > .subsection-head { border-block-start: 1px solid var(--line); }
-  .drill-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin: 0; padding: var(--space-3) var(--space-4); border-block: 1px solid color-mix(in srgb, var(--red-ink) 35%, transparent); background: var(--red-fill); color: var(--red-ink); }
-  .drill-error p { margin: 0; }
-  .empty-copy { margin: 0; padding: var(--space-5) var(--space-4); color: var(--muted); }
-  .runs-table table { min-inline-size: 660px; }
-  .run-state { display: inline-flex; padding: 1px var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; }
-  .run-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-start: 1px solid var(--line); }
-  .run-footer button[aria-disabled='true'] { color: var(--muted); background: var(--quiet); cursor: not-allowed; }
-  @container (min-width: 680px) {
-    .filter-rail { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .segmented { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
+  .segmented button { min-block-size: var(--target); padding: 0 var(--space-2); border: 1px solid transparent; background: transparent; color: var(--muted); font-size: var(--text-label); }
+  .segmented button[aria-pressed='true'] { border-color: var(--line); background: var(--surface); color: var(--action-hover); }
+  .toggle-unknown[aria-pressed='true'] { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
+  .unknown-callout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-2) var(--space-4);
+    border: 1px solid color-mix(in srgb, var(--action) 42%, var(--line));
+    border-radius: var(--radius);
+    background: var(--selection);
+    color: var(--ink);
+    font-size: var(--text-label);
   }
-  @container (max-width: 520px) {
-    .inspector-head, .inspector-actions { align-items: stretch; }
-    .inspector-actions, .active-filters { inline-size: 100%; justify-content: flex-start; }
-    .filter-chip { flex: 1 1 calc(50% - var(--space-2)); }
+  .sticky-filter-bar {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 15;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-2) var(--space-4);
+    border: 1px solid var(--action);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: 0 4px 14px rgba(36, 41, 73, 0.08);
   }
+  .bar-chips, .bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-block-size: var(--target);
+    padding: 0 var(--space-2);
+    border-color: color-mix(in srgb, var(--action) 48%, var(--line));
+    border-radius: 99px;
+    background: var(--selection);
+    color: var(--action-hover);
+    font-size: var(--text-label);
+  }
+  .compact { min-block-size: var(--target); padding: 2px var(--space-3); font-size: var(--text-label); }
 </style>
+

@@ -1,14 +1,24 @@
 import { expect, it } from 'vitest';
 import { costBuckets } from '../../shared/analytics.js';
 import {
+  attributionSplit,
   boundedRatio,
+  buildSankeyLayout,
   contributionRows,
   formatCredits,
   formatCreditsCompact,
+  formatMetricCompact,
   formatValue,
   formatValueCompact,
+  hasActiveFilters,
+  linearTrendValues,
   measurementBreakdown,
   measurementRatio,
+  metricNumericValue,
+  modelColor,
+  outcomeTone,
+  periodDelta,
+  sparklinePaths,
   type InsightsSummary,
 } from './insights-view.js';
 
@@ -109,4 +119,66 @@ it('projects every contribution lens without dropping unmeasured rows', () => {
   expect(buckets[0]?.aggregate).toBe(summary.costBuckets[0]);
   expect(buckets[0]?.unmeasuredSessions).toBeNull();
   expect(buckets[1]?.unmeasuredSessions).toBeNull();
+
+  // Excluding Unknown filters Unknown out of models and rescales stage rows from attributed modelStages
+  expect(contributionRows(summary, 'models', true).map((r) => r.label)).toEqual(['model-a']);
+  expect(contributionRows(summary, 'stages', true).map((r) => r.label)).toEqual(['Implementation']);
+});
+
+it('computes attribution splits, period deltas, sparkline paths, outcome tones, metrics and sankey layouts', () => {
+  expect(attributionSplit(summary)).toMatchObject({
+    knownCredits: 5.5, unknownCredits: 0, knownPercent: 100, unknownPercent: 0, hasUnknown: true,
+  });
+  expect(periodDelta(120, 100)).toEqual({ label: '+20% vs prev', tone: 'good' });
+  expect(periodDelta(120, 100, true)).toEqual({ label: '+20% vs prev', tone: 'up' });
+  expect(periodDelta(80, 100, true)).toEqual({ label: '-20% vs prev', tone: 'good' });
+  expect(periodDelta(100, 100)).toEqual({ label: '0% vs prev', tone: 'flat' });
+  expect(periodDelta(10, 0)).toEqual({ label: 'New vs prev', tone: 'up' });
+  expect(periodDelta(0, 0)).toEqual({ label: '0% vs prev', tone: 'flat' });
+  expect(periodDelta(null, 100)).toBeNull();
+
+  expect(sparklinePaths([1])).toBeNull();
+  expect(sparklinePaths([0, 0, 0])).toBeNull();
+  const spark = sparklinePaths([0, 5, 10]);
+  expect(spark).toMatchObject({ line: expect.stringMatching(/^M/), area: expect.stringMatching(/^M/) });
+  expect(spark?.points).toHaveLength(3);
+  expect(linearTrendValues([5])).toEqual([]);
+  expect(linearTrendValues([10, 20, 30])).toEqual([10, 20, 30]);
+  expect(linearTrendValues([10, 0, 0]).every((v) => v >= 0)).toBe(true);
+
+  expect(outcomeTone('completed').pill).toBe('green');
+  expect(outcomeTone('ready_for_review').pill).toBe('blue');
+  expect(outcomeTone('needs_attention').pill).toBe('amber');
+  expect(outcomeTone('awaiting_approval').pill).toBe('amber');
+  expect(outcomeTone('needs_auth').pill).toBe('amber');
+  expect(outcomeTone('needs_recovery').pill).toBe('amber');
+  expect(outcomeTone('failed').pill).toBe('red');
+  expect(outcomeTone('rejected').pill).toBe('red');
+  expect(outcomeTone('working').pill).toBe('slate');
+
+  expect(modelColor('Unknown')).toBe('#7c74d6');
+  expect(modelColor('gpt-5', 1)).toBe('#2f5fa7');
+
+  expect(formatMetricCompact('credits', { credits: 100, sessions: 4, runs: 2, unmeasuredSessions: 0 })).toBe('100');
+  expect(formatMetricCompact('usd', { credits: 100, sessions: 4, runs: 2, unmeasuredSessions: 1 })).toBe('≥ $1');
+  expect(formatMetricCompact('usd', { credits: null, sessions: 4, runs: 2, unmeasuredSessions: 1 })).toBe('Not measured');
+  expect(formatMetricCompact('sessions', { credits: 100, sessions: 4, runs: 2, unmeasuredSessions: 0 })).toBe('4');
+  expect(formatMetricCompact('runs', { credits: 100, sessions: 4, runs: 2, unmeasuredSessions: 0 })).toBe('2');
+  expect(metricNumericValue('usd', { credits: 200, sessions: 4, runs: 2 })).toBe(2);
+  expect(metricNumericValue('sessions', { credits: 200, sessions: 4, runs: 2 })).toBe(4);
+  expect(metricNumericValue('runs', { credits: 200, sessions: 4, runs: 2 })).toBe(2);
+  expect(hasActiveFilters(null)).toBe(false);
+  expect(hasActiveFilters({})).toBe(false);
+  expect(hasActiveFilters({ workMode: 'github_managed' })).toBe(true);
+
+  const layout = buildSankeyLayout(summary, 'credits', false, 500, 240, { left: 100, right: 100, top: 10, bottom: 10 });
+  expect(layout?.nodes).toHaveLength(2);
+  expect(layout?.links).toHaveLength(1);
+  expect(layout?.basis).toBe('credits');
+  expect(buildSankeyLayout({ ...summary, modelStages: [] }, 'credits', false, 500, 240, { left: 100, right: 100, top: 10, bottom: 10 })).toBeNull();
+  const sessLayout = buildSankeyLayout(
+    { ...summary, modelStages: [{ ...summary.modelStages[0]!, credits: null }] },
+    'credits', false, 500, 240, { left: 100, right: 100, top: 10, bottom: 10 },
+  );
+  expect(sessLayout?.basis).toBe('sessions');
 });

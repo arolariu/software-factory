@@ -1,18 +1,15 @@
 name: BYOC Runner
 
 on:
-  pull_request:
   push:
     branches: [main]
-    tags: ['runner-v*']
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: byoc-runner-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: true
 
 jobs:
   test:
