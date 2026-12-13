@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T11:33:07.138Z"
+    "lastHeartbeatAt": "2026-12-13T11:45:28.994Z"
   },
-  "snapshotVersion": 27,
-  "updatedAt": "2026-12-13T11:33:05.480Z",
+  "snapshotVersion": 30,
+  "updatedAt": "2026-12-13T11:45:28.261Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "awaiting_approval",
+    "state": "working",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -190,13 +190,117 @@
       },
       "headSha": "9eb60650b04536ad33634ff96c0a8a6f51c66c5a",
       "outsideFiles": 0,
-      "decision": null,
+      "decision": "approve",
       "feedback": null,
-      "decidedAt": null,
+      "decidedAt": "2026-12-13T11:45:28.261Z",
       "createdAt": "2026-12-13T11:33:05.479Z"
     }
   ],
-  "pieces": [],
+  "pieces": [
+    {
+      "pieceId": "consolidate-role-skills",
+      "ordinal": 1,
+      "title": "Consolidate the existing role skills",
+      "scope": "Refactor src/server/capabilities/builtins.ts to define common skill authoring guidance once while rendering self-contained planner, implementer and reviewer SKILL.md bodies. Make inputs, outputs, completion, tool failures and escalation concise and explicit; preserve the existing frontmatter, tool names, format fields, scope controls and read-only rules. Update the built-in skill validation to assert the required sections and role-specific invariants and to prove the combined three bodies are smaller than the pre-change audited baseline.",
+      "acceptanceChecks": [
+        "Planner, implementer and reviewer retain valid, independently usable SKILL.md content and their required factory tool names.",
+        "Common trust, tool and stop guidance has one authoring definition rather than three hand-maintained copies.",
+        "Each role names its input, expected output, completion criterion and missing-context/failure behavior.",
+        "The combined rendered role-skill body size is measurably below a recorded pre-change baseline, with safety assertions still passing."
+      ],
+      "dependsOn": [],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-13T11:45:28.261Z"
+    },
+    {
+      "pieceId": "add-factory-merger",
+      "ordinal": 2,
+      "title": "Add and register factory-merger",
+      "scope": "Add a release-built-in factory-merger skill beside the three role skills, with the same SKILL.md frontmatter and section conventions. Require reviewed/non-draft/green-check preconditions, base synchronization using repository convention, two-sided conflict analysis, build/lint/test revalidation, explicit escalation on ambiguity or tool/check failure, repository-approved final merge verification, and bans on force-push, check bypass and discarded changes. Register it in the existing built-in seed list and update capability-store, module and loadout focused tests so it is parsed, versioned, listed and selectable without adding a fourth persisted role or changing merge orchestration.",
+      "acceptanceChecks": [
+        "A valid factory-merger built-in is seeded with the release and appears through existing skill APIs and Settings data.",
+        "The merger skill covers preconditions, sync, semantic conflict resolution, revalidation, escalation and final merge verification.",
+        "The skill explicitly forbids force-pushing the base, bypassing checks and discarding others' changes.",
+        "No role schema, database constraint, run transition or provider write path is changed; the skill remains selectable through existing loadouts."
+      ],
+      "dependsOn": [
+        "consolidate-role-skills"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-13T11:45:28.261Z"
+    },
+    {
+      "pieceId": "document-skill-set",
+      "ordinal": 3,
+      "title": "Align shipped-skill documentation and fixtures",
+      "scope": "Update directly relevant current documentation and fixtures that enumerate release-provided skills, including README, the skill-store architecture/design material and the editable architecture diagram source when it names the built-ins. State that merger is a selectable BYOC skill for the resolver phase, not a new runtime role or automatic owner merge. Adjust only expectations that intentionally reflect the fourth built-in and preserve historical plan/review examples where they are records rather than current manifests.",
+      "acceptanceChecks": [
+        "Current user and architecture documentation lists all four release skills and preserves the BYOC-only customization rule.",
+        "Documentation distinguishes the merger skill, resolver session phase and owner-controlled final merge.",
+        "Affected UI fixtures continue to represent the four built-ins without unrelated visual changes.",
+        "No historical plan, unrelated skill, runtime prompt or merge implementation is changed."
+      ],
+      "dependsOn": [
+        "add-factory-merger"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-13T11:45:28.261Z"
+    }
+  ],
   "sessions": [
     {
       "id": "c5b2e97c-1c74-4a52-b558-e41c73839ad7",
@@ -271,6 +375,12 @@
       "kind": "state",
       "label": "Awaiting approval",
       "occurredAt": "2026-12-13T11:33:05.480Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-13T11:45:28.261Z"
     }
   ]
 }
