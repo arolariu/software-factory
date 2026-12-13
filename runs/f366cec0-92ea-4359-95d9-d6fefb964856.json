@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T11:59:13.805Z"
+    "lastHeartbeatAt": "2026-12-13T12:20:36.565Z"
   },
-  "snapshotVersion": 114,
-  "updatedAt": "2026-12-13T11:58:59.604Z",
+  "snapshotVersion": 152,
+  "updatedAt": "2026-12-13T12:20:34.929Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 135,
       "url": "https://github.com/arolariu/software-factory/pull/135",
-      "headSha": "a8b2ecb94b9b7e2cb60c3b43de14d70afa83f062",
+      "headSha": "58100efeb5d57f002cbe933e2cd41f2adc596ff1",
       "draft": true
     }
   },
@@ -189,7 +189,7 @@
         "Shared, schema and server read tests cover all known values, null input, unknown input and both response shapes without a migration."
       ],
       "dependsOn": [],
-      "state": "implementing",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -208,7 +208,7 @@
       "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:59:12.794Z"
+      "updatedAt": "2026-12-13T12:20:34.930Z"
     },
     {
       "pieceId": "add-runtime-controls",
@@ -308,16 +308,19 @@
       "sessionId": "f7057ea5-dbf5-48ff-8a55-27d8678295d4",
       "sessionUrl": null,
       "headSha": "a8b2ecb94b9b7e2cb60c3b43de14d70afa83f062",
-      "pendingTurnId": "implement_piece",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T11:59:13.643Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T12:20:29.029Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T12:20:29.029Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 35.69921,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T11:59:12.794Z",
-      "updatedAt": "2026-12-13T11:59:13.643Z"
+      "updatedAt": "2026-12-13T12:20:34.929Z"
     }
   ],
   "reviewRounds": [],
@@ -338,6 +341,23 @@
       "observationMarker": 1797161310235,
       "createdAt": "2026-12-13T11:28:30.236Z",
       "updatedAt": "2026-12-13T11:28:30.236Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "b9582c5d-1586-490c-ac91-e876d3ef1307",
+      "source": "sdk",
+      "sourceId": "f7057ea5-dbf5-48ff-8a55-27d8678295d4",
+      "usage": {
+        "aiCredits": 35.69921,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 35.69921,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797164429029,
+      "createdAt": "2026-12-13T12:20:29.030Z",
+      "updatedAt": "2026-12-13T12:20:29.030Z"
     }
   ],
   "conflictStage": null,
@@ -366,141 +386,21 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T11:28:37.416Z",
       "updatedAt": "2026-12-13T11:28:38.622Z"
+    },
+    {
+      "id": "1977b702-cb1e-4b15-912c-23218b2cb898",
+      "pieceId": "expose-run-runtime",
+      "kind": "push_branch",
+      "subject": "push:factory/issue-131-f366cec0:58100efeb5d57f002cbe933e2cd41f2adc596ff1",
+      "state": "confirmed",
+      "providerRef": "58100efeb5d57f002cbe933e2cd41f2adc596ff1",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T12:20:33.342Z",
+      "updatedAt": "2026-12-13T12:20:34.929Z"
     }
   ],
   "activity": [
-    {
-      "pieceId": null,
-      "kind": "turn_started",
-      "label": "Turn started",
-      "occurredAt": "2026-12-13T11:18:06.568Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:18:18.095Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:18:18.096Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:18:44.826Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:18:44.827Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:18:55.754Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:18:55.755Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:18:55.756Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:19:05.910Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:19:05.911Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:19:05.912Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:19:05.912Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:19:05.913Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:19:22.295Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:19:59.846Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:19:59.848Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:19:59.849Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:20:20.808Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:20:20.809Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:20:27.353Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:22:02.559Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:22:28.413Z"
-    },
     {
       "pieceId": null,
       "kind": "tool",
@@ -902,6 +802,204 @@
       "kind": "state",
       "label": "Working",
       "occurredAt": "2026-12-13T11:58:59.604Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T11:59:15.551Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:59:21.016Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T11:59:33.740Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:59:45.778Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:00:01.284Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:00:16.073Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:00:16.075Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:00:16.075Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:00:16.076Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:00:29.971Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:00:29.971Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:00:29.972Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:00:29.973Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:00:29.973Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:00:37.571Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:00:37.572Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:00:43.909Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:00:43.909Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:00:43.910Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:02:00.909Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:02:05.680Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:02:29.180Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:03:04.187Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:03:49.001Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:03:49.002Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:04:59.170Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:05:01.394Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:06:32.393Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:06:35.061Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:19:51.655Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:20:16.969Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T12:20:29.009Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T12:20:34.929Z"
     }
   ]
 }
