@@ -1,0 +1,1141 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  SDK_EVENT_CLASSIFICATIONS,
+  createSdkEventNormalizer,
+  type RawSdkEvent,
+} from './normalize.js';
+import { MAX_ACTIVITY_PAYLOAD_JSON_CHARS } from './redact.js';
+import { ACTIVITY_CATEGORIES, type ActivityCategory } from './types.js';
+
+function readAllSdkEventTypes(): string[] {
+  const dtsPath = resolve(
+    process.cwd(),
+    'node_modules/@github/copilot-sdk/dist/generated/session-events.d.ts',
+  );
+  const src = readFileSync(dtsPath, 'utf8');
+  const unionMatch = src.match(/export type SessionEvent =([\s\S]*?);/);
+  if (!unionMatch?.[1]) {
+    throw new Error('Could not locate SessionEvent union in @github/copilot-sdk');
+  }
+  const variantNames = unionMatch[1]
+    .split('|')
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const types: string[] = [];
+  for (const variant of variantNames) {
+    const ifaceRe = new RegExp(`export interface ${variant}\\b[\\s\\S]*?\\n\\}`, 'm');
+    const ifaceMatch = src.match(ifaceRe);
+    if (!ifaceMatch) {
+      throw new Error(`Missing interface for SessionEvent variant ${variant}`);
+    }
+    const typeMatch = ifaceMatch[0].match(/^\s{4}type:\s*"([^"]+)";/m);
+    if (!typeMatch?.[1]) {
+      throw new Error(`Missing type literal for SessionEvent variant ${variant}`);
+    }
+    types.push(typeMatch[1]);
+  }
+  return types;
+}
+
+function makeNormalizer(overrides?: {
+  now?: () => number;
+  knownSecrets?: () => readonly string[];
+  runtimeSource?: 'factory_managed' | 'byoc';
+  pieceId?: string | null;
+}) {
+  return createSdkEventNormalizer({
+    runId: 'run-1',
+    sessionRowId: 'sess-row-1',
+    pieceId: overrides?.pieceId === undefined ? 'piece-1' : overrides.pieceId,
+    runtimeSource: overrides?.runtimeSource ?? 'factory_managed',
+    knownSecrets: overrides?.knownSecrets,
+    now: overrides?.now,
+  });
+}
+
+describe('SDK_EVENT_CLASSIFICATIONS exhaustiveness (@github/copilot-sdk@1.0.34)', () => {
+  it('classifies all 158 SessionEvent variants without hitting the other fallback', () => {
+    const sdkTypes = readAllSdkEventTypes();
+    expect(sdkTypes).toHaveLength(158);
+    expect(new Set(sdkTypes).size).toBe(158);
+
+    const classifiedKeys = Object.keys(SDK_EVENT_CLASSIFICATIONS);
+    expect(classifiedKeys).toHaveLength(158);
+
+    const validCategories = new Set<string>(ACTIVITY_CATEGORIES);
+    const missing: string[] = [];
+    const fellBackToOther: string[] = [];
+
+    for (const sdkType of sdkTypes) {
+      const rule = SDK_EVENT_CLASSIFICATIONS[sdkType];
+      if (!rule) {
+        missing.push(sdkType);
+        continue;
+      }
+      expect(rule.level).toBeGreaterThanOrEqual(1);
+      expect(rule.level).toBeLessThanOrEqual(5);
+      expect(validCategories.has(rule.category)).toBe(true);
+      if (rule.category === 'other') {
+        fellBackToOther.push(sdkType);
+      }
+    }
+
+    expect(missing).toEqual([]);
+    expect(fellBackToOther).toEqual([]);
+
+    const extraKeys = classifiedKeys.filter((key) => !sdkTypes.includes(key));
+    expect(extraKeys).toEqual([]);
+  });
+
+  it('normalizes every non-dropped, non-coalesced SDK event type cleanly without falling back to other', () => {
+    const sdkTypes = readAllSdkEventTypes();
+    const normalizer = makeNormalizer({ now: () => 1_700_000_000_000 });
+
+    let droppedCount = 0;
+    let coalescedCount = 0;
+    let emittedCount = 0;
+
+    for (const [index, sdkType] of sdkTypes.entries()) {
+      const rule = SDK_EVENT_CLASSIFICATIONS[sdkType]!;
+      const events = normalizer.ingest({
+        id: `evt-${index}`,
+        timestamp: '2026-12-13T12:00:00.000Z',
+        type: sdkType,
+        data: {},
+      });
+
+      if (rule.drop) {
+        droppedCount += 1;
+        expect(events).toEqual([]);
+      } else if (rule.coalesce) {
+        coalescedCount += 1;
+        expect(events).toEqual([]);
+      } else {
+        emittedCount += 1;
+        expect(events).toHaveLength(1);
+        const evt = events[0]!;
+        expect(evt.sdkType).toBe(sdkType);
+        expect(evt.category).toBe(rule.category);
+        expect(evt.category).not.toBe('other');
+        expect(evt.eventId.length).toBeGreaterThanOrEqual(1);
+        expect(evt.eventId.length).toBeLessThanOrEqual(256);
+        expect(evt.title.length).toBeGreaterThanOrEqual(1);
+        expect(evt.title.length).toBeLessThanOrEqual(300);
+        expect(JSON.stringify(evt.payload).length).toBeLessThanOrEqual(
+          MAX_ACTIVITY_PAYLOAD_JSON_CHARS,
+        );
+      }
+    }
+
+    expect(droppedCount).toBe(4);
+    expect(coalescedCount).toBe(2);
+    expect(emittedCount).toBe(152);
+  });
+});
+
+describe('5-tier levels, 13 categories, and outcome-dependent elevation', () => {
+  it('covers all 5 severity levels and all 13 activity categories', () => {
+    const normalizer = makeNormalizer({
+      runtimeSource: 'byoc',
+      pieceId: null,
+      now: () => 1_700_000_000_000,
+    });
+
+    const fixtures: Array<{
+      event: RawSdkEvent;
+      expectedLevel: 1 | 2 | 3 | 4 | 5;
+      expectedCategory: ActivityCategory;
+      expectedStatus: string;
+    }> = [
+      {
+        event: {
+          id: 'e1',
+          type: 'session.error',
+          data: {
+            errorType: 'rate_limit',
+            errorCode: '429',
+            statusCode: 429,
+            message: 'Too many requests',
+          },
+        },
+        expectedLevel: 1,
+        expectedCategory: 'error',
+        expectedStatus: 'failed',
+      },
+      {
+        event: {
+          id: 'e2',
+          type: 'abort',
+          data: { reason: 'user_cancelled' },
+        },
+        expectedLevel: 1,
+        expectedCategory: 'error',
+        expectedStatus: 'cancelled',
+      },
+      {
+        event: {
+          id: 'e3',
+          type: 'model.call_failure',
+          data: {
+            model: 'claude-sonnet-4.5',
+            source: 'provider',
+            failureKind: 'timeout',
+            statusCode: 504,
+            errorMessage: 'Gateway timeout',
+          },
+        },
+        expectedLevel: 1,
+        expectedCategory: 'error',
+        expectedStatus: 'failed',
+      },
+      {
+        event: {
+          id: 'w1',
+          type: 'session.warning',
+          data: { warningType: 'context_pressure', message: 'Approaching token limit' },
+        },
+        expectedLevel: 2,
+        expectedCategory: 'context',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'w2',
+          type: 'session.truncation',
+          data: {
+            messagesRemovedDuringTruncation: 4,
+            tokensRemovedDuringTruncation: 12000,
+            tokenLimit: 128000,
+            performedBy: 'runtime',
+          },
+        },
+        expectedLevel: 2,
+        expectedCategory: 'context',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'w3',
+          type: 'session.mcp_server_needs_reconnect',
+          data: { serverName: 'github' },
+        },
+        expectedLevel: 2,
+        expectedCategory: 'mcp',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'w4',
+          type: 'permission.messageAuthorizationDegraded',
+          data: { recoveryEpisodeId: 'ep-1', reason: 'fallback' },
+        },
+        expectedLevel: 2,
+        expectedCategory: 'permission',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'w5',
+          type: 'session.auto_tier_switch_failed',
+          data: { reason: 'quota' },
+        },
+        expectedLevel: 2,
+        expectedCategory: 'lifecycle',
+        expectedStatus: 'failed',
+      },
+      {
+        event: {
+          id: 'i1',
+          type: 'session.start',
+          data: {
+            sessionId: 'sdk-sess-1',
+            selectedModel: 'claude-sonnet-4.5',
+            copilotVersion: '1.0.34',
+            producer: 'cli',
+          },
+        },
+        expectedLevel: 3,
+        expectedCategory: 'lifecycle',
+        expectedStatus: 'running',
+      },
+      {
+        event: {
+          id: 'i2',
+          type: 'session.skills_loaded',
+          data: {
+            skills: [
+              { name: 'tdd', source: 'repo', enabled: true, path: '.skills/tdd/SKILL.md' },
+              { name: 'review', source: 'plugin', enabled: false },
+            ],
+          },
+        },
+        expectedLevel: 3,
+        expectedCategory: 'skill',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'i3',
+          type: 'assistant.intent',
+          data: { intent: 'Running unit tests' },
+        },
+        expectedLevel: 3,
+        expectedCategory: 'message',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'i4',
+          type: 'tool.execution_start',
+          data: {
+            toolCallId: 'tc-info',
+            toolName: 'grep',
+            readOnly: true,
+            arguments: { pattern: 'createSdkEventNormalizer' },
+          },
+        },
+        expectedLevel: 3,
+        expectedCategory: 'tool',
+        expectedStatus: 'running',
+      },
+      {
+        event: {
+          id: 'i5',
+          type: 'subagent.selected',
+          data: { agentName: 'explore', agentDisplayName: 'Explore', tools: ['glob', 'grep'] },
+        },
+        expectedLevel: 3,
+        expectedCategory: 'subagent',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'i6',
+          type: 'session.mcp_servers_loaded',
+          data: {
+            servers: [{ name: 'docs', status: 'connected', transport: 'stdio' }],
+          },
+        },
+        expectedLevel: 3,
+        expectedCategory: 'mcp',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'd1',
+          type: 'assistant.reasoning',
+          data: {
+            reasoningId: 'r-1',
+            turnId: 'turn-1',
+            model: 'claude-sonnet-4.5',
+            content: 'Analyzing table structure',
+          },
+        },
+        expectedLevel: 4,
+        expectedCategory: 'reasoning',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'd2',
+          type: 'assistant.usage',
+          data: {
+            model: 'claude-sonnet-4.5',
+            inputTokens: 1200,
+            outputTokens: 300,
+            cacheReadTokens: 800,
+            cacheWriteTokens: 100,
+            reasoningTokens: 50,
+            cost: 0.012,
+            duration: 1450,
+            finishReason: 'stop',
+          },
+        },
+        expectedLevel: 4,
+        expectedCategory: 'usage',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 'd3',
+          type: 'hook.start',
+          data: { hookInvocationId: 'h-1', hookType: 'pre_tool_use', input: { tool: 'bash' } },
+        },
+        expectedLevel: 4,
+        expectedCategory: 'hook',
+        expectedStatus: 'running',
+      },
+      {
+        event: {
+          id: 'd4',
+          type: 'future.unknown_event',
+          data: { phase: 'alpha', count: 3 },
+        },
+        expectedLevel: 4,
+        expectedCategory: 'other',
+        expectedStatus: 'info',
+      },
+      {
+        event: {
+          id: 't1',
+          type: 'session.idle',
+          data: {},
+        },
+        expectedLevel: 5,
+        expectedCategory: 'lifecycle',
+        expectedStatus: 'info',
+      },
+    ];
+
+    const seenLevels = new Set<number>();
+    const seenCategories = new Set<ActivityCategory>();
+
+    for (const fixture of fixtures) {
+      const [out] = normalizer.ingest(fixture.event);
+      expect(out).toBeDefined();
+      expect(out!.level).toBe(fixture.expectedLevel);
+      expect(out!.category).toBe(fixture.expectedCategory);
+      expect(out!.status).toBe(fixture.expectedStatus);
+      expect(out!.runtimeSource).toBe('byoc');
+      expect(out!.pieceId).toBeNull();
+      seenLevels.add(out!.level);
+      seenCategories.add(out!.category);
+    }
+
+    expect([...seenLevels].sort()).toEqual([1, 2, 3, 4, 5]);
+    expect(seenCategories.size).toBe(13);
+  });
+
+  it('elevates failure and denial outcomes to level 1 error while keeping successes at baseline levels', () => {
+    const normalizer = makeNormalizer({ now: () => 1_700_000_001_000 });
+
+    // tool.execution_complete success vs failure
+    normalizer.ingest({
+      id: 'ts-1',
+      type: 'tool.execution_start',
+      timestamp: '2026-12-13T12:00:00.000Z',
+      data: { toolCallId: 't-ok', toolName: 'powershell' },
+    });
+    const [toolOk] = normalizer.ingest({
+      id: 'tc-1',
+      type: 'tool.execution_complete',
+      timestamp: '2026-12-13T12:00:01.250Z',
+      data: {
+        toolCallId: 't-ok',
+        success: true,
+        sandboxed: true,
+        shellExecution: { exitCode: 0 },
+        fileEdits: [{ kind: 'modify', path: 'src/a.ts' }],
+        result: { content: 'All 12 tests passed' },
+      },
+    });
+    expect(toolOk!.level).toBe(3);
+    expect(toolOk!.status).toBe('succeeded');
+    expect(toolOk!.payload['toolName']).toBe('powershell');
+    expect(toolOk!.payload['durationMs']).toBe(1250);
+    expect(toolOk!.payload['shellExecution']).toEqual({ exitCode: 0 });
+    expect(toolOk!.payload['fileEdits']).toEqual([{ kind: 'modify', path: 'src/a.ts' }]);
+
+    const [toolFail] = normalizer.ingest({
+      id: 'tc-2',
+      type: 'tool.execution_complete',
+      data: {
+        toolCallId: 't-bad',
+        toolName: 'powershell',
+        success: false,
+        guardRejected: true,
+        shellExecution: { exitCode: 1 },
+        error: { code: 'EEXIT', message: 'Command failed' },
+      },
+    });
+    expect(toolFail!.level).toBe(1);
+    expect(toolFail!.status).toBe('failed');
+    expect(toolFail!.payload['success']).toBe(false);
+    expect(toolFail!.payload['guardRejected']).toBe(true);
+    expect(toolFail!.payload['error']).toEqual({ code: 'EEXIT', message: 'Command failed' });
+
+    // hook.end success vs failure
+    const [hookOk] = normalizer.ingest({
+      id: 'he-1',
+      type: 'hook.end',
+      data: { hookInvocationId: 'h-ok', hookType: 'post_tool', success: true, output: { ok: true } },
+    });
+    expect(hookOk!.level).toBe(4);
+    expect(hookOk!.status).toBe('succeeded');
+
+    const [hookFail] = normalizer.ingest({
+      id: 'he-2',
+      type: 'hook.end',
+      data: {
+        hookInvocationId: 'h-bad',
+        hookType: 'pre_tool',
+        success: false,
+        error: { message: 'Hook rejected command' },
+      },
+    });
+    expect(hookFail!.level).toBe(1);
+    expect(hookFail!.status).toBe('failed');
+    expect(hookFail!.payload['error']).toBe('Hook rejected command');
+
+    // session.compaction_complete success vs failure
+    const [compOk] = normalizer.ingest({
+      id: 'cc-1',
+      type: 'session.compaction_complete',
+      data: {
+        compactionAttemptId: 'cmp-1',
+        success: true,
+        preCompactionTokens: 100000,
+        postCompactionTokens: 30000,
+        tokensRemoved: 70000,
+        messagesRemoved: 20,
+      },
+    });
+    expect(compOk!.level).toBe(4);
+    expect(compOk!.status).toBe('succeeded');
+    expect(compOk!.eventId).toBe('compaction:cmp-1');
+
+    const [compFail] = normalizer.ingest({
+      id: 'cc-2',
+      type: 'session.compaction_complete',
+      data: {
+        compactionAttemptId: 'cmp-2',
+        success: false,
+        failureReason: 'model_error',
+        error: 'Summary failed',
+        preCompactionTokens: 120000,
+      },
+    });
+    expect(compFail!.level).toBe(1);
+    expect(compFail!.status).toBe('failed');
+    expect(compFail!.payload['failureReason']).toBe('model_error');
+
+    // mcp_app.tool_call_complete success vs failure
+    const [mcpOk] = normalizer.ingest({
+      id: 'm-1',
+      type: 'mcp_app.tool_call_complete',
+      data: { serverName: 'docs', toolName: 'search', success: true, durationMs: 42 },
+    });
+    expect(mcpOk!.level).toBe(3);
+    expect(mcpOk!.status).toBe('succeeded');
+
+    const [mcpFail] = normalizer.ingest({
+      id: 'm-2',
+      type: 'mcp_app.tool_call_complete',
+      data: {
+        serverName: 'docs',
+        toolName: 'search',
+        success: false,
+        durationMs: 120,
+        error: { message: 'Upstream 500' },
+      },
+    });
+    expect(mcpFail!.level).toBe(1);
+    expect(mcpFail!.status).toBe('failed');
+
+    // session.mcp_server_status_changed connected vs failed
+    const [srvOk] = normalizer.ingest({
+      id: 'ms-1',
+      type: 'session.mcp_server_status_changed',
+      data: { serverName: 'github', status: 'connected' },
+    });
+    expect(srvOk!.level).toBe(3);
+    expect(srvOk!.status).toBe('info');
+
+    const [srvFail] = normalizer.ingest({
+      id: 'ms-2',
+      type: 'session.mcp_server_status_changed',
+      data: {
+        serverName: 'github',
+        status: 'failed',
+        errorClassification: 'connection_refused',
+        error: 'ECONNREFUSED',
+      },
+    });
+    expect(srvFail!.level).toBe(1);
+    expect(srvFail!.status).toBe('failed');
+
+    // permission.completed approved vs denied vs cancelled
+    const [permOk] = normalizer.ingest({
+      id: 'p-1',
+      type: 'permission.completed',
+      data: {
+        requestId: 'req-1',
+        toolCallId: 't-1',
+        decisionSource: 'rule',
+        result: { kind: 'approved-for-session' },
+      },
+    });
+    expect(permOk!.level).toBe(3);
+    expect(permOk!.status).toBe('succeeded');
+    expect(permOk!.eventId).toBe('perm:req-1');
+
+    const [permDenied] = normalizer.ingest({
+      id: 'p-2',
+      type: 'permission.completed',
+      data: {
+        requestId: 'req-2',
+        toolCallId: 't-2',
+        decisionSource: 'user',
+        result: { kind: 'denied-interactively-by-user', feedback: 'Do not run rm -rf' },
+      },
+    });
+    expect(permDenied!.level).toBe(1);
+    expect(permDenied!.status).toBe('denied');
+    expect(permDenied!.payload['decision']).toBe('denied-interactively-by-user');
+    expect(permDenied!.payload['feedback']).toBe('Do not run rm -rf');
+
+    const [permCancelled] = normalizer.ingest({
+      id: 'p-3',
+      type: 'permission.completed',
+      data: {
+        requestId: 'req-3',
+        result: { kind: 'cancelled', reason: 'timeout' },
+      },
+    });
+    expect(permCancelled!.level).toBe(2);
+    expect(permCancelled!.status).toBe('cancelled');
+
+    // Additional outcome/metadata extractors
+    const [subCancelled] = normalizer.ingest({
+      id: 'sc-1',
+      type: 'subagent.completed',
+      data: { toolCallId: 'sub-c', agentName: 'explore', cancelled: true, durationMs: 250 },
+    });
+    expect(subCancelled!.status).toBe('cancelled');
+    expect(subCancelled!.title).toContain('cancelled');
+
+    const [subFailed] = normalizer.ingest({
+      id: 'sf-1',
+      agentId: 'ag-fail',
+      type: 'subagent.failed',
+      data: { toolCallId: 'sub-f', agentName: 'review', error: 'Exceeded turn limit' },
+    });
+    expect(subFailed!.level).toBe(1);
+    expect(subFailed!.status).toBe('failed');
+    expect(subFailed!.payload['error']).toBe('Exceeded turn limit');
+
+    const [taskFailed] = normalizer.ingest({
+      id: 'tf-1',
+      type: 'session.task_complete',
+      data: { outcome: 'blocked', success: false, reason: 'missing_permission' },
+    });
+    expect(taskFailed!.status).toBe('failed');
+
+    const [shutdown] = normalizer.ingest({
+      id: 'sd-1',
+      type: 'session.shutdown',
+      data: {
+        shutdownType: 'normal',
+        currentModel: 'claude-sonnet-4.5',
+        totalNanoAiu: 12000,
+        totalApiDurationMs: 4500,
+        codeChanges: { filesModified: 2, linesAdded: 40, linesRemoved: 5 },
+      },
+    });
+    expect(shutdown!.payload['codeChanges']).toEqual({
+      filesModified: 2,
+      linesAdded: 40,
+      linesRemoved: 5,
+    });
+
+    const [errWithRem] = normalizer.ingest({
+      id: 'er-1',
+      type: 'session.error',
+      timestamp: 'not-a-date',
+      data: {
+        errorType: 'auth',
+        message: 'Token expired',
+        remediation: { action: 'reauth' },
+      },
+    });
+    expect(errWithRem!.occurredAt).toBe(1_700_000_001_000);
+    expect(errWithRem!.payload['remediation']).toEqual({ action: 'reauth' });
+
+    const [userReq] = normalizer.ingest({
+      id: 'ur-1',
+      type: 'tool.user_requested',
+      data: { toolCallId: 'u-1', toolName: 'view', arguments: 'src/index.ts' },
+    });
+    expect(userReq!.payload['argumentsSummary']).toBe('src/index.ts');
+
+    const [hookStrErr] = normalizer.ingest({
+      id: 'hs-1',
+      type: 'hook.end',
+      data: { hookInvocationId: 'h-str', hookType: 'pre', success: false, error: 'Blocked by policy' },
+    });
+    expect(hookStrErr!.payload['error']).toBe('Blocked by policy');
+
+    const [toolWithUsage] = normalizer.ingest({
+      id: 'tu-1',
+      type: 'tool.execution_complete',
+      data: {
+        toolCallId: 't-u',
+        success: true,
+        toolUsage: { calls: 1 },
+        result: { detailedContent: 'Detailed output text' },
+      },
+    });
+    expect(toolWithUsage!.payload['toolUsage']).toEqual({ calls: 1 });
+    expect(toolWithUsage!.payload['resultSummary']).toBe('Detailed output text');
+  });
+});
+
+describe('disallowed field stripping and secret redaction', () => {
+  it('strips skill.invoked data.content while preserving metadata and contentChars', () => {
+    const normalizer = makeNormalizer();
+    const rawSkillBody = '# Secret Skill Instructions\nNever persist this raw body.';
+    const [evt] = normalizer.ingest({
+      id: 'sk-1',
+      type: 'skill.invoked',
+      data: {
+        name: 'tdd',
+        path: '.skills/tdd/SKILL.md',
+        pluginName: 'superpowers',
+        pluginVersion: '1.2.3',
+        source: 'plugin',
+        trigger: 'model',
+        allowedTools: ['view', 'edit'],
+        invokedAtTurn: 2,
+        content: rawSkillBody,
+      },
+    });
+
+    expect(evt!.category).toBe('skill');
+    expect(evt!.level).toBe(3);
+    expect(evt!.payload['name']).toBe('tdd');
+    expect(evt!.payload['path']).toBe('.skills/tdd/SKILL.md');
+    expect(evt!.payload['pluginName']).toBe('superpowers');
+    expect(evt!.payload['pluginVersion']).toBe('1.2.3');
+    expect(evt!.payload['source']).toBe('plugin');
+    expect(evt!.payload['trigger']).toBe('model');
+    expect(evt!.payload['allowedTools']).toEqual(['view', 'edit']);
+    expect(evt!.payload['invokedAtTurn']).toBe(2);
+    expect(evt!.payload['contentChars']).toBe(rawSkillBody.length);
+    expect('content' in evt!.payload).toBe(false);
+    expect(JSON.stringify(evt!.payload)).not.toContain('Never persist this raw body');
+  });
+
+  it('strips encryptedContent and reasoningOpaque from assistant.message and assistant.reasoning and redacts secrets', () => {
+    const runtimeSecret = 'ephemeral-runtime-secret-xyz987';
+    const normalizer = makeNormalizer({ knownSecrets: () => [runtimeSecret] });
+
+    const [msg] = normalizer.ingest({
+      id: 'm-1',
+      type: 'assistant.message',
+      data: {
+        messageId: 'msg-1',
+        turnId: 'turn-1',
+        model: 'claude-sonnet-4.5',
+        phase: 'final',
+        outputTokens: 150,
+        toolRequests: [{ toolCallId: 'tc-1', name: 'view' }],
+        content: `Done! Checked https://api.example.com?access_token=tok_leak&ok=1 and ${runtimeSecret}`,
+        encryptedContent: 'OPAQUE_ENCRYPTED_BLOB_SHOULD_NOT_APPEAR',
+        reasoningOpaque: 'OPAQUE_REASONING_BLOB_SHOULD_NOT_APPEAR',
+      },
+    });
+
+    const msgJson = JSON.stringify(msg);
+    expect(msgJson).not.toContain('OPAQUE_ENCRYPTED_BLOB');
+    expect(msgJson).not.toContain('OPAQUE_REASONING_BLOB');
+    expect(msgJson).not.toContain('tok_leak');
+    expect(msgJson).not.toContain(runtimeSecret);
+    expect(msg!.payload['toolRequestCount']).toBe(1);
+    expect(msg!.payload['outputTokens']).toBe(150);
+
+    const [reasoning] = normalizer.ingest({
+      id: 'r-1',
+      type: 'assistant.reasoning',
+      data: {
+        reasoningId: 'reas-1',
+        turnId: 'turn-1',
+        model: 'claude-sonnet-4.5',
+        content: `Thinking with ghp_1234567890abcdefghijklmnop and ${runtimeSecret}`,
+        encryptedContent: 'ENCRYPTED_REASONING_DATA',
+        reasoningOpaque: 'OPAQUE_REASONING_DATA',
+      },
+    });
+
+    const reasJson = JSON.stringify(reasoning);
+    expect(reasJson).not.toContain('ENCRYPTED_REASONING_DATA');
+    expect(reasJson).not.toContain('OPAQUE_REASONING_DATA');
+    expect(reasJson).not.toContain('ghp_1234567890');
+    expect(reasJson).not.toContain(runtimeSecret);
+    expect(reasoning!.payload['chars']).toBeGreaterThan(0);
+
+    const [mcpOauth] = normalizer.ingest({
+      id: 'mo-1',
+      type: 'mcp.oauth_required',
+      data: {
+        serverName: 'linear',
+        oauthToken: 'secret-oauth-val',
+        headers: { Authorization: 'Bearer secret-hdr' },
+      },
+    });
+    const mcpJson = JSON.stringify(mcpOauth);
+    expect(mcpJson).not.toContain('secret-oauth-val');
+    expect(mcpJson).not.toContain('secret-hdr');
+    expect(mcpOauth!.payload['serverName']).toBe('linear');
+  });
+});
+
+describe('stable eventId pairing and sub-agent parent correlation', () => {
+  it('pairs subagent and nested child tool events by toolCallId, parentToolCallId, and agentId', () => {
+    const normalizer = makeNormalizer();
+
+    const [subStart] = normalizer.ingest({
+      id: 's1',
+      agentId: 'agent-explore-1',
+      type: 'subagent.started',
+      data: {
+        toolCallId: 'sub-1',
+        agentName: 'explore',
+        agentDisplayName: 'Explore codebase',
+        agentDescription: 'Inspect repo',
+        agentType: 'explore',
+        executionMode: 'sync',
+        model: 'claude-haiku-4.5',
+      },
+    });
+    expect(subStart!.eventId).toBe('subagent:sub-1');
+    expect(subStart!.parentEventId).toBeNull();
+    expect(subStart!.status).toBe('running');
+
+    const [childStart] = normalizer.ingest({
+      id: 's2',
+      agentId: 'agent-explore-1',
+      type: 'tool.execution_start',
+      data: {
+        toolCallId: 't-1',
+        parentToolCallId: 'sub-1',
+        toolName: 'glob',
+        arguments: { pattern: 'src/**/*.ts' },
+      },
+    });
+    expect(childStart!.eventId).toBe('tool:t-1');
+    expect(childStart!.parentEventId).toBe('subagent:sub-1');
+    expect(childStart!.status).toBe('running');
+
+    // Nested tool whose parent is another tool (not a subagent)
+    const [nestedStart] = normalizer.ingest({
+      id: 's2b',
+      type: 'tool.execution_start',
+      data: {
+        toolCallId: 't-nested',
+        parentToolCallId: 't-1',
+        toolName: 'view',
+      },
+    });
+    expect(nestedStart!.eventId).toBe('tool:t-nested');
+    expect(nestedStart!.parentEventId).toBe('tool:t-1');
+
+    const [childComplete] = normalizer.ingest({
+      id: 's3',
+      type: 'tool.execution_complete',
+      data: {
+        toolCallId: 't-1',
+        parentToolCallId: 'sub-1',
+        success: true,
+        result: { content: '3 files' },
+      },
+    });
+    expect(childComplete!.eventId).toBe('tool:t-1');
+    expect(childComplete!.parentEventId).toBe('subagent:sub-1');
+    expect(childComplete!.status).toBe('succeeded');
+
+    // Child event carrying agentId without parentToolCallId attaches to active sub-agent
+    const [agentOnlyChild] = normalizer.ingest({
+      id: 's4',
+      agentId: 'agent-explore-1',
+      type: 'assistant.intent',
+      data: { intent: 'Summarizing findings' },
+    });
+    expect(agentOnlyChild!.parentEventId).toBe('subagent:sub-1');
+
+    const [subDone] = normalizer.ingest({
+      id: 's5',
+      agentId: 'agent-explore-1',
+      type: 'subagent.completed',
+      data: {
+        toolCallId: 'sub-1',
+        agentName: 'explore',
+        agentDisplayName: 'Explore codebase',
+        model: 'claude-haiku-4.5',
+        durationMs: 4200,
+        totalTokens: 8400,
+        totalToolCalls: 3,
+      },
+    });
+    expect(subDone!.eventId).toBe('subagent:sub-1');
+    expect(subDone!.parentEventId).toBeNull();
+    expect(subDone!.status).toBe('succeeded');
+    expect(subDone!.payload['durationMs']).toBe(4200);
+    expect(subDone!.payload['totalTokens']).toBe(8400);
+    expect(subDone!.payload['totalToolCalls']).toBe(3);
+
+    // After completion, activeSubagentByAgentId is cleared
+    const [afterSub] = normalizer.ingest({
+      id: 's6',
+      agentId: 'agent-explore-1',
+      type: 'assistant.intent',
+      data: { intent: 'Back in root' },
+    });
+    expect(afterSub!.parentEventId).toBeNull();
+  });
+
+  it('produces stable paired eventIds across hooks, permissions, compaction, commands, workflows, and id-less fallback', () => {
+    const normalizer = makeNormalizer({ now: () => 1_700_000_000_000 });
+
+    const cases: Array<[RawSdkEvent, string]> = [
+      [{ id: '1', type: 'hook.start', data: { hookInvocationId: 'hk-1', hookType: 'pre' } }, 'hook:hk-1'],
+      [{ id: '2', type: 'permission.requested', data: { requestId: 'pr-1', permissionRequest: { kind: 'shell' } } }, 'perm:pr-1'],
+      [{ id: '3', type: 'session.compaction_start', data: { compactionAttemptId: 'cp-1' } }, 'compaction:cp-1'],
+      [{ id: '4', type: 'session.compaction_start', data: {} }, 'compaction:4'],
+      [{ id: '5', type: 'external_tool.requested', data: { requestId: 'et-1', toolCallId: 'tc', toolName: 'x' } }, 'external_tool:et-1'],
+      [{ id: '6', type: 'command.execute', data: { requestId: 'cm-1', commandName: 'test', command: 'npm test', args: '' } }, 'command:cm-1'],
+      [{ id: '7', type: 'user_input.requested', data: { requestId: 'ui-1', question: 'Proceed?' } }, 'user_input:ui-1'],
+      [{ id: '8', type: 'elicitation.requested', data: { requestId: 'el-1', message: 'Provide token' } }, 'elicitation:el-1'],
+      [{ id: '9', type: 'sampling.requested', data: { requestId: 'sp-1', serverName: 'docs' } }, 'sampling:sp-1'],
+      [{ id: '10', type: 'workflow.run_started', data: { runId: 'wf-9', workflowName: 'ci', attempt: 1 } }, 'workflow:wf-9'],
+      [{ id: '11', type: 'session.model_change', data: { previousModel: 'a', newModel: 'b' } }, 'sdk:11'],
+    ];
+
+    for (const [evt, expectedId] of cases) {
+      const [out] = normalizer.ingest(evt);
+      expect(out!.eventId).toBe(expectedId);
+    }
+
+    // Missing event.id produces deterministic non-empty sdk:<hash>
+    const [noId] = normalizer.ingest({
+      type: 'session.mode_changed',
+      timestamp: '2026-12-13T12:00:00.000Z',
+      data: { previousMode: 'plan', newMode: 'autopilot' },
+    });
+    expect(noId!.eventId).toMatch(/^sdk:[0-9a-f]{24}$/);
+  });
+});
+
+describe('delta drop and shell-output coalescing', () => {
+  it('drops all 4 streaming delta types', () => {
+    const normalizer = makeNormalizer();
+    for (const type of [
+      'assistant.message_delta',
+      'assistant.reasoning_delta',
+      'assistant.tool_call_delta',
+      'assistant.streaming_delta',
+    ]) {
+      expect(normalizer.ingest({ id: `d-${type}`, type, data: { deltaContent: 'abc' } })).toEqual(
+        [],
+      );
+    }
+    expect(normalizer.flush()).toEqual([]);
+  });
+
+  it('coalesces tool.shell_output by 500 ms interval, 4,000 char threshold, tool.execution_complete, and flush()', () => {
+    let clock = 1_000;
+    const normalizer = makeNormalizer({ now: () => clock });
+
+    normalizer.ingest({
+      id: 'st-1',
+      type: 'tool.execution_start',
+      data: { toolCallId: 'sh-1', toolName: 'powershell', parentToolCallId: 'sub-9' },
+    });
+
+    // Chunks within 500 ms buffer silently
+    expect(
+      normalizer.ingest({
+        id: 'o1',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'sh-1', stream: 'stdout', sequence: 1, text: 'line 1\n' },
+      }),
+    ).toEqual([]);
+
+    clock = 1_200;
+    expect(
+      normalizer.ingest({
+        id: 'o2',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'sh-1', stream: 'stdout', sequence: 2, text: 'line 2\n' },
+      }),
+    ).toEqual([]);
+
+    // Empty chunk is ignored
+    expect(
+      normalizer.ingest({
+        id: 'o2-empty',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'sh-1', stream: 'stdout', sequence: 3, text: '' },
+      }),
+    ).toEqual([]);
+
+    // Crossing 500 ms triggers flush
+    clock = 1_550;
+    const flushedByTime = normalizer.ingest({
+      id: 'o3',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'sh-1', stream: 'stdout', sequence: 4, text: 'line 3\n' },
+    });
+    expect(flushedByTime).toHaveLength(1);
+    expect(flushedByTime[0]!.level).toBe(5);
+    expect(flushedByTime[0]!.category).toBe('tool');
+    expect(flushedByTime[0]!.eventId).toBe('tool:sh-1');
+    expect(flushedByTime[0]!.parentEventId).toBe('tool:sub-9');
+    expect(flushedByTime[0]!.payload['chunkCount']).toBe(3);
+    expect(flushedByTime[0]!.payload['stream']).toBe('stdout');
+    expect(flushedByTime[0]!.payload['detail']).toBe('line 1\nline 2\nline 3\n');
+
+    // Reaching 4,000 chars flushes immediately
+    clock = 1_600;
+    const flushedBySize = normalizer.ingest({
+      id: 'o4',
+      type: 'tool.shell_output',
+      data: { toolCallId: 'sh-1', stream: 'stderr', sequence: 5, text: 'x'.repeat(4_050) },
+    });
+    expect(flushedBySize).toHaveLength(1);
+    expect(flushedBySize[0]!.payload['stream']).toBe('stderr');
+    expect(flushedBySize[0]!.payload['chunkCount']).toBe(1);
+
+    // Buffered chunk flushes ahead of tool.execution_complete
+    clock = 1_700;
+    expect(
+      normalizer.ingest({
+        id: 'o5',
+        type: 'tool.shell_output',
+        data: { toolCallId: 'sh-1', stream: 'stdout', sequence: 6, text: 'final line\n' },
+      }),
+    ).toEqual([]);
+
+    clock = 1_750;
+    const onComplete = normalizer.ingest({
+      id: 'end-1',
+      type: 'tool.execution_complete',
+      data: { toolCallId: 'sh-1', success: true, result: { content: 'done' } },
+    });
+    expect(onComplete).toHaveLength(2);
+    expect(onComplete[0]!.sdkType).toBe('tool.shell_output');
+    expect(onComplete[0]!.payload['detail']).toBe('final line\n');
+    expect(onComplete[1]!.sdkType).toBe('tool.execution_complete');
+
+    // tool.execution_partial_result buffers and flushes on explicit flush()
+    expect(
+      normalizer.ingest({
+        id: 'pr-1',
+        type: 'tool.execution_partial_result',
+        data: { toolCallId: 'sh-2', partialOutput: 'partial output chunk' },
+      }),
+    ).toEqual([]);
+    const manualFlushed = normalizer.flush();
+    expect(manualFlushed).toHaveLength(1);
+    expect(manualFlushed[0]!.sdkType).toBe('tool.execution_partial_result');
+    expect(manualFlushed[0]!.eventId).toBe('tool:sh-2');
+    expect(manualFlushed[0]!.payload['detail']).toBe('partial output chunk');
+    expect(normalizer.flush()).toEqual([]);
+  });
+
+  it('caps emitted coalesced trace chunks at 20 per toolCallId', () => {
+    let clock = 0;
+    const normalizer = makeNormalizer({ now: () => clock });
+    const emitted = [];
+
+    for (let i = 0; i < 25; i += 1) {
+      clock += 600;
+      emitted.push(
+        ...normalizer.ingest({
+          id: `chunk-${i}`,
+          type: 'tool.shell_output',
+          data: { toolCallId: 'sh-cap', stream: 'stdout', sequence: i, text: 'a'.repeat(4_000) },
+        }),
+      );
+    }
+    emitted.push(...normalizer.flush());
+
+    expect(emitted).toHaveLength(20);
+  });
+});
+
+describe('unknown event and malformed payload safety', () => {
+  it('normalizes unrecognized future SDK events to level 4 debug / category other with safe scalar summary', () => {
+    const normalizer = makeNormalizer();
+    const [evt] = normalizer.ingest({
+      id: 'fut-1',
+      type: 'future.quantum_event',
+      data: {
+        qubitCount: 42,
+        stable: true,
+        endpoint: 'https://quantum.test?api_key=q_secret&ok=1',
+        nested: { deep: 'ignored-in-scalars' },
+      },
+    });
+
+    expect(evt!.level).toBe(4);
+    expect(evt!.category).toBe('other');
+    expect(evt!.sdkType).toBe('future.quantum_event');
+    expect(evt!.status).toBe('info');
+    expect(evt!.payload['rawType']).toBe('future.quantum_event');
+    expect(evt!.payload['topLevelKeys']).toEqual(['qubitCount', 'stable', 'endpoint', 'nested']);
+    expect(evt!.payload['qubitCount']).toBe(42);
+    expect(evt!.payload['stable']).toBe(true);
+    expect(evt!.payload['endpoint']).toBe('https://quantum.test?api_key=[REDACTED]&ok=1');
+    expect(JSON.stringify(evt!.payload)).not.toContain('q_secret');
+  });
+
+  it('never throws on null, primitive, array, circular, or throwing-getter data', () => {
+    const normalizer = makeNormalizer();
+
+    const circular: Record<string, unknown> = { toolCallId: 'c-1', toolName: 'bash' };
+    circular['arguments'] = circular;
+
+    const throwingData: Record<string, unknown> = {};
+    Object.defineProperty(throwingData, 'toolCallId', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile getter');
+      },
+    });
+
+    const malformedInputs: RawSdkEvent[] = [
+      { id: 'm1', type: 'session.start', data: null as unknown as Record<string, unknown> },
+      { id: 'm2', type: 'tool.execution_start', data: 'not-an-object' as unknown as Record<string, unknown> },
+      { id: 'm3', type: 'subagent.started', data: ['array'] as unknown as Record<string, unknown> },
+      { id: 'm4', type: 'tool.execution_start', data: circular },
+      { id: 'm5', type: 'tool.execution_start', data: throwingData },
+    ];
+
+    for (const input of malformedInputs) {
+      const out = normalizer.ingest(input);
+      expect(out).toHaveLength(1);
+      expect(out[0]!.eventId.length).toBeGreaterThan(0);
+      expect(out[0]!.title.length).toBeGreaterThan(0);
+      expect(() => JSON.stringify(out[0]!.payload)).not.toThrow();
+    }
+
+    // Hostile getter degrades cleanly to category 'other' (with and without event.id)
+    const [degraded] = normalizer.ingest({
+      id: 'm6',
+      type: 'tool.execution_start',
+      data: throwingData,
+    });
+    expect(degraded!.category).toBe('other');
+    expect(degraded!.level).toBe(4);
+    expect(degraded!.payload['normalizationError']).toBe(true);
+
+    const [degradedNoId] = normalizer.ingest({
+      type: '',
+      data: throwingData,
+    });
+    expect(degradedNoId!.sdkType).toBe('unknown');
+    expect(degradedNoId!.eventId).toMatch(/^sdk:[0-9a-f]{24}$/);
+
+    // Oversized eventId and title clamp cleanly to schema bounds
+    const [clamped] = normalizer.ingest({
+      id: 'x'.repeat(400),
+      type: 'assistant.intent',
+      data: { intent: 'y'.repeat(400) },
+    });
+    expect(clamped!.eventId.length).toBeLessThanOrEqual(256);
+    expect(clamped!.title.length).toBeLessThanOrEqual(300);
+  });
+});
