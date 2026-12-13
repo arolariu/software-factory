@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T11:29:30.285Z"
+    "lastHeartbeatAt": "2026-12-13T11:47:19.365Z"
   },
-  "snapshotVersion": 60,
-  "updatedAt": "2026-12-13T11:29:28.660Z",
+  "snapshotVersion": 62,
+  "updatedAt": "2026-12-13T11:47:19.042Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
     "login": "arolariu",
@@ -55,11 +55,11 @@
     }
   },
   "status": {
-    "state": "awaiting_approval",
+    "state": "planning",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
-    "pendingFeedback": null,
+    "pendingFeedback": "I'm wondering, how will we be able to also resume attached screenshots in the draft? How would we persist attachments for example?",
     "planCorrectionUsed": false,
     "pull": {
       "number": 136,
@@ -227,9 +227,9 @@
       },
       "headSha": "94a1df607827a303746727a65e61a8169642358b",
       "outsideFiles": 0,
-      "decision": null,
-      "feedback": null,
-      "decidedAt": null,
+      "decision": "request_changes",
+      "feedback": "I'm wondering, how will we be able to also resume attached screenshots in the draft? How would we persist attachments for example?",
+      "decidedAt": "2026-12-13T11:47:19.041Z",
       "createdAt": "2026-12-13T11:29:28.659Z"
     }
   ],
@@ -609,6 +609,12 @@
       "kind": "state",
       "label": "Awaiting approval",
       "occurredAt": "2026-12-13T11:29:28.660Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Planning",
+      "occurredAt": "2026-12-13T11:47:19.042Z"
     }
   ]
 }
