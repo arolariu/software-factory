@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T11:56:49.415Z"
+    "lastHeartbeatAt": "2026-12-13T11:57:09.335Z"
   },
-  "snapshotVersion": 94,
-  "updatedAt": "2026-12-13T11:56:44.365Z",
+  "snapshotVersion": 102,
+  "updatedAt": "2026-12-13T11:57:08.798Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "working",
-    "resumeState": null,
-    "attentionCode": null,
+    "state": "needs_attention",
+    "resumeState": "working",
+    "attentionCode": "PIECES_BLOCKED",
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -423,7 +423,7 @@
       ],
       "dependsOn": [],
       "state": "implementing",
-      "blocker": null,
+      "blocker": "implementer_failed",
       "issueNumber": null,
       "issueId": null,
       "issueUrl": null,
@@ -441,7 +441,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:56:49.380Z"
+      "updatedAt": "2026-12-13T11:57:08.797Z"
     },
     {
       "pieceId": "draft-api",
@@ -615,19 +615,19 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": "xhigh",
-      "sessionId": null,
+      "sessionId": "4fb22a11-67e7-4e11-8ff8-50d1fea6465d",
       "sessionUrl": null,
       "headSha": "f154e9e1fc13d3f6871ca002822b1303692c69ac",
       "pendingTurnId": "implement_piece",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T11:56:49.382Z",
+      "providerState": "failed",
+      "observedAt": "2026-12-13T11:57:07.314Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-13T11:57:07.314Z",
+      "active": false,
       "usageSource": null,
       "usage": null,
       "createdAt": "2026-12-13T11:56:49.380Z",
-      "updatedAt": "2026-12-13T11:56:49.382Z"
+      "updatedAt": "2026-12-13T11:57:07.316Z"
     }
   ],
   "reviewRounds": [],
@@ -1115,6 +1115,36 @@
       "kind": "state",
       "label": "Working",
       "occurredAt": "2026-12-13T11:56:44.365Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T11:56:52.176Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:56:57.190Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T11:57:03.194Z"
+    },
+    {
+      "pieceId": "draft-storage",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T11:57:03.195Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs attention",
+      "occurredAt": "2026-12-13T11:57:08.799Z"
     }
   ]
 }
