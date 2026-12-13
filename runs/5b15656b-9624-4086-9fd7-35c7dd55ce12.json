@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T20:36:16.280Z",
-    "lastHeartbeatAt": "2026-12-13T10:12:43.214Z"
+    "lastHeartbeatAt": "2026-12-13T11:22:24.755Z"
   },
-  "snapshotVersion": 11,
-  "updatedAt": "2026-12-12T13:11:28.218Z",
+  "snapshotVersion": 12,
+  "updatedAt": "2026-12-13T11:22:23.049Z",
   "createdAt": "2026-12-06T20:36:16.280Z",
   "requester": {
     "login": "arolariu",
@@ -55,8 +55,8 @@
     }
   },
   "status": {
-    "state": "needs_attention",
-    "resumeState": "working",
+    "state": "stopping",
+    "resumeState": null,
     "attentionCode": "PIECES_BLOCKED",
     "attentionNote": null,
     "pendingFeedback": null,
@@ -939,6 +939,12 @@
       "kind": "state",
       "label": "Needs attention",
       "occurredAt": "2026-12-07T09:58:16.673Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Stopping",
+      "occurredAt": "2026-12-13T11:22:23.049Z"
     }
   ]
 }
