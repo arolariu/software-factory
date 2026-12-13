@@ -1609,7 +1609,7 @@ describe('check-merge-state.mjs', () => {
       headSha,
       headMoved: false,
     });
-    expect(cleanResult.json?.diagnostics).toEqual(
+    expect(cleanResult.json?.['diagnostics']).toEqual(
       expect.arrayContaining([
         'Could not query unmerged index entries.',
         'Could not query git working tree status.',

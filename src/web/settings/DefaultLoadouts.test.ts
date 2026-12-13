@@ -115,6 +115,7 @@ const skill = (name: string, extra: Partial<SkillRow> = {}): SkillRow => ({
 const builtInSkill = (name: string) => skill(name, { origin: 'builtin', latestVersion: 2, sourceRelease: '0.3.0' });
 const plannerSkill = builtInSkill('factory-planner');
 const implementerSkill = builtInSkill('factory-implementer');
+const visualEvidenceSkill = builtInSkill('factory-visual-evidence');
 const reviewerSkill = builtInSkill('factory-reviewer');
 const mergerSkill = builtInSkill('factory-merger');
 const conventions = skill('repo-conventions', { latestVersion: 4 });
@@ -163,7 +164,7 @@ const initial: DefaultLoadouts = {
   version: 3,
   roles: {
     planner: { skills: ['factory-planner-id'], tools: [factoryTool('get_run_context'), factoryTool('submit_plan')] },
-    implementer: { skills: ['factory-implementer-id'], tools: [factoryTool('get_run_context')] },
+    implementer: { skills: ['factory-implementer-id', 'factory-visual-evidence-id'], tools: [factoryTool('get_run_context')] },
     reviewer: { skills: ['factory-reviewer-id'], tools: [factoryTool('get_run_context'), factoryTool('submit_review')] },
   },
 };
@@ -186,7 +187,9 @@ const rolePreview = (extra: Partial<RolePreview> = {}): RolePreview => ({
 const initialPreview: LoadoutPreview = {
   roles: {
     planner: rolePreview({ skills: [resolvedSkill(plannerSkill)], tools: [required('get_run_context'), required('submit_plan')] }),
-    implementer: rolePreview({ skills: [resolvedSkill(implementerSkill)], tools: [required('get_run_context')] }),
+    implementer: rolePreview({
+      skills: [resolvedSkill(implementerSkill), resolvedSkill(visualEvidenceSkill)], tools: [required('get_run_context')],
+    }),
     reviewer: rolePreview({
       skills: [resolvedSkill(reviewerSkill)], tools: [required('get_run_context'), required('submit_review')],
     }),
@@ -199,8 +202,8 @@ interface Stores { skills?: SkillRow[]; servers?: McpServerDetail[]; loadouts?: 
 // The reads the section makes: the skills and active servers to choose from, each server's detail, the stored defaults and the
 // preview of what they resolve to.
 function stores({
-  skills = [plannerSkill, implementerSkill, reviewerSkill, mergerSkill, conventions], servers = [factory, sentry], loadouts = initial,
-  preview = initialPreview,
+  skills = [plannerSkill, implementerSkill, visualEvidenceSkill, reviewerSkill, mergerSkill, conventions], servers = [factory, sentry],
+  loadouts = initial, preview = initialPreview,
 }: Stores = {}): Routes {
   return {
     'GET /api/settings/skills': () => json({ items: skills, nextCursor: null }),
@@ -272,6 +275,8 @@ it('shows each role with its required tools locked', async () => {
 
   // Switch to Implementer role bench.
   await selectRole('Implementer');
+  await expect.element(choice('Implementer', 'factory-implementer')).toBeChecked();
+  await expect.element(choice('Implementer', 'factory-visual-evidence')).toBeChecked();
   await expect.element(choice('Implementer', 'factory-merger')).not.toBeChecked();
   await expect.element(choice('Implementer', 'factory-merger')).toBeEnabled();
   await expect.element(choice('Implementer', 'get_run_context')).toBeChecked();
@@ -732,7 +737,7 @@ it('offers the listed and declared tools of every active server, reading every p
   const flagged = { ...conventions, hiddenCharacters: 1 };
   serve({
     ...stores({ servers: [factory, hybrid] }),
-    'GET /api/settings/skills': () => json({ items: [plannerSkill, implementerSkill], nextCursor: 'skills 2' }),
+    'GET /api/settings/skills': () => json({ items: [plannerSkill, implementerSkill, visualEvidenceSkill], nextCursor: 'skills 2' }),
     'GET /api/settings/skills?cursor=skills+2': () => json({ items: [reviewerSkill, mergerSkill, flagged], nextCursor: null }),
     'GET /api/settings/mcp-servers': () => json({ items: [factory.server], nextCursor: 'servers-2' }),
     'GET /api/settings/mcp-servers?cursor=servers-2': () => json({ items: [hybrid.server], nextCursor: null }),
@@ -746,7 +751,8 @@ it('offers the listed and declared tools of every active server, reading every p
   await expect.element(choice('Implementer', 'repo-conventions')).toHaveAccessibleName('repo-conventions v4 1 hidden character');
   expect(texts(roleGroup('Implementer').getByRole('group', { name: 'Skills', exact: true }).element(), 'label'))
     .toEqual([
-      'factory-planner v2 built-in', 'factory-implementer v2 built-in', 'factory-reviewer v2 built-in', 'factory-merger v2 built-in',
+      'factory-planner v2 built-in', 'factory-implementer v2 built-in', 'factory-visual-evidence v2 built-in',
+      'factory-reviewer v2 built-in', 'factory-merger v2 built-in',
       'repo-conventions v4 1 hidden character',
     ]);
 });
@@ -755,7 +761,7 @@ it('explains a refused save with a sentence for each field', async () => {
   const recordLog = await enableTelemetryLogSpy();
   const replies = [
     () => problem(422, 'INVALID_LOADOUT', { fields: [
-      { field: 'roles.implementer.skills[1]', code: 'SKILL_ARCHIVED' },
+      { field: 'roles.implementer.skills[2]', code: 'SKILL_ARCHIVED' },
       { field: 'roles.implementer.tools[1]', code: 'TOOL_REVIEW_PENDING' },
     ] }),
     () => problem(422, 'REQUIRED_TOOL', { fields: [{ field: 'roles.planner.tools', code: 'SUBMIT_PLAN' }] }),
