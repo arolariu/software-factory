@@ -240,7 +240,7 @@ Each release ships built-in skills and one built-in MCP server.
 - staying within a piece's scope;
 - using the `software-factory` tools.
 
-`factory-merger` is optional and can be selected in an implementer loadout for the BYOC resolver phase. It does not add a persisted loadout role or authorize an automatic merge; the owner controls the final merge. Factory skills reach BYOC sessions only.
+`factory-merger` is optional and can be selected in an implementer loadout. It is suitable for a future BYOC resolver; BYOC runs and resolver loadout delivery are not yet implemented. It does not add a persisted loadout role or authorize an automatic merge; the owner controls the final merge. Factory skills reach BYOC sessions only.
 
 **The `software-factory` server: the factory's own tools for agents.**
 
