@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T11:56:45.396Z"
+    "lastHeartbeatAt": "2026-12-13T11:56:49.415Z"
   },
-  "snapshotVersion": 90,
+  "snapshotVersion": 94,
   "updatedAt": "2026-12-13T11:56:44.365Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
@@ -422,7 +422,7 @@
         "The data-model reference states repositories ownership and delete-on-submit/discard retention"
       ],
       "dependsOn": [],
-      "state": "pending",
+      "state": "implementing",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -437,11 +437,11 @@
       "checksPassed": null,
       "checksTotal": null,
       "checksWaitStartedAt": null,
-      "assignedAt": null,
-      "attempts": 0,
+      "assignedAt": "2026-12-13T11:56:49.379Z",
+      "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:56:44.364Z"
+      "updatedAt": "2026-12-13T11:56:49.380Z"
     },
     {
       "pieceId": "draft-api",
@@ -606,6 +606,28 @@
       },
       "createdAt": "2026-12-13T11:47:25.680Z",
       "updatedAt": "2026-12-13T11:54:55.243Z"
+    },
+    {
+      "id": "940687b2-2286-4817-960d-8e26e7340b8d",
+      "pieceId": "draft-storage",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "f154e9e1fc13d3f6871ca002822b1303692c69ac",
+      "pendingTurnId": "implement_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T11:56:49.382Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T11:56:49.380Z",
+      "updatedAt": "2026-12-13T11:56:49.382Z"
     }
   ],
   "reviewRounds": [],
