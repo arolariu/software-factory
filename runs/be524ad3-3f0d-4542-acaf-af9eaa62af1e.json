@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T13:22:18.943Z"
+    "lastHeartbeatAt": "2026-12-13T17:24:44.282Z"
   },
-  "snapshotVersion": 18,
-  "updatedAt": "2026-12-13T13:22:16.922Z",
+  "snapshotVersion": 19,
+  "updatedAt": "2026-12-13T17:24:43.799Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
     "login": "arolariu",
@@ -55,10 +55,10 @@
     }
   },
   "status": {
-    "state": "needs_attention",
-    "resumeState": "planning",
-    "attentionCode": "PLANNING_FAILED",
-    "attentionNote": "Local session was interrupted by a server restart.",
+    "state": "planning",
+    "resumeState": null,
+    "attentionCode": null,
+    "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
     "pull": null
@@ -166,6 +166,12 @@
       "kind": "state",
       "label": "Needs attention",
       "occurredAt": "2026-12-13T13:22:16.922Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Planning",
+      "occurredAt": "2026-12-13T17:24:43.799Z"
     }
   ]
 }
