@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T11:57:09.335Z"
+    "lastHeartbeatAt": "2026-12-13T11:58:55.702Z"
   },
-  "snapshotVersion": 102,
-  "updatedAt": "2026-12-13T11:57:08.798Z",
+  "snapshotVersion": 104,
+  "updatedAt": "2026-12-13T11:58:53.438Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "needs_attention",
-    "resumeState": "working",
-    "attentionCode": "PIECES_BLOCKED",
+    "state": "working",
+    "resumeState": null,
+    "attentionCode": null,
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -422,8 +422,8 @@
         "The data-model reference states repositories ownership and delete-on-submit/discard retention"
       ],
       "dependsOn": [],
-      "state": "implementing",
-      "blocker": "implementer_failed",
+      "state": "pending",
+      "blocker": null,
       "issueNumber": null,
       "issueId": null,
       "issueUrl": null,
@@ -441,7 +441,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:57:08.797Z"
+      "updatedAt": "2026-12-13T11:58:53.437Z"
     },
     {
       "pieceId": "draft-api",
@@ -1145,6 +1145,12 @@
       "kind": "state",
       "label": "Needs attention",
       "occurredAt": "2026-12-13T11:57:08.799Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-13T11:58:53.438Z"
     }
   ]
 }
