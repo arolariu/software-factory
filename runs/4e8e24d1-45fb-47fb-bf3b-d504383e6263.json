@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-13T10:12:51.269Z"
+    "lastHeartbeatAt": "2026-12-13T11:12:02.452Z"
   },
-  "snapshotVersion": 378,
+  "snapshotVersion": 381,
   "updatedAt": "2026-12-12T16:36:59.581Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
@@ -976,23 +976,6 @@
       "updatedAt": "2026-12-12T15:52:16.647Z"
     },
     {
-      "stage": "implementation",
-      "runSessionId": "c200bda4-4660-4fcd-9fd0-db39036bc053",
-      "source": "tasks_api",
-      "sourceId": "594621fc-80de-407b-a831-27f05e5ef456",
-      "usage": {
-        "aiCredits": 8.7099845,
-        "premiumRequests": null
-      },
-      "sourceCoverage": {
-        "aiCredits": 8.7099845,
-        "premiumRequests": null
-      },
-      "observationMarker": 1797093414985,
-      "createdAt": "2026-12-12T16:29:52.221Z",
-      "updatedAt": "2026-12-12T16:36:59.264Z"
-    },
-    {
       "stage": "review",
       "runSessionId": "cec6a2f5-d2c0-4f75-8489-4740172a1f25",
       "source": "tasks_api",
@@ -1005,9 +988,9 @@
         "aiCredits": 195.9198985,
         "premiumRequests": null
       },
-      "observationMarker": 1797156708460,
+      "observationMarker": 1797160259857,
       "createdAt": "2026-12-12T14:46:52.714Z",
-      "updatedAt": "2026-12-13T10:11:49.575Z"
+      "updatedAt": "2026-12-13T11:11:01.098Z"
     },
     {
       "stage": "review",
@@ -1022,9 +1005,26 @@
         "aiCredits": 120.2585113,
         "premiumRequests": null
       },
-      "observationMarker": 1797156711174,
+      "observationMarker": 1797160262141,
       "createdAt": "2026-12-12T15:53:17.864Z",
-      "updatedAt": "2026-12-13T10:11:52.189Z"
+      "updatedAt": "2026-12-13T11:11:03.501Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "c200bda4-4660-4fcd-9fd0-db39036bc053",
+      "source": "tasks_api",
+      "sourceId": "594621fc-80de-407b-a831-27f05e5ef456",
+      "usage": {
+        "aiCredits": 8.7099845,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 8.7099845,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797160264604,
+      "createdAt": "2026-12-12T16:29:52.221Z",
+      "updatedAt": "2026-12-13T11:11:05.750Z"
     }
   ],
   "conflictStage": null,
