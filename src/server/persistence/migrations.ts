@@ -45,6 +45,7 @@ const migrations: readonly Migration[] = [
   { version: 34, sql: readMigration('./20261211120100-repositories-branch-metadata-sync.sql') },
   { version: 35, sql: readMigration('./20261211120200-runs-cross-device-ownership.sql') },
   { version: 36, sql: readMigration('./20261211130000-runs-factory-managed-local.sql') },
+  { version: 37, sql: readMigration('./20261213120000-repositories-issue-drafts.sql') },
 ];
 
 const requiredTables = [
@@ -58,6 +59,7 @@ const requiredTables = [
   'run_review_rounds', 'run_effects', 'run_requests', 'run_takeover_intents', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
   'run_cost_checkpoints', 'run_workspaces', 'run_local_turns',
   'repository_issue_updates',
+  'issue_composer_drafts',
   'artifact_branches', 'artifact_effects', 'attachment_batches',
   'work_item_metadata', 'synced_artifact_blobs', 'artifact_metadata_outbox',
   'job_instance_meta', 'job_branch_sync', 'job_records', 'job_versions', 'job_runs',
@@ -68,6 +70,7 @@ const requiredTables = [
 ];
 const requiredIndexes = [
   'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',
+  'repo_connections_owner',
   'one_pending_control_per_task',
   'one_active_run_per_issue', 'runs_due', 'runs_by_connection', 'one_approved_revision', 'run_session_ids',
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',

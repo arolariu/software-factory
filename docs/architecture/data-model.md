@@ -77,6 +77,7 @@ On Unix desktop, the data directory is created with mode `0700` and the supervis
 | `artifact_branches` | Per-connection binding and health state for the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) | `connection_id` PK, `user_id`, `host`, `owner_alias`, `branch_name`, `manifest_version`, `state`, `reason_code`, `root_commit_sha`, `last_factory_commit_sha`, `observed_head_sha`, `etag`, `last_verified_at` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | With its connection |
 | `artifact_effects` | Idempotent receipt and bounded reconciliation evidence for artifact-branch provisioning (`init_branch`) and namespace writes (`put_artifact`); payload bytes remain in the target repository | `id` PK, UK `(user_id, connection_id, scope_id, operation, request_id)`, `namespace`, `branch_name`, `repository_path`, `content_digest`, `state`, `attempts`, `blob_sha`, `commit_sha`, `reference_url` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | Kept as receipt history |
 | `attachment_batches` | Persisted owner/connection-bound composer batch lifecycle (`active`, `publishing`, `published`, `abandoned`) preventing reuse of receipts after publication or abandonment while preserving uncertain-publication recovery | PK `(user_id, connection_id, batch_id)`, `state`, `issue_url`, `created_at`, `updated_at` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | Kept as receipt history |
+| `issue_composer_drafts` | Repositories-owned current Issues composer snapshot for one owner and connection; includes bounded title, Markdown body, labels, AI prompt and ordered confirmed attachment receipt IDs | PK `(user_id, connection_id)`, `attachment_batch_id`, `attachment_receipt_ids_json`, `created_at`, `updated_at` | `20261213120000-repositories-issue-drafts`, issue #132 | built | Deleted on an empty save, successful submit, discard or Start new; otherwise one current row until connection/owner cleanup |
 | `work_item_metadata` | Cross-device provenance for work items created in Software Factory (`work-items/<key>.json`), recording origin, creating device identity, draft metadata, attachments and last hydrated `remote_blob_sha` | PK `(connection_id, work_item_key)`, `user_id`, `repo_id`, `created_in_factory`, `origin`, `issue_url`, `title`, `created_by_device_id`, `created_by_device_name`, `draft_meta_json`, `attachments_json`, `remote_blob_sha` | `20261211120100-repositories-branch-metadata-sync` | built | With its connection |
 | `synced_artifact_blobs` | Delta-hydration watermark mapping each synced metadata file path (`work-items/<key>.json`, `runs/<run-id>.json`) to its last hydrated git `blob_sha` and `commit_sha` | PK `(connection_id, repository_path)`, `blob_sha`, `commit_sha`, `synced_at` | `20261211120100-repositories-branch-metadata-sync` | built | With its connection |
 | `artifact_metadata_outbox` | Overwrite-idempotent coalesced queue for publishing `work-items/` and `runs/` metadata batches via GitHub-signed GraphQL `createCommitOnBranch` without blocking `artifact_effects` | PK `(connection_id, entity_kind, entity_key)`, `user_id`, `repository_path`, `target_version`, `attempts`, `last_error_code`, `next_attempt_at`, `updated_at` | `20261211120100-repositories-branch-metadata-sync` | built | Deleted when published |
@@ -111,6 +112,16 @@ each and 10 per upload batch (`scope_id = batchId`) and stored under
 `attachments/<uuid>.<ext>` on `software-factory-artifacts-<owner-alias>`, not
 in SQLite. Confirmed but unreferenced uploads remain as orphans on that branch;
 no automatic deletion or history rewrite is attempted.
+
+`issue_composer_drafts` is owned only by `repositories`. It stores composer
+text plus reference-only attachment state: the owner/connection-bound active
+batch ID and the ordered confirmed `artifact_effects` receipt IDs. Screenshot
+bytes, base64 upload data and preview bytes remain outside the draft row on the
+existing artifact branch. Deleting the draft removes the one current snapshot
+and abandons only its still-active attachment batch; published or already
+abandoned batches and existing artifact bytes remain unchanged. The row is
+retained until an empty save, successful issue submit, discard or Start new
+deletion, then removed by the repositories cleanup boundary.
 
 Cross-device metadata sync (`20261211120100-repositories-branch-metadata-sync`)
 extends `manifest.json` to schema v2 (accepting v1 branches and upgrading them

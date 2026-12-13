@@ -1007,6 +1007,141 @@ it('binds private repository attachment receipts before publishing an issue', as
   }
 });
 
+it('persists and hydrates owner-scoped drafts without provider reads or leaking stale receipts', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  try {
+    const { server, headers, connection, data, transport, principal } = world;
+    const effects = createArtifactEffectStore(data);
+    const reserve = (requestId: string, batchId = 'draft-batch') => effects.reserve({
+      userId: principal.id,
+      connectionId: connection.id,
+      scopeId: batchId,
+      namespace: 'attachments',
+      operation: 'put_artifact',
+      requestId,
+      branchName: 'software-factory-artifacts-alice',
+      displayName: `${requestId}.png`,
+      mimeType: 'image/png',
+      sizeBytes: 10,
+      contentDigest: 'a'.repeat(64),
+      host: 'github.com',
+    });
+    const confirm = (effect: ReturnType<typeof reserve>) => {
+      effects.begin(effect.id, 'software-factory-artifacts-alice');
+      return effects.confirm(effect.id, {
+        kind: 'path_confirmed',
+        providerRef: 'software-factory-artifacts-alice',
+        path: effect.repositoryPath,
+        blobSha: 'b'.repeat(40),
+        commitSha: 'c'.repeat(40),
+        observedAt: Date.now(),
+      })!;
+    };
+    const firstEffect = reserve('first');
+    const secondEffect = reserve('second');
+    const wrongBatchEffect = confirm(reserve('other', 'other-batch'));
+    const unconfirmedEffect = reserve('unconfirmed');
+    const first = confirm(firstEffect);
+    const second = confirm(secondEffect);
+    const receiptUrl = (effect: typeof first) =>
+      `https://github.com/me/disposable/raw/${effect.commitSha}/${effect.repositoryPath}`;
+    const saveUrl = `/api/connections/${connection.id}/issue-draft`;
+    const body = `![first](${receiptUrl(first)})\n![second](${receiptUrl(second)})`;
+    transport.mockClear();
+
+    for (const payload of [
+      { title: 'Missing', body: 'Body', attachmentBatchId: 'draft-batch', attachmentReceiptIds: ['missing'] },
+      { title: 'Unconfirmed', body, attachmentBatchId: 'draft-batch', attachmentReceiptIds: [unconfirmedEffect.id] },
+      {
+        title: 'Wrong batch',
+        body: `![other](${receiptUrl(wrongBatchEffect)})`,
+        attachmentBatchId: 'draft-batch',
+        attachmentReceiptIds: [wrongBatchEffect.id],
+      },
+      { title: 'Unbound', body: 'Body', attachmentBatchId: 'draft-batch', attachmentReceiptIds: [first.id] },
+    ]) {
+      const invalid = await server.inject({ method: 'PUT', url: saveUrl, headers, payload });
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json()).toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    expect(data.prepare('SELECT count(*) AS count FROM issue_composer_drafts').get()).toEqual({ count: 0 });
+
+    const payload = {
+      title: 'Durable draft',
+      body,
+      labels: ['bug'],
+      prompt: 'Make it concise.',
+      attachmentBatchId: 'draft-batch',
+      attachmentReceiptIds: [second.id, first.id],
+    };
+    const saved = await server.inject({ method: 'PUT', url: saveUrl, headers, payload });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json()).toMatchObject({
+      title: payload.title,
+      body,
+      labels: ['bug'],
+      prompt: payload.prompt,
+      attachmentBatchId: 'draft-batch',
+      attachmentReceipts: [
+        { id: second.id, url: receiptUrl(second) },
+        { id: first.id, url: receiptUrl(first) },
+      ],
+      unavailableAttachmentReceiptIds: [],
+    });
+    expect(saved.json().createdAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(transport).not.toHaveBeenCalled();
+
+    data.prepare(`
+      UPDATE artifact_effects
+        SET state='abandoned', blob_sha=NULL, commit_sha=NULL,
+          evidence_kind=NULL, evidence_provider_ref=NULL, evidence_path=NULL,
+          evidence_blob_sha=NULL, evidence_commit_sha=NULL, evidence_observed_at=NULL
+        WHERE id=?
+    `).run(first.id);
+    const stale = await server.inject({ url: saveUrl, headers });
+    expect(stale.statusCode).toBe(200);
+    expect(stale.json()).toMatchObject({
+      body,
+      attachmentReceipts: [{ id: second.id }],
+      unavailableAttachmentReceiptIds: [first.id],
+    });
+    expect(data.prepare('SELECT count(*) AS count FROM issue_composer_drafts').get()).toEqual({ count: 1 });
+    expect(transport).not.toHaveBeenCalled();
+
+    const replacement = await server.inject({
+      method: 'PUT', url: saveUrl, headers, payload: { title: 'Replacement', body: 'Text only' },
+    });
+    expect(replacement.statusCode).toBe(200);
+    expect(replacement.json()).toMatchObject({
+      title: 'Replacement',
+      attachmentBatchId: null,
+      attachmentReceipts: [],
+      unavailableAttachmentReceiptIds: [],
+    });
+    expect(data.prepare('SELECT state FROM attachment_batches WHERE batch_id=?').get('draft-batch'))
+      .toEqual({ state: 'abandoned' });
+
+    reserve('pending-delete', 'delete-batch');
+    expect((await server.inject({
+      method: 'PUT', url: saveUrl, headers, payload: { title: 'Delete with batch', attachmentBatchId: 'delete-batch' },
+    })).statusCode).toBe(200);
+    expect((await server.inject({ method: 'DELETE', url: saveUrl, headers })).statusCode).toBe(204);
+    expect((await server.inject({ method: 'DELETE', url: saveUrl, headers })).statusCode).toBe(204);
+    expect(data.prepare('SELECT state FROM attachment_batches WHERE batch_id=?').get('delete-batch'))
+      .toEqual({ state: 'abandoned' });
+    expect((await server.inject({ url: saveUrl, headers })).statusCode).toBe(404);
+
+    expect((await server.inject({
+      method: 'PUT', url: saveUrl, headers, payload: { title: 'Empty next', body: 'Body' },
+    })).statusCode).toBe(200);
+    const emptied = await server.inject({ method: 'PUT', url: saveUrl, headers, payload: {} });
+    expect(emptied.statusCode).toBe(204);
+    expect((await server.inject({ url: saveUrl, headers })).statusCode).toBe(404);
+  } finally {
+    await world.close();
+  }
+});
+
 it('uploads, previews and publishes a receipt through the private repository boundary', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   try {

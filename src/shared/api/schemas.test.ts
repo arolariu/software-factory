@@ -12,6 +12,70 @@ it('bounds publication receipts by the shared attachment limit without changing 
   expect(Value.Check(s.createIssue, { ...issue, attachmentReceiptIds: [...receiptIds, 'extra'] })).toBe(false);
 });
 
+it('strictly validates composer draft snapshots, receipt limits, and hydrated receipts', () => {
+  const save = {
+    title: 'Draft',
+    body: 'Body',
+    labels: ['bug'],
+    prompt: null,
+    attachmentBatchId: 'batch',
+    attachmentReceiptIds: ['receipt-1', 'receipt-2'],
+  };
+  expect(Value.Check(s.saveIssueDraft, {})).toBe(true);
+  expect(Value.Check(s.saveIssueDraft, save)).toBe(true);
+  expect(Value.Check(s.saveIssueDraft, { ...save, unknown: true })).toBe(false);
+  expect(Value.Check(s.saveIssueDraft, { ...save, title: 'x'.repeat(257) })).toBe(false);
+  expect(Value.Check(s.saveIssueDraft, { ...save, body: 'x'.repeat(65_537) })).toBe(false);
+  expect(Value.Check(s.saveIssueDraft, { ...save, prompt: 'x'.repeat(4_001) })).toBe(false);
+  expect(Value.Check(s.saveIssueDraft, {
+    ...save,
+    labels: Array.from({ length: 21 }, (_, index) => `label-${index}`),
+  })).toBe(false);
+  expect(Value.Check(s.saveIssueDraft, {
+    ...save,
+    attachmentReceiptIds: Array.from({ length: ATTACHMENT_MAX_COUNT + 1 }, (_, index) => `receipt-${index}`),
+  })).toBe(false);
+  expect(Value.Check(s.saveIssueDraft, { ...save, attachmentReceiptIds: ['receipt-1', 'receipt-1'] })).toBe(false);
+
+  const receipt = {
+    id: 'receipt-1',
+    url: `https://github.com/org/repo/raw/${'a'.repeat(40)}/attachments/image.png`,
+    previewUrl: '/api/connections/connection/attachments/receipt-1/preview',
+    mimeType: 'image/png',
+    sizeBytes: 10,
+    displayName: 'screen.png',
+  };
+  const draft = {
+    title: 'Draft',
+    body: 'Body',
+    labels: ['bug'],
+    prompt: null,
+    attachmentBatchId: 'batch',
+    attachmentReceipts: [receipt],
+    unavailableAttachmentReceiptIds: ['receipt-missing'],
+    createdAt: '2026-12-13T12:00:00.000Z',
+    updatedAt: '2026-12-13T12:01:00.000Z',
+  };
+  expect(Value.Check(s.issueDraft, draft)).toBe(true);
+  expect(Value.Check(s.issueDraft, { ...draft, ownerId: 'owner' })).toBe(false);
+  expect(Value.Check(s.issueDraft, {
+    ...draft,
+    attachmentReceipts: [{ ...receipt, previewUrl: 'https://other.example/image.png' }],
+  })).toBe(false);
+  expect(Value.Check(s.issueDraft, {
+    ...draft,
+    unavailableAttachmentReceiptIds: ['receipt-missing', 'receipt-missing'],
+  })).toBe(false);
+  expectTypeOf<ApiDto<'saveIssueDraft'>>().toEqualTypeOf<{
+    title?: string;
+    body?: string;
+    labels?: string[];
+    prompt?: string | null;
+    attachmentBatchId?: string | null;
+    attachmentReceiptIds?: string[];
+  }>();
+});
+
 it('strictly validates task starts, paging, and purpose-specific authorization intents', () => {
   const start = { startRequestId: 'request-1', workItemKey: '42', copilotAccountId: 'copilot-1' };
   expect(Value.Check(s.startTask, start)).toBe(true);

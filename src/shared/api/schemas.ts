@@ -5,7 +5,7 @@ import {
 import {
   ARTIFACT_BRANCH_PREFIX, ARTIFACT_OWNER_ALIAS_PATTERN, artifactBranchReasons, artifactBranchStates,
 } from '../artifacts.js';
-import { ATTACHMENT_MAX_COUNT } from '../attachment-limits.js';
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../attachment-limits.js';
 import {
   ArtifactBranchDriftQuery,
   ArtifactBranchDriftResponse,
@@ -354,6 +354,18 @@ const artifactBranchStatus = Type.Union([
     pendingMetadataCount: Type.Optional(count),
   }),
 ]);
+const attachmentReceipt = object({
+  id,
+  url: Type.String({
+    format: 'uri',
+    maxLength: 4096,
+    pattern: '^https://[^\\s/@\\\\?#]+(?:/[^\\s\\\\?#]+)+/raw/[0-9a-f]{40,64}/[^\\s\\\\?#]+$',
+  }),
+  previewUrl: Type.String({ minLength: 1, maxLength: 4096, pattern: '^/(?!/)[^\\s\\\\?#]*$' }),
+  mimeType: names('image/png', 'image/jpeg', 'image/gif', 'image/webp'),
+  sizeBytes: Type.Integer({ minimum: 1, maximum: ATTACHMENT_MAX_BYTES }),
+  displayName: Type.String({ minLength: 1, maxLength: 120 }),
+});
 
 export const ApiSchemas = {
   empty: object({}),
@@ -514,6 +526,25 @@ export const ApiSchemas = {
     labels: Type.Optional(Type.Array(nonempty, { maxItems: 20 })),
     attachmentBatchId: Type.Optional(id),
     attachmentReceiptIds: Type.Optional(Type.Array(id, { maxItems: ATTACHMENT_MAX_COUNT })),
+  }),
+  saveIssueDraft: object({
+    title: Type.Optional(Type.String({ maxLength: 256 })),
+    body: Type.Optional(Type.String({ maxLength: 65536 })),
+    labels: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 20 })),
+    prompt: Type.Optional(nullable(Type.String({ maxLength: 4000 }))),
+    attachmentBatchId: Type.Optional(nullable(id)),
+    attachmentReceiptIds: Type.Optional(Type.Array(id, { maxItems: ATTACHMENT_MAX_COUNT, uniqueItems: true })),
+  }),
+  issueDraft: object({
+    title: Type.String({ maxLength: 256 }),
+    body: Type.String({ maxLength: 65536 }),
+    labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 20 }),
+    prompt: nullable(Type.String({ maxLength: 4000 })),
+    attachmentBatchId: nullable(id),
+    attachmentReceipts: Type.Array(attachmentReceipt, { maxItems: ATTACHMENT_MAX_COUNT }),
+    unavailableAttachmentReceiptIds: Type.Array(id, { maxItems: ATTACHMENT_MAX_COUNT, uniqueItems: true }),
+    createdAt: at,
+    updatedAt: at,
   }),
   issueCreateOptions: object({
     labels: Type.Array(Type.String({ minLength: 1, maxLength: 50 }), { maxItems: 100 }),

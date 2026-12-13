@@ -292,7 +292,12 @@ function createFixture() {
     now: () => clock.now,
   });
 
-  const service = createArtifactAttachmentService({ artifacts, effects });
+  const service = createArtifactAttachmentService({
+    artifacts,
+    effects,
+    resolveConnection: (requester, connectionId) =>
+      requester.id === alice.id && connectionId === octoConnection.id ? octoConnection : undefined,
+  });
 
   function seedReadyBranch() {
     const manifest = buildArtifactManifest({
@@ -490,6 +495,45 @@ describe('createArtifactAttachmentService', () => {
       requestId: 'reuse-1',
       displayName: 'other.png',
     }))).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED', existingId: first.id });
+  });
+
+  it('hydrates valid saved receipts in order and reports missing, stale, foreign, and wrong-batch IDs', async () => {
+    const { service, effects } = createFixture();
+    const first = await service.upload(alice, 'conn-1', validUpload({ requestId: 'saved-1', batchId: 'batch-a' }));
+    const second = await service.upload(alice, 'conn-1', validUpload({ requestId: 'saved-2', batchId: 'batch-a' }));
+    const wrongBatch = await service.upload(alice, 'conn-1', validUpload({ requestId: 'saved-other', batchId: 'batch-b' }));
+    const foreignId = '11111111-2222-4222-8222-111111111111';
+    const get = vi.fn((id: string) => {
+      if (id === foreignId) return { ...effects.get(second.id)!, id, userId: 'bob' };
+      if (id === first.id) return { ...effects.get(first.id)!, state: 'abandoned' as const };
+      return effects.get(id);
+    });
+    const readArtifactBlob = vi.fn();
+    const isolated = createArtifactAttachmentService({
+      artifacts: {
+        putArtifact: vi.fn(),
+        readArtifactBlob,
+        recheckEffect: vi.fn(),
+        abandonEffect: vi.fn(),
+        abandonAttachmentBatch: vi.fn(),
+      },
+      effects: { get, findByKey: vi.fn() },
+      resolveConnection: (requester, connectionId) =>
+        requester.id === alice.id && connectionId === 'conn-1' ? octoConnection : undefined,
+    });
+
+    expect(isolated.resolveReceipts(
+      alice,
+      'conn-1',
+      'batch-a',
+      [second.id, 'missing', first.id, foreignId, wrongBatch.id],
+    )).toEqual({
+      attachmentReceipts: [second],
+      unavailableAttachmentReceiptIds: ['missing', first.id, foreignId, wrongBatch.id],
+    });
+    expect(readArtifactBlob).not.toHaveBeenCalled();
+    expect(() => isolated.resolveReceipts(bob, 'conn-1', 'batch-a', [second.id]))
+      .toThrow(expect.objectContaining({ code: 'NOT_FOUND' }));
   });
 
   it('maps invalid image, MIME mismatch, unsupported MIME, >10 MiB, and >10 images per batch to ApiFailure', async () => {
