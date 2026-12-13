@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-13T13:27:08.081Z"
+    "lastHeartbeatAt": "2026-12-13T13:44:50.104Z"
   },
-  "snapshotVersion": 632,
-  "updatedAt": "2026-12-13T13:27:07.399Z",
+  "snapshotVersion": 636,
+  "updatedAt": "2026-12-13T13:44:48.516Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "ready_for_review",
+    "state": "resolving_conflicts",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -1436,18 +1436,18 @@
     }
   ],
   "conflictStage": {
-    "outcome": "skipped",
+    "outcome": "running",
     "attempts": 0,
     "maxAttempts": 3,
     "expectedBaseSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
     "expectedHeadSha": "70674152c1ffad7a3f667d284c6e4927c9107f46",
     "testMergeBaseSha": null,
     "testMergeSha": null,
-    "startedAt": "2026-12-13T13:26:33.314Z",
-    "deadlineAt": "2026-12-13T13:56:33.314Z",
+    "startedAt": "2026-12-13T13:44:48.516Z",
+    "deadlineAt": "2026-12-13T14:14:48.516Z",
     "problemCode": null,
-    "manualRecheck": false,
-    "updatedAt": "2026-12-13T13:27:07.399Z"
+    "manualRecheck": true,
+    "updatedAt": "2026-12-13T13:44:48.516Z"
   },
   "conflictAttempts": [],
   "effects": [
@@ -1974,6 +1974,18 @@
       "kind": "note",
       "label": "Conflict validation refreshed",
       "occurredAt": "2026-12-13T13:27:07.400Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Resolving conflicts",
+      "occurredAt": "2026-12-13T13:44:48.517Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Pull request needs conflict validation again",
+      "occurredAt": "2026-12-13T13:44:48.517Z"
     }
   ]
 }
