@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-13T17:56:04.188Z"
+    "lastHeartbeatAt": "2026-12-13T18:18:20.202Z"
   },
-  "snapshotVersion": 65,
-  "updatedAt": "2026-12-13T17:55:56.714Z",
+  "snapshotVersion": 108,
+  "updatedAt": "2026-12-13T18:18:18.300Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 141,
       "url": "https://github.com/arolariu/software-factory/pull/141",
-      "headSha": "cefdeedecd919ce078377ad1ce4060a63dd6d38d",
+      "headSha": "1cbb5b72c1e7d01253c5438e186ca263af3eb549",
       "draft": true
     }
   },
@@ -238,7 +238,7 @@
         "The codec proves there is no invented sort parameter and does not expose transient chart or pagination state."
       ],
       "dependsOn": [],
-      "state": "implementing",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -257,7 +257,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T17:56:03.635Z"
+      "updatedAt": "2026-12-13T18:18:18.301Z"
     },
     {
       "pieceId": "bind-page-controls",
@@ -426,19 +426,22 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": "xhigh",
-      "sessionId": null,
+      "sessionId": "c94b6b7e-3e3b-4f94-abb7-c1c393a58613",
       "sessionUrl": null,
       "headSha": "cefdeedecd919ce078377ad1ce4060a63dd6d38d",
-      "pendingTurnId": "implement_piece",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-13T17:56:03.636Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T18:18:13.509Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T18:18:13.509Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 19.39622,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T17:56:03.634Z",
-      "updatedAt": "2026-12-13T17:56:03.637Z"
+      "updatedAt": "2026-12-13T18:18:18.300Z"
     }
   ],
   "reviewRounds": [],
@@ -459,6 +462,23 @@
       "observationMarker": 1797183115072,
       "createdAt": "2026-12-13T17:31:55.073Z",
       "updatedAt": "2026-12-13T17:31:55.073Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "2cae9efc-dca8-4dae-86fc-8144ac424f69",
+      "source": "sdk",
+      "sourceId": "c94b6b7e-3e3b-4f94-abb7-c1c393a58613",
+      "usage": {
+        "aiCredits": 19.39622,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 19.39622,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797185893509,
+      "createdAt": "2026-12-13T18:18:13.510Z",
+      "updatedAt": "2026-12-13T18:18:13.510Z"
     }
   ],
   "conflictStage": null,
@@ -487,6 +507,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T17:32:03.869Z",
       "updatedAt": "2026-12-13T17:32:05.174Z"
+    },
+    {
+      "id": "f1d9b3de-0bca-47ab-9b5f-3d41d57d902d",
+      "pieceId": "define-url-state",
+      "kind": "push_branch",
+      "subject": "push:factory/issue-138-be524ad3:1cbb5b72c1e7d01253c5438e186ca263af3eb549",
+      "state": "confirmed",
+      "providerRef": "1cbb5b72c1e7d01253c5438e186ca263af3eb549",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T18:18:16.526Z",
+      "updatedAt": "2026-12-13T18:18:18.299Z"
     }
   ],
   "activity": [
@@ -753,6 +785,228 @@
       "kind": "state",
       "label": "Working",
       "occurredAt": "2026-12-13T17:55:56.714Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T17:56:08.271Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:56:13.355Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:56:23.145Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:56:23.152Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:56:32.820Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:56:32.822Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:56:32.823Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:56:42.505Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:56:42.508Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:56:50.159Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:56:50.163Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:57:19.727Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T17:57:24.333Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T17:57:53.774Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T17:58:22.616Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T18:00:10.216Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:00:16.711Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T18:02:12.682Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:02:17.826Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T18:04:18.979Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:04:30.632Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:09:58.705Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:09:58.706Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:13:35.576Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:13:35.576Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:13:53.937Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:13:53.938Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:14:02.224Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T18:14:08.588Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:14:26.839Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T18:15:47.906Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:15:51.509Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T18:16:47.507Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T18:16:51.185Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T18:17:56.524Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T18:18:13.485Z"
+    },
+    {
+      "pieceId": "define-url-state",
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T18:18:18.299Z"
     }
   ]
 }
