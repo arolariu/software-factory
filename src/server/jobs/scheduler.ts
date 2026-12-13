@@ -12,7 +12,7 @@ import type { Requester } from '../http/portal-modules.js';
 import { ApiFailure } from '../http/problems.js';
 import { logEvent } from '../telemetry/logger.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
-import { domainOperation, observeScheduler } from '../telemetry/domain.js';
+import { domainOperation, observeScheduler, recordJobFinished, recordJobStarted } from '../telemetry/domain.js';
 import {
   ArtifactStaleHeadError,
   type ArtifactGitHubService,
@@ -242,7 +242,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
   const inFlightTasks = new Set<Promise<void>>();
   const stopObserving = observeScheduler(() => ({
     queued: localWaiters.length,
-    inFlight: activeBackgroundRuns.size,
+    inFlight: Math.max(0, activeBackgroundRuns.size - localWaiters.length),
   }));
   const manualIdempotency = new Map<string, ManualIdempotencyEntry>();
   const lastSyncByConnection = new Map<string, number>();
@@ -404,6 +404,9 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           lastSyncedAt: now(),
           syncErrorCode: null,
         });
+        if (current.outcome === 'running' && nextDoc.outcome !== 'running' && current.runtime !== 'byoc') {
+          recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec);
+        }
         return store.getJobRun(connectionId, jobId, runKey)!;
       } catch (error) {
         if (!(error instanceof ArtifactStaleHeadError)) {
@@ -586,6 +589,7 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
           syncErrorCode: null,
         });
         store.clearScheduleProblem(connectionId, jobId);
+        if (job.contract.runtime !== 'byoc') recordJobStarted(job.contract.runtime);
         return { job, run: store.getJobRun(connectionId, jobId, runKey)!, instructions: versionDoc.instructions };
       } catch (error) {
         if (!(error instanceof ArtifactStaleHeadError)) {

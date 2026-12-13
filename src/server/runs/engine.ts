@@ -37,7 +37,7 @@ import { captureCost, costObservationMarker } from './costs.js';
 import { costTaskTakenUp, progressOf, runningSession } from './github-managed/copilot-sessions.js';
 import { pickUsage } from './usage.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
-import { domainOperation } from '../telemetry/domain.js';
+import { domainOperation, markActiveDomainFailure, recordSessionFinished } from '../telemetry/domain.js';
 
 export const pollMs = { active: 30_000, waiting: 20_000, auth: 60_000, parked: 60_000 } as const;
 
@@ -354,10 +354,29 @@ export function createRunEngine(deps: {
 
   function detachRemediation(run: RunRecord, session: SessionRecord) {
     const remediation = remediationRound(run, session);
-    store.updateSession(session.id, { active: false, ...(remediation && { pendingTurnId: null }) });
+    retireSession(run.id, session, { ...(remediation && { pendingTurnId: null }) });
     if (remediation) {
       store.updateRound(run.id, remediation.piece.pieceId, remediation.round.attempt, { state: 'discarded' });
       store.addActivity(run.id, 'note', 'Copilot remediation: detached', remediation.piece.pieceId);
+    }
+  }
+
+  function retireSession(runId: string, session: SessionRecord, patch: Partial<SessionRecord> = {}): void {
+    const current = store.sessions(runId).find(({ id }) => id === session.id);
+    if (!current) return;
+    const mode = store.run(runId)?.workMode ?? current.workMode;
+    store.updateSession(session.id, { active: false, ...patch });
+    const providerState = current.providerState;
+    const outcome = current.turnEndedAt !== null || providerState === 'completed' || providerState === 'idle'
+      ? 'success'
+      : providerState === 'failed' || providerState === 'timed_out' ? 'failure' : 'cancelled';
+    if (mode === 'github_managed' && current.active) {
+      queueMicrotask(() => {
+        const persisted = store.sessions(runId).find(({ id }) => id === session.id);
+        if (persisted && !persisted.active) {
+          recordSessionFinished(session.role, outcome, mode);
+        }
+      });
     }
   }
 
@@ -676,7 +695,7 @@ export function createRunEngine(deps: {
       if (task && busyTasks.has(task.state)) continue;
       const remediation = remediationRound(run, session);
       if (!remediation) {
-        store.updateSession(session.id, { active: false });
+        retireSession(run.id, session);
         continue;
       }
       const { piece, round } = remediation;
@@ -704,7 +723,7 @@ export function createRunEngine(deps: {
         }
       }
       store.atomic(() => {
-        store.updateSession(session.id, { active: false, pendingTurnId: null });
+        retireSession(run.id, session, { pendingTurnId: null });
         store.updateRound(run.id, piece.pieceId, round.attempt, {
           state: outcome === 'succeeded' ? 'concluded' : outcome === 'failed' ? 'failed' : 'discarded',
         });
@@ -730,9 +749,7 @@ export function createRunEngine(deps: {
       if (!phase) return;
       if (!(await localCtx.host.issue(run.parentIssueNumber))) return endLocal(localCtx, 'failed', 'ISSUE_GONE');
       await domainOperation('run.phase', { 'run.id': run.id, 'run.phase': run.state }, () =>
-        run.state === 'resolving_conflicts'
-          ? domainOperation('merge.resolve', {}, () => phase(localCtx), undefined, false)
-          : phase(localCtx), undefined, false);
+        phase(localCtx), undefined, false);
       return;
     }
     if (run.state === 'stopping') return stop(ctx);
@@ -742,9 +759,7 @@ export function createRunEngine(deps: {
     if (!phase) return;
     if (!(await ports.github.issue(run.parentIssueNumber))) return end(run.id, 'failed', 'ISSUE_GONE');
     await domainOperation('run.phase', { 'run.id': run.id, 'run.phase': run.state }, () =>
-      run.state === 'resolving_conflicts'
-        ? domainOperation('merge.resolve', {}, () => phase(ctx), undefined, false)
-        : phase(ctx), undefined, false);
+      phase(ctx), undefined, false);
   }
 
   // A run whose team runs the owner no longer offers is held quietly in needs_attention, with one transition, until they are
@@ -773,6 +788,7 @@ export function createRunEngine(deps: {
       return schedule(runId, now() + retryAfterSeconds(error) * 1_000);
     }
     if (signal?.aborted) return;
+    markActiveDomainFailure();
     recordSafeFailure('TEAM_RUN_WORKER_FAILED');
     const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
     const note = `GitHub status check failed (${code}); retrying automatically`;
@@ -802,7 +818,7 @@ export function createRunEngine(deps: {
         });
       }
       const resolver = store.activeSession(runId, 'resolver', null);
-      if (resolver) store.updateSession(resolver.id, { active: false });
+      if (resolver) retireSession(runId, resolver);
       store.updateConflictStage(runId, {
         outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_TIMEOUT',
       });
@@ -935,7 +951,7 @@ export function createRunEngine(deps: {
 
   function finishMerged(runId: string, requesterId: string, requestId: string, signed: string): MergeRunResult {
     return store.atomic(() => {
-      for (const row of store.sessions(runId).filter(({ active }) => active)) store.updateSession(row.id, { active: false });
+      for (const row of store.sessions(runId).filter(({ active }) => active)) retireSession(runId, row);
       const current = store.run(runId);
       // Once GitHub has merged the PR, complete the run even if Stop landed concurrently mid-request.
       const moved = current?.state === 'completed' ||
@@ -1168,7 +1184,9 @@ export function createRunEngine(deps: {
       });
     },
     mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
-      return serialize(() => domainOperation('merge.execute', {}, () => executeMerge(requesterId, runId, input, signal)));
+      return serialize(() => domainOperation('merge.execute', { 'run.id': runId },
+        () => executeMerge(requesterId, runId, input, signal),
+        (result) => result.status === 'uncertain' ? 'uncertain' : false));
     },
     cancelRun,
     recoverInterrupted() {

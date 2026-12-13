@@ -8,6 +8,7 @@ import { progressOf, runningSession } from './copilot-sessions.js';
 import { conflictFailureGuidance, renderGitHubInstruction } from './instructions.js';
 import { mention, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
+import { recordConflictAttempt } from '../../telemetry/domain.js';
 
 const codes = {
   unavailable: 'CONFLICT_RESOLUTION_UNAVAILABLE',
@@ -53,6 +54,14 @@ function concludeAttempt(ctx: PhaseContext, outcome: 'resolved' | 'failed', prob
   if (!attempt) return;
   ctx.store.updateConflictAttempt(ctx.run.id, attempt.attempt, {
     state: 'completed', outcome, problemCode, problemNote,
+  });
+  const duration = Math.max(0, (ctx.now() - attempt.createdAt) / 1000);
+  queueMicrotask(() => {
+    const persisted = ctx.store.conflictAttempts(ctx.run.id)
+      .find(({ attempt: number }) => number === attempt.attempt);
+    if (persisted?.state === 'completed' && persisted.outcome === outcome) {
+      recordConflictAttempt(outcome, attempt.trigger, duration);
+    }
   });
 }
 

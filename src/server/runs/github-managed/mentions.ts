@@ -4,6 +4,7 @@ import type { PhaseContext } from '../phase.js';
 import { visualEvidencePrefix } from '../states.js';
 import type { AgentTask, PullInfo, SessionRecord, SessionRole } from '../types.js';
 import { runningSession } from './copilot-sessions.js';
+import { recordSessionFinished, recordSessionStarted } from '../../telemetry/domain.js';
 
 // A mention's outcome: sent from the request's row, still pending (uncertain or deferred), or refused, with the row retired.
 export type Posted = { status: 'sent'; row: SessionRecord } | { status: 'pending' }
@@ -22,7 +23,24 @@ const recentActivity = 50;
 
 // A request's row is retired when its request ends: it is no longer active, and waits on nothing.
 export function retire(ctx: PhaseContext, row: SessionRecord): void {
-  ctx.store.updateSession(row.id, { active: false, pendingTurnId: null });
+  const current = ctx.store.sessions(ctx.run.id).find(({ id }) => id === row.id);
+  if (!current) return;
+  ctx.store.updateSession(row.id, {
+    active: false,
+    pendingTurnId: null,
+  });
+  const providerState = current.providerState;
+  const outcome = current.turnEndedAt !== null || providerState === 'completed' || providerState === 'idle'
+    ? 'success'
+    : providerState === 'failed' || providerState === 'timed_out' ? 'failure' : 'cancelled';
+  if (current.active) {
+    queueMicrotask(() => {
+      const persisted = ctx.store.sessions(ctx.run.id).find(({ id }) => id === row.id);
+      if (persisted && !persisted.active) {
+        recordSessionFinished(row.role, outcome, ctx.run.workMode);
+      }
+    });
+  }
 }
 
 // Notes why a request waits for a session: once, and not again while that note is the latest activity of the request's piece,
@@ -39,15 +57,20 @@ export function reserve(ctx: PhaseContext,
   input: { role: SessionRole; pieceId: string | null; subject: string; model: string; headSha: string | null }): SessionRecord {
   const { run, store } = ctx;
   const { subject, ...session } = input;
-  return store.atomic(() => {
+  let created = false;
+  const row = store.atomic(() => {
     const active = store.activeSession(run.id, session.role, session.pieceId);
     if (active?.pendingTurnId === subject) return active;
     if (active) retire(ctx, active);
-    return store.addSession({
+    const added = store.addSession({
       runId: run.id, workMode: 'github_managed', sessionId: null, reasoningEffort: null, pendingTurnId: subject, ...session,
       ...(session.role === 'resolver' && !subject.startsWith(visualEvidencePrefix) && { modelSource: 'configured' as const }),
     });
+    created = true;
+    return added;
   });
+  if (created) recordSessionStarted(session.role, run.workMode);
+  return row;
 }
 
 // Comments on the run's pull request through the effect ledger. The comment ends with the run's marker for its subject, so

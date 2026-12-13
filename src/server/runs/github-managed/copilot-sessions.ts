@@ -80,8 +80,14 @@ function takenUp(tasks: readonly AgentTask[], row: SessionRecord): AgentTask | n
 // request's confirmation. A task that GitHub reports finished ends the session once the session was seen working or the head
 // moved. Until then the finished state may be the previous session's, so it counts only once the take-up limit has passed.
 export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<Progress> {
-  return domainOperation('run.session', {}, () => observeProgress(ctx, row, pull),
+  const progress = await domainOperation('run.session', {
+    'run.id': ctx.run.id,
+    'run.phase': ctx.run.state,
+    'run.mode': ctx.run.workMode,
+    'session.role': row.role,
+  }, () => observeProgress(ctx, row, pull),
     (result) => result.kind === 'failed', false);
+  return progress;
 }
 
 async function observeProgress(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<Progress> {

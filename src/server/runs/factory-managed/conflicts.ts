@@ -32,6 +32,7 @@ import { renderLocalInstruction } from './instructions.js';
 import { publishStagedVisualEvidence } from './visual-evidence.js';
 import { watchLocalPull } from './watch.js';
 import { runBranchName } from './workspace.js';
+import { recordConflictAttempt } from '../../telemetry/domain.js';
 
 const codes = {
   targetUnsupported: 'CONFLICT_TARGET_UNSUPPORTED',
@@ -100,6 +101,14 @@ function concludeAttempt(
     outcome,
     problemCode,
     problemNote: problemNote === null ? null : clipNote(problemNote),
+  });
+  const duration = Math.max(0, (ctx.now() - attempt.createdAt) / 1000);
+  queueMicrotask(() => {
+    const persisted = ctx.store.conflictAttempts(ctx.run.id)
+      .find(({ attempt: number }) => number === attempt.attempt);
+    if (persisted?.state === 'completed' && persisted.outcome === outcome) {
+      recordConflictAttempt(outcome, attempt.trigger, duration);
+    }
   });
 }
 

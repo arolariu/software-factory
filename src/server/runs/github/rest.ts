@@ -135,8 +135,15 @@ export function createGitHubRest({ token, fetcher, origin = 'https://api.github.
           ...(body !== undefined && { 'Content-Type': 'application/json' }),
         },
         ...(body !== undefined && { body: JSON.stringify(body) }),
+      }).then(async (result) => {
+        if (result.status === 403 && acceptedStatuses.includes(403)) {
+          const classified = await failure(result.clone(), now());
+          if (classified.code === 'RATE_LIMITED') throw classified;
+        }
+        return result;
       }), (result) => !result.ok && !acceptedStatuses.includes(result.status));
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiFailure) throw error;
       throw invalid();
     }
     if (!response.ok) {

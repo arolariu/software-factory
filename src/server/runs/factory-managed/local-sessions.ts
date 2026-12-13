@@ -3,7 +3,7 @@ import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ApiFailure } from '../../http/problems.js';
-import { domainOperation } from '../../telemetry/domain.js';
+import { domainOperation, recordSessionFinished, recordSessionStarted } from '../../telemetry/domain.js';
 import type { RunStore } from '../../persistence/run-store.js';
 import { readCopilotUsage } from '../../persistence/task-usage.js';
 import { captureCost, costObservationMarker } from '../costs.js';
@@ -165,6 +165,13 @@ function toSessionUsage(raw: unknown): SessionUsage | null {
   return [usage.aiCredits, usage.premiumRequests].some((value) => value !== null && value > 0) ? usage : null;
 }
 
+function roleForPass(passKind: LocalPassKind): 'planner' | 'implementer' | 'reviewer' | 'resolver' {
+  if (passKind.startsWith('planner_')) return 'planner';
+  if (passKind === 'review_piece') return 'reviewer';
+  if (passKind === 'resolve_conflicts' || passKind === 'fix_visual_evidence') return 'resolver';
+  return 'implementer';
+}
+
 function isTimeoutError(error: unknown): boolean {
   return error instanceof Error && (error.name === 'TimeoutError' || /timed?\s*out/i.test(error.message));
 }
@@ -314,7 +321,13 @@ export function createLocalSessionSupervisor(deps: {
     running.set(input.sessionRowId, entry);
     runningByRun.set(input.runId, input.sessionRowId);
 
-    entry.done = domainOperation('run.session', {}, async () => {
+    const role = roleForPass(input.passKind);
+    recordSessionStarted(role, 'factory_managed');
+    entry.done = domainOperation('run.session', {
+      'run.id': input.runId,
+      'session.role': role,
+      'run.mode': 'factory_managed',
+    }, async () => {
       let failed = false;
       let ephemeralHome: ReturnType<typeof mkdtempDisposableSync> | null = null;
       let unsubscribe: (() => void) | null = null;
@@ -579,6 +592,7 @@ export function createLocalSessionSupervisor(deps: {
         runningByRun.delete(input.runId);
         pump();
         store.schedule(input.runId, now());
+        recordSessionFinished(role, entry.aborted ? 'cancelled' : failed ? 'failure' : 'success', 'factory_managed');
       }
       return failed;
     }, (failed) => failed).then(() => undefined);
