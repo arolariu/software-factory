@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T11:58:55.702Z"
+    "lastHeartbeatAt": "2026-12-13T11:59:03.767Z"
   },
-  "snapshotVersion": 104,
+  "snapshotVersion": 109,
   "updatedAt": "2026-12-13T11:58:53.438Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
@@ -422,7 +422,7 @@
         "The data-model reference states repositories ownership and delete-on-submit/discard retention"
       ],
       "dependsOn": [],
-      "state": "pending",
+      "state": "implementing",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -437,11 +437,11 @@
       "checksPassed": null,
       "checksTotal": null,
       "checksWaitStartedAt": null,
-      "assignedAt": "2026-12-13T11:56:49.379Z",
-      "attempts": 1,
+      "assignedAt": "2026-12-13T11:59:01.078Z",
+      "attempts": 2,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T11:58:53.437Z"
+      "updatedAt": "2026-12-13T11:59:01.079Z"
     },
     {
       "pieceId": "draft-api",
@@ -628,6 +628,28 @@
       "usage": null,
       "createdAt": "2026-12-13T11:56:49.380Z",
       "updatedAt": "2026-12-13T11:57:07.316Z"
+    },
+    {
+      "id": "35178783-743e-49e3-9bea-e5bbe3e1cb1f",
+      "pieceId": "draft-storage",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "ae101480-d524-4d9e-ad9d-4414f89a04fd",
+      "sessionUrl": null,
+      "headSha": "f154e9e1fc13d3f6871ca002822b1303692c69ac",
+      "pendingTurnId": "implement_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T11:59:02.012Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T11:59:01.079Z",
+      "updatedAt": "2026-12-13T11:59:02.013Z"
     }
   ],
   "reviewRounds": [],
