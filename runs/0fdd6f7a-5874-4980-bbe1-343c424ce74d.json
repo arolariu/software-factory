@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:01:26.034Z",
-    "lastHeartbeatAt": "2026-12-13T11:12:02.439Z"
+    "lastHeartbeatAt": "2026-12-13T11:18:49.925Z"
   },
-  "snapshotVersion": 628,
-  "updatedAt": "2026-12-12T18:19:45.239Z",
+  "snapshotVersion": 631,
+  "updatedAt": "2026-12-13T11:18:48.891Z",
   "createdAt": "2026-12-12T14:01:26.034Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "needs_attention",
-    "resumeState": "working",
-    "attentionCode": "PIECES_BLOCKED",
+    "state": "working",
+    "resumeState": null,
+    "attentionCode": null,
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -394,8 +394,8 @@
       "dependsOn": [
         "backend-logging"
       ],
-      "state": "implementing",
-      "blocker": "implementer_failed",
+      "state": "pending",
+      "blocker": null,
       "issueNumber": null,
       "issueId": null,
       "issueUrl": null,
@@ -411,9 +411,9 @@
       "checksWaitStartedAt": null,
       "assignedAt": "2026-12-12T18:17:44.053Z",
       "attempts": 1,
-      "retryGuidance": null,
+      "retryGuidance": "Yes, let's make sure that we have a robust, concrete, solid and efficient operation naming scheme and domain vocabulary.",
       "closedPrs": [],
-      "updatedAt": "2026-12-12T18:19:45.239Z"
+      "updatedAt": "2026-12-13T11:18:48.890Z"
     },
     {
       "pieceId": "frontend-otel",
@@ -1939,6 +1939,18 @@
       "kind": "state",
       "label": "Needs attention",
       "occurredAt": "2026-12-12T18:19:45.239Z"
+    },
+    {
+      "pieceId": "backend-domain",
+      "kind": "note",
+      "label": "Retry requested with additional context",
+      "occurredAt": "2026-12-13T11:18:48.890Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-13T11:18:48.891Z"
     }
   ]
 }
