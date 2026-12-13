@@ -385,10 +385,7 @@ fn installed_hooks(handlers: &Handlers) -> [Arc<dyn SessionHooks>; 2] {
         model: None,
         reasoning_effort: None,
         instructions: String::new(),
-        loadout: LoadoutSpec {
-            mcp_servers: vec![],
-            pinned: vec![],
-        },
+        loadout: LoadoutSpec::default(),
     });
     [
         create_options(&plan, handlers).hooks.handlers,
@@ -467,7 +464,7 @@ fn create_and_resume_options_apply_the_plan_security_settings() {
                     tools: vec!["lookup".to_owned(), "list".to_owned()],
                 },
             ],
-            pinned: vec![],
+            ..LoadoutSpec::default()
         },
     });
     let handlers = handlers(None);
@@ -543,12 +540,73 @@ fn create_and_resume_options_apply_the_plan_security_settings() {
 
             assert_eq!(options.model, plan.model);
             assert_eq!(options.inference.reasoning_effort, plan.reasoning_effort);
+            assert_eq!(options.plugins.directories, None);
+            assert_eq!(options.agents.selected, None);
+            assert_eq!(options.agents.local_discovery_only, None);
         }};
     }
 
     assert_plan_applied!(create);
     assert_plan_applied!(resume);
     assert_eq!(resume.continue_pending_work, Some(true));
+}
+
+#[test]
+fn create_and_resume_options_wire_open_plugins_and_selected_agent() {
+    let plan = plan_session(&SessionSpec {
+        session_id: "session-merger-1".to_owned(),
+        role: Role::Merger,
+        model: None,
+        reasoning_effort: None,
+        instructions: "Resolve merge conflicts.".to_owned(),
+        loadout: LoadoutSpec {
+            plugin_directories: vec![
+                Role::Merger.default_plugin_directory().to_owned(),
+                "/loadout/plugins/owner-extra".to_owned(),
+            ],
+            selected_agent: Some(Role::Merger.default_agent_name().to_owned()),
+            ..LoadoutSpec::default()
+        },
+    });
+    let handlers = handlers(None);
+    let create = create_options(&plan, &handlers);
+    let resume = resume_options(&plan, &handlers);
+
+    let expected_plugins = Some(vec![
+        PathBuf::from("/loadout/plugins/factory-merger"),
+        PathBuf::from("/loadout/plugins/owner-extra"),
+    ]);
+    assert_eq!(create.plugins.directories, expected_plugins);
+    assert_eq!(resume.plugins.directories, expected_plugins);
+    assert_eq!(create.agents.selected.as_deref(), Some("merger"));
+    assert_eq!(resume.agents.selected.as_deref(), Some("merger"));
+    assert_eq!(create.agents.local_discovery_only, Some(true));
+    assert_eq!(resume.agents.local_discovery_only, Some(true));
+}
+
+#[test]
+fn create_and_resume_options_ignore_blank_plugin_and_agent_values() {
+    let mut plan = plan_session(&SessionSpec {
+        session_id: "session-blank-1".to_owned(),
+        role: Role::Planner,
+        model: None,
+        reasoning_effort: None,
+        instructions: String::new(),
+        loadout: LoadoutSpec::default(),
+    });
+    plan.plugin_directories = vec!["".to_owned(), "   ".to_owned()];
+    plan.selected_agent = Some(" \t ".to_owned());
+
+    let handlers = handlers(None);
+    let create = create_options(&plan, &handlers);
+    let resume = resume_options(&plan, &handlers);
+
+    assert_eq!(create.plugins.directories, None);
+    assert_eq!(resume.plugins.directories, None);
+    assert_eq!(create.agents.selected, None);
+    assert_eq!(resume.agents.selected, None);
+    assert_eq!(create.agents.local_discovery_only, None);
+    assert_eq!(resume.agents.local_discovery_only, None);
 }
 
 fn missing(tool: &str) -> Blocked {

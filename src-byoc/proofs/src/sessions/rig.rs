@@ -233,6 +233,7 @@ impl<'a> SessionRig<'a> {
             loadout: LoadoutSpec {
                 mcp_servers: setup.mcp_servers,
                 pinned: setup.pinned.clone(),
+                ..LoadoutSpec::default()
             },
         });
         plan.config_discovery = setup.config_discovery;

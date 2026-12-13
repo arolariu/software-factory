@@ -90,14 +90,30 @@ fn allows_role_builtins_and_client_tools() {
         assert_eq!(gate.check(name), Ok(()), "{name}");
     }
 
-    // The runtime has built-in tools that a planner doesn't get.
-    gate.observe(&[builtin("view"), builtin("edit"), builtin("bash")]);
-    assert_eq!(gate.check("view"), Ok(()));
-    for name in ["edit", "bash"] {
+    // The runtime may also expose built-in tools outside the role's allowlist, such as web tools.
+    gate.observe(&[
+        builtin("view"),
+        builtin("edit"),
+        builtin("bash"),
+        builtin("web_fetch"),
+        builtin("web_search"),
+    ]);
+    for name in ["view", "edit", "bash"] {
+        assert_eq!(gate.check(name), Ok(()), "{name}");
+    }
+    for name in ["web_fetch", "web_search"] {
         assert_eq!(
             gate.check(name),
             Err(Blocked::NotInLoadout(name.to_owned()))
         );
+    }
+
+    let merger_gate = ToolGate::new(Role::Merger, vec!["report_progress".to_owned()], vec![]);
+    for name in builtin_tools(Role::Merger)
+        .into_iter()
+        .chain(["report_progress"])
+    {
+        assert_eq!(merger_gate.check(name), Ok(()), "{name}");
     }
 }
 

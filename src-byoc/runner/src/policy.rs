@@ -11,6 +11,30 @@ pub enum Role {
     Planner,
     Implementer,
     Reviewer,
+    Merger,
+}
+
+impl Role {
+    /// The canonical agent name inside the factory-bundled Open Plugin package for this role.
+    pub fn default_agent_name(self) -> &'static str {
+        match self {
+            Role::Planner => "planner",
+            Role::Implementer => "implementer",
+            Role::Reviewer => "reviewer",
+            Role::Merger => "merger",
+        }
+    }
+
+    /// The read-only mount path of the factory-bundled Open Plugin package for this role inside
+    /// the session container's `/loadout`.
+    pub fn default_plugin_directory(self) -> &'static str {
+        match self {
+            Role::Planner => "/loadout/plugins/factory-planner",
+            Role::Implementer => "/loadout/plugins/factory-implementer",
+            Role::Reviewer => "/loadout/plugins/factory-reviewer",
+            Role::Merger => "/loadout/plugins/factory-merger",
+        }
+    }
 }
 
 pub const READ_TOOLS: &[&str] = &["view", "glob", "grep"];
@@ -18,15 +42,10 @@ pub const SHELL_TOOLS: &[&str] = &["bash", "read_bash", "write_bash", "stop_bash
 pub const WRITE_TOOLS: &[&str] = &["create", "edit", "apply_patch"];
 pub const SHARED_TOOLS: &[&str] = &["skill", "task", "ask_user", "report_intent"];
 
-/// The runtime's built-in tools that `role` gets. Every role reads, reviewers and implementers
-/// also run a shell, and implementers also write.
-pub fn builtin_tools(role: Role) -> Vec<&'static str> {
-    let groups: &[&[&'static str]] = match role {
-        Role::Planner => &[READ_TOOLS, SHARED_TOOLS],
-        Role::Reviewer => &[READ_TOOLS, SHELL_TOOLS, SHARED_TOOLS],
-        Role::Implementer => &[READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS, SHARED_TOOLS],
-    };
-    groups.concat()
+/// The runtime's built-in tools that `role` gets. All four roles get full workspace read, write,
+/// shell, and shared tools under container path containment.
+pub fn builtin_tools(_role: Role) -> Vec<&'static str> {
+    [READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS, SHARED_TOOLS].concat()
 }
 
 /// What a session's permission request asks for. Paths are absolute paths in the session
@@ -54,15 +73,9 @@ const WORKSPACE: &str = "/workspace";
 const LOADOUT: &str = "/loadout";
 
 /// Answers a permission request from a session of `role`, whose tools `gate` decides.
-pub fn decide(role: Role, permission: &Permission, gate: &ToolGate) -> Decision {
+pub fn decide(_role: Role, permission: &Permission, gate: &ToolGate) -> Decision {
     match permission {
-        Permission::Shell if role == Role::Planner => {
-            Decision::Deny("planners can't run shell commands".to_owned())
-        }
         Permission::Shell => Decision::Allow,
-        Permission::Write { .. } if role != Role::Implementer => {
-            Decision::Deny("only implementers can write files".to_owned())
-        }
         Permission::Write { path } => within(path, &[WORKSPACE]),
         Permission::Read { path } => within(path, &[WORKSPACE, LOADOUT]),
         Permission::Mcp { runtime_name: name } | Permission::ClientTool { name } => {
