@@ -657,10 +657,12 @@ it('validates management InstanceSettings and UpdateInstanceSettings with instan
   }
 
   expect(Value.Check(UpdateInstanceSettings, { version: 1, repositoryEnabled: true })).toBe(true);
-  expect(Value.Check(UpdateInstanceSettings, { version: 1, repositoryEnabled: true, deviceLabel: 'Work-Laptop' })).toBe(true);
+  expect(Value.Check(UpdateInstanceSettings, { version: 1, repositoryEnabled: true, deviceLabel: 'Work-Laptop', factoryManagedMaxConcurrent: 4 })).toBe(true);
   for (const invalid of [
     { version: 1, repositoryEnabled: true, deviceLabel: '' },
     { version: 1, repositoryEnabled: true, deviceLabel: 'x'.repeat(65) },
+    { version: 1, repositoryEnabled: true, factoryManagedMaxConcurrent: 0 },
+    { version: 1, repositoryEnabled: true, factoryManagedMaxConcurrent: 9 },
     { version: 1, repositoryEnabled: true, instanceId: 'cannot-set' },
   ]) {
     expect(Value.Check(UpdateInstanceSettings, invalid), JSON.stringify(invalid)).toBe(false);

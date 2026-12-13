@@ -620,7 +620,7 @@ export function createLocalSessionSupervisor(deps: {
   store: RunStore;
   createClient?: LocalClientFactory;
   consoleBus?: ConsoleEventBus;
-  maxConcurrent?: number;
+  maxConcurrent?: number | (() => number);
   turnTimeoutMs?: number;
   stallTimeoutMs?: number;
   metricsTimeoutMs?: number;
@@ -650,7 +650,8 @@ export function createLocalSessionSupervisor(deps: {
     log,
     now = Date.now,
   } = deps;
-  const concurrencyLimit = Math.max(1, maxConcurrent);
+  const currentConcurrencyLimit = (): number =>
+    Math.max(1, typeof maxConcurrent === 'function' ? maxConcurrent() : maxConcurrent);
   const timeoutLimitMs = Math.max(1, turnTimeoutMs);
   const stallLimitMs = Math.max(1, stallTimeoutMs);
   const metricsLimitMs = Math.max(1, metricsTimeoutMs);
@@ -1557,7 +1558,7 @@ export function createLocalSessionSupervisor(deps: {
   }
 
   function pump(): void {
-    while (running.size < concurrencyLimit) {
+    while (running.size < currentConcurrencyLimit()) {
       const nextIndex = queue.findIndex((item) => !runningByRun.has(item.runId));
       if (nextIndex < 0) break;
       const [next] = queue.splice(nextIndex, 1);

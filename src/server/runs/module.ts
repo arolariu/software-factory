@@ -25,7 +25,10 @@ import { createRunEngine } from './engine.js';
 import { createConsoleEventBus } from './factory-managed/console-bus.js';
 import type { GitProbeResult } from './factory-managed/git-exec.js';
 import {
-  createLocalSessionSupervisor, type LocalClientFactory, type LocalSessionSupervisor,
+  createLocalSessionSupervisor,
+  defaultMaxConcurrentLocalSessions,
+  type LocalClientFactory,
+  type LocalSessionSupervisor,
 } from './factory-managed/local-sessions.js';
 import type { VisualEvidenceUploader } from './factory-managed/visual-evidence.js';
 import { createGitWorkspacePort, type GitWorkspacePort } from './factory-managed/workspace.js';
@@ -99,6 +102,7 @@ export function createRuns(deps: {
       ? createLocalSessionSupervisor({
         store,
         consoleBus,
+        maxConcurrent: () => options.settings().factoryManagedMaxConcurrent ?? defaultMaxConcurrentLocalSessions,
         log: (entry) => { console.info('Local Copilot session lifecycle.', entry); },
         now,
         ...deps.localSessionOptions,

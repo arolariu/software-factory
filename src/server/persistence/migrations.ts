@@ -46,6 +46,7 @@ const migrations: readonly Migration[] = [
   { version: 35, sql: readMigration('./20261211120200-runs-cross-device-ownership.sql') },
   { version: 36, sql: readMigration('./20261211130000-runs-factory-managed-local.sql') },
   { version: 37, sql: readMigration('./20261212120000-runs-local-session-telemetry.sql') },
+  { version: 38, sql: readMigration('./20261213151500-management-local-concurrency.sql') },
 ];
 
 const requiredTables = [

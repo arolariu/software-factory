@@ -168,4 +168,25 @@ describe('createWindowsHeadlessPowerShellTool', () => {
     expect(preAborted.resultType).toBe('failure');
     expect(children).toHaveLength(5);
   });
+
+  it('executes nested cmd.exe headlessly on the invisible Win32 desktop when running on win32', async () => {
+    if (process.platform !== 'win32') return;
+    const ws = makeTempDir('factory-win-hidden-desk-');
+    const permissionGuard = createPermissionGuard(ws);
+    const tool = createWindowsHeadlessPowerShellTool({
+      workspacePath: ws,
+      env: { PATH: process.env['PATH'], SystemRoot: process.env['SystemRoot'] },
+      permissionGuard,
+      defaultTimeoutMs: 15_000,
+    });
+
+    const result = await tool.handler({ command: 'cmd.exe /d /s /c echo HIDDEN_DESKTOP_OK' });
+    expect(result.resultType).toBe('success');
+    expect(result.textResultForLlm).toContain('HIDDEN_DESKTOP_OK');
+
+    const failResult = await tool.handler({ command: 'Write-Output "ERR_LINE"; exit 3' });
+    expect(failResult.resultType).toBe('failure');
+    expect(failResult.textResultForLlm).toContain('ERR_LINE');
+    expect(failResult.textResultForLlm).toContain('code 3');
+  });
 });

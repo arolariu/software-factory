@@ -3,6 +3,7 @@ import { addAbortListener } from 'node:events';
 import { existsSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import type { GuardPermissionRequest, GuardPermissionResult } from './permission-guard.js';
+import { runOnWindowsHiddenDesktop } from './windows-hidden-desktop.js';
 
 export const WINDOWS_EXCLUDED_SHELL_TOOLS = [
   'builtin:write_powershell',
@@ -114,8 +115,9 @@ export function createWindowsHeadlessPowerShellTool(options: {
     shellExecutable = resolveWindowsPowerShellExecutable(env),
     defaultTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
     maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES,
-    spawnFn = spawn,
+    spawnFn,
   } = options;
+  const effectiveSpawn = spawnFn ?? spawn;
 
   return {
     name: 'powershell',
@@ -179,6 +181,50 @@ export function createWindowsHeadlessPowerShellTool(options: {
       }
 
       const timeoutMs = clampTimeoutMs(args, defaultTimeoutMs);
+      const headlessEnv = buildHeadlessWindowsEnv(env);
+
+      // In production on Windows (when no test spawnFn is injected), run the entire process tree
+      // on an invisible Win32 desktop (`WinSta0\SoftwareFactoryHeadless`) with a kill-on-close Job Object
+      // so third-party grandchildren (npm -> cmd.exe, vitest, Start-Process) can never open visible windows.
+      if (!spawnFn && process.platform === 'win32') {
+        const encoded = Buffer.from(command, 'utf16le').toString('base64');
+        const hidden = await runOnWindowsHiddenDesktop({
+          executable: shellExecutable,
+          args: ['-NoProfile', '-NoLogo', '-NonInteractive', '-EncodedCommand', encoded],
+          cwd: workspacePath,
+          env: headlessEnv,
+          timeoutMs,
+          maxOutputBytes,
+          signals: [sessionSignal, invocation?.signal],
+        });
+        if (hidden !== null) {
+          if (hidden.error) {
+            return {
+              resultType: 'failure',
+              textResultForLlm: `Failed to execute PowerShell command: ${hidden.error}`,
+              error: hidden.error,
+            };
+          }
+          const output = hidden.truncated ? `${hidden.output}${OUTPUT_TRUNCATION_NOTE}` : hidden.output;
+          if (hidden.timedOut) {
+            const msg = `Command timed out after ${timeoutMs}ms.`;
+            return { resultType: 'timeout', textResultForLlm: output ? `${output}\n${msg}` : msg, error: msg };
+          }
+          if (hidden.aborted) {
+            const msg = 'Command aborted.';
+            return { resultType: 'failure', textResultForLlm: output ? `${output}\n${msg}` : msg, error: msg };
+          }
+          if (hidden.exitCode === 0) {
+            return { resultType: 'success', textResultForLlm: output || '(no output)' };
+          }
+          const exitMessage = `Command exited with code ${hidden.exitCode ?? 'unknown'}.`;
+          return {
+            resultType: 'failure',
+            textResultForLlm: output ? `${output}\n${exitMessage}` : exitMessage,
+            error: exitMessage,
+          };
+        }
+      }
 
       return await new Promise<HeadlessToolResult>((resolveResult) => {
         let settled = false;
@@ -188,12 +234,12 @@ export function createWindowsHeadlessPowerShellTool(options: {
         let truncated = false;
         const chunks: string[] = [];
 
-        const child = spawnFn(
+        const child = effectiveSpawn(
           shellExecutable,
           ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', command],
           {
             cwd: workspacePath,
-            env: buildHeadlessWindowsEnv(env),
+            env: headlessEnv,
             stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: true,
             shell: false,
@@ -221,7 +267,7 @@ export function createWindowsHeadlessPowerShellTool(options: {
 
         const onAbort = (): void => {
           aborted = true;
-          killProcessTree(child, spawnFn);
+          killProcessTree(child, effectiveSpawn);
         };
 
         const sessionAbortHandle = sessionSignal ? addAbortListener(sessionSignal, onAbort) : null;
@@ -229,7 +275,7 @@ export function createWindowsHeadlessPowerShellTool(options: {
 
         const timer = setTimeout(() => {
           timedOut = true;
-          killProcessTree(child, spawnFn);
+          killProcessTree(child, effectiveSpawn);
         }, timeoutMs);
 
         const finish = (result: HeadlessToolResult): void => {
