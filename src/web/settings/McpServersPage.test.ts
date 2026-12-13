@@ -168,12 +168,12 @@ it('lists each server with its transport, target, tools, secrets and flags', asy
   expect(builtIn.textContent).toContain('6 tools · declared');
   expect(builtIn.textContent).not.toContain('builtin:software-factory');
   const remote = rowOf(root, 'sentry')!;
-  expect(chips(remote)).toEqual(['http', '⚠ review']);
+  expect(chips(remote)).toEqual(['http', 'review']);
   expect(remote.textContent).toContain('https://mcp.sentry.dev');
   expect(remote.textContent).toContain('12 tools · listed');
   expect(remote.textContent).toContain('secrets 1 of 1 set');
   const local = rowOf(root, 'docs')!;
-  expect(chips(local)).toEqual(['local', '⚠ incomplete']);
+  expect(chips(local)).toEqual(['local', 'incomplete']);
   expect(local.textContent).toContain('["npx","-y","@acme/docs-mcp"]');
   expect(local.textContent).toContain('1 tool · declared');
   expect(local.textContent).toContain('secrets 0 of 1 set');
@@ -1081,4 +1081,58 @@ it.each([
   expect(root.querySelector('h2')?.textContent).toBe('MCP server');
   await page.getByRole('button', { name: 'Back to MCP servers' }).click();
   await vi.waitFor(() => expect(rowOf(root, 'sentry')).toBeDefined());
+});
+
+it('updates the telemetry ribbon and keeps the server index beside the detail inspector', async () => {
+  const pending = toolListing('l-2', [tool('search_issues', 'Searches Sentry issues.')], { added: ['search_issues'] });
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(factory, sentry, docs),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [sentryVersion], {
+      secrets: [secret('AUTHORIZATION', 'set')], pendingListing: pending,
+    })),
+    [`GET ${base}/docs-id`]: () => json(detailOf(docs, [localVersion(1, 'npx', ['-y', '@acme/docs-mcp'], { API_KEY: '${API_KEY}' })], {
+      secrets: [secret('API_KEY', 'unset')],
+    })),
+    [`GET ${base}/software-factory-id`]: () => json(detailOf(factory, [{
+      version: 1, transport: 'builtin', settings: {}, timeoutMs: 60_000, target: 'builtin:software-factory',
+      declaredTools: [{ name: 'get_run_context', description: 'Returns context.', roles: ['planner', 'implementer', 'reviewer'] }],
+      author: 'release', note: null, createdAt: at, sourceRelease: '0.3.0',
+    }])),
+  });
+  const root = mountServers();
+  await vi.waitFor(() => expect(rowOf(root, 'sentry')).toBeDefined());
+
+  const ribbon = root.querySelector('.telemetry-ribbon')!;
+  expect(ribbon.textContent).toContain('1 / 2');
+  expect(ribbon.textContent).toContain('1 review');
+  expect(ribbon.textContent).toContain('1 incomplete');
+  expect(ribbon.textContent).toContain('19 tools · 25/role cap');
+  expect(ribbon.querySelector('.circuit-zone')?.getAttribute('data-mode')).toBe('fleet');
+
+  // Quick-start rows open the matching flow directly (e.g. HTTPS pre-selected).
+  await page.getByRole('button', { name: 'Add HTTPS server' }).click();
+  await expect.element(page.getByRole('combobox', { name: 'Transport' })).toHaveValue('http');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  await page.getByRole('button', { name: 'Add local server' }).click();
+  await expect.element(page.getByRole('combobox', { name: 'Transport' })).toHaveValue('local');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+
+  // Inspecting from the fleet overview deck opens the 3-pane inspector and switches the circuit trace to remote.
+  await page.getByRole('button', { name: 'Inspect sentry' }).click();
+  await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe('sentry'));
+  expect(ribbon.querySelector('.circuit-zone')?.getAttribute('data-mode')).toBe('remote');
+  expect(root.querySelector('.wayfind-banner')?.textContent).toContain('+1 added');
+  // Header actions remain reachable while inspecting a server.
+  await expect.element(page.getByRole('button', { name: 'Import JSON…' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'New server' })).toBeVisible();
+  // Switching to an incomplete local server flips the circuit gateway to the missing-secret state.
+  await page.getByRole('button', { name: 'docs' }).click();
+  await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe('docs'));
+  expect(ribbon.querySelector('.circuit-zone')?.getAttribute('data-mode')).toBe('local');
+  expect(ribbon.textContent).toContain('Secret missing in Vault');
+  // Switching to the built-in server flips the circuit trace to builtin.
+  await page.getByRole('button', { name: 'software-factory' }).click();
+  await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe('software-factory'));
+  expect(ribbon.querySelector('.circuit-zone')?.getAttribute('data-mode')).toBe('builtin');
 });

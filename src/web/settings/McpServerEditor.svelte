@@ -3,8 +3,9 @@
 
   type ServerBody = Omit<CreateServer, 'name'> & { name?: string };
 
-  const { initial, saving, onsave, oncancel }: {
+  const { initial, defaultTransport, saving, onsave, oncancel }: {
     initial?: McpServerVersion;
+    defaultTransport?: CreateServer['transport'] | undefined;
     saving: boolean;
     onsave: (body: ServerBody) => void;
     oncancel: () => void;
@@ -18,7 +19,8 @@
   const local = opened && 'command' in opened.settings ? opened.settings : undefined;
   const remote = opened && 'url' in opened.settings ? opened.settings : undefined;
   let name = $state('');
-  let transport = $state((opened?.transport ?? 'local') as CreateServer['transport']);
+  // svelte-ignore state_referenced_locally
+  let transport = $state((opened?.transport ?? defaultTransport ?? 'local') as CreateServer['transport']);
   let command = $state(local?.command ?? '');
   let args = $state(local?.args.join('\n') ?? '');
   let env = $state(Object.entries(local?.env ?? {}).map(([key, value]) => `${key}=${value}`).join('\n'));
@@ -105,14 +107,22 @@
 </form>
 
 <style>
-  .editor { display: grid; gap: .4rem; max-inline-size: 44rem; }
+  .editor { display: grid; gap: .45rem; max-inline-size: 46rem; }
   label { color: var(--muted); font-weight: 600; }
   label:not(:first-child) { margin-block-start: .35rem; }
   .transport { display: grid; gap: .25rem; justify-items: start; }
   .hint { margin: 0; color: var(--muted); font-size: var(--text-label); }
-  .secrets { margin: .35rem 0 0; color: var(--muted); }
+  .secrets {
+    margin: .4rem 0 0;
+    padding: .5rem .7rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--quiet);
+    color: var(--ink);
+    font-size: var(--text-label);
+  }
   input:not([type=number]) { inline-size: 100%; }
-  input[type=number] { inline-size: 8rem; }
+  input[type=number] { inline-size: 8rem; font-variant-numeric: tabular-nums; }
   textarea {
     inline-size: 100%;
     padding: .45rem .65rem;
@@ -122,5 +132,5 @@
     resize: vertical;
   }
   textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
-  .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: .4rem; }
+  .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: .5rem; }
 </style>

@@ -1,12 +1,23 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { McpServerDetail, McpServerSaved, McpServerVersion, ToolDto, ToolListing } from '../../shared/api/capability-schemas.js';
+  import type {
+    McpServerDetail, McpServerRow, McpServerSaved, McpServerVersion, ToolDto, ToolListing,
+  } from '../../shared/api/capability-schemas.js';
   import { problemCode, problemFields } from '../portal-read.js';
   import { fieldMessage, hiddenCharactersLabel, listingMessage, readStore, sendStore } from './capability-client.js';
   import { lineDiff, type DiffLine } from './line-diff.js';
+  import { rolePips } from './mcp-infographic.js';
   import McpServerEditor from './McpServerEditor.svelte';
 
-  const { id, onback }: { id: string; onback: () => void } = $props();
+  const {
+    id,
+    onback,
+    onsync,
+  }: {
+    id: string;
+    onback: () => void;
+    onsync?: (server: McpServerRow) => void;
+  } = $props();
 
   interface Explanation { alert: string; fields: string[] }
 
@@ -93,8 +104,13 @@
     }
   }
 
+  function applyDetail(next: McpServerDetail) {
+    detail = next;
+    onsync?.(next.server);
+  }
+
   async function load() {
-    detail = await readStore<McpServerDetail>(path, lifetime.signal);
+    applyDetail(await readStore<McpServerDetail>(path, lifetime.signal));
   }
 
   onMount(() => {
@@ -129,7 +145,7 @@
       const saved = (await sendStore<McpServerSaved>(`${path}/versions`, 'POST', { baseVersion, ...body }, lifetime.signal))!;
       const { name } = saved.detail.server;
       editing = undefined;
-      detail = saved.detail;
+      applyDetail(saved.detail);
       status = saved.created ? `Saved ${name} v${saved.version}.`
         : `Nothing changed: ${name} v${saved.version} already has these settings.`;
     });
@@ -143,7 +159,7 @@
 
   function setArchived(action: 'archive' | 'restore') {
     void perform(async () => {
-      detail = (await sendStore<McpServerDetail>(`${path}/${action}`, 'POST', undefined, lifetime.signal))!;
+      applyDetail((await sendStore<McpServerDetail>(`${path}/${action}`, 'POST', undefined, lifetime.signal))!);
     });
   }
 
@@ -207,7 +223,7 @@
   function accept(listingId: string) {
     void perform(async () => {
       const url = `${path}/tool-listings/${encodeURIComponent(listingId)}/accept`;
-      detail = (await reloadingOn('LISTING_SUPERSEDED', () => sendStore<McpServerDetail>(url, 'POST', undefined, lifetime.signal)))!;
+      applyDetail((await reloadingOn('LISTING_SUPERSEDED', () => sendStore<McpServerDetail>(url, 'POST', undefined, lifetime.signal)))!);
       status = 'Accepted the listing. Loadouts can use these tools now.';
     });
   }
@@ -243,113 +259,217 @@
   }
 </script>
 
-{#snippet toolTable(tools: ToolDto[])}
-  <table class="tools">
-    <thead><tr><th scope="col">Tool</th><th scope="col">Description</th><th scope="col">Input schema</th></tr></thead>
-    <tbody>
-      {#each tools as tool (tool.name)}
-        <tr>
-          <td>
-            <code>{tool.name}</code>
-            {#if tool.readOnly}<span class="chip">read-only</span>{/if}
-            {#if tool.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(tool.hiddenCharacters)}</span>{/if}
-          </td>
-          <td>{tool.description}</td>
-          <td><pre class="schema">{schemaText(tool.inputSchema)}</pre></td>
-        </tr>
-      {:else}
-        <tr><td colspan="3" class="muted">No tools.</td></tr>
-      {/each}
-    </tbody>
-  </table>
+{#snippet toolTable(tools: ToolDto[], changes?: ToolListing['changes'])}
+  <div class="table-wrap">
+    <table class="tools">
+      <thead><tr><th scope="col">Tool</th><th scope="col">Description</th><th scope="col">Input schema</th></tr></thead>
+      <tbody>
+        {#each tools as tool (tool.name)}
+          {@const isAdded = changes?.added.includes(tool.name) ?? false}
+          {@const isChanged = changes?.changed.includes(tool.name) ?? false}
+          <tr class:row-changed={isAdded || isChanged}>
+            <td data-col="Tool">
+              <div class="tool-cell">
+                <code>{tool.name}</code>
+                {#if tool.readOnly}<span class="chip">read-only</span>{/if}
+                {#if tool.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(tool.hiddenCharacters)}</span>{/if}
+                {#if isAdded}<span class="diff-tag">+ added</span>{/if}
+                {#if isChanged}<span class="diff-tag">changed</span>{/if}
+              </div>
+            </td>
+            <td data-col="Description">{tool.description}</td>
+            <td data-col="Input schema"><pre class="schema">{schemaText(tool.inputSchema)}</pre></td>
+          </tr>
+        {:else}
+          <tr><td colspan="3" class="muted">No tools.</td></tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
 {/snippet}
 
-<section class="sheet server" aria-labelledby="server-heading">
-  <div class="server-head">
-    <button type="button" class="quiet-action" onclick={onback}>Back to MCP servers</button>
-    <div class="title">
-      <h2 class="sheet-title" id="server-heading">{detail?.server.name ?? 'MCP server'}</h2>
-      {#if detail}
-        <span class="chip">{detail.server.transport === 'builtin' ? 'built-in' : detail.server.transport}</span>
-        {#if detail.server.archived}<span class="chip">archived</span>{/if}
-      {/if}
-    </div>
-  </div>
-  {#if status}<p class="notice" role="status">{status}</p>{/if}
-  {#if alert}
-    <div class="notice" role="alert">
-      <p>{alert}</p>
-      {#if fields.length}<ul>{#each fields as message, index (index)}<li>{message}</li>{/each}</ul>{/if}
-    </div>
-  {/if}
-  {#if detail}
-    {@const server = detail.server}
-    {@const latest = detail.versions[0]!}
-    {#if editing}
-      {@const base = editing.baseVersion}
-      <div class="group">
-        <h3>{`Edit ${server.name}`}</h3>
-        <McpServerEditor initial={editing.initial} saving={busy} onsave={(body) => save(base, body)} oncancel={cancelEdit} />
-      </div>
-    {:else}
-      <div class="group toolbar">
-        {#if server.origin === 'owner'}
-          <button class="primary" type="button" disabled={busy} onclick={() => edit(server.latestVersion, latest)}>Edit</button>
-          {#if server.archived}
-            <button type="button" disabled={busy} onclick={() => setArchived('restore')}>Restore</button>
-          {:else}
-            <button type="button" disabled={busy} onclick={() => setArchived('archive')}>Archive</button>
-          {/if}
-          {#if detail.references.defaultLoadouts > 0}
-            <p>It's in a default loadout. Remove it there before deleting.</p>
-          {:else}
-            <button class="danger-action" type="button" disabled={busy} aria-expanded={confirmingDelete} bind:this={deleteButton}
-              onclick={() => (confirmingDelete = !confirmingDelete)}>Delete</button>
-            {#if confirmingDelete}
-              <div class="confirm" role="group" aria-labelledby={`${uid}-delete`}>
-                <p id={`${uid}-delete`}>{`Delete ${server.name} with its versions and secrets? This can't be undone.`}</p>
-                <button class="danger-action" type="button" disabled={busy} onclick={remove}>Delete permanently</button>
-                <button type="button" onclick={cancelDelete}>Cancel</button>
-              </div>
-            {/if}
-          {/if}
-        {:else}
-          <p>The built-in server is read-only. The runner serves its tools to each session.</p>
+<div class="detail-workbench" class:editing-mode={editing !== undefined}>
+  <section class="sheet server-main" aria-labelledby="server-heading">
+    <div class="server-head">
+      <button type="button" class="quiet-action" onclick={onback}>Back to MCP servers</button>
+      <div class="title">
+        <h2 class="sheet-title" id="server-heading">{detail?.server.name ?? 'MCP server'}</h2>
+        {#if detail}
+          <span class="chip">{detail.server.transport === 'builtin' ? 'built-in' : detail.server.transport}</span>
+          {#if detail.server.archived}<span class="chip">archived</span>{/if}
         {/if}
       </div>
-      <div class="group">
-        <h3>Settings</h3>
-        <dl class="settings">
-          <dt>Target</dt><dd><code>{server.target}</code></dd>
-          {#if 'command' in latest.settings}
-            <dt>Command</dt><dd><code>{latest.settings.command}</code></dd>
-            <dt>Arguments</dt>
-            <dd>{#each latest.settings.args as arg, index (index)}<code>{arg}</code>{:else}None{/each}</dd>
-            <dt>Environment</dt>
-            <dd>{#each Object.entries(latest.settings.env) as [key, value] (key)}<code>{`${key}=${value}`}</code>{:else}None{/each}</dd>
-          {:else if 'url' in latest.settings}
-            <dt>URL</dt><dd><code>{latest.settings.url}</code></dd>
-            <dt>Headers</dt>
-            <dd>{#each Object.entries(latest.settings.headers) as [key, value] (key)}<code>{`${key}: ${value}`}</code>{:else}None{/each}</dd>
-          {/if}
-          <dt>Timeout</dt><dd>{`${latest.timeoutMs / 1000} seconds`}</dd>
-        </dl>
+    </div>
+
+    {#if status}<p class="notice" role="status">{status}</p>{/if}
+    {#if alert}
+      <div class="notice" role="alert">
+        <p>{alert}</p>
+        {#if fields.length}<ul>{#each fields as message, index (index)}<li>{message}</li>{/each}</ul>{/if}
       </div>
+    {/if}
+
+    {#if detail}
+      {@const server = detail.server}
+      {@const latest = detail.versions[0]!}
+      {#if editing}
+        {@const base = editing.baseVersion}
+        <div class="group">
+          <h3>{`Edit ${server.name}`}</h3>
+          <McpServerEditor initial={editing.initial} saving={busy} onsave={(body) => save(base, body)} oncancel={cancelEdit} />
+        </div>
+      {:else}
+        <div class="group toolbar">
+          {#if server.origin === 'owner'}
+            <button class="primary" type="button" disabled={busy} onclick={() => edit(server.latestVersion, latest)}>Edit</button>
+            {#if server.archived}
+              <button type="button" disabled={busy} onclick={() => setArchived('restore')}>Restore</button>
+            {:else}
+              <button type="button" disabled={busy} onclick={() => setArchived('archive')}>Archive</button>
+            {/if}
+            {#if detail.references.defaultLoadouts > 0}
+              <p>It's in a default loadout. Remove it there before deleting.</p>
+            {:else}
+              <button class="danger-action" type="button" disabled={busy} aria-expanded={confirmingDelete} bind:this={deleteButton}
+                onclick={() => (confirmingDelete = !confirmingDelete)}>Delete</button>
+              {#if confirmingDelete}
+                <div class="confirm" role="group" aria-labelledby={`${uid}-delete`}>
+                  <p id={`${uid}-delete`}>{`Delete ${server.name} with its versions and secrets? This can't be undone.`}</p>
+                  <button class="danger-action" type="button" disabled={busy} onclick={remove}>Delete permanently</button>
+                  <button type="button" onclick={cancelDelete}>Cancel</button>
+                </div>
+              {/if}
+            {/if}
+          {:else}
+            <p>The built-in server is read-only. The runner serves its tools to each session.</p>
+          {/if}
+          <span class="toolbar-meta" data-numeric>v{server.latestVersion} · {latest.timeoutMs / 1000} s timeout</span>
+        </div>
+
+        {#if detail.pendingListing}
+          {@const pendingBanner = detail.pendingListing}
+          <div class="wayfind-banner" data-numeric>
+            <span>
+              Pending tool review:
+              +{pendingBanner.changes.added.length} added ·
+              {pendingBanner.changes.removed.length} removed ·
+              {pendingBanner.changes.changed.length} changed
+            </span>
+          </div>
+        {/if}
+
+        <div class="group">
+          <h3>Tools</h3>
+          {#if server.transport === 'http'}
+            {#if server.listingNeeded}
+              <p class="moved-banner">This server moved to a new address. List its tools again and accept them.</p>
+            {/if}
+            <button type="button" disabled={busy} onclick={listTools}>List tools</button>
+          {:else}
+            <p class="muted">Tools are declared, not listed.</p>
+          {/if}
+
+          {#if detail.pendingListing}
+            {@const pending = detail.pendingListing}
+            <div class="listing review-listing">
+              <h4>Listing to review</h4>
+              <p class="muted">Listed <time datetime={pending.listedAt}>{new Date(pending.listedAt).toLocaleString()}</time></p>
+              <dl class="changes">
+                <dt>Added</dt><dd>{pending.changes.added.join(', ') || 'None'}</dd>
+                <dt>Removed</dt><dd>{pending.changes.removed.join(', ') || 'None'}</dd>
+                <dt>Changed</dt><dd>{pending.changes.changed.join(', ') || 'None'}</dd>
+              </dl>
+              {#each definitionChanges(pending, detail.acceptedListing) as change (change.name)}
+                <div class="change">
+                  <h5>{`Changes to ${change.name}`}</h5>
+                  {#if change.lines === null}
+                    <p class="muted">Too large to compare.</p>
+                  {:else}
+                    <div class="diff">
+                      {#each change.lines as line, index (index)}
+                        {#if line.kind === 'added'}<ins>{line.text}</ins>{:else if line.kind === 'removed'}<del>{line.text}</del>{:else}<span>{line.text}</span>{/if}
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+              {@render toolTable(pending.tools, pending.changes)}
+              <button class="primary" type="button" disabled={busy} onclick={() => accept(pending.id)}>Accept listing</button>
+            </div>
+          {/if}
+
+          {#if detail.acceptedListing}
+            {@const accepted = detail.acceptedListing}
+            <div class="listing">
+              <h4>Accepted listing</h4>
+              <p class="muted">Listed <time datetime={accepted.listedAt}>{new Date(accepted.listedAt).toLocaleString()}</time></p>
+              {@render toolTable(accepted.tools)}
+            </div>
+          {/if}
+
+          {#if latest.declaredTools.length > 0}
+            <div class="listing">
+              <h4>Declared tools</h4>
+              <ul class="declared">
+                {#each latest.declaredTools as tool (tool.name)}
+                  {@const pips = rolePips(tool.roles)}
+                  <li class="declared-specimen">
+                    <div class="specimen-top">
+                      <code>{tool.name}</code>
+                      {#if pips.length > 0}
+                        <span class="role-pips" aria-hidden="true">
+                          {#each pips as pip (pip.code)}
+                            <span class="role-pip" title={pip.label}>{pip.code}</span>
+                          {/each}
+                        </span>
+                      {/if}
+                    </div>
+                    {#if tool.description}<p class="specimen-desc">{tool.description}</p>{/if}
+                    {#if tool.roles}<span class="muted specimen-roles">{`for ${tool.roles.join(', ')}`}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    {/if}
+  </section>
+
+  {#if detail && !editing}
+    {@const server = detail.server}
+    {@const latest = detail.versions[0]!}
+    <aside class="sheet server-spine" aria-label="Vault cartridges and version spine">
+      <div class="spine-head">
+        <span class="spine-title">Vault &amp; version spine</span>
+        <span class="spine-badge" data-numeric>
+          {detail.secrets.length === 0 ? 'No secrets' : `${server.secrets.ready}/${server.secrets.total} set`}
+        </span>
+      </div>
+
       <div class="group">
         <h3>Secrets</h3>
         <ul class="secrets">
           {#each detail.secrets as secret (secret.name)}
-            <li>
+            {@const refs = referencingLines(latest.settings, secret.name)}
+            <li class="cartridge" class:cartridge-unconfirmed={secret.state === 'unconfirmed'} class:cartridge-unset={secret.state === 'unset'}>
               <div class="row-head">
                 <code>{secret.name}</code>
                 <span class="chip">{stateLabels[secret.state]}</span>
                 {#if !secret.referenced}<span class="chip">not referenced</span>{/if}
-                {#if secret.changedAt}
-                  <span class="muted">Changed <time datetime={secret.changedAt}>{new Date(secret.changedAt).toLocaleString()}</time></span>
-                {/if}
               </div>
+              {#if secret.changedAt}
+                <span class="muted secret-time">Changed <time datetime={secret.changedAt}>{new Date(secret.changedAt).toLocaleString()}</time></span>
+              {/if}
+              {#if refs.length > 0 && settingSecret !== secret.name}
+                <div class="ref-lines">
+                  {#each refs as line, index (index)}
+                    <code>{line}</code>
+                  {/each}
+                </div>
+              {/if}
               {#if secret.state === 'unconfirmed'}
-                <p>{`Confirmed for ${secret.confirmedTarget}. Confirm it for the new address, or set a new value.`}</p>
+                <p class="unconfirmed-note">{`Confirmed for ${secret.confirmedTarget}. Confirm it for the new address, or set a new value.`}</p>
               {/if}
               <div class="controls">
                 {#if secret.referenced}
@@ -372,7 +492,7 @@
                     spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore aria-describedby={`${uid}-secret-hint`} />
                   <div class="muted secret-hint" id={`${uid}-secret-hint`}>
                     <p>Used in the latest version:</p>
-                    <ul>{#each referencingLines(latest.settings, secret.name) as line, index (index)}<li><code>{line}</code></li>{/each}</ul>
+                    <ul>{#each refs as line, index (index)}<li><code>{line}</code></li>{/each}</ul>
                     <p>{`The value replaces \${${secret.name}} exactly.`}</p>
                   </div>
                   <div class="controls">
@@ -387,135 +507,353 @@
           {/each}
         </ul>
       </div>
+
       <div class="group">
-        <h3>Tools</h3>
-        {#if server.transport === 'http'}
-          {#if server.listingNeeded}
-            <p>This server moved to a new address. List its tools again and accept them.</p>
+        <h3>Settings</h3>
+        <dl class="settings">
+          <dt>Target</dt><dd><code>{server.target}</code></dd>
+          {#if 'command' in latest.settings}
+            <dt>Command</dt><dd><code>{latest.settings.command}</code></dd>
+            <dt>Arguments</dt>
+            <dd>{#each latest.settings.args as arg, index (index)}<code>{arg}</code>{:else}None{/each}</dd>
+            <dt>Environment</dt>
+            <dd>{#each Object.entries(latest.settings.env) as [key, value] (key)}<code>{`${key}=${value}`}</code>{:else}None{/each}</dd>
+          {:else if 'url' in latest.settings}
+            <dt>URL</dt><dd><code>{latest.settings.url}</code></dd>
+            <dt>Headers</dt>
+            <dd>{#each Object.entries(latest.settings.headers) as [key, value] (key)}<code>{`${key}: ${value}`}</code>{:else}None{/each}</dd>
           {/if}
-          <button type="button" disabled={busy} onclick={listTools}>List tools</button>
-        {:else}
-          <p class="muted">Tools are declared, not listed.</p>
-        {/if}
-        {#if detail.pendingListing}
-          {@const pending = detail.pendingListing}
-          <div class="listing">
-            <h4>Listing to review</h4>
-            <p class="muted">Listed <time datetime={pending.listedAt}>{new Date(pending.listedAt).toLocaleString()}</time></p>
-            <dl class="changes">
-              <dt>Added</dt><dd>{pending.changes.added.join(', ') || 'None'}</dd>
-              <dt>Removed</dt><dd>{pending.changes.removed.join(', ') || 'None'}</dd>
-              <dt>Changed</dt><dd>{pending.changes.changed.join(', ') || 'None'}</dd>
-            </dl>
-            {#each definitionChanges(pending, detail.acceptedListing) as change (change.name)}
-              <div class="change">
-                <h5>{`Changes to ${change.name}`}</h5>
-                {#if change.lines === null}
-                  <p class="muted">Too large to compare.</p>
-                {:else}
-                  <div class="diff">
-                    {#each change.lines as line, index (index)}
-                      {#if line.kind === 'added'}<ins>{line.text}</ins>{:else if line.kind === 'removed'}<del>{line.text}</del>{:else}<span>{line.text}</span>{/if}
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-            {/each}
-            {@render toolTable(pending.tools)}
-            <button class="primary" type="button" disabled={busy} onclick={() => accept(pending.id)}>Accept listing</button>
-          </div>
-        {/if}
-        {#if detail.acceptedListing}
-          {@const accepted = detail.acceptedListing}
-          <div class="listing">
-            <h4>Accepted listing</h4>
-            <p class="muted">Listed <time datetime={accepted.listedAt}>{new Date(accepted.listedAt).toLocaleString()}</time></p>
-            {@render toolTable(accepted.tools)}
-          </div>
-        {/if}
-        {#if latest.declaredTools.length > 0}
-          <div class="listing">
-            <h4>Declared tools</h4>
-            <ul class="declared">
-              {#each latest.declaredTools as tool (tool.name)}
-                <li>
-                  <code>{tool.name}</code>
-                  {#if tool.description}<span>{tool.description}</span>{/if}
-                  {#if tool.roles}<span class="muted">{`for ${tool.roles.join(', ')}`}</span>{/if}
-                </li>
-              {/each}
-            </ul>
-          </div>
-        {/if}
+          <dt>Timeout</dt><dd data-numeric>{`${latest.timeoutMs / 1000} seconds`}</dd>
+        </dl>
       </div>
+
       <div class="group">
         <h3>Versions</h3>
         <ol class="history">
-          {#each detail.versions as entry (entry.version)}
-            <li>
-              <strong>{`v${entry.version}`}</strong>
-              <time datetime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString()}</time>
-              <code>{entry.target}</code>
-              {#if entry.sourceRelease}<span class="chip">{`release ${entry.sourceRelease}`}</span>{/if}
-              {#if entry.note}<span>{`“${entry.note}”`}</span>{/if}
+          {#each detail.versions as entry, index (entry.version)}
+            <li class:latest-version={index === 0}>
+              <div class="version-head">
+                <strong data-numeric>{`v${entry.version}`}</strong>
+                <time datetime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString()}</time>
+                {#if entry.sourceRelease}<span class="chip">{`release ${entry.sourceRelease}`}</span>{/if}
+              </div>
+              <code class="version-target">{entry.target}</code>
+              {#if entry.note}<span class="version-note">{`“${entry.note}”`}</span>{/if}
             </li>
           {/each}
         </ol>
       </div>
-    {/if}
+    </aside>
   {/if}
-</section>
+</div>
 
 <style>
-  .server { max-inline-size: 60rem; overflow-wrap: anywhere; }
-  .server-head { display: grid; justify-items: start; gap: .35rem; padding: .8rem 1.25rem 1rem; background: var(--quiet); border-radius: var(--radius) var(--radius) 0 0; }
+  .detail-workbench {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 304px;
+    gap: var(--space-4);
+    align-items: start;
+    min-inline-size: 0;
+  }
+  .detail-workbench.editing-mode {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .server-main,
+  .server-spine {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+  .server-spine { background: #fafbfe; }
+  .server-head {
+    display: grid;
+    justify-items: start;
+    gap: .35rem;
+    padding: .75rem 1.15rem .9rem;
+    background: var(--chrome);
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
   .server-head .quiet-action { padding-inline: 0; }
   .title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-  .title h2 { margin: 0; font: var(--text-section)/1.4 var(--mono); font-weight: 700; }
+  .title h2 { margin: 0; font: var(--text-title)/1.2 var(--mono); font-weight: 700; letter-spacing: -.02em; }
+  .spine-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: 8px 12px;
+    background: var(--chrome);
+  }
+  .spine-title { font-size: var(--text-label); font-weight: 700; color: var(--ink); }
+  .spine-badge {
+    padding: 1px 6px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: var(--text-label);
+    font-weight: 650;
+  }
   .notice p { margin: 0; }
   .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
-  .group { padding: .8rem 1.25rem; border-top: 1px solid var(--line); }
-  h3 { margin: 0 0 .5rem; font-size: var(--text-section); }
-  h4 { margin: .9rem 0 .3rem; font-size: var(--text-roomy); }
+  .group { padding: .85rem 1.15rem; border-top: 1px solid var(--line); }
+  .server-spine .group { padding: .8rem .9rem; }
+  h3 { margin: 0 0 .55rem; font-size: var(--text-section); font-weight: 700; }
+  h4 { margin: .85rem 0 .35rem; font-size: var(--text-roomy); font-weight: 700; }
   .group > p { margin: 0 0 .5rem; max-inline-size: 66ch; }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
   .toolbar > p { flex-basis: 100%; margin: 0; color: var(--muted); }
-  .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; flex-basis: 100%; padding: .6rem .8rem; border: 1px solid var(--danger); border-radius: var(--radius); background: var(--danger-surface); }
+  .toolbar-meta { margin-inline-start: auto; color: var(--muted); font-size: var(--text-label); font-weight: 600; }
+  .wayfind-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .55rem 1.15rem;
+    border-top: 1px solid color-mix(in srgb, var(--amber-mark) 40%, transparent);
+    background: var(--amber-fill);
+    color: var(--amber-ink);
+    font-size: var(--text-label);
+    font-weight: 650;
+  }
+  .moved-banner {
+    padding: .5rem .7rem;
+    border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent);
+    border-radius: var(--radius);
+    background: var(--amber-fill);
+    color: var(--amber-ink);
+    font-size: var(--text-label);
+    font-weight: 600;
+  }
+  .confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    flex-basis: 100%;
+    padding: .6rem .8rem;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius);
+    background: var(--danger-surface);
+  }
   .confirm p { margin: 0; color: var(--danger); font-weight: 600; }
-  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem 1rem; margin: 0; }
-  dt { color: var(--muted); font-weight: 600; }
-  dd { display: flex; flex-wrap: wrap; gap: .25rem .6rem; margin: 0; }
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem .85rem; margin: 0; }
+  dt { color: var(--muted); font-weight: 600; font-size: var(--text-label); }
+  dd { display: flex; flex-wrap: wrap; gap: .25rem .5rem; margin: 0; font-size: var(--text-label); }
   code { font-family: var(--mono); }
   .secrets, .declared, .history { margin: 0; padding: 0; list-style: none; }
-  .secrets > li { display: grid; gap: .4rem; padding-block: .55rem; border-top: 1px solid var(--line); }
-  .secrets > li:first-child { border-top: 0; }
-  .secrets p { margin: 0; }
-  .row-head, .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; }
-  .row-head > code { font-weight: 650; }
-  .secret-form { display: grid; gap: .35rem; max-inline-size: 30rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
-  .secret-form label { color: var(--muted); font-weight: 600; }
+  .secrets { display: grid; gap: 8px; }
+  .cartridge {
+    display: grid;
+    gap: 5px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .cartridge-unconfirmed {
+    border-color: color-mix(in srgb, var(--amber-mark) 55%, transparent);
+    background: color-mix(in srgb, var(--amber-fill) 45%, var(--surface));
+  }
+  .cartridge-unset {
+    border-color: color-mix(in srgb, var(--red-ink) 35%, transparent);
+  }
+  .cartridge p { margin: 0; font-size: var(--text-label); }
+  .unconfirmed-note { color: var(--amber-ink); font-weight: 600; }
+  .secret-time { font-size: var(--text-label); }
+  .ref-lines {
+    display: grid;
+    gap: 2px;
+    padding-inline-start: 8px;
+    border-inline-start: 1px solid var(--action);
+    font-size: var(--text-label);
+    color: var(--muted);
+  }
+  .row-head, .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .45rem; }
+  .row-head > code { font-weight: 700; font-size: var(--text-label); }
+  .secret-form {
+    display: grid;
+    gap: .35rem;
+    padding: .6rem .75rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--quiet);
+  }
+  .secret-form label { color: var(--muted); font-weight: 600; font-size: var(--text-label); }
   .secret-form p { font-size: var(--text-label); }
   .secret-hint { display: grid; gap: .2rem; font-size: var(--text-label); }
   .secret-hint ul { margin: 0; padding-inline-start: 1.2rem; }
-  .flag { border-color: var(--question); color: var(--question); background: var(--question-surface); }
-  .listing { margin-block-start: .4rem; }
-  .listing > p { margin: 0 0 .4rem; }
-  .changes { margin-block-end: .6rem; }
-  .tools { inline-size: 100%; margin-block-end: .6rem; border-collapse: collapse; }
-  .tools th, .tools td { padding: .35rem .5rem; border-top: 1px solid var(--line); text-align: start; vertical-align: top; }
-  .tools th { color: var(--muted); font-size: var(--text-label); }
-  .tools td:first-child { white-space: nowrap; }
-  .tools td:first-child .chip { margin-inline-start: .4rem; }
-  .schema, .diff { margin: 0; font: var(--text-label)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-  h5 { margin: .6rem 0 .3rem; font: var(--text-body)/1.4 var(--mono); font-weight: 650; }
-  .change { margin-block-end: .6rem; }
+  .flag { border-color: var(--amber-mark); color: var(--amber-ink); background: var(--amber-fill); }
+  .listing { margin-block-start: .55rem; }
+  .review-listing {
+    padding: .75rem .9rem;
+    border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent);
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--amber-fill) 28%, var(--surface));
+  }
+  .review-listing h4 { margin-top: 0; }
+  .listing > p { margin: 0 0 .45rem; }
+  .changes { margin-block-end: .65rem; }
+  .table-wrap { overflow-x: auto; }
+  .tools {
+    inline-size: 100%;
+    table-layout: fixed;
+    margin-block-end: .65rem;
+    border-collapse: collapse;
+    background: var(--surface);
+  }
+  .tools th, .tools td { padding: .45rem .6rem; border-top: 1px solid var(--line); text-align: start; vertical-align: top; }
+  .tools th { color: var(--muted); font-size: var(--text-label); background: var(--quiet); }
+  .tools th:nth-child(1) { inline-size: 27%; }
+  .tools th:nth-child(2) { inline-size: 31%; }
+  .tools th:nth-child(3) { inline-size: 42%; }
+  .tools tr.row-changed { background: color-mix(in srgb, var(--amber-fill) 32%, var(--surface)); }
+  .tool-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+  .tool-cell code { font-weight: 700; overflow-wrap: anywhere; }
+  .diff-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    border: 1px solid var(--amber-mark);
+    border-radius: var(--radius);
+    background: var(--amber-fill);
+    color: var(--amber-ink);
+    font-size: var(--text-label);
+    font-weight: 650;
+    line-height: 1.4;
+  }
+  .schema { margin: 0; font: var(--text-label)/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: break-word; }
+  .diff { margin: 0; font: var(--text-label)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  h5 { margin: .65rem 0 .3rem; font: var(--text-body)/1.4 var(--mono); font-weight: 650; }
+  .change { margin-block-end: .65rem; }
   .change > p { margin: 0; }
-  .diff { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+  .diff { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
   .diff > * { display: block; min-block-size: 1.5em; padding-inline: .6rem; }
-  .diff ins { background: var(--selection); }
-  .diff del { background: var(--danger-surface); color: var(--danger); }
-  .declared li { display: flex; flex-wrap: wrap; gap: .25rem .6rem; padding-block: .3rem; border-top: 1px solid var(--line); }
-  .history li { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; padding-block: .35rem; border-top: 1px solid var(--line); }
+  .diff ins { background: var(--selection); text-decoration: none; color: var(--action); font-weight: 600; }
+  .diff del { background: var(--danger-surface); color: var(--danger); text-decoration: none; }
+
+  .declared {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 8px;
+  }
+  .declared-specimen {
+    display: grid;
+    align-content: start;
+    gap: 5px;
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: #fafbfe;
+  }
+  .specimen-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .specimen-top code {
+    font-weight: 700;
+    color: var(--action);
+    font-size: var(--text-body);
+  }
+  .role-pips { display: inline-flex; gap: 3px; }
+  .role-pip {
+    display: grid;
+    place-items: center;
+    inline-size: 18px;
+    block-size: 18px;
+    border-radius: var(--radius);
+    background: var(--selection);
+    color: var(--action);
+    font-size: var(--text-label);
+    font-weight: 700;
+  }
+  .specimen-desc { margin: 0; font-size: var(--text-label); color: var(--ink); line-height: 1.4; }
+  .specimen-roles { font-size: var(--text-label); }
+
+  .history {
+    position: relative;
+    display: grid;
+    gap: 8px;
+    margin-inline-start: 6px;
+    padding-inline-start: 14px;
+    border-inline-start: 2px solid var(--line);
+  }
+  .history li {
+    position: relative;
+    display: grid;
+    gap: 3px;
+    padding: 7px 9px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    font-size: var(--text-label);
+  }
+  .history li::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: -20px;
+    inset-block-start: 10px;
+    inline-size: 9px;
+    block-size: 9px;
+    border: 2px solid var(--stroke);
+    border-radius: 99px;
+    background: var(--surface);
+  }
+  .history li.latest-version {
+    border-color: color-mix(in srgb, var(--action) 55%, transparent);
+    background: var(--selection);
+  }
+  .history li.latest-version::before {
+    border-color: var(--action);
+    background: var(--action);
+  }
+  .version-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+  }
   .history time { color: var(--muted); font-size: var(--text-label); }
-  @media (max-width: 480px) { .server-head, .group { padding-inline: .85rem; } }
+  .version-target { font-size: var(--text-label); color: var(--muted); }
+  .version-note { font-size: var(--text-label); color: var(--ink); }
+
+  @media (max-width: 1120px) {
+    .detail-workbench {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 720px) {
+    .tools, .tools tbody { display: block; inline-size: 100%; }
+    .tools thead {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .tools tbody tr {
+      display: grid;
+      gap: 6px;
+      padding: 10px 8px;
+      border-top: 1px solid var(--line);
+    }
+    .tools tbody td {
+      display: block;
+      padding: 0;
+      border-top: 0;
+    }
+    .tools tbody td[data-col='Input schema']::before {
+      content: 'Input schema';
+      display: block;
+      margin-block-end: 2px;
+      color: var(--muted);
+      font-size: var(--text-label);
+      font-weight: 600;
+    }
+  }
+  @media (max-width: 480px) {
+    .server-head, .group { padding-inline: .85rem; }
+  }
 </style>
+
