@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-13T11:54:18.853Z"
+    "lastHeartbeatAt": "2026-12-13T11:55:47.152Z"
   },
-  "snapshotVersion": 67,
+  "snapshotVersion": 71,
   "updatedAt": "2026-12-13T11:53:45.684Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
@@ -356,21 +356,25 @@
       "pieceId": "consolidate-role-skills",
       "role": "reviewer",
       "workMode": "github_managed",
-      "model": "auto",
+      "model": "mai-code-2",
+      "modelSource": "provider",
       "reasoningEffort": null,
-      "sessionId": null,
+      "sessionId": "014d8825-4843-44c3-9d92-b3ad02a6ce19",
       "sessionUrl": null,
       "headSha": "e43b472a57516674096722dc6e6b1f075e009400",
       "pendingTurnId": "mention:review:consolidate-role-skills:1",
-      "providerState": null,
-      "observedAt": null,
-      "readMarker": null,
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T11:55:17.274Z",
+      "readMarker": 1797162898432,
       "turnEndedAt": null,
       "active": true,
-      "usageSource": null,
-      "usage": null,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 39.17964,
+        "premiumRequests": null
+      },
       "createdAt": "2026-12-13T11:54:17.140Z",
-      "updatedAt": "2026-12-13T11:54:17.140Z"
+      "updatedAt": "2026-12-13T11:55:17.274Z"
     }
   ],
   "reviewRounds": [
@@ -429,6 +433,23 @@
       "observationMarker": 1797162823159,
       "createdAt": "2026-12-13T11:46:06.059Z",
       "updatedAt": "2026-12-13T11:53:45.237Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "20368ee0-0880-4cfc-ba0d-234df6b460e4",
+      "source": "tasks_api",
+      "sourceId": "014d8825-4843-44c3-9d92-b3ad02a6ce19",
+      "usage": {
+        "aiCredits": 1.0237499999999997,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 39.17964,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797162914889,
+      "createdAt": "2026-12-13T11:54:46.882Z",
+      "updatedAt": "2026-12-13T11:55:17.274Z"
     }
   ],
   "conflictStage": null,
