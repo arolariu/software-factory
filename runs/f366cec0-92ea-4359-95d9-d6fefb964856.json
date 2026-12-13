@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T12:21:06.676Z"
+    "lastHeartbeatAt": "2026-12-13T12:26:09.721Z"
   },
-  "snapshotVersion": 155,
-  "updatedAt": "2026-12-13T12:20:34.929Z",
+  "snapshotVersion": 174,
+  "updatedAt": "2026-12-13T12:26:07.880Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 135,
       "url": "https://github.com/arolariu/software-factory/pull/135",
-      "headSha": "58100efeb5d57f002cbe933e2cd41f2adc596ff1",
+      "headSha": "9a504c4366c17458c4779737adef29146d974061",
       "draft": true
     }
   },
@@ -330,19 +330,22 @@
       "model": "mai-code-2",
       "modelSource": "configured",
       "reasoningEffort": null,
-      "sessionId": null,
+      "sessionId": "75e6bb2a-57c8-4f7f-b39a-5d54c3137369",
       "sessionUrl": null,
       "headSha": "58100efeb5d57f002cbe933e2cd41f2adc596ff1",
-      "pendingTurnId": "review_piece",
-      "providerState": "queued",
-      "observedAt": "2026-12-13T12:21:05.950Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-13T12:26:03.742Z",
       "readMarker": null,
-      "turnEndedAt": null,
-      "active": true,
-      "usageSource": null,
-      "usage": null,
+      "turnEndedAt": "2026-12-13T12:26:03.742Z",
+      "active": false,
+      "usageSource": "sdk",
+      "usage": {
+        "aiCredits": 3.5516925,
+        "premiumRequests": 1
+      },
       "createdAt": "2026-12-13T12:21:05.950Z",
-      "updatedAt": "2026-12-13T12:21:05.950Z"
+      "updatedAt": "2026-12-13T12:26:07.880Z"
     }
   ],
   "reviewRounds": [
@@ -351,9 +354,38 @@
       "attempt": 1,
       "headSha": "58100efeb5d57f002cbe933e2cd41f2adc596ff1",
       "reviewerSession": "b5d9a1ef-00eb-419d-9403-610a181757cb",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "expose-run-runtime",
+        "round": 1,
+        "headSha": "58100efeb5d57f002cbe933e2cd41f2adc596ff1",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Both control-room and paged row builders emit nullable runtime via normalizeRuntime(run.workMode), while preserving workMode."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The shared normalizer maps github_managed, factory_managed, and byoc distinctly, and returns null for missing or unknown input."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Existing workMode remains in both DTOs; launch/default and persistence contracts stay two-valued, and startRun rejects byoc."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Shared, schema, control-room, and paged-read tests cover all runtimes, null/unknown/missing inputs, both DTOs, and no migration."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -364,7 +396,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T12:21:05.950Z",
-      "updatedAt": "2026-12-13T12:21:05.950Z"
+      "updatedAt": "2026-12-13T12:26:07.880Z"
     }
   ],
   "costCheckpoints": [
@@ -401,6 +433,23 @@
       "observationMarker": 1797164429029,
       "createdAt": "2026-12-13T12:20:29.030Z",
       "updatedAt": "2026-12-13T12:20:29.030Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "b5d9a1ef-00eb-419d-9403-610a181757cb",
+      "source": "sdk",
+      "sourceId": "75e6bb2a-57c8-4f7f-b39a-5d54c3137369",
+      "usage": {
+        "aiCredits": 3.5516925,
+        "premiumRequests": 1
+      },
+      "sourceCoverage": {
+        "aiCredits": 3.5516925,
+        "premiumRequests": 1
+      },
+      "observationMarker": 1797164763742,
+      "createdAt": "2026-12-13T12:26:03.742Z",
+      "updatedAt": "2026-12-13T12:26:03.742Z"
     }
   ],
   "conflictStage": null,
@@ -441,81 +490,21 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T12:20:33.342Z",
       "updatedAt": "2026-12-13T12:20:34.929Z"
+    },
+    {
+      "id": "fa4ef1f9-508d-4d8e-b57e-3b2434bff850",
+      "pieceId": "expose-run-runtime",
+      "kind": "push_branch",
+      "subject": "push:factory/issue-131-f366cec0:9a504c4366c17458c4779737adef29146d974061",
+      "state": "confirmed",
+      "providerRef": "9a504c4366c17458c4779737adef29146d974061",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T12:26:06.161Z",
+      "updatedAt": "2026-12-13T12:26:07.763Z"
     }
   ],
   "activity": [
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:22:31.425Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:22:33.911Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:22:47.001Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:23:02.441Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:23:16.124Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:23:18.539Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:23:25.909Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Searched",
-      "occurredAt": "2026-12-13T11:23:25.910Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Edited files",
-      "occurredAt": "2026-12-13T11:24:54.465Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:25:24.438Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Used a tool",
-      "occurredAt": "2026-12-13T11:25:24.439Z"
-    },
-    {
-      "pieceId": null,
-      "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T11:26:04.141Z"
-    },
     {
       "pieceId": null,
       "kind": "tool",
@@ -1043,6 +1032,78 @@
       "kind": "effect",
       "label": "Pushed the run branch",
       "occurredAt": "2026-12-13T12:20:34.929Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "turn_started",
+      "label": "Turn started",
+      "occurredAt": "2026-12-13T12:22:51.705Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:23:00.915Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:23:00.917Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:23:06.647Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Searched",
+      "occurredAt": "2026-12-13T12:23:26.232Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:23:26.232Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:23:35.800Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Edited files",
+      "occurredAt": "2026-12-13T12:25:44.141Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Used a tool",
+      "occurredAt": "2026-12-13T12:25:53.288Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "tool",
+      "label": "Ran a command",
+      "occurredAt": "2026-12-13T12:25:53.289Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "turn_ended",
+      "label": "Turn ended",
+      "occurredAt": "2026-12-13T12:26:03.734Z"
+    },
+    {
+      "pieceId": "expose-run-runtime",
+      "kind": "effect",
+      "label": "Pushed the run branch",
+      "occurredAt": "2026-12-13T12:26:07.764Z"
     }
   ]
 }
