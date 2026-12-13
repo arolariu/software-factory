@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-13T13:26:43.968Z"
+    "lastHeartbeatAt": "2026-12-13T13:27:08.081Z"
   },
-  "snapshotVersion": 628,
-  "updatedAt": "2026-12-13T13:26:33.314Z",
+  "snapshotVersion": 632,
+  "updatedAt": "2026-12-13T13:27:07.399Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "resolving_conflicts",
+    "state": "ready_for_review",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -64,7 +64,7 @@
     "pull": {
       "number": 125,
       "url": "https://github.com/arolariu/software-factory/pull/125",
-      "headSha": "85be819a3d754005df5abd410486666e803ba8b7",
+      "headSha": "70674152c1ffad7a3f667d284c6e4927c9107f46",
       "draft": true
     }
   },
@@ -1436,7 +1436,7 @@
     }
   ],
   "conflictStage": {
-    "outcome": "running",
+    "outcome": "skipped",
     "attempts": 0,
     "maxAttempts": 3,
     "expectedBaseSha": "d3c29f36647c025b1d6d4f6f344b507a061fa704",
@@ -1446,8 +1446,8 @@
     "startedAt": "2026-12-13T13:26:33.314Z",
     "deadlineAt": "2026-12-13T13:56:33.314Z",
     "problemCode": null,
-    "manualRecheck": true,
-    "updatedAt": "2026-12-13T13:26:35.361Z"
+    "manualRecheck": false,
+    "updatedAt": "2026-12-13T13:27:07.399Z"
   },
   "conflictAttempts": [],
   "effects": [
@@ -1962,6 +1962,18 @@
       "kind": "note",
       "label": "Pull request needs conflict validation again",
       "occurredAt": "2026-12-13T13:26:33.314Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Ready for review",
+      "occurredAt": "2026-12-13T13:27:07.400Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "note",
+      "label": "Conflict validation refreshed",
+      "occurredAt": "2026-12-13T13:27:07.400Z"
     }
   ]
 }
