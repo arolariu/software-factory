@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
-import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
+import { openCredentialVault } from '../identity/credentials.js';
 import { migrate } from '../persistence/migrations.js';
-import { createCapabilityStores, type CapabilityStores } from './module.js';
+import { createCapabilityStores } from './module.js';
 import { readZipArchive, writeZipArchive } from './zip-archive.js';
 
 const owner = { id: 'u1', provider: 'github' as const, issuer: 'github.com', subject: '42', displayName: 'Owner' };
@@ -310,4 +310,20 @@ it('updates an existing plugin from .zip, handles idempotent zip re-upload, and 
   expect(updated.version).toBe(2);
   expect(updated.detail.mcpServers.map((s) => s.server.name)).toEqual(['ops-kit-a']);
   expect(updated.detail.mcpServers[0]!.server.latestVersion).toBe(2);
+
+  // Pagination, explicit version export, 404 version, and malformed zipBase64
+  stores.plugins.create(owner, { name: 'zeta-kit', files: [{ path: 'docs/z.md', text: '# Z\n' }] });
+  const page1 = stores.plugins.list(owner, { limit: 1 });
+  expect(page1.items.map((p) => p.name)).toEqual(['ops-kit']);
+  expect(page1.nextCursor).not.toBeNull();
+  const page2 = stores.plugins.list(owner, { limit: 1, cursor: page1.nextCursor! });
+  expect(page2.items.map((p) => p.name)).toEqual(['zeta-kit']);
+
+  expect(stores.plugins.exportZip(owner, installed.detail.plugin.id, 1).filename).toBe('ops-kit-v1.zip');
+  expect(() => stores.plugins.exportZip(owner, installed.detail.plugin.id, 99))
+    .toThrowError(expect.objectContaining({ code: 'NOT_FOUND' }));
+  expect(() => stores.plugins.readVersion(owner, installed.detail.plugin.id, 99))
+    .toThrowError(expect.objectContaining({ code: 'NOT_FOUND' }));
+  expect(() => stores.plugins.importZip(owner, { zipBase64: 'not*valid*base64', dryRun: true }))
+    .toThrowError(expect.objectContaining({ code: 'INVALID_PLUGIN' }));
 });

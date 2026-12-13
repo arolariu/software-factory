@@ -339,7 +339,7 @@ export function createPluginStore(
     },
 
     addVersion(requester: Requester, id: string, input: AddPluginVersion): PluginSaved {
-      return withVault((put) => {
+      return withVault<PluginSaved>((put) => {
         assertInstanceOwner(db, requester);
         const plugin = find(id);
         if (input.baseVersion !== plugin.version) throw new ApiFailure('PLUGIN_CHANGED');
@@ -397,7 +397,7 @@ export function createPluginStore(
         };
       }
 
-      return withVault((put) => {
+      return withVault<PluginSaved>((put) => {
         assertInstanceOwner(db, requester);
         const target = input.pluginId !== undefined ? find(input.pluginId) : undefined;
         const at = clock();

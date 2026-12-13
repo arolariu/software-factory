@@ -124,6 +124,28 @@ it('validates embedded SKILL.md frontmatter and rejects invalid names, unsafe pa
     name: 'ok-name',
     files: [{ path: 'mcp.json', text: '{ invalid json' }],
   })).toThrowError(PluginInvalid);
+
+  expect(() => parsePlugin({
+    name: 'ok-name',
+    files: [{ path: 'plugin.json', text: '{ invalid' }],
+  })).toThrowError(PluginInvalid);
+
+  expect(() => parsePlugin({
+    name: 'ok-name',
+    files: [{ path: 'assets/raw.bin', base64: '!!!not-base64!!!' }],
+  })).toThrowError(PluginInvalid);
+
+  // Valid binary base64 file (contains NUL byte) stays base64 encoded
+  const withBin = parsePlugin({
+    name: 'bin-kit',
+    files: [
+      { path: 'assets/logo.bin', base64: Buffer.from([0, 1, 2, 255]).toString('base64') },
+      { path: 'com.github.copilot/commands/deploy.md', text: '# Deploy' },
+      { path: 'com.github.copilot/lsp.json', text: '{}' },
+    ],
+  });
+  expect(withBin.files.find((f) => f.path === 'assets/logo.bin')?.encoding).toBe('base64');
+  expect(withBin.parts.unsupported).toBe(2);
 });
 
 it('builds a deterministic /loadout preview with prefixed paths, gateway tools, and excluded files', () => {

@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-  addPluginVersion, archivePlugin, bytesToBase64, createPlugin, deletePlugin, exportPluginUrl,
-  formatByteCount, getPluginDetail, getPluginVersion, importPluginZip, listPlugins,
-  pluginFieldMessage, pluginProblemMessage, restorePlugin, starterFileStub, starterPluginFiles,
+  acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
+  createPlugin, deletePlugin, deletePluginServerSecret, exportPluginUrl, formatByteCount, getPluginDetail,
+  getPluginVersion, importPluginZip, listPlugins, listPluginServerTools, pluginFieldMessage, pluginProblemMessage,
+  restorePlugin, setPluginServerSecret, starterFileStub, starterPluginFiles,
 } from './plugin-client.js';
 
 afterEach(() => {
@@ -66,6 +67,11 @@ it('calls the expected plugin API endpoints with CSRF tokens on writes', async (
   await archivePlugin('p1', signal);
   await restorePlugin('p1', signal);
   await deletePlugin('p1', signal);
+  await setPluginServerSecret('s1', 'TOK', 'val', signal);
+  await deletePluginServerSecret('s1', 'TOK', signal);
+  await confirmPluginServerSecret('s1', 'TOK', signal);
+  await listPluginServerTools('s1', signal);
+  await acceptPluginServerListing('s1', 'l1', signal);
 
   expect(calls.filter((c) => c.url !== '/api/auth/csrf')).toEqual([
     { url: '/api/settings/plugins?archived=true&cursor=abc', method: 'GET' },
@@ -77,5 +83,10 @@ it('calls the expected plugin API endpoints with CSRF tokens on writes', async (
     { url: '/api/settings/plugins/p1/archive', method: 'POST' },
     { url: '/api/settings/plugins/p1/restore', method: 'POST' },
     { url: '/api/settings/plugins/p1', method: 'DELETE' },
+    { url: '/api/settings/mcp-servers/s1/secrets/TOK', method: 'PUT' },
+    { url: '/api/settings/mcp-servers/s1/secrets/TOK', method: 'DELETE' },
+    { url: '/api/settings/mcp-servers/s1/secrets/TOK/confirm', method: 'POST' },
+    { url: '/api/settings/mcp-servers/s1/tool-listing', method: 'POST' },
+    { url: '/api/settings/mcp-servers/s1/tool-listings/l1/accept', method: 'POST' },
   ]);
 });
