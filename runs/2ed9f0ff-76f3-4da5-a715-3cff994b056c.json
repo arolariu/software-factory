@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T12:04:04.858Z",
-    "lastHeartbeatAt": "2026-12-13T13:22:22.953Z"
+    "lastHeartbeatAt": "2026-12-13T17:24:24.216Z"
   },
-  "snapshotVersion": 69,
-  "updatedAt": "2026-12-13T13:22:19.397Z",
+  "snapshotVersion": 71,
+  "updatedAt": "2026-12-13T17:24:23.220Z",
   "createdAt": "2026-12-13T12:04:04.858Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "needs_attention",
-    "resumeState": "working",
-    "attentionCode": "PIECES_BLOCKED",
+    "state": "working",
+    "resumeState": null,
+    "attentionCode": null,
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -267,8 +267,8 @@
         "The normalized API schema accepts TypeBox-validated events and rejects oversized or secret-bearing fields"
       ],
       "dependsOn": [],
-      "state": "implementing",
-      "blocker": "implementer_failed",
+      "state": "pending",
+      "blocker": null,
       "issueNumber": null,
       "issueId": null,
       "issueUrl": null,
@@ -286,7 +286,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T13:22:19.396Z"
+      "updatedAt": "2026-12-13T17:24:23.220Z"
     },
     {
       "pieceId": "ingest-runtime-activity",
@@ -798,6 +798,12 @@
       "kind": "state",
       "label": "Needs attention",
       "occurredAt": "2026-12-13T13:22:19.398Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-13T17:24:23.220Z"
     }
   ]
 }
