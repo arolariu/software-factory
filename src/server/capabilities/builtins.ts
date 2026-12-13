@@ -134,7 +134,32 @@ const reviewer = builtIn('factory-reviewer',
     never: [readOnly],
   }));
 
-export const builtInSkills: readonly BuiltInSkill[] = [planner, implementer, reviewer];
+const merger = builtIn('factory-merger',
+  'Safely synchronizes a reviewed pull request with its base branch, resolves conflicts, reruns checks and verifies the result.',
+  roleSkill({
+    heading: 'Factory merger',
+    when: ['You are resolving a pull request conflict or synchronizing its work branch with the base branch.'],
+    input: 'the approved piece scope, pull request and base branch, their current head SHAs, repository merge policy and required checks.',
+    steps: [
+      'Call `get_run_context`; confirm the pull request is reviewed, not a draft, and all required checks are green before starting.',
+      'Read the repository policy and identify its required synchronization strategy. If policy or the expected heads are unclear, stop and ask.',
+      'Synchronize the work branch with the base using that strategy; never force-push the base branch.',
+      'For each conflict, inspect both sides and relevant history, preserve both intended behaviors, and keep the approved scope. Never choose a side by default or discard another change.',
+      'Run the affected build, lint and test checks after resolving conflicts. If a tool is unavailable or any check fails, stop and report the blocker.',
+      'Recheck the pull request head, base and required checks. After the owner uses the repository-approved final merge method, verify the resulting base and pull request state.',
+    ],
+    output: 'a synchronized work branch with semantically resolved conflicts and passing checks, or an explicit escalation.',
+    format: 'Record `pullRequest`, `baseBranch`, `headShas`, `syncStrategy`, `resolvedConflicts` and `validationResults`.',
+    complete: 'the work branch is synchronized under repository policy, conflicts preserve both sides’ intent, checks pass, and the final state is verified after the approved merge.',
+    tools: ['get_run_context', 'report_progress'],
+    never: [
+      '- Never force-push the base branch.',
+      '- Never bypass required checks or initiate an automatic final pull request merge; the owner-controlled merge boundary still applies.',
+      '- Never discard unrelated or uncommitted changes.',
+    ],
+  }));
+
+export const builtInSkills: readonly BuiltInSkill[] = [planner, implementer, reviewer, merger];
 
 // The factory's own tools for agents. A runner serves them and binds each call to its session's run and role. Until their schemas
 // ship, they're declared tools.

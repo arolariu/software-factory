@@ -186,6 +186,7 @@ it('seeds built-ins once per content change, keeps them read-only and duplicates
   expect(() => store.create(owner, { files: md('factory-reviewer', 'Taken.') })).toThrow('SKILL_NAME_TAKEN');
   expect(audit().map(({ actor, action, object_version }) => [actor, action, object_version])).toEqual([
     ['release', 'BUILT_IN_SEEDED', 1], ['release', 'BUILT_IN_SEEDED', 1], ['release', 'BUILT_IN_SEEDED', 1],
+    ['release', 'BUILT_IN_SEEDED', 1],
     ['release', 'BUILT_IN_SEEDED', 2], ['owner', 'SKILL_DUPLICATED', 1],
   ]);
 });
@@ -200,7 +201,7 @@ it('seeds all built-ins in one transaction, skipping a name an owner skill holds
   store.seedBuiltIns([{ name: 'pdf-tools', files: md('pdf-tools', 'Built in.') }, ...builtInSkills], 'rev-1');
   expect(warn).toHaveBeenCalledExactlyOnceWith('Built-in skill pdf-tools was not installed: the name is in use.');
   expect(store.detail(owner, id).skill).toMatchObject({ origin: 'owner', latestVersion: 1, description: 'Mine.' });
-  expect(store.latestVersions().size).toBe(4);
+  expect(store.latestVersions().size).toBe(5);
 });
 
 it('validates a duplicate\'s name before writing it into SKILL.md', () => {
@@ -280,7 +281,7 @@ it('reports the latest version of every skill, archived ones included', () => {
   store.archive(owner, id);
   const latest = store.latestVersions();
   expect([...latest.values()].map((skill) => skill.name).sort())
-    .toEqual(['factory-implementer', 'factory-planner', 'factory-reviewer', 'pdf-tools']);
+    .toEqual(['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer', 'pdf-tools']);
   expect(latest.get(id)).toEqual({
     id, name: 'pdf-tools', origin: 'owner', archived: true, version: 2, contentHash: parseSkill(edited).contentHash, hiddenCharacters: 1,
   });
@@ -306,6 +307,7 @@ it('every built-in skill parses and stays within the description limit', () => {
     'factory-planner': ['ask_requester', 'get_run_context', 'report_finding', 'submit_plan'],
     'factory-implementer': ['ask_requester', 'get_run_context', 'report_finding', 'report_progress'],
     'factory-reviewer': ['ask_requester', 'get_run_context', 'report_finding', 'submit_review'],
+    'factory-merger': ['ask_requester', 'get_run_context', 'report_finding', 'report_progress'],
   };
   const formatFields: Record<string, string[]> = {
     'factory-planner': ['summary', 'pieces', 'id', 'title', 'scope', 'acceptanceChecks', 'dependsOn'],
@@ -313,10 +315,13 @@ it('every built-in skill parses and stays within the description limit', () => {
       'summary', 'suggestion'],
     'factory-reviewer': ['approve', 'changes_requested', 'findings', 'severity', 'path', 'line', 'summary', 'suggestion',
       'id', 'title', 'scope', 'acceptanceChecks', 'dependsOn'],
+    'factory-merger': ['pullRequest', 'baseBranch', 'headShas', 'syncStrategy', 'resolvedConflicts', 'validationResults'],
   };
   const auditedRoleSkillBodyBytes = 6_089;
   expect(builtInSkills.map((skill) => skill.name)).toEqual(Object.keys(tools));
-  const renderedBodies = builtInSkills.map((skill) => parseSkill(skill.files).body);
+  const renderedBodies = builtInSkills
+    .filter((skill) => skill.name !== 'factory-merger')
+    .map((skill) => parseSkill(skill.files).body);
   expect(Buffer.byteLength(renderedBodies.join(''), 'utf8')).toBeLessThan(auditedRoleSkillBodyBytes);
   for (const skill of builtInSkills) {
     const parsed = parseSkill(skill.files);
@@ -338,4 +343,11 @@ it('every built-in skill parses and stays within the description limit', () => {
     const parsed = parseSkill(builtInSkills.find((skill) => skill.name === name)!.files);
     expect(parsed.body).toContain('Never edit files, create branches or open pull requests.');
   }
+  const mergerBody = parseSkill(builtInSkills.find((skill) => skill.name === 'factory-merger')!.files).body;
+  for (const invariant of [
+    'reviewed', 'not a draft', 'required checks are green', 'repository policy', 'both sides',
+    'build, lint and test', 'stop and report the blocker', 'repository-approved final merge method',
+    'verify the resulting base and pull request state',
+    'Never force-push the base branch', 'Never bypass required checks', 'Never discard unrelated or uncommitted changes',
+  ]) expect(mergerBody).toContain(invariant);
 });

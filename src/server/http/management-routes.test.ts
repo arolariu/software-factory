@@ -205,7 +205,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
     expect((await app.inject({ url: '/api/settings/instance', headers: foreign })).statusCode).toBe(401);
     const skills = await app.inject({ url: '/api/settings/skills', headers: signed });
     expect(skills.json().items.map((skill: { name: string }) => skill.name))
-      .toEqual(['factory-implementer', 'factory-planner', 'factory-reviewer']);
+      .toEqual(['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer']);
     const createSkill = (headers: Record<string, string>) => app.inject({
       method: 'POST', url: '/api/settings/skills', headers,
       payload: { files: [{ path: 'SKILL.md', text: '---\nname: pdf-tools\ndescription: Work with PDFs.\n---\nBody' }] },

@@ -23,7 +23,7 @@ interface Tool { serverId: string; name: string }
 const skills = '/api/settings/skills';
 const servers = '/api/settings/mcp-servers';
 const loadouts = '/api/copilot/default-loadouts';
-const builtIns = ['factory-implementer', 'factory-planner', 'factory-reviewer'];
+const builtIns = ['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer'];
 const md = (name: string, description: string) =>
   [{ path: 'SKILL.md', text: `---\nname: ${name}\ndescription: ${description}\n---\nBody` }];
 const names = (page: { items: { name: string }[] }) => page.items.map((item) => item.name);
@@ -371,7 +371,7 @@ it('pages the list by name', async () => {
   const first = (await get(`${skills}?limit=2`, 'owner')).json();
   expect(names(first)).toEqual(builtIns.slice(0, 2));
   expect((await get(`${skills}?limit=2&cursor=${first.nextCursor}`, 'owner')).json())
-    .toMatchObject({ items: [{ name: 'factory-reviewer' }], nextCursor: null });
+    .toMatchObject({ items: [{ name: 'factory-planner' }, { name: 'factory-reviewer' }], nextCursor: null });
   expect((await get(`${skills}?limit=0`, 'owner')).statusCode).toBe(400);
 });
 

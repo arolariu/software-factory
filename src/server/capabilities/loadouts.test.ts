@@ -98,6 +98,15 @@ it('starts each role with its built-in skill and its software-factory tools', ()
   expect(count('default_loadout_settings')).toBe(0);
 });
 
+it('allows the merger skill in an existing loadout role without adding a role', () => {
+  const defaults = loadouts.read(owner);
+  const mergerId = skillStore.list(owner, {}).items.find((skill) => skill.name === 'factory-merger')!.id;
+  const saved = loadouts.update(owner, adding(defaults, 'implementer', { skills: [mergerId] }));
+
+  expect(Object.keys(saved.roles)).toEqual(['planner', 'implementer', 'reviewer']);
+  expect(skillNames(saved.roles.implementer.skills)).toEqual(['factory-implementer', 'factory-merger']);
+});
+
 it('starts a role only with the built-ins it finds, and saves nothing without the required tools', () => {
   // An owner's skill holding a built-in's name isn't that role's built-in skill.
   db.exec(`DELETE FROM mcp_servers WHERE origin = 'builtin';
