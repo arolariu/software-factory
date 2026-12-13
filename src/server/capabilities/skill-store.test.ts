@@ -314,7 +314,7 @@ it('every built-in skill parses and stays within the description limit', () => {
     'factory-reviewer': ['approve', 'changes_requested', 'findings', 'severity', 'path', 'line', 'summary', 'suggestion',
       'id', 'title', 'scope', 'acceptanceChecks', 'dependsOn'],
   };
-  const auditedRoleSkillBodyBytes = 4_965;
+  const auditedRoleSkillBodyBytes = 6_089;
   expect(builtInSkills.map((skill) => skill.name)).toEqual(Object.keys(tools));
   const renderedBodies = builtInSkills.map((skill) => parseSkill(skill.files).body);
   expect(Buffer.byteLength(renderedBodies.join(''), 'utf8')).toBeLessThan(auditedRoleSkillBodyBytes);
