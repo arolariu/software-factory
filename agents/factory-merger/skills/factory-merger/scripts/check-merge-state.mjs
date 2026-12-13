@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 
 const NULL_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const BINARY_PROBE_BYTES = 8 * 1024;
-const SHA_PATTERN = /^[0-9a-fA-F]{7,64}$/;
+const SHA_PATTERN = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 const CONFLICT_MARKER_RE = /^(?:<<<<<<<(?: |$)|=======$|>>>>>>>(?: |$))/;
 
 function emit(payload, exitCode) {
@@ -143,7 +143,7 @@ function scanWorkspaceForConflictMarkers(workspaceCanonical) {
   try {
     lsOutput = runGit(workspaceCanonical, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']);
   } catch {
-    return [];
+    return { markers: [], failed: true };
   }
 
   const candidatePaths = [...new Set(parseNullPathList(lsOutput))].sort();
@@ -195,7 +195,7 @@ function scanWorkspaceForConflictMarkers(workspaceCanonical) {
     }
   }
 
-  return markers;
+  return { markers, failed: false };
 }
 
 function isWorkflowInheritedFromMergeHead(workspaceCanonical, relPath, unmergedSet) {
@@ -312,7 +312,7 @@ function parseCli(argv) {
   if (values['expected-head'] !== undefined) {
     const trimmed = values['expected-head'].trim();
     if (!SHA_PATTERN.test(trimmed)) {
-      failUsage('Invalid --expected-head SHA.', mode);
+      failUsage('Invalid --expected-head SHA. Expected a full 40- or 64-character hex commit OID.', mode);
     }
     expectedHead = trimmed.toLowerCase();
   }
@@ -321,7 +321,7 @@ function parseCli(argv) {
   if (values['expected-base'] !== undefined) {
     const trimmed = values['expected-base'].trim();
     if (!SHA_PATTERN.test(trimmed)) {
-      failUsage('Invalid --expected-base SHA.', mode);
+      failUsage('Invalid --expected-base SHA. Expected a full 40- or 64-character hex commit OID.', mode);
     }
     expectedBase = trimmed.toLowerCase();
   }
@@ -433,11 +433,14 @@ function main() {
     diagnostics.push(`Base moved: expected ${expectedBase}, actual ${baseSha ?? 'none'}.`);
   }
 
+  let inspectionFailed = false;
+
   let unmergedFiles = [];
   try {
     const unmergedOut = runGit(workspaceCanonical, ['diff', '--name-only', '--diff-filter=U', '-z']);
     unmergedFiles = [...new Set(parseNullPathList(unmergedOut))].sort();
   } catch {
+    inspectionFailed = true;
     diagnostics.push('Could not query unmerged index entries.');
   }
   const unmergedSet = new Set(unmergedFiles);
@@ -447,10 +450,16 @@ function main() {
     const statusOut = runGit(workspaceCanonical, ['status', '--porcelain=v1', '-z', '-uall']);
     dirtyFiles = parseStatusPorcelainZ(statusOut);
   } catch {
+    inspectionFailed = true;
     diagnostics.push('Could not query git working tree status.');
   }
 
-  const conflictMarkers = scanWorkspaceForConflictMarkers(workspaceCanonical);
+  const conflictScan = scanWorkspaceForConflictMarkers(workspaceCanonical);
+  const conflictMarkers = conflictScan.markers;
+  if (conflictScan.failed) {
+    inspectionFailed = true;
+    diagnostics.push('Could not list workspace files for conflict marker scan.');
+  }
 
   const forbiddenSet = new Set();
   for (const relPath of dirtyFiles) {
@@ -488,6 +497,7 @@ function main() {
   }
 
   const ok =
+    !inspectionFailed &&
     headSha !== null &&
     !baseRefUnresolved &&
     !headMoved &&

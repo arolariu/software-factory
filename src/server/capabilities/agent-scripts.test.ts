@@ -1573,6 +1573,61 @@ describe('check-merge-state.mjs', () => {
     const invalidSha = runScript(CHECK_MERGE_STATE, ['--workspace', repoRoot, '--expected-head', 'not-a-sha']);
     expect(invalidSha.exitCode).toBe(2);
     expect(invalidSha.json).toMatchObject({ ok: false });
+
+    const shortHeadSha = runScript(CHECK_MERGE_STATE, ['--workspace', repoRoot, '--expected-head', 'deadbee']);
+    expect(shortHeadSha.exitCode).toBe(2);
+    expect(shortHeadSha.json).toMatchObject({ ok: false });
+
+    const shortBaseSha = runScript(CHECK_MERGE_STATE, ['--workspace', repoRoot, '--expected-base', 'a'.repeat(39)]);
+    expect(shortBaseSha.exitCode).toBe(2);
+    expect(shortBaseSha.json).toMatchObject({ ok: false });
+
+    const invalidLengthSha = runScript(CHECK_MERGE_STATE, ['--workspace', repoRoot, '--expected-head', 'b'.repeat(41)]);
+    expect(invalidLengthSha.exitCode).toBe(2);
+    expect(invalidLengthSha.json).toMatchObject({ ok: false });
+  });
+
+  it('fails closed when git inspection commands fail (e.g., corrupt index)', { timeout: 15_000 }, () => {
+    const dir = makeDir();
+    git(dir, ['init']);
+    git(dir, ['checkout', '-B', 'main']);
+    writeFileSync(join(dir, 'file.txt'), 'clean\n', 'utf8');
+    git(dir, ['add', '.']);
+    const headSha = gitCommit(dir, 'initial');
+
+    // Corrupt .git/index so `git rev-parse HEAD` succeeds while diff/status/ls-files all fail.
+    writeFileSync(join(dir, '.git', 'index'), 'CORRUPT_INDEX_DATA', 'utf8');
+
+    const cleanResult = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'clean',
+      '--expected-head', headSha,
+    ]);
+    expect(cleanResult.exitCode).toBe(1);
+    expect(cleanResult.json).toMatchObject({
+      ok: false,
+      headSha,
+      headMoved: false,
+    });
+    expect(cleanResult.json?.diagnostics).toEqual(
+      expect.arrayContaining([
+        'Could not query unmerged index entries.',
+        'Could not query git working tree status.',
+        'Could not list workspace files for conflict marker scan.',
+      ]),
+    );
+
+    const activeMergeResult = runScript(CHECK_MERGE_STATE, [
+      '--workspace', dir,
+      '--mode', 'active-merge',
+      '--expected-head', headSha,
+    ]);
+    expect(activeMergeResult.exitCode).toBe(1);
+    expect(activeMergeResult.json).toMatchObject({
+      ok: false,
+      headSha,
+      headMoved: false,
+    });
   });
 });
 
