@@ -400,6 +400,8 @@ src/server/runs/factory-managed/**
 !src/server/runs/factory-managed/visual-evidence.test.ts
 !src/server/runs/factory-managed/watch.ts
 !src/server/runs/factory-managed/watch.test.ts
+!src/server/runs/factory-managed/windows-shell-tool.ts
+!src/server/runs/factory-managed/windows-shell-tool.test.ts
 !src/server/runs/factory-managed/workspace.ts
 !src/server/runs/factory-managed/workspace.test.ts
 !src/server/runs/proofs/

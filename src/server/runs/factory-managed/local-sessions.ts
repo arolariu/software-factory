@@ -23,6 +23,11 @@ import {
   type PermissionDecisionEvent,
 } from './permission-guard.js';
 import { maxConsoleInlineChars, redactAndTruncate } from './redact.js';
+import {
+  createWindowsHeadlessPowerShellTool,
+  WINDOWS_EXCLUDED_SHELL_TOOLS,
+  type LocalSdkTool,
+} from './windows-shell-tool.js';
 
 export const defaultMaxConcurrentLocalSessions = 2;
 export const defaultLocalTurnTimeoutMs = 1_800_000;
@@ -125,6 +130,8 @@ export interface LocalSdkSessionConfig {
   customAgentsLocalOnly: true;
   mcpServers: Record<string, never>;
   availableTools: readonly string[];
+  excludedTools?: readonly string[];
+  tools?: readonly LocalSdkTool[];
 }
 
 export interface LocalSdkClient {
@@ -592,6 +599,7 @@ export function createLocalSessionSupervisor(deps: {
   maxConsecutiveToolFailures?: number;
   maxConsecutivePermissionDenials?: number;
   maxEventsPerTurn?: number;
+  platform?: NodeJS.Platform;
   log?: (entry: Record<string, unknown>) => void;
   now?: () => number;
 }): LocalSessionSupervisor {
@@ -608,6 +616,7 @@ export function createLocalSessionSupervisor(deps: {
     maxConsecutiveToolFailures = defaultMaxConsecutiveToolFailures,
     maxConsecutivePermissionDenials = defaultMaxConsecutivePermissionDenials,
     maxEventsPerTurn = defaultMaxEventsPerTurn,
+    platform = process.platform,
     log,
     now = Date.now,
   } = deps;
@@ -1096,18 +1105,35 @@ export function createLocalSessionSupervisor(deps: {
               }
             };
 
+            const permissionGuard = createPermissionGuard(input.workspacePath, {
+              onDecision: onPermissionDecision,
+            });
+            const isWindows = platform === 'win32';
+            const windowsHeadlessShell = isWindows
+              ? createWindowsHeadlessPowerShellTool({
+                workspacePath: input.workspacePath,
+                env,
+                permissionGuard,
+                signal: attemptController.signal,
+              })
+              : null;
+
             // SDK 1.0.34 in mode:'empty' requires availableTools to be explicitly specified;
             // 'builtin:*' enables all built-in coding agent tools (governed by permission guard) while blocking MCP/custom tools.
+            // On Windows, override built-in `powershell` (which uses portable-pty/ConPTY and flashes visible console windows)
+            // with our headless `windowsHide: true` PowerShell runner backed by the same permission guard.
             const sessionConfig: LocalSdkSessionConfig = {
               model: input.model,
               ...(input.reasoningEffort !== null && { reasoningEffort: input.reasoningEffort }),
               workingDirectory: input.workspacePath,
-              onPermissionRequest: createPermissionGuard(input.workspacePath, {
-                onDecision: onPermissionDecision,
-              }),
+              onPermissionRequest: permissionGuard,
               customAgentsLocalOnly: true,
               mcpServers: {},
-              availableTools: ['builtin:*'],
+              availableTools: windowsHeadlessShell ? ['builtin:*', 'custom:powershell'] : ['builtin:*'],
+              ...(windowsHeadlessShell && {
+                excludedTools: [...WINDOWS_EXCLUDED_SHELL_TOOLS],
+                tools: [windowsHeadlessShell],
+              }),
             };
 
             const session = await raceWithSignal(client.createSession(sessionConfig), attemptController.signal);

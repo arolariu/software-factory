@@ -1,0 +1,280 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { addAbortListener } from 'node:events';
+import { existsSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import type { GuardPermissionRequest, GuardPermissionResult } from './permission-guard.js';
+
+export const WINDOWS_EXCLUDED_SHELL_TOOLS = [
+  'builtin:write_powershell',
+  'builtin:read_powershell',
+  'builtin:stop_powershell',
+  'builtin:list_powershell',
+] as const;
+
+const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
+const MIN_COMMAND_TIMEOUT_MS = 1_000;
+const MAX_COMMAND_TIMEOUT_MS = 600_000;
+const DEFAULT_MAX_OUTPUT_BYTES = 128 * 1024;
+const OUTPUT_TRUNCATION_NOTE = '\n... [output truncated]';
+
+export interface HeadlessToolResult {
+  textResultForLlm: string;
+  resultType: 'success' | 'failure' | 'rejected' | 'denied' | 'timeout';
+  error?: string;
+}
+
+export interface HeadlessToolInvocation {
+  toolCallId?: string;
+  signal?: AbortSignal;
+}
+
+export interface LocalSdkTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  overridesBuiltInTool: true;
+  skipPermission: true;
+  defer: 'never';
+  handler: (args: Record<string, unknown>, invocation?: HeadlessToolInvocation) => Promise<HeadlessToolResult>;
+}
+
+export function resolveWindowsPowerShellExecutable(env: NodeJS.ProcessEnv = process.env): string {
+  const pathValue = env['PATH'] ?? env['Path'] ?? '';
+  for (const dir of pathValue.split(delimiter)) {
+    const trimmed = dir.trim().replace(/^"|"$/g, '');
+    if (!trimmed) continue;
+    const pwsh = join(trimmed, 'pwsh.exe');
+    if (existsSync(pwsh)) return pwsh;
+  }
+  return 'powershell.exe';
+}
+
+function clampTimeoutMs(args: Record<string, unknown>, fallbackMs: number): number {
+  const rawTimeout = args['timeout_ms'];
+  if (typeof rawTimeout === 'number' && Number.isFinite(rawTimeout)) {
+    return Math.min(MAX_COMMAND_TIMEOUT_MS, Math.max(MIN_COMMAND_TIMEOUT_MS, Math.round(rawTimeout)));
+  }
+  const rawInitialWait = args['initial_wait'];
+  if (typeof rawInitialWait === 'number' && Number.isFinite(rawInitialWait)) {
+    return Math.min(MAX_COMMAND_TIMEOUT_MS, Math.max(MIN_COMMAND_TIMEOUT_MS, Math.round(rawInitialWait * 1_000)));
+  }
+  return fallbackMs;
+}
+
+function killProcessTree(child: ChildProcess, spawnFn: typeof spawn): void {
+  if (child.pid !== undefined && process.platform === 'win32') {
+    try {
+      const killer = spawnFn('taskkill.exe', ['/T', '/F', '/PID', String(child.pid)], {
+        stdio: 'ignore',
+        windowsHide: true,
+        shell: false,
+      });
+      killer.on('error', () => undefined);
+    } catch {
+      // Fall through to direct child.kill().
+    }
+  }
+  try {
+    child.kill();
+  } catch {
+    // Process already exited.
+  }
+}
+
+export function createWindowsHeadlessPowerShellTool(options: {
+  workspacePath: string;
+  env: NodeJS.ProcessEnv;
+  permissionGuard: (request: GuardPermissionRequest) => GuardPermissionResult;
+  signal?: AbortSignal;
+  shellExecutable?: string;
+  defaultTimeoutMs?: number;
+  maxOutputBytes?: number;
+  spawnFn?: typeof spawn;
+}): LocalSdkTool {
+  const {
+    workspacePath,
+    env,
+    permissionGuard,
+    signal: sessionSignal,
+    shellExecutable = resolveWindowsPowerShellExecutable(env),
+    defaultTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+    maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES,
+    spawnFn = spawn,
+  } = options;
+
+  return {
+    name: 'powershell',
+    description:
+      'Runs a PowerShell command headlessly inside the run workspace without opening a visible terminal window.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: {
+          type: 'string',
+          description: 'The PowerShell command to execute.',
+        },
+        description: {
+          type: 'string',
+          description: 'Short description of what the command does.',
+        },
+        initial_wait: {
+          type: 'number',
+          description: 'Optional timeout in seconds (1-600).',
+        },
+        timeout_ms: {
+          type: 'number',
+          description: 'Optional timeout in milliseconds (1000-600000).',
+        },
+      },
+      required: ['command'],
+    },
+    overridesBuiltInTool: true,
+    skipPermission: true,
+    defer: 'never',
+    async handler(args, invocation): Promise<HeadlessToolResult> {
+      const command = typeof args['command'] === 'string' ? args['command'] : '';
+      if (command.trim().length === 0) {
+        return {
+          resultType: 'failure',
+          textResultForLlm: 'PowerShell command must be a non-empty string.',
+          error: 'PowerShell command must be a non-empty string.',
+        };
+      }
+
+      const decision = permissionGuard({
+        kind: 'shell',
+        ...(invocation?.toolCallId ? { toolCallId: invocation.toolCallId } : {}),
+        fullCommandText: command,
+        resolvedWorkingDirectory: workspacePath,
+      });
+      if (decision.kind === 'reject') {
+        return {
+          resultType: 'denied',
+          textResultForLlm: decision.feedback,
+          error: decision.feedback,
+        };
+      }
+
+      if (sessionSignal?.aborted || invocation?.signal?.aborted) {
+        return {
+          resultType: 'failure',
+          textResultForLlm: 'Command cancelled because the session was aborted.',
+          error: 'Command cancelled because the session was aborted.',
+        };
+      }
+
+      const timeoutMs = clampTimeoutMs(args, defaultTimeoutMs);
+
+      return await new Promise<HeadlessToolResult>((resolveResult) => {
+        let settled = false;
+        let timedOut = false;
+        let aborted = false;
+        let outputBytes = 0;
+        let truncated = false;
+        const chunks: string[] = [];
+
+        const child = spawnFn(
+          shellExecutable,
+          ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', command],
+          {
+            cwd: workspacePath,
+            env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+            shell: false,
+          },
+        );
+
+        const appendChunk = (buf: Buffer | string): void => {
+          if (truncated) return;
+          const text = typeof buf === 'string' ? buf : buf.toString('utf8');
+          const byteLen = Buffer.byteLength(text, 'utf8');
+          if (outputBytes + byteLen > maxOutputBytes) {
+            const remaining = Math.max(0, maxOutputBytes - outputBytes);
+            if (remaining > 0) {
+              chunks.push(Buffer.from(text, 'utf8').subarray(0, remaining).toString('utf8'));
+            }
+            truncated = true;
+            return;
+          }
+          outputBytes += byteLen;
+          chunks.push(text);
+        };
+
+        child.stdout?.on('data', appendChunk);
+        child.stderr?.on('data', appendChunk);
+
+        const onAbort = (): void => {
+          aborted = true;
+          killProcessTree(child, spawnFn);
+        };
+
+        const sessionAbortHandle = sessionSignal ? addAbortListener(sessionSignal, onAbort) : null;
+        const callAbortHandle = invocation?.signal ? addAbortListener(invocation.signal, onAbort) : null;
+
+        const timer = setTimeout(() => {
+          timedOut = true;
+          killProcessTree(child, spawnFn);
+        }, timeoutMs);
+
+        const finish = (result: HeadlessToolResult): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          sessionAbortHandle?.[Symbol.dispose]();
+          callAbortHandle?.[Symbol.dispose]();
+          resolveResult(result);
+        };
+
+        child.on('error', (error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          finish({
+            resultType: 'failure',
+            textResultForLlm: `Failed to execute PowerShell command: ${message}`,
+            error: message,
+          });
+        });
+
+        child.on('close', (code) => {
+          const rawOutput = chunks.join('').trimEnd();
+          const output = truncated ? `${rawOutput}${OUTPUT_TRUNCATION_NOTE}` : rawOutput;
+
+          if (timedOut) {
+            const msg = `Command timed out after ${timeoutMs}ms.`;
+            finish({
+              resultType: 'timeout',
+              textResultForLlm: output ? `${output}\n${msg}` : msg,
+              error: msg,
+            });
+            return;
+          }
+
+          if (aborted) {
+            const msg = 'Command aborted.';
+            finish({
+              resultType: 'failure',
+              textResultForLlm: output ? `${output}\n${msg}` : msg,
+              error: msg,
+            });
+            return;
+          }
+
+          if (code === 0) {
+            finish({
+              resultType: 'success',
+              textResultForLlm: output || '(no output)',
+            });
+            return;
+          }
+
+          const exitMessage = `Command exited with code ${code ?? 'unknown'}.`;
+          finish({
+            resultType: 'failure',
+            textResultForLlm: output ? `${output}\n${exitMessage}` : exitMessage,
+            error: exitMessage,
+          });
+        });
+      });
+    },
+  };
+}

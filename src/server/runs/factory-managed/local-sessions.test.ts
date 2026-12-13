@@ -320,7 +320,15 @@ describe('createLocalSessionSupervisor', () => {
       expect(handle.sessionConfig.workingDirectory).toBe(workspace);
       expect(handle.sessionConfig.customAgentsLocalOnly).toBe(true);
       expect(handle.sessionConfig.mcpServers).toEqual({});
-      expect(handle.sessionConfig.availableTools).toEqual(['builtin:*']);
+      if (process.platform === 'win32') {
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*', 'custom:powershell']);
+        expect(handle.sessionConfig.excludedTools).toContain('builtin:write_powershell');
+        expect(handle.sessionConfig.tools?.[0]?.name).toBe('powershell');
+        expect(handle.sessionConfig.tools?.[0]?.overridesBuiltInTool).toBe(true);
+      } else {
+        expect(handle.sessionConfig.availableTools).toEqual(['builtin:*']);
+        expect(handle.sessionConfig.tools).toBeUndefined();
+      }
       expect('onUserInputRequest' in handle.sessionConfig).toBe(false);
       // Permission guard wired to workspacePath
       expect(handle.sessionConfig.onPermissionRequest({ kind: 'mcp' })).toEqual({
@@ -1728,5 +1736,17 @@ describe('createLocalSessionSupervisor', () => {
     await abortPromise;
     expect(prepSettled).toBe(true);
     expect(supPrep.isLive(tPrepWait.sessionRowId)).toBe(false);
+
+    // (f) POSIX platform leaves built-in shell tools untouched without custom powershell override
+    const { factory: fLinux, handles: hLinux } = createFakeClientFactory();
+    const supLinux = createLocalSessionSupervisor({ store, createClient: fLinux, platform: 'linux', now: () => (clock.now += 10) });
+    const tLinux = seedTurn(store, 989);
+    supLinux.enqueue(tLinux);
+    await waitFor(() => hLinux.length === 1 && hLinux[0]!.sendPrompt !== null);
+    expect(hLinux[0]!.sessionConfig.availableTools).toEqual(['builtin:*']);
+    expect(hLinux[0]!.sessionConfig.tools).toBeUndefined();
+    expect(hLinux[0]!.sessionConfig.excludedTools).toBeUndefined();
+    hLinux[0]!.finish();
+    await waitFor(() => !supLinux.isLive(tLinux.sessionRowId));
   });
 });
