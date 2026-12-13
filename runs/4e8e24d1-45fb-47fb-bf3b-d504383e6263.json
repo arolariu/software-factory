@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-12T14:03:52.076Z",
-    "lastHeartbeatAt": "2026-12-13T12:38:10.740Z"
+    "lastHeartbeatAt": "2026-12-13T12:38:42.846Z"
   },
-  "snapshotVersion": 591,
+  "snapshotVersion": 594,
   "updatedAt": "2026-12-13T12:38:10.099Z",
   "createdAt": "2026-12-12T14:03:52.076Z",
   "requester": {
@@ -736,6 +736,27 @@
       },
       "createdAt": "2026-12-13T12:29:31.261Z",
       "updatedAt": "2026-12-13T12:38:10.099Z"
+    },
+    {
+      "id": "4ca4faf2-3cd8-49a8-8df7-6b180425fa81",
+      "pieceId": "document-schema-contract",
+      "role": "reviewer",
+      "workMode": "github_managed",
+      "model": "auto",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "745c0f1c2687b1adec1851f528706dae8849d5f2",
+      "pendingTurnId": "mention:review:document-schema-contract:1",
+      "providerState": null,
+      "observedAt": null,
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T12:38:40.139Z",
+      "updatedAt": "2026-12-13T12:38:40.139Z"
     }
   ],
   "reviewRounds": [
@@ -952,6 +973,26 @@
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-12T14:46:23.268Z",
       "updatedAt": "2026-12-12T15:23:24.508Z"
+    },
+    {
+      "pieceId": "document-schema-contract",
+      "attempt": 1,
+      "headSha": "745c0f1c2687b1adec1851f528706dae8849d5f2",
+      "reviewerSession": "4ca4faf2-3cd8-49a8-8df7-6b180425fa81",
+      "state": "reviewing",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-13T12:38:40.900Z",
+      "updatedAt": "2026-12-13T12:38:40.900Z"
     },
     {
       "pieceId": "publish-schema-batch",
@@ -1574,6 +1615,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-13T12:29:31.261Z",
       "updatedAt": "2026-12-13T12:29:31.985Z"
+    },
+    {
+      "id": "fc308b51-9c7b-453d-b15b-6e263b28e719",
+      "pieceId": "document-schema-contract",
+      "kind": "post_comment",
+      "subject": "mention:review:document-schema-contract:1",
+      "state": "confirmed",
+      "providerRef": "7672333726",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-13T12:38:40.140Z",
+      "updatedAt": "2026-12-13T12:38:40.899Z"
     }
   ],
   "activity": [
@@ -1780,6 +1833,12 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-13T12:29:31.985Z"
+    },
+    {
+      "pieceId": "document-schema-contract",
+      "kind": "effect",
+      "label": "Posted a comment",
+      "occurredAt": "2026-12-13T12:38:40.899Z"
     }
   ]
 }
