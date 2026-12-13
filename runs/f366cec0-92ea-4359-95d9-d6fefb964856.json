@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:17:56.002Z",
-    "lastHeartbeatAt": "2026-12-13T12:55:34.283Z"
+    "lastHeartbeatAt": "2026-12-13T12:56:06.402Z"
   },
-  "snapshotVersion": 264,
+  "snapshotVersion": 271,
   "updatedAt": "2026-12-13T12:55:33.914Z",
   "createdAt": "2026-12-13T11:17:56.002Z",
   "requester": {
@@ -227,7 +227,7 @@
       "dependsOn": [
         "expose-run-runtime"
       ],
-      "state": "in_review",
+      "state": "revising",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -236,17 +236,17 @@
       "prUrl": null,
       "headSha": null,
       "headRef": null,
-      "roundsUsed": 0,
+      "roundsUsed": 1,
       "openFindings": null,
-      "checks": null,
-      "checksPassed": null,
-      "checksTotal": null,
+      "checks": "passed",
+      "checksPassed": 1,
+      "checksTotal": 1,
       "checksWaitStartedAt": null,
       "assignedAt": "2026-12-13T12:27:09.491Z",
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-13T12:53:41.931Z"
+      "updatedAt": "2026-12-13T12:56:05.216Z"
     }
   ],
   "sessions": [
@@ -396,6 +396,28 @@
       },
       "createdAt": "2026-12-13T12:54:14.316Z",
       "updatedAt": "2026-12-13T12:55:33.913Z"
+    },
+    {
+      "id": "13878fbd-bc1b-4386-832f-e4a6da066e17",
+      "pieceId": "add-runtime-controls",
+      "role": "implementer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": "xhigh",
+      "sessionId": "f88e866c-1b03-4bbf-8213-7a28fd1b57a7",
+      "sessionUrl": null,
+      "headSha": "867e8c245c18189c27b32d9702aaf1b793a079fd",
+      "pendingTurnId": "fix_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T12:56:06.144Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T12:56:05.216Z",
+      "updatedAt": "2026-12-13T12:56:06.144Z"
     }
   ],
   "reviewRounds": [
@@ -404,8 +426,8 @@
       "attempt": 1,
       "headSha": "3f7bc6336fafeeb1ee30f02205d77cebe844941d",
       "reviewerSession": "82f4fba4-2e4d-430b-a3e6-1ff5af04a2de",
-      "state": "posted",
-      "counted": false,
+      "state": "followed_up",
+      "counted": true,
       "verdict": {
         "schemaVersion": 2,
         "pieceId": "add-runtime-controls",
@@ -470,7 +492,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-13T12:54:14.316Z",
-      "updatedAt": "2026-12-13T12:55:33.914Z"
+      "updatedAt": "2026-12-13T12:56:05.216Z"
     },
     {
       "pieceId": "expose-run-runtime",
