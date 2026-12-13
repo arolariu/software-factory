@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:16:40.009Z",
-    "lastHeartbeatAt": "2026-12-13T12:20:12.469Z"
+    "lastHeartbeatAt": "2026-12-13T12:20:44.621Z"
   },
-  "snapshotVersion": 158,
+  "snapshotVersion": 162,
   "updatedAt": "2026-12-13T12:20:11.609Z",
   "createdAt": "2026-12-13T11:16:40.009Z",
   "requester": {
@@ -653,9 +653,52 @@
       },
       "createdAt": "2026-12-13T11:59:01.079Z",
       "updatedAt": "2026-12-13T12:20:11.609Z"
+    },
+    {
+      "id": "a4b54bd3-dbab-48fe-b064-0a763fbd7c57",
+      "pieceId": "draft-storage",
+      "role": "reviewer",
+      "workMode": "factory_managed",
+      "model": "mai-code-2",
+      "modelSource": "configured",
+      "reasoningEffort": null,
+      "sessionId": null,
+      "sessionUrl": null,
+      "headSha": "5796624adc6c97f5196dbf7bf351b985d4b5bcdd",
+      "pendingTurnId": "review_piece",
+      "providerState": "in_progress",
+      "observedAt": "2026-12-13T12:20:43.815Z",
+      "readMarker": null,
+      "turnEndedAt": null,
+      "active": true,
+      "usageSource": null,
+      "usage": null,
+      "createdAt": "2026-12-13T12:20:43.813Z",
+      "updatedAt": "2026-12-13T12:20:43.815Z"
     }
   ],
-  "reviewRounds": [],
+  "reviewRounds": [
+    {
+      "pieceId": "draft-storage",
+      "attempt": 1,
+      "headSha": "5796624adc6c97f5196dbf7bf351b985d4b5bcdd",
+      "reviewerSession": "a4b54bd3-dbab-48fe-b064-0a763fbd7c57",
+      "state": "reviewing",
+      "counted": false,
+      "verdict": null,
+      "commentId": null,
+      "followUpRef": null,
+      "apiReviewStatus": null,
+      "apiReviewHeadSha": null,
+      "apiReviewProviderRef": null,
+      "apiReviewRequestedAt": null,
+      "apiReviewCompletedAt": null,
+      "apiReviewReason": null,
+      "apiReviewFindingCount": null,
+      "createdAt": "2026-12-13T12:20:43.813Z",
+      "updatedAt": "2026-12-13T12:20:43.813Z"
+    }
+  ],
   "costCheckpoints": [
     {
       "stage": "planning",
