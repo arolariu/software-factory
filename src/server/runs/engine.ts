@@ -338,6 +338,7 @@ export function createRunEngine(deps: {
   }
 
   const finalizationAttempts = new Map<string, FinalizationRetryState>();
+  const pendingImmediateFinalize = new Set<string>();
 
   function captureEngineActivityCursor(runId: string): EngineActivityCursor | null {
     const run = store.run(runId);
@@ -603,6 +604,7 @@ export function createRunEngine(deps: {
     runId: string,
     cursor: EngineActivityCursor | null,
     openedPorts: RunPorts | undefined,
+    immediate = false,
   ): Promise<void> {
     const after = store.run(runId);
     if (!after || !isTerminal(after.state) || after.syncMode === 'mirrored') return;
@@ -610,6 +612,10 @@ export function createRunEngine(deps: {
       if (cursor && !cursor.wasFinalized) {
         finalizeRun(after.id, after.state, after.activityFinalizedAt);
       }
+      return;
+    }
+    if (immediate) {
+      finalizeRun(after.id, after.state);
       return;
     }
     if (after.workMode === 'factory_managed') {
@@ -651,7 +657,7 @@ export function createRunEngine(deps: {
     const pending = store.runsPendingActivityFinalization();
     for (const run of pending) {
       if (signal?.aborted) return;
-      if (run.syncMode === 'mirrored') continue;
+      if (run.syncMode === 'mirrored' || pendingImmediateFinalize.has(run.id)) continue;
       const current = now();
       const state = finalizationAttempts.get(run.id);
       const startedAt = state?.startedAt ?? run.updatedAt;
@@ -746,11 +752,10 @@ export function createRunEngine(deps: {
   }
 
   function end(runId: string, to: 'failed' | 'stopped', code: string) {
-    store.atomic(() => {
-      if (store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null })) {
-        store.markActivityFinalized(runId, now());
-      }
-    });
+    const transitioned = store.atomic(() =>
+      store.transition(runId, liveStates, to, { attentionCode: code, attentionNote: null }),
+    );
+    if (transitioned) pendingImmediateFinalize.add(runId);
   }
 
   function remediationRound(run: RunRecord, session: SessionRecord) {
@@ -778,14 +783,15 @@ export function createRunEngine(deps: {
   // A stopping run whose sessions can't be observed any more stops at once; the sessions finish on their own. Returns
   // false when the run isn't stopping.
   function endStopping(runId: string): boolean {
-    return store.atomic(() => {
+    const stopped = store.atomic(() => {
       if (!store.transition(runId, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) return false;
       const run = store.run(runId) as RunRecord;
       for (const session of store.sessions(runId).filter(({ active }) => active)) detachRemediation(run, session);
       markWorkspaceForCleanup(runId);
-      store.markActivityFinalized(runId, now());
       return true;
     });
+    if (stopped) pendingImmediateFinalize.add(runId);
+    return stopped;
   }
 
   // Blocks the run on the requester unless, by now, it is stopping or has ended: a stop can land while a tick awaits the
@@ -1058,24 +1064,26 @@ export function createRunEngine(deps: {
   async function stopLocal(localCtx: LocalPhaseContext): Promise<void> {
     const { run } = localCtx;
     await localCtx.supervisor.abortForRun(run.id);
-    store.atomic(() => {
+    const stopped = store.atomic(() => {
       for (const session of store.sessions(run.id).filter(({ active }) => active)) retireLocalSession(localCtx, session);
-      store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
+      const transitioned = store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null });
       markWorkspaceForCleanup(run.id);
-      store.markActivityFinalized(run.id, now());
+      return transitioned;
     });
+    if (stopped) pendingImmediateFinalize.add(run.id);
     await cleanupWorkspace(run.id);
   }
 
   async function endLocal(localCtx: LocalPhaseContext, to: 'failed' | 'stopped', code: string): Promise<void> {
     const { run } = localCtx;
     await localCtx.supervisor.abortForRun(run.id);
-    store.atomic(() => {
+    const ended = store.atomic(() => {
       for (const session of store.sessions(run.id).filter(({ active }) => active)) retireLocalSession(localCtx, session);
-      end(run.id, to, code);
+      const transitioned = store.transition(run.id, liveStates, to, { attentionCode: code, attentionNote: null });
       markWorkspaceForCleanup(run.id);
-      store.markActivityFinalized(run.id, now());
+      return transitioned;
     });
+    if (ended) pendingImmediateFinalize.add(run.id);
     await cleanupWorkspace(run.id);
   }
 
@@ -1143,11 +1151,10 @@ export function createRunEngine(deps: {
       });
     }
     if (store.sessions(run.id).every(({ active }) => !active)) {
-      store.atomic(() => {
-        if (store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null })) {
-          store.markActivityFinalized(run.id, now());
-        }
-      });
+      const stopped = store.atomic(() =>
+        store.transition(run.id, ['stopping'], 'stopped', { attentionCode: null, attentionNote: null }),
+      );
+      if (stopped) pendingImmediateFinalize.add(run.id);
     }
   }
 
@@ -1353,12 +1360,13 @@ export function createRunEngine(deps: {
       }
     } finally {
       scope.dispose();
+      const shouldFinalizeImmediately = pendingImmediateFinalize.delete(due.id);
       if (steppedDown && due.workMode === 'factory_managed' && local) {
         await local.supervisor.abortForRun(due.id);
       }
       if (!steppedDown) {
         mirrorEngineActivity(due.id, activityCursor);
-        await finalizeAfterTerminalTick(due.id, activityCursor, openedPorts);
+        await finalizeAfterTerminalTick(due.id, activityCursor, openedPorts, shouldFinalizeImmediately);
         notifyIfChanged(due.id, before);
       }
     }
@@ -1382,7 +1390,7 @@ export function createRunEngine(deps: {
   }
 
   function finishMerged(runId: string, requesterId: string, requestId: string, signed: string): MergeRunResult {
-    return store.atomic(() => {
+    const result = store.atomic(() => {
       for (const row of store.sessions(runId).filter(({ active }) => active)) store.updateSession(row.id, { active: false });
       const current = store.run(runId);
       // Once GitHub has merged the PR, complete the run even if Stop landed concurrently mid-request.
@@ -1390,10 +1398,11 @@ export function createRunEngine(deps: {
         store.transition(runId, ['ready_for_review', 'stopping'], 'completed', { attentionCode: null, attentionNote: null });
       if (!moved) throw new ApiFailure('ACTION_UNAVAILABLE');
       markWorkspaceForCleanup(runId);
-      store.markActivityFinalized(runId, now());
       store.recordRequest(requesterId, requestId, 'action', signed, runId);
       return { status: 'merged' as const };
     });
+    pendingImmediateFinalize.add(runId);
+    return result;
   }
 
   function releaseFailed(runId: string, kind: EffectKind, subject: string) {
@@ -1601,11 +1610,20 @@ export function createRunEngine(deps: {
       throw error;
     } finally {
       scope.dispose();
+      const shouldFinalizeImmediately = pendingImmediateFinalize.delete(runId);
       if (!steppedDown) {
         mirrorEngineActivity(runId, activityCursor);
         const afterMerge = store.run(runId);
-        if (afterMerge && isTerminal(afterMerge.state) && afterMerge.activityFinalizedAt !== null && activityCursor && !activityCursor.wasFinalized) {
-          finalizeRun(afterMerge.id, afterMerge.state, afterMerge.activityFinalizedAt);
+        if (
+          afterMerge
+          && isTerminal(afterMerge.state)
+          && afterMerge.syncMode !== 'mirrored'
+          && (
+            (shouldFinalizeImmediately && afterMerge.activityFinalizedAt === null)
+            || (afterMerge.activityFinalizedAt !== null && activityCursor && !activityCursor.wasFinalized)
+          )
+        ) {
+          finalizeRun(afterMerge.id, afterMerge.state, afterMerge.activityFinalizedAt ?? now());
         }
         notifyIfChanged(runId, before);
       }

@@ -3642,3 +3642,187 @@ it('prunes debug and trace activity events after 30 days while retaining error, 
   expect(remaining.map((e) => e.level)).toEqual([1, 2, 3]);
   expect(db.prepare('SELECT count(*) AS c FROM run_activity_events WHERE run_id = ?').get(run.id)).toEqual({ c: 3 });
 });
+
+it('persists terminal engine.state_changed before setting activity_finalized_at or notifying done across async workspace cleanup', async () => {
+  const db = new SQLite(':memory:');
+  databases.push(db);
+  db.pragma('foreign_keys=ON');
+  migrate(db);
+  const clock = { now: 20_000_000 };
+  const now = () => clock.now;
+  const store = createRunStore(db, now);
+  const effects = createRunEffects(db, now);
+  const bus = createActivityEventBus();
+  const baseIngest = createActivityIngest({ store, bus, now });
+
+  const finalizeSnapshots: Array<{ runId: string; state: string; finalizedBefore: number | null; stateChangedTitles: string[] }> = [];
+  const activityIngest = {
+    record: baseIngest.record,
+    recordMany: baseIngest.recordMany,
+    finalize(runId: string, state: string, at?: number): void {
+      const events = store.activityEvents(runId, { minLevel: 'trace', limit: 100 });
+      finalizeSnapshots.push({
+        runId,
+        state,
+        finalizedBefore: store.run(runId)?.activityFinalizedAt ?? null,
+        stateChangedTitles: events.filter((e) => e.sdkType === 'engine.state_changed').map((e) => e.title),
+      });
+      baseIngest.finalize(runId, state, at);
+    },
+  };
+
+  const ports = createFakePorts();
+  ports.state.now = now;
+  const open = vi.fn<RunAccess['open']>(async () => ports);
+  const openLocal = vi.fn<NonNullable<RunAccess['openLocal']>>(async () => ({
+    github: ports.github,
+    host: toPullRequestHostPort(ports.github),
+    remoteUrl: 'https://github.com/org/repo.git',
+    gitAuth: async () => ({ username: 'x-access-token', token: 'tok' }),
+    copilotToken: async () => 'ghu_tok',
+    author: { name: 'Alice', email: 'alice@example.com' },
+  }));
+
+  let cleanupStarted: (() => void) | null = null;
+  let releaseCleanup: (() => void) | null = null;
+  const armCleanupGate = () => {
+    const started = new Promise<void>((resolve) => { cleanupStarted = resolve; });
+    const release = new Promise<void>((resolve) => { releaseCleanup = resolve; });
+    return { started, release: () => releaseCleanup?.(), gate: release };
+  };
+  let activeCleanupGate: Promise<void> = Promise.resolve();
+
+  const workspace: GitWorkspacePort = {
+    ensureWorkspace: vi.fn(async ({ runId }) => ({
+      workspacePath: join(tmpdir(), runId), relativePath: runId,
+      baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, diverged: false,
+    })),
+    resetToHead: vi.fn(async () => {}),
+    validateChanges: vi.fn(async () => ({ ok: true as const, files: [] })),
+    diffFiles: vi.fn(async () => []),
+    readFile: vi.fn(async () => null),
+    commitAll: vi.fn(async () => null),
+    push: vi.fn(async ({ expectedSha }) => ({ sha: expectedSha })),
+    syncBaseAndTestMerge: vi.fn(async () => ({
+      baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, behindCount: 0, hasConflicts: false, conflictedFiles: [],
+    })),
+    startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    abortMergeIfActive: vi.fn(async () => {}),
+    scanConflictMarkers: vi.fn(async () => 'clean' as const),
+    isAncestor: vi.fn(async () => true),
+    cleanup: vi.fn(async () => {
+      cleanupStarted?.();
+      await activeCleanupGate;
+    }),
+  };
+  const supervisor: LocalSessionSupervisor = {
+    enqueue: vi.fn(),
+    isLive: vi.fn(() => false),
+    abortForRun: vi.fn(async () => {}),
+    abortAll: vi.fn(async () => {}),
+    recoverInterrupted: vi.fn(() => 0),
+  };
+
+  const engine = createRunEngine({
+    store,
+    effects,
+    access: { open, openLocal },
+    activityIngest,
+    local: { workspace, supervisor, workspacesRoot: tmpdir() },
+    now,
+  });
+
+  const seedWs = (id: string) => store.upsertWorkspace({
+    runId: id, branchName: `factory/issue-${id.slice(0, 8)}`, workspacePath: id,
+    baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, state: 'busy', retainUntil: null,
+  });
+
+  // 1. finishMerged (mergeRun) with pending async cleanupWorkspace
+  const rMerge = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 42 });
+  seedWs(rMerge.id);
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'src/m.ts': 'export const m = 1;' } });
+  const mergePull = ports.state.pulls.find((p) => p.number === pullNumber)!;
+  mergePull.draft = false;
+  store.setPull(rMerge.id, { number: pullNumber, url: mergePull.url, headSha: mergePull.headSha, draft: false });
+  store.transition(rMerge.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(rMerge.id, mergePull.headSha);
+  store.updateConflictStage(rMerge.id, { outcome: 'skipped', expectedHeadSha: mergePull.headSha });
+
+  const mergeMessages: ActivityStreamMessage[] = [];
+  bus.subscribe(rMerge.id, (m) => mergeMessages.push(m));
+  const mergeGate = armCleanupGate();
+  activeCleanupGate = mergeGate.gate;
+  const mergePromise = engine.mergeRun('alice', rMerge.id, {
+    requestId: 'merge-async-cleanup-1', method: 'squash', expectedHeadSha: mergePull.headSha,
+  });
+  await mergeGate.started;
+
+  expect(store.run(rMerge.id)?.state).toBe('completed');
+  expect(store.run(rMerge.id)?.activityFinalizedAt).toBeNull();
+  expect(mergeMessages.some((m) => m.type === 'done')).toBe(false);
+
+  mergeGate.release();
+  await expect(mergePromise).resolves.toEqual({ status: 'merged' });
+  expect(store.run(rMerge.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(store.workspace(rMerge.id)?.state).toBe('cleaned');
+  expect(finalizeSnapshots[0]).toMatchObject({ runId: rMerge.id, state: 'completed', finalizedBefore: null });
+  expect(finalizeSnapshots[0]!.stateChangedTitles).toContain('Completed');
+  const mergeStateIdx = mergeMessages.findIndex((m) => m.type === 'event' && m.event.sdkType === 'engine.state_changed');
+  const mergeDoneIdx = mergeMessages.findIndex((m) => m.type === 'done');
+  expect(mergeStateIdx).toBeGreaterThanOrEqual(0);
+  expect(mergeDoneIdx).toBeGreaterThan(mergeStateIdx);
+
+  // 2. stopLocal with pending async cleanupWorkspace
+  const rStop = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 42 });
+  seedWs(rStop.id);
+  store.transition(rStop.id, ['planning'], 'stopping');
+
+  const stopMessages: ActivityStreamMessage[] = [];
+  bus.subscribe(rStop.id, (m) => stopMessages.push(m));
+  const stopGate = armCleanupGate();
+  activeCleanupGate = stopGate.gate;
+  const stopPromise = engine.refreshRun(rStop.id);
+  await stopGate.started;
+
+  expect(store.run(rStop.id)?.state).toBe('stopped');
+  expect(store.run(rStop.id)?.activityFinalizedAt).toBeNull();
+  expect(stopMessages.some((m) => m.type === 'done')).toBe(false);
+
+  stopGate.release();
+  await stopPromise;
+  expect(store.run(rStop.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(store.workspace(rStop.id)?.state).toBe('cleaned');
+  expect(finalizeSnapshots[1]).toMatchObject({ runId: rStop.id, state: 'stopped', finalizedBefore: null });
+  expect(finalizeSnapshots[1]!.stateChangedTitles).toContain('Stopped');
+  const stopStateIdx = stopMessages.findIndex((m) => m.type === 'event' && m.event.sdkType === 'engine.state_changed');
+  const stopDoneIdx = stopMessages.findIndex((m) => m.type === 'done');
+  expect(stopStateIdx).toBeGreaterThanOrEqual(0);
+  expect(stopDoneIdx).toBeGreaterThan(stopStateIdx);
+
+  // 3. endLocal (ISSUE_GONE) with pending async cleanupWorkspace
+  const rEnd = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 998 });
+  seedWs(rEnd.id);
+
+  const endMessages: ActivityStreamMessage[] = [];
+  bus.subscribe(rEnd.id, (m) => endMessages.push(m));
+  const endGate = armCleanupGate();
+  activeCleanupGate = endGate.gate;
+  const endPromise = engine.refreshRun(rEnd.id);
+  await endGate.started;
+
+  expect(store.run(rEnd.id)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
+  expect(store.run(rEnd.id)?.activityFinalizedAt).toBeNull();
+  expect(endMessages.some((m) => m.type === 'done')).toBe(false);
+
+  endGate.release();
+  await endPromise;
+  expect(store.run(rEnd.id)?.activityFinalizedAt).toBe(clock.now);
+  expect(store.workspace(rEnd.id)?.state).toBe('cleaned');
+  expect(finalizeSnapshots[2]).toMatchObject({ runId: rEnd.id, state: 'failed', finalizedBefore: null });
+  expect(finalizeSnapshots[2]!.stateChangedTitles).toContain('Failed');
+  const endStateIdx = endMessages.findIndex((m) => m.type === 'event' && m.event.sdkType === 'engine.state_changed');
+  const endDoneIdx = endMessages.findIndex((m) => m.type === 'done');
+  expect(endStateIdx).toBeGreaterThanOrEqual(0);
+  expect(endDoneIdx).toBeGreaterThan(endStateIdx);
+});
+
